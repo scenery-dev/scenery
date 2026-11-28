@@ -29,5 +29,16 @@ gui_uids() {
 for uid in $(gui_uids); do
   echo "scenery preinstall: booting out gui/$uid/$LABEL"
   /bin/launchctl bootout "gui/$uid/$LABEL" >/dev/null 2>&1 || true
+  # bootout is asynchronous: wait (bounded, ~10s) until the service is gone so
+  # postinstall does not see a half-removed service and choose kickstart.
+  tries=0
+  while /bin/launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [[ "$tries" -ge 20 ]]; then
+      echo "scenery preinstall: gui/$uid/$LABEL still loaded after 10s"
+      break
+    fi
+    /bin/sleep 0.5
+  done
 done
 exit 0

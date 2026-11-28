@@ -52,16 +52,33 @@ if [[ "$SCENERY_PKG_FLAVOR" == "prod" ]]; then
   /bin/rm -f "$PKG_ROOT/registry-url"
 fi
 
+# Bootstrap the agent, retrying once. Returns non-zero if both attempts fail.
+bootstrap_agent() {
+  local uid="$1"
+  if /bin/launchctl bootstrap "gui/$uid" "$PLIST"; then
+    return 0
+  fi
+  /bin/sleep 1
+  /bin/launchctl bootstrap "gui/$uid" "$PLIST"
+}
+
 for uid in $(gui_uids); do
   if /bin/launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then
     echo "scenery postinstall: restarting gui/$uid/$LABEL"
-    /bin/launchctl kickstart -k "gui/$uid/$LABEL" || echo "scenery postinstall: kickstart failed for $uid"
+    if ! /bin/launchctl kickstart -k "gui/$uid/$LABEL"; then
+      # The service may be mid-removal (async bootout); fall back to bootstrap.
+      echo "scenery postinstall: kickstart failed for $uid, falling back to bootstrap"
+      /bin/sleep 1
+      bootstrap_agent "$uid" || echo "scenery postinstall: bootstrap failed for $uid"
+    fi
   else
     echo "scenery postinstall: bootstrapping gui/$uid"
-    if ! /bin/launchctl bootstrap "gui/$uid" "$PLIST"; then
-      /bin/sleep 1
-      /bin/launchctl bootstrap "gui/$uid" "$PLIST" || echo "scenery postinstall: bootstrap failed for $uid"
-    fi
+    bootstrap_agent "$uid" || echo "scenery postinstall: bootstrap failed for $uid"
+  fi
+  if /bin/launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then
+    echo "scenery postinstall: gui/$uid/$LABEL is loaded"
+  else
+    echo "scenery postinstall: WARNING gui/$uid/$LABEL is NOT loaded; run: launchctl bootstrap gui/$uid $PLIST"
   fi
 done
 exit 0
