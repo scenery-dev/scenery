@@ -630,6 +630,7 @@ async fn dispatch_event(
                 backend_registry,
                 pusher.as_ref().map(Arc::clone),
                 false,
+                true,
             );
         }
         SyncEvent::Unrevoke {
@@ -730,6 +731,13 @@ async fn dispatch_event(
                         Err(e) => (Err(e), vec![false; n]),
                     }
                 };
+                // `merge_snapshot` already wrote every active entry in ONE
+                // transaction. Re-persisting per entry from each teardown task
+                // meant dozens of serialized commits per snapshot, which on a
+                // slow disk outlasted the 5s busy timeout ("database is
+                // locked"). Only fall back to per-task persists if the merge
+                // itself failed.
+                let persisted_by_merge = matches!(replace_result, Ok(Ok(())));
                 match replace_result {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
@@ -757,6 +765,7 @@ async fn dispatch_event(
                         backend_registry,
                         pusher.as_ref().map(Arc::clone),
                         seen,
+                        !persisted_by_merge,
                     );
                 }
             }
@@ -1679,6 +1688,7 @@ fn spawn_revoke(
     backend_registry: &Arc<BackendRegistry>,
     pusher: Option<Arc<ManagedPathsPusher>>,
     already_applied: bool,
+    persist: bool,
 ) {
     let lock_key = match artifact_type.as_str() {
         "plugin" => format!("plugin:{artifact_key}"),
@@ -1704,7 +1714,7 @@ fn spawn_revoke(
         // Persist durably first — a crash mid-teardown still leaves the
         // artifact blocked locally on restart (the next snapshot will also
         // re-assert it, but this makes the block effective immediately).
-        {
+        if persist {
             let persist_state = Arc::clone(&state);
             let at = artifact_type.clone();
             let ak = artifact_key.clone();
