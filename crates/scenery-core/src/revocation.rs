@@ -262,6 +262,33 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_upserts_do_not_hit_database_locked() {
+        let state = temp_state("concurrent");
+        let mut handles = Vec::new();
+        for i in 0..32 {
+            let st = state.clone();
+            handles.push(std::thread::spawn(move || {
+                for j in 0..20 {
+                    let key = format!("skill-{i}-{j}");
+                    upsert_revocation(&st, "skill", &key, None).map_err(|e| format!("{e:#}"))?;
+                }
+                Ok::<(), String>(())
+            }));
+        }
+        let errors: Vec<String> = handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().and_then(|r| r.err()))
+            .collect();
+        cleanup(&state);
+        assert!(
+            errors.is_empty(),
+            "{} writers failed, e.g. {}",
+            errors.len(),
+            errors[0]
+        );
+    }
+
+    #[test]
     fn whole_artifact_revoke_blocks_every_version() {
         let state = temp_state("whole");
         upsert_revocation(&state, "skill", "code-review", None).unwrap();

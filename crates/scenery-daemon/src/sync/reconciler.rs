@@ -733,7 +733,10 @@ async fn dispatch_event(
                 match replace_result {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
-                        warn!(error = %e, "reconciler: failed to persist revocation snapshot")
+                        warn!(
+                            error = format!("{e:#}"),
+                            "reconciler: failed to persist revocation snapshot"
+                        )
                     }
                     Err(e) => warn!(error = %e, "reconciler: revocation snapshot task panicked"),
                 }
@@ -1713,7 +1716,7 @@ fn spawn_revoke(
             {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!(
-                    error = %e, artifact_type = %artifact_type, artifact_key = %artifact_key,
+                    error = format!("{e:#}"), artifact_type = %artifact_type, artifact_key = %artifact_key,
                     "reconciler: failed to persist revocation"
                 ),
                 Err(e) => warn!(error = %e, "reconciler: revoke persist task panicked"),
