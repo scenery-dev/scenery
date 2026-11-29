@@ -20,7 +20,7 @@ const RECEIPT: &str = r#"{"device_id":"d1","accepted":4,"deduped":1,"rejected":[
 fn mock_session(s: &mut ServerGuard, auto: bool, max: usize) -> mockito::Mock {
     s.mock("GET", "/api/scan/session")
         .match_header("authorization", AUTH)
-        .match_header("x-scenery-runner-version", "2.8.0")
+        .match_header("x-scenery-runner-version", env!("CARGO_PKG_VERSION"))
         .with_status(200)
         .with_body(session_body(auto, max))
         .expect(1)
@@ -58,7 +58,7 @@ fn token_upload_happy_path() {
     let post = s
         .mock("POST", "/api/scan/reports")
         .match_header("authorization", AUTH)
-        .match_header("x-scenery-runner-version", "2.8.0")
+        .match_header("x-scenery-runner-version", env!("CARGO_PKG_VERSION"))
         .with_status(200)
         .with_body(RECEIPT)
         .expect(1)
