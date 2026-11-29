@@ -47,6 +47,12 @@ base64 = "0.22"
 getrandom = "0.2"
 tracing-appender = "0.2"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
