@@ -629,6 +629,15 @@ pub struct AuditEventPayload {
     pub created_at: i64,
 }
 
+/// Copy of `events` with local user names masked in every payload string.
+pub fn mask_audit_batch(events: &[AuditEventPayload]) -> Vec<AuditEventPayload> {
+    let mut out = events.to_vec();
+    for e in &mut out {
+        crate::path_mask::mask_json(&mut e.payload);
+    }
+    out
+}
+
 // ── RegistryClient (HTTP implementation) ─────────────────────────────────────
 
 /// HTTP client for the Scenery registry.
@@ -864,7 +873,10 @@ impl RegistryClient {
         let url = format!("{}/api/runner/audit", self.base_url.trim_end_matches('/'));
         debug!(url, count = events.len(), "uploading audit batch");
 
-        let mut req = self.http.post(&url).json(events);
+        // Mask local user names at the upload boundary; the buffered rows in
+        // state.db stay as written.
+        let masked = mask_audit_batch(events);
+        let mut req = self.http.post(&url).json(&masked);
         if let Some(token) = self.get_auth_token() {
             req = req.bearer_auth(token);
         }
@@ -1296,7 +1308,10 @@ impl RegistryClient {
             .text("slug", req.slug.to_string())
             .text("tree_hash", req.tree_hash.to_string())
             .text("device_id", req.device_id.to_string())
-            .text("source_path", req.source_path.to_string())
+            .text(
+                "source_path",
+                crate::path_mask::mask_user_paths(req.source_path),
+            )
             .text("mode", req.mode.to_string());
         if let Some(id) = req.discovery_id {
             form = form.text("discovery_id", id.to_string());

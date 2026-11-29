@@ -157,10 +157,23 @@ pub(crate) fn verified_clear(
             }
         }
         Err(e) => {
-            warn!(error = %e, artifact_type, key, "sync: revocation clear rejected");
+            // A replayed or superseded statement is the replay guard doing
+            // its job on every snapshot, not an anomaly.
+            if is_stale_seq(&e) {
+                debug!(error = %e, artifact_type, key, "sync: revocation statement superseded");
+            } else {
+                warn!(error = %e, artifact_type, key, "sync: revocation clear rejected");
+            }
             false
         }
     }
+}
+
+pub(crate) fn is_stale_seq(e: &verifier::VerifyError) -> bool {
+    matches!(
+        e,
+        verifier::VerifyError::Sign(signed::SignError::StaleSeq { .. })
+    )
 }
 
 /// Entries to keep revoked and entries a verified `cleared` statement lifts.

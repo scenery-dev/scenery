@@ -307,3 +307,27 @@ fn verified_clear_warns_when_a_cleared_statement_is_for_another_subject() {
         "expected WARN, got: {logged}"
     );
 }
+
+#[test]
+fn verified_clear_does_not_warn_for_a_superseded_statement() {
+    let (_d, st) = paired();
+    let newer = rev_env("*", "srv-1", 5, STATUS_REVOKED);
+    let older = rev_env("*", "srv-1", 3, STATUS_REVOKED);
+    let logged = warnings_during(|| {
+        assert!(!verified_clear(
+            &st,
+            "mcp_server",
+            "srv-1",
+            None,
+            Some(&newer)
+        ));
+        assert!(!verified_clear(
+            &st,
+            "mcp_server",
+            "srv-1",
+            None,
+            Some(&older)
+        ));
+    });
+    assert!(logged.is_empty(), "unexpected WARN: {logged}");
+}

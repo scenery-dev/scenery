@@ -2885,7 +2885,7 @@ fn flush_ratings_and_scan(
                         event_type: "unmanaged_server_detected".to_string(),
                         payload: serde_json::json!({
                             "server_name": server.server_name,
-                            "config_path": server.config_path,
+                            "config_path": scenery_core::path_mask::mask_user_paths(&server.config_path),
                             "client_name": server.client_name,
                         }),
                     };

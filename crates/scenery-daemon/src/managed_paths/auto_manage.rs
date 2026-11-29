@@ -382,11 +382,13 @@ async fn process_directives(
     items: &[DiscoveryItem],
     summary: &mut TickSummary,
 ) {
-    let by_path: HashMap<&str, &DiscoveryItem> = items
-        .iter()
-        .filter(|i| i.kind == "skill")
-        .map(|i| (i.source_path.as_str(), i))
-        .collect();
+    // The backend echoes the `~`-masked path it was sent; accept the raw
+    // path too (an older echo). Either way the item must be in this scan.
+    let mut by_path: HashMap<String, &DiscoveryItem> = HashMap::new();
+    for i in items.iter().filter(|i| i.kind == "skill") {
+        by_path.insert(scenery_core::path_mask::mask_user_paths(&i.source_path), i);
+        by_path.insert(i.source_path.clone(), i);
+    }
     let mut conversions = 0usize;
     let mut tracked_uploads = 0usize;
 

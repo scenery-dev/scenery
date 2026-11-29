@@ -84,7 +84,7 @@ fn is_secret_key(seg: &str) -> bool {
 
 /// Replace `/Users/<x>`, `/home/<x>`, `C:\Users\<x>` (any drive, either
 /// slash) with `~`, keeping the rest of the path.
-fn collapse_user_paths(text: &str) -> String {
+pub fn collapse_user_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {

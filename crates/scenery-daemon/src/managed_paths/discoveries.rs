@@ -791,17 +791,10 @@ fn scan_root(root: &Path, real_dirs_only: bool) -> Result<Vec<DiscoveryItem>> {
                 continue;
             }
         };
-        // Deliberately NOT `~`-masked, unlike `mcp_discovery`'s
-        // `McpDiscoveryItem::source_path`. Investigated per the brief's note
-        // to mask every uploaded source_path uniformly; confirmed (review
-        // round 4) that skill/plugin source_path is dereferenced as a real
-        // filesystem path downstream on both take/adopt paths — e.g.
-        // `pusher::push_skill`, `takeover::remove_source_path`, the F1
-        // migrator, and `publish.rs` all read or act on this exact absolute
-        // path — so masking it here would silently break adopt/takeover.
-        // MCP's `source_path` has no such downstream dereference (the
-        // backend only ever displays/dedupes it), which is why only it gets
-        // masked. Left absolute intentionally, not an oversight.
+        // Kept absolute here: adopt/takeover, the pusher, the migrator and
+        // `publish.rs` all act on this exact path locally. It is `~`-masked
+        // only at the upload boundary (`masked_for_upload`, and the
+        // auto-manage form field in `registry.rs`); the backend never opens it.
         let source_path = path.to_string_lossy().to_string();
 
         items.push(DiscoveryItem {
@@ -833,6 +826,20 @@ struct Posted {
     new_items: usize,
 }
 
+/// Copy of `items` for the wire: `source_path` and `detail` strings carry no
+/// local user name. The runner keeps its own absolute copy (the backend only
+/// stores, dedupes and echoes the path, never opens it).
+pub(crate) fn masked_for_upload(items: &[DiscoveryItem]) -> Vec<DiscoveryItem> {
+    let mut out = items.to_vec();
+    for item in &mut out {
+        item.source_path = scenery_core::path_mask::mask_user_paths(&item.source_path);
+        if let Some(d) = item.detail.as_mut() {
+            scenery_core::path_mask::mask_json(d);
+        }
+    }
+    out
+}
+
 /// POST the batch to the backend. Logs warnings on failure but never returns
 /// an error — this function is best-effort. `None` when the backend refused
 /// or could not be reached.
@@ -850,7 +857,7 @@ async fn post_discoveries(
 ) -> Option<Posted> {
     let body = DiscoveriesBody {
         device_id,
-        items: items.to_vec(),
+        items: masked_for_upload(items),
     };
     let url = format!(
         "{}/portal/managed-paths/discoveries",
@@ -1693,3 +1700,7 @@ mod tests {
 #[cfg(test)]
 #[path = "discoveries_wiring_tests.rs"]
 mod wiring_tests;
+
+#[cfg(test)]
+#[path = "discoveries_upload_tests.rs"]
+mod upload_tests;

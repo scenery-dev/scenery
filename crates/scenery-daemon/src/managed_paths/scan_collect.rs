@@ -101,19 +101,10 @@ fn collect_plugins(plugins_dir: &Path) -> Vec<DiscoveryItem> {
     items
 }
 
-/// `~`-mask `value`. A path under `home` is rewritten component-wise (so a
-/// sibling such as `/home/alice2` is never mistaken for `/home/alice`);
-/// anything else falls back to [`mcp_discovery::mask_home_dir`]. Values
-/// already starting with `~` are left alone.
+/// `~`-mask `value` with the shared upload helper: `home` first, then any
+/// other `/Users/<x>`, `/home/<x>` or `C:\Users\<x>` prefix.
 fn mask_home(value: &str, home: &Path) -> String {
-    if value.starts_with('~') {
-        return value.to_string();
-    }
-    match Path::new(value).strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Ok(rest) => format!("~/{}", rest.to_string_lossy()),
-        Err(_) => mcp_discovery::mask_home_dir(value),
-    }
+    scenery_core::path_mask::mask_user_paths_in(value, Some(home))
 }
 
 /// Fit `items` to the backend's limits: at most `max_items` items, MCP

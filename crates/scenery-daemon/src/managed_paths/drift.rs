@@ -510,9 +510,15 @@ impl DriftScanner {
             debug!("drift: no auth token — skipping report (will retry next cycle)");
             return Ok(());
         }
+        let mut events = scrub_report_hashes(events);
+        for e in &mut events {
+            if let Some(d) = e.detail.as_mut() {
+                scenery_core::path_mask::mask_json(d);
+            }
+        }
         let body = DriftReportBody {
             device_id: load_device_id(&self.state),
-            events: scrub_report_hashes(events),
+            events,
         };
         let url = format!("{}/portal/managed-paths/drift", self.registry_url);
         let resp = self
