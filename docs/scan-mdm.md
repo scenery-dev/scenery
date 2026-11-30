@@ -6,7 +6,7 @@ Status: the sudo and launchctl hand-off is covered by stub tests only. It must b
 
 ## Token
 
-Create an org scan token in the portal (Settings, scan tokens). Use a short-lived token and revoke it when the campaign ends. A scan token can only post scan reports, so a leaked one is low impact.
+Create an org scan token in the admin console (Security, Discovered, then "Set Up Scanning", Scan Tokens). Use a short-lived token and revoke it when the campaign ends. A scan token can only post scan reports, so a leaked one is low impact.
 
 Be clear about where the token lives. Jamf script parameters and Kandji script bodies are not secret stores: the token is visible to MDM admins, and Jamf hands `$4` to the script as a command-line argument, so it is briefly visible in the process list on the device. This is why the token should be short-lived and revocable.
 
