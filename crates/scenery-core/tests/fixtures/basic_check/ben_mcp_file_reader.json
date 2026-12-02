@@ -1,0 +1,1 @@
+[{"tool_name": "read_file", "description": "Reads a text file from the workspace directory (sandboxed, no path traversal).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "Relative path within the workspace"}}, "required": ["path"]}}]

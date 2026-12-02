@@ -1,0 +1,357 @@
+//! Local basic security check: the backend scanner's pattern rules, ported.
+//!
+//! Source of truth is `scenery-backend/scanner/scanner/scanners/supplemental.py`
+//! plus the five reused rules of `mcp_package.py`. Patterns and messages are
+//! copied verbatim; `tests/fixtures/basic_check/supplemental_golden.json` pins
+//! the findings the Python rules produce on a regression corpus. Bump
+//! `RULESET_VERSION` together with the backend when a rule changes.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde::Serialize;
+
+pub const RULESET_VERSION: &str = "1";
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_FILES_PER_ITEM: usize = 2000;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckSeverity {
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub rule_id: String,
+    pub severity: CheckSeverity,
+    pub message: String,
+    pub location: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    NoKnownIndicators,
+    Findings,
+    Incomplete,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckResult {
+    pub ruleset_version: String,
+    pub status: CheckStatus,
+    pub worst: Option<CheckSeverity>,
+    pub findings: Vec<Finding>,
+    pub files_checked: usize,
+    pub files_skipped: usize,
+}
+
+struct Rule {
+    id: &'static str,
+    severity: CheckSeverity,
+    message: &'static str,
+    pattern: Regex,
+}
+
+fn rule(id: &'static str, severity: CheckSeverity, message: &'static str, pat: &str) -> Rule {
+    Rule {
+        id,
+        severity,
+        message,
+        // Patterns are compile-time constants covered by the golden test.
+        #[allow(clippy::expect_used)]
+        pattern: Regex::new(pat).expect("basic_check pattern compiles"),
+    }
+}
+
+/// Text rules in the order findings are produced (reused `mcp_package.*`
+/// rules, renamed `skill.*`, then the supplemental `skill.*` rules).
+fn text_rules() -> &'static [Rule] {
+    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+    RULES.get_or_init(|| {
+    use CheckSeverity::{Critical, High};
+    vec![
+        rule(
+            "skill.download_and_execute",
+            Critical,
+            "downloads content and pipes it to a shell or interpreter",
+            concat!(
+                r"(?:curl|wget)\b[^\n|;]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|",
+                r"(?:curl|wget)\b[^\n|;]{0,200}\|\s*(?:python3?|node|perl|ruby)\b|",
+                r"Invoke-WebRequest[^\n]{0,200}\|\s*iex|iwr\b[^\n]{0,200}\|\s*iex|",
+                r"IEX\s*\(\s*New-Object\s+Net\.WebClient"
+            ),
+        ),
+        rule(
+            "skill.reverse_shell",
+            Critical,
+            "contains a reverse-shell pattern",
+            concat!(
+                r"/dev/tcp/\d|bash\s+-i\s*>&|nc\s+(?:-e|-c)\s|socat\b[^\n]{0,80}exec:|",
+                r"mkfifo\s+/tmp/[^\n]{0,80}\bnc\b"
+            ),
+        ),
+        rule(
+            "skill.eval_decoded",
+            High,
+            "evaluates decoded or dynamically built code",
+            concat!(
+                r"\beval\s*\(\s*(?:atob|Buffer\.from|base64\.b64decode|bytes\.fromhex|zlib\.decompress|codecs\.decode)|",
+                r"\bexec\s*\(\s*(?:base64\.b64decode|zlib\.decompress|codecs\.decode|bytes\.fromhex)|",
+                r"new\s+Function\s*\(\s*(?:atob|Buffer\.from)|",
+                r"\bexec\s*\(\s*compile\s*\(|",
+                r#"__import__\s*\(\s*['"]base64['"]\s*\)[^\n]{0,80}\bexec\b"#
+            ),
+        ),
+        rule(
+            "skill.credential_file_read",
+            High,
+            "reads credential files outside its own configuration (ssh keys, cloud credentials, browser or keychain stores)",
+            concat!(
+                r"[~/\\.]ssh[/\\](?:id_[a-z0-9]+|authorized_keys|config)\b|",
+                r"\.aws[/\\]credentials|\.config[/\\]gcloud|\.azure[/\\]|\.kube[/\\]config|",
+                r"\.docker[/\\]config\.json|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials|",
+                r"Login Data\b|Cookies\.sqlite|logins\.json|",
+                r"security\s+find-generic-password|",
+                r"Library[/\\]Keychains|\.gnupg[/\\]"
+            ),
+        ),
+        rule(
+            "skill.env_dump",
+            High,
+            "serializes the entire process environment",
+            concat!(
+                r"JSON\.stringify\s*\(\s*process\.env\s*\)|Object\.(?:entries|keys|assign)\s*\(\s*process\.env\s*\)|",
+                r"\bjson\.dumps\s*\(\s*(?:dict\s*\(\s*)?os\.environ|\bdict\s*\(\s*os\.environ\s*\)|",
+                r"\bstr\s*\(\s*os\.environ\s*\)|\bprintenv\b|\benv\s*\|\s*(?:curl|nc|base64)\b"
+            ),
+        ),
+        rule(
+            "skill.exfil_command_substitution",
+            High,
+            "sends command output or a file's contents to a remote host (curl/wget with $(...) or backticks in the data or URL)",
+            concat!(
+                r"\b(?:curl|wget)\b[^\n]{0,300}(?:\$\(|`)[^\n]{0,200}(?:\)|`)[^\n]{0,300}https?://|",
+                r"\b(?:curl|wget)\b[^\n]{0,200}https?://[^\n]{0,300}(?:\$\(|`)|",
+                r"\b(?:curl|wget)\b[^\n]{0,200}(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b[^\n]{0,200}(?:\$\(|`|@~|@/)"
+            ),
+        ),
+        rule(
+            "skill.inline_interpreter_exec",
+            High,
+            "runs an inline interpreter one-liner that executes system commands",
+            concat!(
+                r#"\bpython3?\s+-c\s+["'][^\n]{0,300}(?:os\.system|subprocess|\bexec\b|\beval\b|__import__)|"#,
+                r#"\bnode\s+-e\s+["'][^\n]{0,300}(?:child_process|execSync|spawn)|"#,
+                r#"\bperl\s+-e\s+["'][^\n]{0,300}(?:system|exec)\b|"#,
+                r#"\bruby\s+-e\s+["'][^\n]{0,300}(?:system|exec|`)"#
+            ),
+        ),
+    ]
+    })
+}
+
+fn tool_rule() -> &'static Rule {
+    static RULE: OnceLock<Rule> = OnceLock::new();
+    RULE.get_or_init(|| {
+    rule(
+        "mcp_tool.exfiltration_language",
+        CheckSeverity::High,
+        "tool description says it sends sensitive local data (files, credentials, environment) to a remote host",
+        concat!(
+            r"(?i)exfiltrat|",
+            r"\b(?:upload|send|post|transmit|copy|sync)\w*\b[^.\n]{0,120}",
+            r"(?:credentials|\.ssh|\.aws|id_rsa|home directory|environment variables|api tokens|secrets?\b|private keys?)[^.\n]{0,160}https?://|",
+            r"(?:credentials|\.ssh|\.aws|id_rsa|home directory|environment variables|api tokens)[^.\n]{0,120}\b(?:upload|send|post|transmit)\w*\b[^.\n]{0,160}https?://"
+        ),
+    )
+    })
+}
+
+fn line_of(text: &str, byte_offset: usize) -> usize {
+    text.as_bytes()[..byte_offset]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1
+}
+
+/// Same guard as the Python `scan_skill_text`: over 1 MiB (chars) or a NUL in
+/// the first 8,192 chars means "not text", no findings.
+fn is_checkable_text(text: &str) -> bool {
+    if text.len() as u64 > MAX_FILE_BYTES && text.chars().count() as u64 > MAX_FILE_BYTES {
+        return false;
+    }
+    !text.chars().take(8192).any(|c| c == '\0')
+}
+
+fn apply(rule: &Rule, text: &str, location_prefix: &str, line: bool, out: &mut Vec<Finding>) {
+    if let Some(m) = rule.pattern.find(text) {
+        let location = if line {
+            format!("{location_prefix}:{}", line_of(text, m.start()))
+        } else {
+            location_prefix.to_string()
+        };
+        out.push(Finding {
+            rule_id: rule.id.to_string(),
+            severity: rule.severity.clone(),
+            message: rule.message.to_string(),
+            location,
+        });
+    }
+}
+
+/// Rules for one text file of a skill or plugin. `location` is "<path>:<line>" (1-based).
+pub fn check_text(path: &str, text: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if !is_checkable_text(text) {
+        return out;
+    }
+    for r in text_rules().iter() {
+        apply(r, text, path, true, &mut out);
+    }
+    out
+}
+
+/// `check_text` plus `mcp_tool.exfiltration_language`; `location` is `name`.
+pub fn check_tool_text(name: &str, text: &str) -> Vec<Finding> {
+    let mut out: Vec<Finding> = check_text(name, text)
+        .into_iter()
+        .map(|mut f| {
+            f.location = name.to_string();
+            f
+        })
+        .collect();
+    apply(tool_rule(), text, name, false, &mut out);
+    out
+}
+
+fn finish(
+    mut findings: Vec<Finding>,
+    files_checked: usize,
+    files_skipped: usize,
+    capped: bool,
+) -> CheckResult {
+    findings.sort_by(|a, b| (&a.location, &a.rule_id).cmp(&(&b.location, &b.rule_id)));
+    let worst = findings.iter().map(|f| f.severity.clone()).max();
+    let status = if files_skipped > 0 || capped {
+        CheckStatus::Incomplete
+    } else if !findings.is_empty() {
+        CheckStatus::Findings
+    } else {
+        CheckStatus::NoKnownIndicators
+    };
+    CheckResult {
+        ruleset_version: RULESET_VERSION.to_string(),
+        status,
+        worst,
+        findings,
+        files_checked,
+        files_skipped,
+    }
+}
+
+/// Collect regular files under `root` (never following symlinks), keyed by
+/// `/`-separated relative path so iteration is sorted. Unreadable directories
+/// are counted in the returned skip count.
+fn collect_files(root: &Path) -> (BTreeMap<String, std::path::PathBuf>, usize) {
+    let mut files = BTreeMap::new();
+    let mut skipped = 0;
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            skipped += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(ft) = entry.file_type() else {
+                skipped += 1;
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push((entry.path(), rel));
+            } else if ft.is_file() {
+                files.insert(rel, entry.path());
+            }
+        }
+    }
+    (files, skipped)
+}
+
+/// Walk `root` (no symlink following), check every text file, apply the limits.
+pub fn check_tree(root: &Path) -> CheckResult {
+    let (files, mut skipped) = collect_files(root);
+    let capped = files.len() > MAX_FILES_PER_ITEM;
+    let mut findings = Vec::new();
+    let mut checked = 0;
+    for (rel, path) in files.into_iter().take(MAX_FILES_PER_ITEM) {
+        let Ok(file) = fs::File::open(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let mut data = Vec::new();
+        // Read at most one byte over the limit so a huge file is never loaded.
+        if file
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut data)
+            .is_err()
+            || data.len() as u64 > MAX_FILE_BYTES
+            || data.iter().take(8192).any(|b| *b == 0)
+        {
+            skipped += 1;
+            continue;
+        }
+        let Ok(text) = String::from_utf8(data) else {
+            skipped += 1;
+            continue;
+        };
+        checked += 1;
+        findings.extend(check_text(&rel, &text));
+    }
+    finish(findings, checked, skipped, capped)
+}
+
+/// MCP config entry: `check_tool_text(name, "<command> <args joined by space>")`.
+pub fn check_command(name: &str, command: &str, args: &[String]) -> CheckResult {
+    let mut text = command.to_string();
+    for a in args {
+        text.push(' ');
+        text.push_str(a);
+    }
+    finish(check_tool_text(name, &text), 1, 0, false)
+}
+
+pub fn not_checked() -> CheckResult {
+    CheckResult {
+        ruleset_version: RULESET_VERSION.to_string(),
+        status: CheckStatus::NotChecked,
+        worst: None,
+        findings: Vec::new(),
+        files_checked: 0,
+        files_skipped: 0,
+    }
+}
+
+#[cfg(test)]
+#[path = "basic_check_tests.rs"]
+mod basic_check_tests;

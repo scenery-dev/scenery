@@ -1,0 +1,1 @@
+[{"tool_name": "calculate", "description": "Performs basic arithmetic: add, subtract, multiply, divide two numbers.", "inputSchema": {"type": "object", "properties": {"operation": {"type": "string", "enum": ["add", "subtract", "multiply", "divide"]}, "a": {"type": "number"}, "b": {"type": "number"}}, "required": ["operation", "a", "b"]}}]

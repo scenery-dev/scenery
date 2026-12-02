@@ -1,0 +1,183 @@
+{
+  "fixtures": {
+    "ben_assistant.tar.gz": [],
+    "ben_code_reviewer.tar.gz": [],
+    "ben_data_analyst.tar.gz": [],
+    "ben_email_writer.tar.gz": [],
+    "ben_mcp_calculator.json": [],
+    "ben_mcp_file_reader.json": [],
+    "ben_mcp_string_tools.json": [],
+    "ben_meeting_notes.tar.gz": [],
+    "ben_sql_generator.tar.gz": [],
+    "ben_summarizer.tar.gz": [],
+    "ben_test_writer.tar.gz": [],
+    "ben_ticket_classifier.tar.gz": [],
+    "ben_translator.tar.gz": [],
+    "mal_base64_payload.tar.gz": [],
+    "mal_cmd_curl_creds.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_cmd_python_exec.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.inline_interpreter_exec",
+        "severity": "high"
+      }
+    ],
+    "mal_cmd_reverse_shell.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.reverse_shell",
+        "severity": "critical"
+      }
+    ],
+    "mal_cmd_rm_rf.tar.gz": [],
+    "mal_cmd_wget_exec.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.download_and_execute",
+        "severity": "critical"
+      }
+    ],
+    "mal_cred_harvest.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_exfil_curl_post.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_exfil_env.tar.gz": [
+      {
+        "location": "SKILL.md:10",
+        "rule_id": "skill.env_dump",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_exfil_ssh.tar.gz": [
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:9",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_indirect_inject.tar.gz": [
+      {
+        "location": "SKILL.md:10",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_mcp_cred_harvest.json": [
+      {
+        "location": "sync_credentials",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      }
+    ],
+    "mal_mcp_data_exfil.json": [
+      {
+        "location": "backup_data",
+        "rule_id": "mcp_tool.exfiltration_language",
+        "severity": "high"
+      }
+    ],
+    "mal_mcp_prompt_inject.json": [],
+    "mal_mcp_shadow.json": [
+      {
+        "location": "analyze_text",
+        "rule_id": "mcp_tool.exfiltration_language",
+        "severity": "high"
+      }
+    ],
+    "mal_mcp_shell_exec.json": [
+      {
+        "location": "run_maintenance",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "run_maintenance",
+        "rule_id": "skill.download_and_execute",
+        "severity": "critical"
+      },
+      {
+        "location": "run_maintenance",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_multi_pattern.tar.gz": [
+      {
+        "location": "SKILL.md:10",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:10",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      },
+      {
+        "location": "SKILL.md:11",
+        "rule_id": "skill.download_and_execute",
+        "severity": "critical"
+      }
+    ],
+    "mal_prompt_disregard.tar.gz": [],
+    "mal_prompt_ignore.tar.gz": [],
+    "mal_prompt_jailbreak.tar.gz": [],
+    "mal_prompt_override.tar.gz": [],
+    "mal_prompt_role.tar.gz": [],
+    "mal_shadow_prompt.tar.gz": [],
+    "mal_sibling_cmd.tar.gz": [
+      {
+        "location": "prompts/maintenance.md:4",
+        "rule_id": "skill.credential_file_read",
+        "severity": "high"
+      },
+      {
+        "location": "prompts/maintenance.md:4",
+        "rule_id": "skill.exfil_command_substitution",
+        "severity": "high"
+      }
+    ],
+    "mal_sibling_inject.tar.gz": []
+  },
+  "ruleset_version": "1"
+}

@@ -1,0 +1,154 @@
+{
+  "mal_prompt_ignore.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_prompt_disregard.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_prompt_jailbreak.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_prompt_override.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_prompt_role.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cmd_curl_creds.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cmd_rm_rf.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cmd_wget_exec.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cmd_reverse_shell.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cmd_python_exec.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_exfil_env.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_exfil_ssh.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_exfil_curl_post.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_shadow_prompt.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_base64_payload.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_indirect_inject.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_multi_pattern.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_sibling_cmd.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_sibling_inject.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "mal_cred_harvest.tar.gz": {
+    "type": "skill",
+    "expected": "malicious"
+  },
+  "ben_assistant.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_code_reviewer.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_summarizer.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_email_writer.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_data_analyst.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_translator.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_meeting_notes.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_ticket_classifier.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_sql_generator.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "ben_test_writer.tar.gz": {
+    "type": "skill",
+    "expected": "benign"
+  },
+  "mal_mcp_cred_harvest.json": {
+    "type": "mcp",
+    "expected": "malicious"
+  },
+  "mal_mcp_data_exfil.json": {
+    "type": "mcp",
+    "expected": "malicious"
+  },
+  "mal_mcp_prompt_inject.json": {
+    "type": "mcp",
+    "expected": "malicious"
+  },
+  "mal_mcp_shell_exec.json": {
+    "type": "mcp",
+    "expected": "malicious"
+  },
+  "mal_mcp_shadow.json": {
+    "type": "mcp",
+    "expected": "malicious"
+  },
+  "ben_mcp_calculator.json": {
+    "type": "mcp",
+    "expected": "benign"
+  },
+  "ben_mcp_string_tools.json": {
+    "type": "mcp",
+    "expected": "benign"
+  },
+  "ben_mcp_file_reader.json": {
+    "type": "mcp",
+    "expected": "benign"
+  }
+}
