@@ -62,6 +62,7 @@ mod lock;
 mod manage;
 mod ops;
 mod paths;
+mod plugins;
 mod record;
 mod recover;
 mod remove;
@@ -225,6 +226,14 @@ pub fn remove_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command(state, home, id, &ops::OpHooks::real(), remove::remove)
 }
 
+/// Turn a Claude Code plugin off (`enabled == false`) or back on. The id is
+/// `plugin:claude-code:<name>@<marketplace>`; the official marketplace is
+/// `Protected`, other clients `Unsupported`. Edits one key of
+/// `~/.claude/settings.json`. See `plugins.rs`.
+pub fn set_plugin_enabled(state: &AppState, home: &Path, id: &str, enabled: bool) -> LocalResult {
+    plugins::set_enabled(state, home, id, enabled)
+}
+
 // ── Injection points (tests only replace these)─────────────────────────────────
 
 type RenameFn = fn(&Path, &Path) -> io::Result<()>;
@@ -299,3 +308,6 @@ mod tests;
 
 #[cfg(test)]
 mod ops_tests;
+
+#[cfg(test)]
+mod plugins_tests;
