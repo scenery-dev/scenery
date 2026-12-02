@@ -37,6 +37,7 @@ pub mod conversion;
 pub mod discoveries;
 pub mod drift;
 pub mod foreign;
+pub mod inventory;
 pub mod links;
 pub mod local_edits;
 pub mod marker;

@@ -1,0 +1,203 @@
+//! Read-only inventory of the skills and MCP servers on this machine, each
+//! with a local basic-check result (`scenery inventory --json`).
+//!
+//! Zero footprint: nothing is created or written. `state.db` is opened
+//! read-only when it exists (to mark Scenery-managed skills), otherwise an
+//! in-memory schema stands in. No hostname or OS username appears in the
+//! output and every path is `~`-masked.
+
+use super::discoveries;
+use super::marker::{db_ownership_in, is_builtin_path_in, DbOwnership};
+use super::{mcp_discovery, paths};
+use anyhow::Result;
+use rusqlite::{Connection, OpenFlags};
+use scenery_core::basic_check::{check_command, check_tree, not_checked, CheckResult};
+use serde::Serialize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+use tracing::debug;
+
+pub const INVENTORY_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Inventory {
+    pub schema: u32,
+    pub runner_version: String,
+    pub scanned_at: String,
+    pub items: Vec<InventoryItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InventoryItem {
+    /// `"<kind>:<client>:<name>"`, stable across runs.
+    pub id: String,
+    /// `"skill"` | `"plugin"` | `"mcp"`.
+    pub kind: String,
+    pub client: String,
+    pub name: String,
+    /// `~`-masked.
+    pub path: String,
+    /// Whole-tree hash for skills; `None` for MCP servers.
+    pub content_hash: Option<String>,
+    /// `"unmanaged"` | `"managed"`.
+    pub state: String,
+    /// Plugins only.
+    pub enabled: Option<bool>,
+    /// Plugins only.
+    pub marketplace: Option<String>,
+    pub protected: bool,
+    pub paid_only: bool,
+    pub check: CheckResult,
+}
+
+/// Collect the inventory. `state_db` is `Some(path)` when `state.db` exists;
+/// it is opened read-only, and any open or query failure falls back to an
+/// in-memory schema (everything reads as `"unmanaged"`).
+pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Result<Inventory> {
+    let conn = open_marker_db(state_db)?;
+    let mut items = collect_skills(&conn, home);
+    items.extend(collect_mcp(&conn, home));
+    items.sort_by(|a, b| {
+        (&a.client, &a.kind, &a.name)
+            .cmp(&(&b.client, &b.kind, &b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    Ok(Inventory {
+        schema: INVENTORY_SCHEMA,
+        runner_version: env!("CARGO_PKG_VERSION").to_string(),
+        scanned_at: now.format(&Rfc3339)?,
+        items,
+    })
+}
+
+fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
+    if let Some(path) = state_db {
+        let opened = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|c| {
+            c.query_row("SELECT COUNT(*) FROM managed_path_markers", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|_| c)
+        });
+        match opened {
+            Ok(conn) => return Ok(conn),
+            Err(e) => debug!(error = %e, "inventory: state.db unusable, treating all as unmanaged"),
+        }
+    }
+    scenery_core::state::ephemeral_schema_connection()
+}
+
+fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
+    let markers = discoveries::load_marker_index(conn);
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for root in discoveries::extra_roots() {
+        if !root.exists() {
+            continue;
+        }
+        let client = skill_client(&root, home);
+        let Ok(found) = discoveries::scan_root(&root, discoveries::is_client_link_root(&root))
+        else {
+            continue;
+        };
+        for item in found {
+            let dir = PathBuf::from(&item.source_path);
+            let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if !seen.insert(real) || is_builtin_path_in(conn, &markers, &dir) {
+                continue;
+            }
+            let managed = matches!(
+                db_ownership_in(conn, &markers, &dir),
+                DbOwnership::Verified | DbOwnership::EditedOwn
+            );
+            let content_hash = scenery_core::skill_tree::survey(&dir)
+                .ok()
+                .map(|s| s.tree_hash);
+            out.push(InventoryItem {
+                id: format!("skill:{client}:{}", item.slug),
+                kind: "skill".to_string(),
+                client: client.clone(),
+                name: item.slug,
+                path: mask(&dir.to_string_lossy(), home),
+                content_hash,
+                state: state_name(managed),
+                enabled: None,
+                marketplace: None,
+                protected: false,
+                paid_only: false,
+                check: check_tree(&dir),
+            });
+        }
+    }
+    out
+}
+
+fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
+    let clients = scenery_mcp::setup::detect_ai_clients();
+    mcp_discovery::collect_mcp_discoveries_in(
+        conn,
+        &clients,
+        scenery_core::DEFAULT_REGISTRY_URL,
+        false,
+    )
+    .into_iter()
+    .map(|m| {
+        let client = m.detail.client_name.to_lowercase().replace(' ', "-");
+        let name = m.detail.server_key.clone();
+        let check = match &m.check_input {
+            Some(raw) => check_command(&name, &raw.command, &raw.args),
+            None => not_checked(),
+        };
+        InventoryItem {
+            id: format!("mcp:{client}:{name}"),
+            kind: "mcp".to_string(),
+            client,
+            name,
+            path: mask(&m.source_path, home),
+            content_hash: None,
+            state: state_name(false),
+            enabled: None,
+            marketplace: None,
+            protected: false,
+            paid_only: true,
+            check,
+        }
+    })
+    .collect()
+}
+
+fn state_name(managed: bool) -> String {
+    if managed { "managed" } else { "unmanaged" }.to_string()
+}
+
+fn mask(value: &str, home: &Path) -> String {
+    scenery_core::path_mask::mask_user_paths_in(value, Some(home))
+}
+
+/// Client label of a skill root: the shared folder, Claude Code, else the
+/// dot-directory under home it sits in (`~/.foo/skills` is `foo`).
+fn skill_client(root: &Path, home: &Path) -> String {
+    if paths::agents_skills_dir().as_deref() == Some(root) {
+        return "shared".to_string();
+    }
+    if paths::claude_skills_link_dir().as_deref() == Some(root) {
+        return "claude-code".to_string();
+    }
+    root.strip_prefix(home)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .and_then(|c| c.as_os_str().to_str())
+        .and_then(|first| first.strip_prefix('.'))
+        .filter(|n| !n.is_empty())
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "other".to_string())
+}
+
+#[cfg(test)]
+#[path = "inventory_tests.rs"]
+mod inventory_tests;

@@ -661,7 +661,7 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
 /// The skill marker rows, indexed once per scan. A DB error yields an empty
 /// index: every directory then reads as untracked (fail-open towards
 /// reporting, never towards hiding), as a failed per-item lookup did.
-fn load_marker_index(conn: &Connection) -> MarkerIndex {
+pub(super) fn load_marker_index(conn: &Connection) -> MarkerIndex {
     MarkerIndex::for_scan(conn, "skill").unwrap_or_else(|e| {
         warn!(error = %e, "discoveries: marker lookup failed — treating skills as untracked");
         MarkerIndex::empty()
@@ -713,14 +713,14 @@ pub(crate) fn mcp_item_to_discovery_item(item: mcp_discovery::McpDiscoveryItem) 
 /// True for `~/.claude/skills`: the folder Scenery links managed skills into.
 /// Its entries are scanned in real-dirs-only mode so Scenery's own links (and
 /// copy-mode copies, which carry the marker) are never reported as skills.
-fn is_client_link_root(root: &Path) -> bool {
+pub(super) fn is_client_link_root(root: &Path) -> bool {
     super::paths::claude_skills_link_dir().is_some_and(|c| c == root)
 }
 
 /// Scan one root directory and return a `DiscoveryItem` per subdir containing
 /// `SKILL.md`. With `real_dirs_only`, symlinks and Scenery-marked directories
 /// are skipped (they are Scenery's own projections, not user content).
-fn scan_root(root: &Path, real_dirs_only: bool) -> Result<Vec<DiscoveryItem>> {
+pub(super) fn scan_root(root: &Path, real_dirs_only: bool) -> Result<Vec<DiscoveryItem>> {
     let entries = fs::read_dir(root)
         .with_context(|| format!("discoveries: failed to read dir {}", root.display()))?;
 

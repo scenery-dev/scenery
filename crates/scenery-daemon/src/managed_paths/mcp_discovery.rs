@@ -183,6 +183,47 @@ pub struct McpDiscoveryItem {
     /// hex-encoded.
     pub canonical_hash: String,
     pub detail: McpDiscoveryDetail,
+    /// The unredacted command line (or URL) and args, kept in memory only so
+    /// the local basic check can read them. Never serialized.
+    #[serde(skip)]
+    pub check_input: Option<RawCheckInput>,
+}
+
+/// Raw launch text of an MCP entry. Its `Debug` prints nothing of the content,
+/// so an accidental `{:?}` cannot leak a credential.
+#[derive(Clone)]
+pub struct RawCheckInput {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+impl std::fmt::Debug for RawCheckInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawCheckInput(..)")
+    }
+}
+
+/// The command (or URL, for a remote server) and args of an entry, as written.
+fn raw_check_input(value: &serde_json::Value) -> Option<RawCheckInput> {
+    let args = value
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(command) = value.get("command").and_then(|v| v.as_str()) {
+        return Some(RawCheckInput {
+            command: command.to_string(),
+            args,
+        });
+    }
+    remote_url_of(value).map(|url| RawCheckInput {
+        command: url.to_string(),
+        args: Vec::new(),
+    })
 }
 
 // ── Scan ──────────────────────────────────────────────────────────────────────
@@ -272,6 +313,7 @@ pub fn collect_mcp_discoveries_in(
                 )),
                 canonical_hash,
                 detail,
+                check_input: raw_check_input(&entry.value),
             });
         }
     }
