@@ -29,6 +29,7 @@ pub mod basic_check;
 pub mod binary_path;
 pub mod crash;
 mod crash_redact;
+pub mod local_state;
 pub mod managed;
 pub mod model;
 pub mod own_uninstall_outbox;

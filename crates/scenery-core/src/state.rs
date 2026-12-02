@@ -1020,6 +1020,10 @@ fn apply_schema(conn: &Connection) -> Result<()> {
     // backend's revocation list, reconciled on every snapshot/connect.
     conn.execute_batch(SCHEMA_REVOKE_SQL)
         .context("failed to apply artifact-revocation schema additions")?;
+
+    // Free mode (`scenery local`): what it did to each item.
+    conn.execute_batch(SCHEMA_LOCAL_ITEMS_SQL)
+        .context("failed to apply free-mode schema additions")?;
     Ok(())
 }
 
@@ -1179,6 +1183,19 @@ CREATE TABLE IF NOT EXISTS signed_seq (
 /// Scenery ownership.  The `path` column is the absolute filesystem path
 /// (or `<path>:<key>` virtual key for MCP entries) and serves as the
 /// idempotency key so re-runs are no-ops.
+const SCHEMA_LOCAL_ITEMS_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_items (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL,
+    slug           TEXT NOT NULL,
+    state          TEXT NOT NULL,
+    canonical_path TEXT,
+    original_paths TEXT NOT NULL,
+    prev_value     TEXT,
+    changed_at     TEXT NOT NULL
+);
+"#;
+
 const SCHEMA_F1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS managed_path_markers (
     path            TEXT NOT NULL,
@@ -1381,14 +1398,14 @@ mod tests {
                  ('installed_skills','skill_versions','auth_tokens',\
                   'audit_events','skill_ratings','skill_execution_counts',\
                   'sync_state','mcp_installations','managed_path_markers',\
-                  'adopt_pending_takeovers','artifact_revocations')",
+                  'adopt_pending_takeovers','artifact_revocations','local_items')",
                 [],
                 |row| row.get(0),
             )
             .expect("should query sqlite_master");
         assert_eq!(
-            table_count, 11,
-            "all eleven tables should exist (execution_history + policy_cache were retired)"
+            table_count, 12,
+            "all twelve tables should exist (execution_history + policy_cache were retired)"
         );
 
         cleanup(&state.root_dir);

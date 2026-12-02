@@ -239,3 +239,57 @@ fn the_marker_index_finds_rows_by_exact_and_by_canonical_path() {
         .is_none());
     assert!(MarkerIndex::empty().lookup(&canon).is_none());
 }
+
+fn ownership_of_edited_skill(origin: &str) -> DbOwnership {
+    let conn = scenery_core::state::ephemeral_schema_connection().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("SKILL.md"), b"edited since").unwrap();
+    let path = dir.path().to_string_lossy().to_string();
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: path.clone(),
+            kind: "skill".to_string(),
+            slug: "s".to_string(),
+            installation_id: None,
+            source_sha256: "hash-of-what-scenery-wrote".to_string(),
+            migrated_at: "2026-12-01T00:00:00Z".to_string(),
+        },
+    )
+    .unwrap();
+    set_marker_provenance(
+        &conn,
+        &path,
+        &Provenance {
+            origin: Some(origin.to_string()),
+            tree_hash: Some("t".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db_ownership(&conn, "skill", dir.path())
+}
+
+#[test]
+fn edited_local_managed_skill_is_edited_own() {
+    assert_eq!(
+        ownership_of_edited_skill(ORIGIN_LOCAL_MANAGED),
+        DbOwnership::EditedOwn
+    );
+}
+
+#[test]
+fn edited_auto_managed_skill_is_still_edited_own() {
+    assert_eq!(
+        ownership_of_edited_skill(ORIGIN_AUTO_MANAGED),
+        DbOwnership::EditedOwn
+    );
+}
+
+#[test]
+fn edited_catalog_skill_is_still_a_hash_mismatch() {
+    assert_eq!(
+        ownership_of_edited_skill("catalog"),
+        DbOwnership::HashMismatch
+    );
+}

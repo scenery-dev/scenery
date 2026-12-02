@@ -43,6 +43,11 @@ pub struct ManagedMarkerFile {
 /// Origin value for a skill Scenery converted from the user's own copy.
 pub const ORIGIN_AUTO_MANAGED: &str = "auto_managed";
 
+/// Origin value for a skill managed by free mode (`scenery local manage`).
+/// The daemon treats its owner's edits exactly like an `auto_managed` skill's
+/// (`DbOwnership::EditedOwn`) and nothing else about it differs.
+pub const ORIGIN_LOCAL_MANAGED: &str = "local_managed";
+
 /// Origin value for a skill Scenery itself ships inside the runner binary
 /// (`authoring-with-scenery`). Scenery-owned, never uploaded, shared, drifted
 /// or branched, and it has no registry row. Ownership is this DB value, never
@@ -354,7 +359,7 @@ pub enum DbOwnership {
     /// A row exists at this canonical path but the content no longer matches
     /// its hash (edited, replaced, or half-written).
     HashMismatch,
-    /// A row with `origin = 'auto_managed'` whose content differs from what
+    /// A row with `origin = 'auto_managed'` or `'local_managed'` whose content differs from what
     /// Scenery wrote: the user kept editing their own skill. A normal edit,
     /// never `managed_hash_mismatch` and never held (plan 4.5.4); drift
     /// reports it.
@@ -590,8 +595,17 @@ pub fn db_ownership_in(conn: &Connection, idx: &MarkerIndex, dir: &Path) -> DbOw
     }
     match super::drift::current_hash_for(&row) {
         Ok(Some(h)) if h == row.source_sha256 => DbOwnership::Verified,
-        _ if marker_provenance(conn, &row.path).is_auto_managed() => DbOwnership::EditedOwn,
-        _ => DbOwnership::HashMismatch,
+        _ => {
+            let origin = marker_provenance(conn, &row.path).origin;
+            if matches!(
+                origin.as_deref(),
+                Some(ORIGIN_AUTO_MANAGED) | Some(ORIGIN_LOCAL_MANAGED)
+            ) {
+                DbOwnership::EditedOwn
+            } else {
+                DbOwnership::HashMismatch
+            }
+        }
     }
 }
 
