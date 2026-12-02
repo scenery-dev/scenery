@@ -1,0 +1,271 @@
+//! Free mode (`scenery local`): manage a user's own skill with no daemon and
+//! no backend.
+//!
+//! Managing a skill leaves exactly this behind:
+//!
+//! - one real copy at `~/.agents/skills/<slug>` (read natively by Cursor,
+//!   Codex and Gemini CLI), byte for byte the winning source plus ONE added
+//!   file, the `.scenery-managed.json` sidecar;
+//! - a symlink at `~/.claude/skills/<slug>` for Claude Code;
+//! - a `managed_path_markers` row (origin `local_managed`) saying Scenery owns
+//!   the canonical copy;
+//! - a full backup of every original under `restore-backups/` with a
+//!   restore-journal entry, taken BEFORE anything is written or moved;
+//! - a `local_items` row (`skill:shared:<slug>`, state `managed`).
+//!
+//! # Order of work (see [`manage_skill`])
+//!
+//! lock, recover interrupted conversions and interrupted manages, classify
+//! and hash the sources, back every source up, write a `pending` `local_items`
+//! row that records everything recovery needs, build the new tree in a
+//! staging directory beside the canonical path (copy plus sidecar), swap it in
+//! under the conversion protocol ([`super::conversion`]), commit, write the
+//! marker row, move the other sources aside, link Claude Code, turn the
+//! `pending` row into `managed`, delete the aside copies.
+//!
+//! The marker row is written AFTER the conversion commits, as the pusher does:
+//! a crash before the commit rolls the canonical path back, and a row written
+//! earlier would then vouch for a directory Scenery never converted.
+//!
+//! # Crash and failure safety
+//!
+//! The `pending` row (`prev_value` holds a [`record::PendingInfo`]) is updated right
+//! after each step, and before the aside moves and the link, so it may lag the
+//! disk by one step. Both the in-process undo and [`recover_pending`] run the
+//! same [`recover::rollback_info`], which decides what to undo by looking at the disk,
+//! and never deletes a directory it cannot show this run created. Backups are
+//! always left in place and the `Failed` message names where they are. A
+//! rollback is only reported as complete when every original path again holds
+//! a tree identical to its backup.
+//!
+//! # Locking
+//!
+//! `manage_skill` holds the existing `skill-removal.lock` file lock
+//! ([`super::marker::try_lock_skill_removal`]) for the whole run, so two
+//! `scenery local` processes cannot convert at once. A second one gets
+//! `Failed` ("another Scenery command is running") instead of waiting.
+//!
+//! `SCENERY_DISABLE_FILESYSTEM_RECONCILER` is deliberately ignored: this code
+//! never calls the pusher.
+//!
+//! # Layout
+//!
+//! `manage` (plan and execution), `recover` (undo and recovery), `record`
+//! (the `local_items` row), `fsops` (moves, set-aside, asides), `compare`
+//! (tree comparisons), `paths` (containment and path builders), `lock` (the
+//! command lock). Shared helpers are `pub(super)` and state what they never
+//! delete.
+
+mod compare;
+mod fsops;
+mod lock;
+mod manage;
+mod paths;
+mod record;
+mod recover;
+
+use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
+use anyhow::Result;
+use lock::try_lock_commands;
+use manage::manage_skill_with;
+use paths::mask;
+use recover::recover_pending_locked;
+use rusqlite::Connection;
+use scenery_core::state::AppState;
+use serde::Serialize;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+// Names the tests reach through `use super::*`.
+#[cfg(test)]
+use {
+    super::{conversion::remove_tree, conversion::Conversion, marker::try_lock_skill_removal},
+    compare::{is_subset, tree_equal},
+    fsops::{move_dir, restore_from_backup, set_aside_dir},
+    manage::finish_undo,
+    record::{persist, PendingInfo},
+    recover::rollback_info,
+    scenery_core::{
+        local_state, restore_journal::RestoreJournal, safe_copy::copy_tree, skill_tree::survey,
+    },
+};
+
+/// What happened to one item. Later free-mode commands use the variants this
+/// task does not itself produce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalOutcome {
+    Managed,
+    Disabled,
+    Enabled,
+    Removed,
+    Off,
+    On,
+    Restored,
+    Changed,
+    Conflict,
+    Refused,
+    Protected,
+    PaidOnly,
+    Unsupported,
+    NotFound,
+    Failed,
+}
+
+/// One result line per item the caller asked about.
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalResult {
+    pub id: String,
+    pub result: LocalOutcome,
+    pub message: String,
+    /// Source ids to choose between, for `Conflict`.
+    pub candidates: Vec<String>,
+}
+
+impl LocalResult {
+    pub fn new(id: &str, result: LocalOutcome, message: impl Into<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            result,
+            message: message.into(),
+            candidates: Vec::new(),
+        }
+    }
+}
+
+/// One copy of a skill found on this machine.
+pub struct SkillSource {
+    pub id: String,
+    pub path: PathBuf,
+    /// The tree hash the scan saw; a mismatch means the skill changed since.
+    pub expected_hash: Option<String>,
+}
+
+/// Name of the sidecar Scenery writes into a managed skill.
+const SIDECAR: &str = ".scenery-managed.json";
+
+/// Manage the copies of skill `slug` in `sources`. See the module docs.
+///
+/// All `sources` share one slug. `keep` names the source whose content wins
+/// when they differ. One result per source, in input order. Never panics and
+/// never touches anything outside `home` and the state directory. A source
+/// must be a real directory named `slug` directly inside `~/.agents/skills`
+/// or a client skills folder; anything else is `Unsupported`.
+///
+/// What the copy does not preserve: hard links become independent files, and
+/// extended attributes are kept on macOS but may be lost on Linux. Symlinks
+/// inside the tree stay symlinks, file and directory modes are kept, and
+/// nothing is filtered out.
+pub fn manage_skill(
+    state: &AppState,
+    home: &Path,
+    slug: &str,
+    sources: &[SkillSource],
+    keep: Option<&str>,
+) -> Vec<LocalResult> {
+    manage_skill_with(state, home, slug, sources, keep, &Hooks::real())
+}
+
+/// Undo every free-mode manage that a crash or failure left `pending`: put
+/// the originals back, remove what the interrupted run created, delete the
+/// `pending` row. One result per pending row (`Restored`, or `Failed` with
+/// the row kept so the next call retries). Takes the same lock as
+/// [`manage_skill`], which calls this first.
+pub fn recover_pending(state: &AppState, home: &Path) -> Vec<LocalResult> {
+    let _lock = match try_lock_commands(state) {
+        Ok(Some(f)) => f,
+        _ => {
+            return vec![LocalResult::new(
+                "skill:*",
+                LocalOutcome::Failed,
+                "Another Scenery command is running; try again in a moment.",
+            )]
+        }
+    };
+    recover_interrupted(state);
+    match Connection::open(&state.db_path) {
+        Ok(conn) => recover_pending_locked(state.root_dir.as_std_path(), home, &conn),
+        Err(e) => vec![LocalResult::new(
+            "skill:*",
+            LocalOutcome::Failed,
+            format!(
+                "Could not open Scenery's state: {}",
+                mask(home, &e.to_string())
+            ),
+        )],
+    }
+}
+
+// ── Injection points (tests only replace these) ─────────────────────────────────
+
+type RenameFn = fn(&Path, &Path) -> io::Result<()>;
+type RemoveFn = fn(&Path) -> io::Result<()>;
+type LinkFn = fn(&Path, &Path) -> Result<LinkMode>;
+type StepFn = fn() -> Result<()>;
+type CrashFn = fn(Stage) -> bool;
+
+/// Points at which a test can simulate the process dying (no undo runs).
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    AfterBackups,
+    AfterPendingRow,
+    AfterSwap,
+    /// Committed on disk (`Marked`), the old directory not yet removed.
+    AfterCommitRecorded,
+    AfterCommit,
+    AfterMarkerRow,
+    /// An aside is recorded in the row but not moved yet.
+    AfterAsideRecorded,
+    AfterAsides,
+    /// `link_created` is recorded but no link exists yet.
+    AfterLinkRecorded,
+    AfterLink,
+    /// The row says `managed`; the aside copies are still there.
+    AfterManaged,
+}
+
+struct Hooks {
+    /// Moves a source directory aside.
+    rename: RenameFn,
+    /// Removes the old directory after a cross-device copy.
+    remove_dir: RemoveFn,
+    /// Makes the Claude Code link.
+    link: LinkFn,
+    /// Runs just before the staged tree is swapped in.
+    before_swap: StepFn,
+    /// Runs where the conversion is committed.
+    before_commit: StepFn,
+    /// `true` = pretend the process died here.
+    crash: CrashFn,
+    /// Runs for each source right after all backups exist (tests edit a
+    /// source here to simulate a change after the backup).
+    after_backups: fn(&Path),
+    /// Runs with the canonical path after the staged tree was checked and
+    /// before it is swapped in (tests edit the original here).
+    after_staging: fn(&Path),
+    /// Runs with the source after a cross-device copy and before the copy is
+    /// compared with it (tests edit the source here).
+    after_copy: fn(&Path),
+}
+
+impl Hooks {
+    fn real() -> Self {
+        Self {
+            rename: |from, to| fs::rename(from, to),
+            remove_dir: |p| fs::remove_dir_all(p),
+            link: |canonical, link| link_dir(canonical, link, false),
+            before_swap: || Ok(()),
+            before_commit: || Ok(()),
+            crash: |_| false,
+            after_backups: |_| {},
+            after_staging: |_| {},
+            after_copy: |_| {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

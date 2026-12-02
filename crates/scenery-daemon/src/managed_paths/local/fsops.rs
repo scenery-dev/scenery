@@ -1,0 +1,198 @@
+//! Filesystem moves for free mode. A user-visible destination is always
+//! claimed with an exclusive `create_dir` first, a copy is verified before
+//! its source is removed, and only trees Scenery created are removed.
+
+use super::super::conversion::remove_tree;
+use super::compare::{has_our_sidecar, tree_equal};
+use super::{Hooks, SIDECAR};
+use anyhow::{Context, Result};
+use scenery_core::safe_copy::{copy_tree, unique_token};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// A cross-device move found the source different from its fresh copy (it
+/// changed while being copied): the copy was removed, the source kept.
+#[derive(Debug)]
+pub(super) struct SourceChangedDuringCopy;
+
+impl std::fmt::Display for SourceChangedDuringCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the folder changed while it was being copied across disks")
+    }
+}
+
+impl std::error::Error for SourceChangedDuringCopy {}
+
+/// Remove a tree Scenery created or may delete (read-only directories
+/// included). The caller has shown the tree is Scenery's; this checks nothing.
+pub(super) fn remove_any(p: &Path) -> io::Result<()> {
+    remove_tree(p)
+}
+
+/// Delete an aside copy (the caller has checked it equals its backup), then
+/// its token folder, but only if that folder is empty afterwards.
+/// Never removes the token folder while anything else is in it.
+pub(super) fn drop_aside(aside: &Path) -> io::Result<()> {
+    remove_tree(aside)?;
+    if let Some(token) = aside.parent() {
+        let _ = fs::remove_dir(token); // fails (and is kept) if anything else is in it
+    }
+    Ok(())
+}
+
+/// Move `from` to `~/Scenery-restored/<slug>` (`-2`, `-3` if taken), never
+/// inside a skills folder. The destination name is claimed with an exclusive
+/// `create_dir`, so nothing existing is ever replaced. Any Scenery sidecar is
+/// removed from the result.
+/// Never follows a symlinked `~/Scenery-restored` and never changes the mode
+/// of an existing one; on error `from` stays where it was (unless a
+/// cross-disk removal stopped half way: the verified copy is then kept).
+pub(super) fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
+    let base = home.join("Scenery-restored");
+    match fs::symlink_metadata(&base) {
+        // Never followed: the content stays where it is.
+        Ok(m) if m.file_type().is_symlink() => anyhow::bail!(
+            "~/Scenery-restored is a symlink, so nothing was moved into it; the content was left where it was"
+        ),
+        Ok(m) if !m.is_dir() => anyhow::bail!(
+            "~/Scenery-restored is not a folder, so nothing was moved into it; the content was left where it was"
+        ),
+        Ok(_) => {} // an existing folder keeps its mode
+        Err(_) => {
+            fs::create_dir(&base).context("could not create ~/Scenery-restored")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+    let mut n = 1;
+    let dest = loop {
+        let cand = if n == 1 {
+            base.join(slug)
+        } else {
+            base.join(format!("{slug}-{n}"))
+        };
+        match fs::create_dir(&cand) {
+            Ok(()) => break cand,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e).context("could not create the folder for the kept copy"),
+        }
+    };
+    if let Err(e) = move_into_claimed(&Hooks::real(), from, &dest) {
+        let _ = fs::remove_dir(&dest); // our own empty placeholder
+        return Err(e);
+    }
+    if has_our_sidecar(&dest) {
+        let _ = fs::remove_file(dest.join(SIDECAR));
+    }
+    Ok(dest)
+}
+
+/// Copy `backup` to a temporary folder in the data dir, then move it to
+/// `dest` (which must be absent). Directory modes come from the backup.
+/// Never touches the backup; refuses (with `dest` untouched) if anything
+/// appeared at `dest`.
+pub(super) fn restore_from_backup(root: &Path, backup: &Path, dest: &Path) -> Result<()> {
+    let parent = dest.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).ok();
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let token_dir = root.join("asides").join(unique_token());
+    fs::create_dir_all(&token_dir).context("could not create the aside folder")?;
+    let tmp = token_dir.join(&name);
+    copy_tree(backup, &tmp).context("could not rebuild the original from its backup")?;
+    sync_dir_modes(backup, &tmp);
+    let r = move_dir(&Hooks::real(), &tmp, dest).context("could not put the original back");
+    let _ = remove_tree(&token_dir);
+    r
+}
+
+/// Move `from` to `to`, which must not exist: `to` is first claimed with an
+/// exclusive `create_dir` (fails if anything is there), so nothing existing
+/// is ever merged into, replaced or removed. See [`move_into_claimed`].
+pub(super) fn move_dir(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to).context("the destination already exists or cannot be created")?;
+    move_into_claimed(hooks, from, to)
+}
+
+/// Move `from` onto `to`, an empty folder the caller created in this call.
+/// Rename first (a directory rename replaces only an empty directory); when
+/// it crosses filesystems, copy, compare the copy with `from` and remove
+/// `from` only if they are equal. On a failed or differing copy `from` is
+/// untouched and `to` (ours) is removed; a differing copy gives
+/// [`SourceChangedDuringCopy`]. A failed removal of `from` leaves the
+/// complete, verified copy at `to` and a partly removed `from`; the caller
+/// has already recorded `to`, so undo can finish.
+fn move_into_claimed(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
+    match (hooks.rename)(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            match copy_tree(from, to) {
+                Ok(s) if s.skipped_special.is_empty() => {}
+                Ok(_) => {
+                    let _ = remove_any(to);
+                    anyhow::bail!("a special file in the folder cannot be copied across disks");
+                }
+                Err(e) => {
+                    let _ = remove_any(to);
+                    return Err(e);
+                }
+            }
+            sync_dir_modes(from, to);
+            (hooks.after_copy)(from);
+            if !tree_equal(from, to, None, true) {
+                let _ = remove_any(to);
+                return Err(SourceChangedDuringCopy.into());
+            }
+            (hooks.remove_dir)(from)
+                .context("copied across disks but could not remove the old folder")
+        }
+        Err(e) => {
+            let _ = fs::remove_dir(to); // our own placeholder, only if still empty
+            Err(e.into())
+        }
+    }
+}
+
+fn is_cross_device(e: &io::Error) -> bool {
+    #[cfg(windows)]
+    const EXDEV: i32 = 17; // ERROR_NOT_SAME_DEVICE
+    #[cfg(not(windows))]
+    const EXDEV: i32 = 18; // EXDEV on Linux and macOS
+    e.raw_os_error() == Some(EXDEV)
+}
+
+/// Copy directory permission bits from `src` to the same relative directories
+/// in `dst` (`safe_copy` creates directories with default modes). Applied
+/// after the contents are written. Best effort; file modes are already
+/// preserved by the file copy. Changes modes only inside `dst`, never in
+/// `src`.
+#[cfg(unix)]
+pub(super) fn sync_dir_modes(src: &Path, dst: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(m) = fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        if m.file_type().is_dir() {
+            sync_dir_modes(&e.path(), &dst.join(e.file_name()));
+        }
+    }
+    if let Ok(m) = fs::symlink_metadata(src) {
+        if m.file_type().is_dir() {
+            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.permissions().mode()));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn sync_dir_modes(_src: &Path, _dst: &Path) {}
