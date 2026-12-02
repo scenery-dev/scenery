@@ -236,6 +236,11 @@ impl Conversion {
         Path::new(&self.intent.staging)
     }
 
+    /// Where the original sits after a swap, until `finish` removes it.
+    pub(crate) fn old(&self) -> &Path {
+        Path::new(&self.intent.old)
+    }
+
     /// Back the original up, then atomically swap the staged tree in.
     /// On error nothing is half-done: the original is back in place (this
     /// rolls itself back) and the caller must not call `commit`.

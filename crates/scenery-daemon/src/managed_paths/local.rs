@@ -226,6 +226,12 @@ struct Hooks {
     /// Runs for each source right after all backups exist (tests edit a
     /// source here to simulate a change after the backup).
     after_backups: fn(&Path),
+    /// Runs with the canonical path after the staged tree was checked and
+    /// before it is swapped in (tests edit the original here).
+    after_staging: fn(&Path),
+    /// Runs with the source after a cross-device copy and before the copy is
+    /// compared with it (tests edit the source here).
+    after_copy: fn(&Path),
 }
 
 impl Hooks {
@@ -238,9 +244,24 @@ impl Hooks {
             before_commit: || Ok(()),
             crash: |_| false,
             after_backups: |_| {},
+            after_staging: |_| {},
+            after_copy: |_| {},
         }
     }
 }
+
+/// A cross-device move found the source different from its fresh copy (it
+/// changed while being copied): the copy was removed, the source kept.
+#[derive(Debug)]
+struct SourceChangedDuringCopy;
+
+impl std::fmt::Display for SourceChangedDuringCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the folder changed while it was being copied across disks")
+    }
+}
+
+impl std::error::Error for SourceChangedDuringCopy {}
 
 // ── Small helpers ───────────────────────────────────────────────────────────────
 
@@ -616,12 +637,22 @@ fn drop_aside(aside: &Path) -> io::Result<()> {
 /// removed from the result.
 fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
     let base = home.join("Scenery-restored");
-    if !exists_no_follow(&base) {
-        fs::create_dir(&base).context("could not create ~/Scenery-restored")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+    match fs::symlink_metadata(&base) {
+        // Never followed: the content stays where it is.
+        Ok(m) if m.file_type().is_symlink() => anyhow::bail!(
+            "~/Scenery-restored is a symlink, so nothing was moved into it; the content was left where it was"
+        ),
+        Ok(m) if !m.is_dir() => anyhow::bail!(
+            "~/Scenery-restored is not a folder, so nothing was moved into it; the content was left where it was"
+        ),
+        Ok(_) => {} // an existing folder keeps its mode
+        Err(_) => {
+            fs::create_dir(&base).context("could not create ~/Scenery-restored")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+            }
         }
     }
     let mut n = 1;
@@ -637,7 +668,7 @@ fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
             Err(e) => return Err(e).context("could not create the folder for the kept copy"),
         }
     };
-    if let Err(e) = move_dir(&Hooks::real(), from, &dest) {
+    if let Err(e) = move_into_claimed(&Hooks::real(), from, &dest) {
         let _ = fs::remove_dir(&dest); // our own empty placeholder
         return Err(e);
     }
@@ -1435,6 +1466,7 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
             }
         }
 
+        (hooks.after_staging)(canonical);
         if let Err(e) = (hooks.before_swap)() {
             conv.rollback();
             return Err(e.into());
@@ -1445,6 +1477,26 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
         }
         if crash(ctx, Stage::AfterSwap).is_err() {
             return Err(Fail::Crash); // `conv` is dropped: the intent stays
+        }
+        // What the swap moved out of the canonical path (`old`) is removed
+        // by `finish`, so it must still equal its backup (rule F). If it
+        // changed since, the rollback puts it back verbatim and removes the
+        // staged copy.
+        if let Some(c) = todo
+            .iter()
+            .copied()
+            .find(|&i| same_path(&sources[i].path, canonical))
+        {
+            let same = exists_no_follow(conv.old())
+                && info
+                    .backups
+                    .get(&skey(&sources[c].path))
+                    .map(Path::new)
+                    .is_some_and(|b| tree_equal(conv.old(), b, None, true));
+            if !same {
+                conv.rollback();
+                return Err(Fail::Changed(c));
+            }
         }
         if let Err(e) = (hooks.before_commit)().and_then(|()| conv.commit_checked()) {
             // Not recorded as committed: put everything back right now, or a
@@ -1503,8 +1555,14 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
         persist(conn, slug, canonical, &originals, info)?;
         crash(ctx, Stage::AfterAsideRecorded)?;
         fs::create_dir_all(&token_dir).context("could not create the aside folder")?;
-        move_dir(hooks, p, &aside)
-            .with_context(|| format!("could not move {} aside", tilde(home, p)))?;
+        if let Err(e) = move_dir(hooks, p, &aside) {
+            if e.downcast_ref::<SourceChangedDuringCopy>().is_some() {
+                return Err(Fail::Changed(i));
+            }
+            return Err(e
+                .context(format!("could not move {} aside", tilde(home, p)))
+                .into());
+        }
         // Close the window: what was moved must still be what was backed up.
         let same = info
             .backups
@@ -1748,7 +1806,17 @@ fn put_back(
         .map(|m| m.file_type().is_dir())
         .unwrap_or(false);
     match (exists_no_follow(orig), exists_no_follow(aside)) {
-        (true, false) => Ok(None),
+        (true, false) => match backup {
+            // A move that claimed `orig` and stopped before filling it
+            // leaves an empty folder there (it holds nothing to lose).
+            Some(b) if orig_is_dir && entry_names(orig, None).is_some_and(|v| v.is_empty()) => {
+                fs::remove_dir(orig).map_err(|e| e.to_string())?;
+                restore_from_backup(root, b, orig)
+                    .map(|()| None)
+                    .map_err(|e| format!("{e:#}"))
+            }
+            _ => Ok(None),
+        },
         (false, true) => {
             move_dir(&real, aside, orig).map_err(|e| format!("{e:#}"))?;
             Ok(None)
@@ -1899,7 +1967,11 @@ fn rollback_info(
         let canon_backup = info.backups.get(&canon_key).map(PathBuf::from);
         let winner_backup = info.winner_backup.as_ref().map(PathBuf::from);
         let mut need_restore = info.canonical_existed;
-        if exists_no_follow(canonical) {
+        if info.changed.contains(&canon_key) && exists_no_follow(canonical) {
+            // The user's own copy changed while it was being managed; the
+            // conversion rollback already put it back with its edits.
+            need_restore = false;
+        } else if exists_no_follow(canonical) {
             let untouched = canon_backup
                 .as_deref()
                 .is_some_and(|b| fp(canonical).is_some() && fp(canonical) == fp(b));
@@ -2021,11 +2093,23 @@ fn rollback_info(
 
 // ── Filesystem helpers ──────────────────────────────────────────────────────────
 
-/// Rename `from` to `to`; when the rename crosses filesystems, copy then
-/// remove (a failed copy leaves `from` untouched and removes the partial
-/// copy). A failed removal leaves a complete copy at `to` and a partly
-/// removed `from`; the caller has already recorded `to`, so undo can finish.
+/// Move `from` to `to`, which must not exist: `to` is first claimed with an
+/// exclusive `create_dir` (fails if anything is there), so nothing existing
+/// is ever merged into, replaced or removed. See [`move_into_claimed`].
 fn move_dir(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to).context("the destination already exists or cannot be created")?;
+    move_into_claimed(hooks, from, to)
+}
+
+/// Move `from` onto `to`, an empty folder the caller created in this call.
+/// Rename first (a directory rename replaces only an empty directory); when
+/// it crosses filesystems, copy, compare the copy with `from` and remove
+/// `from` only if they are equal. On a failed or differing copy `from` is
+/// untouched and `to` (ours) is removed; a differing copy gives
+/// [`SourceChangedDuringCopy`]. A failed removal of `from` leaves the
+/// complete, verified copy at `to` and a partly removed `from`; the caller
+/// has already recorded `to`, so undo can finish.
+fn move_into_claimed(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
     match (hooks.rename)(from, to) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => {
@@ -2041,10 +2125,18 @@ fn move_dir(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
                 }
             }
             sync_dir_modes(from, to);
+            (hooks.after_copy)(from);
+            if !tree_equal(from, to, None, true) {
+                let _ = remove_any(to);
+                return Err(SourceChangedDuringCopy.into());
+            }
             (hooks.remove_dir)(from)
                 .context("copied across disks but could not remove the old folder")
         }
-        Err(e) => Err(e.into()),
+        Err(e) => {
+            let _ = fs::remove_dir(to); // our own placeholder, only if still empty
+            Err(e.into())
+        }
     }
 }
 

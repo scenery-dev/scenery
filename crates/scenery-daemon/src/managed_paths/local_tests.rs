@@ -1576,3 +1576,187 @@ fn comparisons_stream_large_files_and_do_not_follow_links() {
     symlink(a.join("big"), b.join("big")).unwrap();
     assert!(!tree_equal(&a, &b, None, true));
 }
+
+// ── Fix round 4 ─────────────────────────────────────────────────────────────────
+
+// Q1: the in-place winner's `old` is never deleted unverified
+
+fn edit_canonical_before_swap(canonical: &Path) {
+    fs::write(canonical.join("notes.md"), "edited just before the swap").unwrap();
+}
+
+#[test]
+fn an_in_place_winner_edited_just_before_the_swap_is_kept_and_changed() {
+    let env = Env::new();
+    skill(&env.agents("y"), "same");
+    skill(&env.claude("y"), "same");
+    let claude_before = snapshot(&env.claude("y"));
+    let hooks = Hooks {
+        after_staging: edit_canonical_before_swap,
+        ..Hooks::real()
+    };
+    let r = manage_skill_with(
+        &env.state,
+        &env.home,
+        "y",
+        &[
+            env.src("skill:shared:y", &env.agents("y")),
+            env.src("skill:claude:y", &env.claude("y")),
+        ],
+        None,
+        &hooks,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Changed, "{r:?}");
+    assert_eq!(r[1].result, LocalOutcome::Refused, "{r:?}");
+    // The edited original is back at the canonical path, verbatim.
+    assert_eq!(
+        fs::read(env.agents("y").join("notes.md")).unwrap(),
+        b"edited just before the swap"
+    );
+    assert!(!env.agents("y").join(".scenery-managed.json").exists());
+    assert_eq!(snapshot(&env.claude("y")), claude_before);
+    assert!(row_origin(&env, &env.agents("y")).is_none());
+    assert!(local_state::list(&env.conn()).unwrap().is_empty());
+    assert!(hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
+    assert!(stray_hidden(&env.home).is_empty());
+}
+
+// Q2: a cross-device move removes its source only after a verified copy
+
+fn edit_during_copy(from: &Path) {
+    fs::write(from.join("notes.md"), "edited during the copy").unwrap();
+}
+
+#[test]
+fn a_source_edited_during_a_cross_device_copy_is_kept_and_changed() {
+    let env = Env::new();
+    skill(&env.claude("m"), "move me");
+    let hooks = Hooks {
+        rename: |from, to| {
+            if to.to_string_lossy().contains("/asides/") {
+                Err(io::Error::from_raw_os_error(18))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        after_copy: edit_during_copy,
+        ..Hooks::real()
+    };
+    let r = only(manage_skill_with(
+        &env.state,
+        &env.home,
+        "m",
+        &[env.src("skill:claude:m", &env.claude("m"))],
+        None,
+        &hooks,
+    ));
+    assert_eq!(r.result, LocalOutcome::Changed, "{}", r.message);
+    assert!(!fs::symlink_metadata(env.claude("m"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        fs::read(env.claude("m").join("notes.md")).unwrap(),
+        b"edited during the copy"
+    );
+    assert!(!env.agents("m").exists());
+    assert!(local_state::list(&env.conn()).unwrap().is_empty());
+    let asides_left: Vec<_> = fs::read_dir(env.root().join("asides"))
+        .map(|rd| rd.flatten().collect())
+        .unwrap_or_default();
+    assert!(asides_left.is_empty(), "the unverified copy is removed");
+}
+
+// Q3: never copy into, merge into or remove an existing destination
+
+#[test]
+fn moves_never_merge_into_or_remove_an_existing_destination() {
+    let env = Env::new();
+    let exdev = Hooks {
+        rename: |_, _| Err(io::Error::from_raw_os_error(18)),
+        ..Hooks::real()
+    };
+    for (n, hooks) in [Hooks::real(), exdev].iter().enumerate() {
+        for empty in [false, true] {
+            let from = env.home.join(format!("from{n}{empty}"));
+            let to = env.home.join(format!("to{n}{empty}"));
+            skill(&from, "mine");
+            fs::create_dir_all(&to).unwrap();
+            if !empty {
+                fs::write(to.join("SKILL.md"), "someone else's").unwrap();
+            }
+            let (from_before, to_before) = (snapshot(&from), snapshot(&to));
+            assert!(move_dir(hooks, &from, &to).is_err(), "{n} {empty}");
+            assert_eq!(snapshot(&from), from_before, "{n} {empty}");
+            assert_eq!(snapshot(&to), to_before, "{n} {empty}");
+            assert!(to.is_dir());
+        }
+    }
+    // Rebuilding from a backup refuses a destination that appeared.
+    let backup = env.root().join("restore-backups/x/adopted/b");
+    skill(&backup, "backed up");
+    let dest = env.claude("b");
+    skill(&dest, "appeared meanwhile");
+    let dest_before = snapshot(&dest);
+    assert!(restore_from_backup(&env.root(), &backup, &dest).is_err());
+    assert_eq!(snapshot(&dest), dest_before);
+}
+
+#[test]
+fn an_empty_folder_left_by_an_interrupted_move_is_completed_from_the_backup() {
+    let env = Env::new();
+    skill(&env.claude("b"), "bee");
+    let original = snapshot(&env.claude("b"));
+    crash_at(Stage::AfterAsides);
+    manage_skill_with(
+        &env.state,
+        &env.home,
+        "b",
+        &[env.src("skill:claude:b", &env.claude("b"))],
+        None,
+        &crash_hooks(),
+    );
+    crash_off();
+    // Simulate a stop right after a put-back claimed the original path: the
+    // aside is gone (as if lost) and an empty folder sits at the original.
+    let token = fs::read_dir(env.root().join("asides"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    remove_tree(&token.join("b")).unwrap();
+    fs::create_dir(env.claude("b")).unwrap();
+    recover_interrupted(&env.state);
+    let rec = recover_pending(&env.state, &env.home);
+    assert_eq!(rec[0].result, LocalOutcome::Restored, "{rec:?}");
+    assert_eq!(snapshot(&env.claude("b")), original);
+}
+
+// Q4: ~/Scenery-restored is never followed and keeps its mode
+
+#[test]
+fn a_symlinked_scenery_restored_is_never_followed() {
+    let env = Env::new();
+    let elsewhere = env.home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, env.home.join("Scenery-restored")).unwrap();
+    let from = env.home.join("tmp");
+    skill(&from, "keep me");
+    let before = snapshot(&from);
+    let err = set_aside_dir(&env.home, "b", &from).unwrap_err();
+    assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+    assert_eq!(snapshot(&from), before, "content stays where it was");
+    assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+}
+
+#[test]
+fn an_existing_scenery_restored_keeps_its_mode() {
+    let env = Env::new();
+    mkdir_mode(&env.home.join("Scenery-restored"), 0o755);
+    let from = env.home.join("tmp");
+    skill(&from, "keep me");
+    let dest = set_aside_dir(&env.home, "b", &from).unwrap();
+    assert_eq!(dest, env.home.join("Scenery-restored/b"));
+    assert_eq!(mode_of(&env.home.join("Scenery-restored")), 0o755);
+}
