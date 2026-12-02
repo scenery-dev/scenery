@@ -964,6 +964,7 @@ fn a_rollback_is_not_reported_complete_unless_the_originals_match_their_backups(
         backup.to_string_lossy().to_string(),
     );
     let errs = rollback_info(
+        &env.root(),
         &info,
         "v",
         &env.agents("v"),
@@ -1138,16 +1139,18 @@ fn recovery_keeps_new_content_at_an_original_path_and_restores_beside_it() {
     let rec = recover_pending(&env.state, &env.home);
     assert_eq!(rec[0].result, LocalOutcome::Restored, "{rec:?}");
     assert!(
-        rec[0].message.contains("b.scenery-restored"),
+        rec[0].message.contains("~/Scenery-restored/b"),
         "{}",
         rec[0].message
     );
     assert!(!rec[0].message.contains(env.home.to_str().unwrap()));
     assert_eq!(snapshot(&env.claude("b")), new_state, "new b untouched");
-    assert_eq!(
-        snapshot(&env.home.join(".claude/skills/b.scenery-restored")),
-        original
+    assert_eq!(snapshot(&env.home.join("Scenery-restored/b")), original);
+    assert!(
+        !env.home.join(".claude/skills/b.scenery-restored").exists(),
+        "never inside a skills folder"
     );
+    assert_eq!(mode_of(&env.home.join("Scenery-restored")), 0o700);
     assert!(local_state::list(&env.conn()).unwrap().is_empty());
 }
 
@@ -1226,11 +1229,11 @@ fn edits_made_to_the_new_canonical_after_a_crash_are_kept_beside() {
     let rec = recover_pending(&env.state, &env.home);
     assert_eq!(rec[0].result, LocalOutcome::Restored, "{rec:?}");
     assert!(
-        rec[0].message.contains("b.scenery-restored"),
+        rec[0].message.contains("~/Scenery-restored/b"),
         "{}",
         rec[0].message
     );
-    let kept = env.home.join(".agents/skills/b.scenery-restored");
+    let kept = env.home.join("Scenery-restored/b");
     assert_eq!(fs::read(kept.join("notes.md")).unwrap(), b"edited by Codex");
     assert!(!kept.join(".scenery-managed.json").exists());
     assert!(!env.agents("b").exists());
@@ -1376,4 +1379,200 @@ fn a_forced_failure_with_a_read_only_subdirectory_rolls_back_cleanly() {
     assert!(stray_hidden(&env.home).is_empty());
     remove_tree(&env.root()).unwrap();
     assert!(!env.root().exists());
+}
+
+// ── Fix round 3 ─────────────────────────────────────────────────────────────────
+
+// P1: a source that changes after its backup is never lost
+
+fn edit_after_backup_agents(p: &Path) {
+    if p.ends_with(".agents/skills/y") {
+        fs::write(p.join("notes.md"), "edited after backup").unwrap();
+    }
+}
+
+fn edit_after_backup_claude(p: &Path) {
+    if p.ends_with(".claude/skills/y") {
+        fs::write(p.join("notes.md"), "edited after backup").unwrap();
+    }
+}
+
+#[test]
+fn a_winner_that_changes_after_its_backup_is_changed_and_untouched() {
+    let env = Env::new();
+    skill(&env.agents("y"), "same");
+    skill(&env.claude("y"), "same");
+    let hooks = Hooks {
+        after_backups: edit_after_backup_agents,
+        ..Hooks::real()
+    };
+    let r = manage_skill_with(
+        &env.state,
+        &env.home,
+        "y",
+        &[
+            env.src("skill:shared:y", &env.agents("y")),
+            env.src("skill:claude:y", &env.claude("y")),
+        ],
+        None,
+        &hooks,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Changed, "{r:?}");
+    assert_eq!(r[1].result, LocalOutcome::Refused);
+    assert_eq!(
+        fs::read(env.agents("y").join("notes.md")).unwrap(),
+        b"edited after backup"
+    );
+    assert!(env.claude("y").join("SKILL.md").exists());
+    assert!(!fs::symlink_metadata(env.claude("y"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(row_origin(&env, &env.agents("y")).is_none());
+    assert!(stray_hidden(&env.home).is_empty());
+}
+
+#[test]
+fn a_non_winner_that_changes_after_its_backup_is_moved_back_with_its_edit() {
+    let env = Env::new();
+    skill(&env.agents("y"), "same");
+    skill(&env.claude("y"), "same");
+    let hooks = Hooks {
+        after_backups: edit_after_backup_claude,
+        ..Hooks::real()
+    };
+    let r = manage_skill_with(
+        &env.state,
+        &env.home,
+        "y",
+        &[
+            env.src("skill:shared:y", &env.agents("y")),
+            env.src("skill:claude:y", &env.claude("y")),
+        ],
+        None,
+        &hooks,
+    );
+    assert_eq!(r[1].result, LocalOutcome::Changed, "{r:?}");
+    assert_eq!(r[0].result, LocalOutcome::Refused);
+    assert_eq!(
+        fs::read(env.claude("y").join("notes.md")).unwrap(),
+        b"edited after backup",
+        "the edit survives"
+    );
+    assert_eq!(
+        fs::read(env.agents("y").join("notes.md")).unwrap(),
+        b"notes"
+    );
+    assert!(!env.agents("y").join(".scenery-managed.json").exists());
+    assert!(row_origin(&env, &env.agents("y")).is_none());
+}
+
+#[test]
+fn an_aside_that_changed_since_its_backup_is_moved_back_never_deleted() {
+    let env = Env::new();
+    skill(&env.claude("b"), "bee");
+    crash_at(Stage::AfterAsides);
+    manage_skill_with(
+        &env.state,
+        &env.home,
+        "b",
+        &[env.src("skill:claude:b", &env.claude("b"))],
+        None,
+        &crash_hooks(),
+    );
+    crash_off();
+    let aside = fs::read_dir(env.root().join("asides"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("b");
+    fs::write(aside.join("notes.md"), "edited in the aside").unwrap();
+    recover_interrupted(&env.state);
+    let rec = recover_pending(&env.state, &env.home);
+    assert_eq!(rec[0].result, LocalOutcome::Restored, "{rec:?}");
+    assert_eq!(
+        fs::read(env.claude("b").join("notes.md")).unwrap(),
+        b"edited in the aside"
+    );
+}
+
+// P2: where set-aside content goes
+
+#[test]
+fn set_aside_copies_never_replace_each_other() {
+    let env = Env::new();
+    for n in 0..3 {
+        let from = env.home.join(format!("tmp{n}"));
+        skill(&from, &format!("v{n}"));
+        let dest = set_aside_dir(&env.home, "b", &from).unwrap();
+        let want = match n {
+            0 => "b",
+            1 => "b-2",
+            _ => "b-3",
+        };
+        assert_eq!(dest, env.home.join("Scenery-restored").join(want));
+        assert_eq!(
+            fs::read(dest.join("SKILL.md")).unwrap(),
+            format!("v{n}").as_bytes()
+        );
+    }
+    assert_eq!(mode_of(&env.home.join("Scenery-restored")), 0o700);
+}
+
+// P3: validation and comparison details
+
+#[test]
+fn rows_whose_data_folders_are_symlinks_or_whose_asides_are_misshapen_are_refused() {
+    for case in 0..3 {
+        let env = Env::new();
+        skill(&env.claude("b"), "bee");
+        let backup = env.root().join("restore-backups/x/adopted/b");
+        skill(&backup, "bee");
+        let mut info = PendingInfo::default();
+        let orig = env.claude("b").to_string_lossy().to_string();
+        info.backups
+            .insert(orig.clone(), backup.to_string_lossy().to_string());
+        let asides = env.root().join("asides");
+        let aside_path = match case {
+            0 => {
+                // The aside folder is a symlink.
+                let real = env.home.join("realasides");
+                fs::create_dir_all(real.join("t")).unwrap();
+                symlink(&real, &asides).unwrap();
+                asides.join("t/b")
+            }
+            1 => asides.join("t/u/b"),   // too deep
+            _ => asides.join("t/other"), // final name is not the slug
+        };
+        info.asides
+            .insert(orig, aside_path.to_string_lossy().to_string());
+        persist(&env.conn(), "b", &env.agents("b"), &[], &info).unwrap();
+        let before = snapshot(&env.home);
+        let rec = recover_pending(&env.state, &env.home);
+        assert_eq!(rec[0].result, LocalOutcome::Failed, "case {case}: {rec:?}");
+        assert!(rec[0].message.contains("not usable"), "case {case}");
+        assert_eq!(snapshot(&env.home), before, "case {case}");
+    }
+}
+
+#[test]
+fn comparisons_stream_large_files_and_do_not_follow_links() {
+    let env = Env::new();
+    let (a, b) = (env.home.join("a"), env.home.join("b"));
+    for d in [&a, &b] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("big"), vec![7u8; 300_000]).unwrap();
+    }
+    assert!(tree_equal(&a, &b, None, true));
+    let mut other = vec![7u8; 300_000];
+    *other.last_mut().unwrap() = 8;
+    fs::write(b.join("big"), other).unwrap();
+    assert!(!tree_equal(&a, &b, None, true));
+    assert!(!is_subset(&a, &b));
+    // A link is compared by its target, never followed.
+    fs::remove_file(b.join("big")).unwrap();
+    symlink(a.join("big"), b.join("big")).unwrap();
+    assert!(!tree_equal(&a, &b, None, true));
 }

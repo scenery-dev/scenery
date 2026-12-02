@@ -74,6 +74,9 @@ struct Intent {
     /// instead of putting an original back.
     #[serde(default)]
     created_new: bool,
+    /// Free mode: remove read-only trees too (see [`remove_any`]).
+    #[serde(default)]
+    strong_remove: bool,
     phase: Phase,
     started: String,
 }
@@ -138,10 +141,18 @@ fn make_dirs_writable(p: &Path) {
 #[cfg(not(unix))]
 fn make_dirs_writable(_p: &Path) {}
 
-fn remove_any(p: &Path) -> Result<()> {
+/// Remove `p`. `strong` (free mode only: its trees are Scenery's own copies
+/// of backed-up user trees) also clears read-only directories; the daemon's
+/// conversions keep the plain removal they always had.
+fn remove_any(p: &Path, strong: bool) -> Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_dir() => {
-            remove_tree(p).with_context(|| format!("conversion: removing {}", p.display()))
+            let r = if strong {
+                remove_tree(p)
+            } else {
+                fs::remove_dir_all(p)
+            };
+            r.with_context(|| format!("conversion: removing {}", p.display()))
         }
         Ok(_) => {
             fs::remove_file(p).with_context(|| format!("conversion: removing {}", p.display()))
@@ -164,6 +175,17 @@ impl Conversion {
     /// intent for the same slug is recovered first; if that fails the new
     /// conversion is refused.
     pub(crate) fn begin(root_dir: &Path, slug: &str, target: &Path) -> Result<Self> {
+        Self::begin_with(root_dir, slug, target, false)
+    }
+
+    /// [`begin`](Self::begin) for free mode, whose removals also clear
+    /// read-only directories (`strong`).
+    pub(crate) fn begin_with(
+        root_dir: &Path,
+        slug: &str,
+        target: &Path,
+        strong: bool,
+    ) -> Result<Self> {
         let parent = target.parent().ok_or_else(|| {
             anyhow::anyhow!("conversion: target has no parent: {}", target.display())
         })?;
@@ -185,6 +207,7 @@ impl Conversion {
             old: old.to_string_lossy().to_string(),
             backup_path: None,
             created_new: false,
+            strong_remove: strong,
             phase: Phase::Staging,
             started: scenery_core::timefmt::now_rfc3339(),
         };
@@ -285,7 +308,7 @@ impl Conversion {
             warn!(error = %e, "conversion: could not record committed phase");
             return;
         }
-        if let Err(e) = remove_any(Path::new(&self.intent.old)) {
+        if let Err(e) = remove_any(Path::new(&self.intent.old), self.intent.strong_remove) {
             warn!(error = %e, "conversion: could not remove the old directory (recovery will retry)");
             return;
         }
@@ -310,7 +333,7 @@ impl Conversion {
     /// Second half of [`commit_checked`](Self::commit_checked): drop the old
     /// directory and the intent. Failures are logged; recovery finishes them.
     pub(crate) fn finish(self) {
-        if let Err(e) = remove_any(Path::new(&self.intent.old)) {
+        if let Err(e) = remove_any(Path::new(&self.intent.old), self.intent.strong_remove) {
             warn!(error = %e, "conversion: could not remove the old directory (recovery will retry)");
             return;
         }
@@ -422,11 +445,12 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
     let target = Path::new(&intent.target);
     let old = Path::new(&intent.old);
     let staging = Path::new(&intent.staging);
+    let strong = intent.strong_remove;
 
     if intent.phase == Phase::Marked {
         // Committed; only the old directory is left to clean up.
-        remove_any(old)?;
-        remove_any(staging)?;
+        remove_any(old, strong)?;
+        remove_any(staging, strong)?;
         let _ = fs::remove_file(intent_file);
         return Ok(());
     }
@@ -434,7 +458,7 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
     if exists_no_follow(old) {
         // The original was moved aside. What is at `target` (if anything) is
         // our own staged tree.
-        remove_any(target)?;
+        remove_any(target, strong)?;
         fs::rename(old, target).with_context(|| {
             format!(
                 "conversion: could not put the original back at {}",
@@ -445,9 +469,9 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
     if intent.created_new && intent.phase == Phase::Swapping && !exists_no_follow(staging) {
         // The staged tree was renamed into a path that had nothing in it: it
         // is ours, and there is no original to put back.
-        remove_any(target)?;
+        remove_any(target, strong)?;
     }
-    remove_any(staging)?;
+    remove_any(staging, strong)?;
 
     // The original is intact again, so its backup and journal entry only
     // add noise (and a second, later backup could shadow it).
@@ -463,7 +487,11 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
         let bp = Path::new(bp);
         if let Some(run) = bp.parent().and_then(Path::parent) {
             if run.parent() == Some(root_dir.join("restore-backups").as_path()) {
-                let _ = remove_tree(run);
+                let _ = if strong {
+                    remove_tree(run)
+                } else {
+                    fs::remove_dir_all(run)
+                };
             }
         }
     }
@@ -695,6 +723,7 @@ mod tests {
                 .to_string(),
             backup_path: None,
             created_new: false,
+            strong_remove: false,
             phase: Phase::Staging,
             started: "now".into(),
         };
