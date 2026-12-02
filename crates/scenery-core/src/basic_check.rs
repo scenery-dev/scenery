@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::skill_tree::survey_drops;
 use regex::Regex;
 use serde::Serialize;
 
@@ -23,6 +24,15 @@ pub const MAX_FILES_PER_ITEM: usize = 2000;
 pub enum CheckSeverity {
     High,
     Critical,
+}
+
+impl CheckSeverity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CheckSeverity::High => "high",
+            CheckSeverity::Critical => "critical",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -59,6 +69,12 @@ struct Rule {
     pattern: Regex,
 }
 
+/// Python's `\s` (str patterns) also matches U+001C..U+001F; Rust's does not.
+/// Every `\s` outside a character class is widened here, in one place.
+fn python_whitespace(pat: &str) -> String {
+    pat.replace(r"\s", r"[\s\x1c-\x1f]")
+}
+
 fn rule(id: &'static str, severity: CheckSeverity, message: &'static str, pat: &str) -> Rule {
     Rule {
         id,
@@ -66,7 +82,7 @@ fn rule(id: &'static str, severity: CheckSeverity, message: &'static str, pat: &
         message,
         // Patterns are compile-time constants covered by the golden test.
         #[allow(clippy::expect_used)]
-        pattern: Regex::new(pat).expect("basic_check pattern compiles"),
+        pattern: Regex::new(&python_whitespace(pat)).expect("basic_check pattern compiles"),
     }
 }
 
@@ -329,19 +345,21 @@ fn read_sorted(dir: &Path, w: &mut Walk) -> Option<DirEntries> {
             w.skipped += 1;
             continue;
         };
-        if entries.len() > MAX_FILES_PER_ITEM {
-            w.capped = true;
-            break;
-        }
         let Ok(ft) = entry.file_type() else {
             w.skipped += 1;
             continue;
         };
-        entries.push((
-            entry.file_name().to_string_lossy().into_owned(),
-            ft,
-            entry.path(),
-        ));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Left out exactly as `survey` leaves it out of the upload: not
+        // listed, not counted, not skipped.
+        if survey_drops(&name, &ft) {
+            continue;
+        }
+        if entries.len() > MAX_FILES_PER_ITEM {
+            w.capped = true;
+            break;
+        }
+        entries.push((name, ft, entry.path()));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     Some(entries.into_iter())

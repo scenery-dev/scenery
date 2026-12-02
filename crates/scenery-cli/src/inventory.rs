@@ -112,20 +112,24 @@ pub(crate) fn summary(inv: &Inventory) -> String {
     }
     let mut first = true;
     for it in &inv.items {
-        let (Some(worst), Some(f)) = (&it.check.worst, it.check.findings.first()) else {
+        // The message shown is the first finding at the severity printed.
+        let Some(worst) = &it.check.worst else {
+            continue;
+        };
+        let Some(f) = it.check.findings.iter().find(|f| &f.severity == worst) else {
             continue;
         };
         if first {
             s.push('\n');
             first = false;
         }
-        let worst = serde_json::to_value(worst)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
         s.push_str(&format!(
-            "{}  {}  {}  {worst}: {}\n",
-            it.client, it.kind, it.name, f.message
+            "{}  {}  {}  {}: {}\n",
+            it.client,
+            it.kind,
+            it.name,
+            worst.as_str(),
+            f.message
         ));
     }
     let unchecked = inv
@@ -150,6 +154,8 @@ pub(crate) fn summary(inv: &Inventory) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scenery_core::basic_check::{CheckResult, CheckSeverity, Finding};
+    use scenery_daemon::managed_paths::inventory::InventoryItem;
 
     fn env(euid: u32) -> InventoryEnv {
         InventoryEnv {
@@ -177,5 +183,76 @@ mod tests {
         };
         let s = summary(&inv).to_lowercase();
         assert!(!s.contains("clean") && !s.contains("safe"));
+    }
+
+    fn item(name: &str, status: CheckStatus, findings: Vec<Finding>) -> InventoryItem {
+        let worst = findings.iter().map(|f| f.severity.clone()).max();
+        InventoryItem {
+            id: format!("skill:shared:{name}"),
+            kind: "skill".into(),
+            client: "shared".into(),
+            name: name.into(),
+            path: format!("~/.agents/skills/{name}"),
+            content_hash: None,
+            state: "unmanaged".into(),
+            enabled: None,
+            marketplace: None,
+            protected: false,
+            paid_only: false,
+            check: CheckResult {
+                ruleset_version: "1".into(),
+                status,
+                worst,
+                findings,
+                files_checked: 1,
+                files_skipped: 0,
+            },
+        }
+    }
+
+    fn finding(sev: CheckSeverity, msg: &str, loc: &str) -> Finding {
+        Finding {
+            rule_id: "r".into(),
+            severity: sev,
+            message: msg.into(),
+            location: loc.into(),
+        }
+    }
+
+    fn inv(items: Vec<InventoryItem>) -> Inventory {
+        Inventory {
+            schema: 1,
+            runner_version: "x".into(),
+            scanned_at: "t".into(),
+            items,
+        }
+    }
+
+    #[test]
+    fn summary_pairs_the_worst_severity_with_its_own_message() {
+        let it = item(
+            "s",
+            CheckStatus::Findings,
+            vec![
+                finding(CheckSeverity::High, "high message", "a.md:1"),
+                finding(CheckSeverity::Critical, "critical message", "b.sh:1"),
+            ],
+        );
+        let s = summary(&inv(vec![it]));
+        assert!(s.contains("critical: critical message"), "{s}");
+        assert!(!s.contains("high message"), "{s}");
+    }
+
+    #[test]
+    fn summary_counts_items_not_fully_checked() {
+        let items = vec![
+            item("a", CheckStatus::Incomplete, vec![]),
+            item("b", CheckStatus::NotChecked, vec![]),
+            item("c", CheckStatus::NoKnownIndicators, vec![]),
+        ];
+        let s = summary(&inv(items));
+        assert!(s.contains("2 items were not fully checked."), "{s}");
+        let one = summary(&inv(vec![item("a", CheckStatus::Incomplete, vec![])]));
+        assert!(one.contains("1 item was not fully checked."), "{one}");
     }
 }

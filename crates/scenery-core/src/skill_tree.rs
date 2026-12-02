@@ -139,6 +139,21 @@ fn track_mtime(out: &mut TreeSurvey, meta: &fs::Metadata) {
     }
 }
 
+/// Directories `survey` drops from uploads: `.git`, other dot-directories and
+/// `node_modules`.
+pub fn is_dropped_dir_name(name: &str) -> bool {
+    name.starts_with('.') || name == "node_modules"
+}
+
+/// True when `survey` leaves this entry out entirely (noise, dropped
+/// directories, secret-named files). One predicate shared with the local basic
+/// check so both read exactly the same files.
+pub fn survey_drops(name: &str, ft: &fs::FileType) -> bool {
+    is_noise_name(name)
+        || (ft.is_dir() && is_dropped_dir_name(name))
+        || (ft.is_file() && is_secret_file_name(name))
+}
+
 fn is_secret_file_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     if n.starts_with(".env") || n.ends_with(".pem") || n.ends_with(".key") {
@@ -217,7 +232,7 @@ fn walk(
         if ft.is_dir() {
             // `.git`, other dot-directories and `node_modules` are dropped
             // from uploads: not hashed, not walked, reported.
-            if name_str.starts_with('.') || name_str == "node_modules" {
+            if is_dropped_dir_name(&name_str) {
                 track_mtime(out, &meta);
                 out.dropped.push(rel_str);
                 continue;
@@ -420,7 +435,7 @@ fn scan_dir(root: &Path, rel: &Path, depth: usize, hits: &mut Vec<String>) -> Re
         };
         let ft = meta.file_type();
         if ft.is_dir() {
-            if name_str.starts_with('.') || name_str == "node_modules" {
+            if is_dropped_dir_name(&name_str) {
                 continue;
             }
             scan_dir(root, &child_rel, depth + 1, hits)?;

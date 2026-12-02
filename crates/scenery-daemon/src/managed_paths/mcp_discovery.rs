@@ -187,6 +187,14 @@ pub struct McpDiscoveryItem {
     /// the local basic check can read them. Never serialized.
     #[serde(skip)]
     pub check_input: Option<RawCheckInput>,
+    /// Inventory only (never serialized, always false for the daemon's
+    /// callers): the entry looks like Scenery's own (key `scenery` or a shim
+    /// / registry-host entry).
+    #[serde(skip)]
+    pub scenery_entry: bool,
+    /// Inventory only: `state.db` has a marker row for this entry.
+    #[serde(skip)]
+    pub db_managed: bool,
 }
 
 /// Raw launch text of an MCP entry. Its `Debug` prints nothing of the content,
@@ -270,6 +278,27 @@ pub fn collect_mcp_discoveries_in(
     registry_url: &str,
     include_args: bool,
 ) -> Vec<McpDiscoveryItem> {
+    collect_mcp_entries(conn, clients, registry_url, include_args, false)
+}
+
+/// The inventory's view: nothing is dropped. Scenery's own entries and
+/// entries `state.db` already tracks are returned with `scenery_entry` /
+/// `db_managed` set so the caller labels them instead of hiding them.
+pub fn collect_mcp_inventory_in(
+    conn: &Connection,
+    clients: &[ClientConfig],
+    registry_url: &str,
+) -> Vec<McpDiscoveryItem> {
+    collect_mcp_entries(conn, clients, registry_url, false, true)
+}
+
+fn collect_mcp_entries(
+    conn: &Connection,
+    clients: &[ClientConfig],
+    registry_url: &str,
+    include_args: bool,
+    keep_all: bool,
+) -> Vec<McpDiscoveryItem> {
     let mut items = Vec::new();
 
     for client in clients {
@@ -278,15 +307,15 @@ pub fn collect_mcp_discoveries_in(
         }
 
         for entry in read_all_mcp_entries(client) {
-            if is_scenery_mcp_key(&entry.key) {
-                continue;
-            }
-            if is_governed_entry(&entry.value, registry_url) {
+            let scenery_entry =
+                is_scenery_mcp_key(&entry.key) || is_governed_entry(&entry.value, registry_url);
+            if scenery_entry && !keep_all {
                 continue;
             }
 
             let virtual_path = format!("{}:{}", client.config_path.display(), entry.key);
-            if is_already_managed(conn, &virtual_path) {
+            let db_managed = is_already_managed(conn, &virtual_path);
+            if db_managed && !keep_all {
                 continue;
             }
 
@@ -314,6 +343,8 @@ pub fn collect_mcp_discoveries_in(
                 canonical_hash,
                 detail,
                 check_input: raw_check_input(&entry.value),
+                scenery_entry,
+                db_managed,
             });
         }
     }

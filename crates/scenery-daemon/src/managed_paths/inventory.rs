@@ -38,7 +38,10 @@ pub struct InventoryItem {
     pub kind: String,
     pub client: String,
     pub name: String,
-    /// `~`-masked.
+    /// `~`-masked. Skills: the entry in the client's folder (a link stays the
+    /// link path); MCP: `<config>#<key>`. Plugins: the client's recorded path,
+    /// unresolved. For skills and plugins the check and hash run on the
+    /// canonical directory.
     pub path: String,
     /// Whole-tree hash for skills; `None` for MCP servers.
     pub content_hash: Option<String>,
@@ -96,6 +99,41 @@ fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
     scenery_core::state::ephemeral_schema_connection()
 }
 
+/// Skill directories directly under `root`, symlinks followed. Each entry is
+/// `(link path, canonical directory, slug)`. Hidden entries, non-directories,
+/// dangling links, link loops and directories without `SKILL.md` are skipped.
+/// Nothing is excluded on the strength of a marker file: ownership is decided
+/// by `state.db` alone.
+fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let link = entry.path();
+        let Some(slug) = link
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if slug.starts_with('.') {
+            continue;
+        }
+        // `canonicalize` fails on a dangling link or a loop.
+        let Ok(real) = std::fs::canonicalize(&link) else {
+            continue;
+        };
+        if !real.is_dir() || !real.join("SKILL.md").is_file() {
+            continue;
+        }
+        out.push((link, real, slug));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
     let markers = discoveries::load_marker_index(conn);
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -105,36 +143,30 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
             continue;
         }
         let client = skill_client(&root, home);
-        let Ok(found) = discoveries::scan_root(&root, discoveries::is_client_link_root(&root))
-        else {
-            continue;
-        };
-        for item in found {
-            let dir = PathBuf::from(&item.source_path);
-            let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-            if !seen.insert(real) || is_builtin_path_in(conn, &markers, &dir) {
+        for (link, real, slug) in skill_dirs(&root) {
+            if !seen.insert(real.clone()) || is_builtin_path_in(conn, &markers, &real) {
                 continue;
             }
             let managed = matches!(
-                db_ownership_in(conn, &markers, &dir),
+                db_ownership_in(conn, &markers, &real),
                 DbOwnership::Verified | DbOwnership::EditedOwn
             );
-            let content_hash = scenery_core::skill_tree::survey(&dir)
+            let content_hash = scenery_core::skill_tree::survey(&real)
                 .ok()
                 .map(|s| s.tree_hash);
             out.push(InventoryItem {
-                id: format!("skill:{client}:{}", item.slug),
+                id: format!("skill:{client}:{slug}"),
                 kind: "skill".to_string(),
                 client: client.clone(),
-                name: item.slug,
-                path: mask(&dir.to_string_lossy(), home),
+                name: slug,
+                path: mask(&link.to_string_lossy(), home),
                 content_hash,
                 state: state_name(managed),
                 enabled: None,
                 marketplace: None,
                 protected: false,
                 paid_only: false,
-                check: check_tree(&dir),
+                check: check_tree(&real),
             });
         }
     }
@@ -143,36 +175,32 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
 
 fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
     let clients = scenery_mcp::setup::detect_ai_clients();
-    mcp_discovery::collect_mcp_discoveries_in(
-        conn,
-        &clients,
-        scenery_core::DEFAULT_REGISTRY_URL,
-        false,
-    )
-    .into_iter()
-    .map(|m| {
-        let client = m.detail.client_name.to_lowercase().replace(' ', "-");
-        let name = m.detail.server_key.clone();
-        let check = match &m.check_input {
-            Some(raw) => check_command(&name, &raw.command, &raw.args),
-            None => not_checked(),
-        };
-        InventoryItem {
-            id: format!("mcp:{client}:{name}"),
-            kind: "mcp".to_string(),
-            client,
-            name,
-            path: mask(&m.source_path, home),
-            content_hash: None,
-            state: state_name(false),
-            enabled: None,
-            marketplace: None,
-            protected: false,
-            paid_only: true,
-            check,
-        }
-    })
-    .collect()
+    mcp_discovery::collect_mcp_inventory_in(conn, &clients, scenery_core::DEFAULT_REGISTRY_URL)
+        .into_iter()
+        .map(|m| {
+            let client = m.detail.client_name.to_lowercase().replace(' ', "-");
+            let name = m.detail.server_key.clone();
+            let check = match &m.check_input {
+                Some(raw) => check_command(&name, &raw.command, &raw.args),
+                None => not_checked(),
+            };
+            InventoryItem {
+                id: format!("mcp:{client}:{name}"),
+                kind: "mcp".to_string(),
+                client,
+                name,
+                path: mask(&m.source_path, home),
+                content_hash: None,
+                state: state_name(m.db_managed),
+                enabled: None,
+                marketplace: None,
+                // "Looks like Scenery's own entry": no buttons.
+                protected: m.scenery_entry,
+                paid_only: true,
+                check,
+            }
+        })
+        .collect()
 }
 
 fn state_name(managed: bool) -> String {
