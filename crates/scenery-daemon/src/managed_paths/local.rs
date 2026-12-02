@@ -49,7 +49,7 @@
 //! never calls the pusher.
 
 use super::{
-    conversion::{recover_interrupted, Conversion},
+    conversion::{recover_interrupted, remove_tree, Conversion},
     links::{link_dir, link_is_intact, LinkMode},
     marker::{
         db_ownership, delete_marker_row, insert_db_marker, is_already_marked, marker_provenance,
@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use tracing::warn;
 
@@ -169,7 +169,7 @@ pub fn recover_pending(state: &AppState, home: &Path) -> Vec<LocalResult> {
     };
     recover_interrupted(state);
     match Connection::open(&state.db_path) {
-        Ok(conn) => recover_pending_locked(home, &conn),
+        Ok(conn) => recover_pending_locked(state.root_dir.as_std_path(), home, &conn),
         Err(e) => vec![LocalResult::new(
             "skill:*",
             LocalOutcome::Failed,
@@ -196,10 +196,18 @@ enum Stage {
     AfterBackups,
     AfterPendingRow,
     AfterSwap,
+    /// Committed on disk (`Marked`), the old directory not yet removed.
+    AfterCommitRecorded,
     AfterCommit,
     AfterMarkerRow,
+    /// An aside is recorded in the row but not moved yet.
+    AfterAsideRecorded,
     AfterAsides,
+    /// `link_created` is recorded but no link exists yet.
+    AfterLinkRecorded,
     AfterLink,
+    /// The row says `managed`; the aside copies are still there.
+    AfterManaged,
 }
 
 struct Hooks {
@@ -288,11 +296,7 @@ fn exists_no_follow(p: &Path) -> bool {
 }
 
 fn remove_any(p: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(p) {
-        Ok(m) if m.file_type().is_dir() => fs::remove_dir_all(p),
-        Ok(_) => fs::remove_file(p),
-        Err(_) => Ok(()),
-    }
+    remove_tree(p)
 }
 
 /// Full-fidelity fingerprint of a tree (names, types, bytes, link targets).
@@ -335,6 +339,179 @@ fn in_managed_folder(home: &Path, slug: &str, path: &Path) -> bool {
         .any(|r| r == parent)
 }
 
+/// Canonicalize the deepest existing ancestor of `p` and append the rest.
+fn canon_existing(p: &Path) -> Option<PathBuf> {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = fs::canonicalize(&cur) {
+            let mut out = c;
+            for r in rest.iter().rev() {
+                out.push(r);
+            }
+            return Some(out);
+        }
+        rest.push(cur.file_name()?.to_os_string());
+        cur = cur.parent()?.to_path_buf();
+    }
+}
+
+fn plain_absolute(p: &Path) -> bool {
+    p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// [`in_managed_folder`] for a path that may no longer exist (a recorded
+/// original): the existing part of the parent is canonicalized.
+fn recorded_original_ok(home: &Path, slug: &str, path: &Path) -> bool {
+    if !plain_absolute(path) || path.file_name().and_then(|n| n.to_str()) != Some(slug) {
+        return false;
+    }
+    let Some(parent) = path.parent().and_then(canon_existing) else {
+        return false;
+    };
+    managed_roots(home)
+        .iter()
+        .filter_map(|r| canon_existing(r))
+        .any(|r| r == parent)
+}
+
+fn inside(root: &Path, p: &Path) -> bool {
+    plain_absolute(p)
+        && p.starts_with(root)
+        && match (canon_existing(root), p.parent().and_then(canon_existing)) {
+            (Some(r), Some(pp)) => pp.starts_with(r),
+            _ => false,
+        }
+}
+
+/// Re-check everything a row names before acting on it (rule D).
+fn validate_info(info: &PendingInfo, slug: &str, root: &Path, home: &Path) -> Result<(), String> {
+    let backups_root = root.join("restore-backups");
+    let asides_root = root.join("asides");
+    for (orig, backup) in &info.backups {
+        let (o, b) = (Path::new(orig), Path::new(backup));
+        if !recorded_original_ok(home, slug, o) {
+            return Err(format!(
+                "{} is not a skill folder Scenery manages",
+                tilde(home, o)
+            ));
+        }
+        if !inside(&backups_root, b) || b == o {
+            return Err("a backup path is outside the backup folder".into());
+        }
+    }
+    for (orig, aside) in &info.asides {
+        if !recorded_original_ok(home, slug, Path::new(orig)) {
+            return Err("an original path is not a skill folder Scenery manages".into());
+        }
+        if !inside(&asides_root, Path::new(aside)) {
+            return Err("an aside path is outside the aside folder".into());
+        }
+    }
+    if let Some(w) = &info.winner_backup {
+        if !inside(&backups_root, Path::new(w)) {
+            return Err("a backup path is outside the backup folder".into());
+        }
+    }
+    for d in &info.created_dirs {
+        if !plain_absolute(Path::new(d)) || !Path::new(d).starts_with(home) {
+            return Err("a recorded folder is outside the home folder".into());
+        }
+    }
+    Ok(())
+}
+
+/// `<slug>.scenery-restored`, then `-2`, `-3`, beside `p`.
+fn beside_name(p: &Path) -> PathBuf {
+    let parent = p.parent().unwrap_or(Path::new("."));
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut cand = parent.join(format!("{name}.scenery-restored"));
+    let mut n = 2;
+    while exists_no_follow(&cand) {
+        cand = parent.join(format!("{name}.scenery-restored-{n}"));
+        n += 1;
+    }
+    cand
+}
+
+#[cfg(unix)]
+fn mode_bits(m: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    m.permissions().mode() & 0o7777
+}
+#[cfg(not(unix))]
+fn mode_bits(_m: &fs::Metadata) -> u32 {
+    0
+}
+
+/// Entries of `dir` by name (`skip` is left out at the top level only).
+fn entry_names(dir: &Path, skip: Option<&str>) -> Option<Vec<String>> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| Some(n.as_str()) != skip)
+        .collect();
+    v.sort();
+    Some(v)
+}
+
+/// Full comparison of two trees: names, types, modes, file bytes and link
+/// targets. `skip_root` is ignored at the top level of both.
+fn tree_equal(a: &Path, b: &Path, skip_root: Option<&str>) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+        return false;
+    };
+    let (ta, tb) = (ma.file_type(), mb.file_type());
+    if ta.is_symlink() || tb.is_symlink() {
+        return ta.is_symlink()
+            && tb.is_symlink()
+            && matches!((fs::read_link(a), fs::read_link(b)), (Ok(x), Ok(y)) if x == y);
+    }
+    if mode_bits(&ma) != mode_bits(&mb) || ta.is_dir() != tb.is_dir() {
+        return false;
+    }
+    if ta.is_dir() {
+        let (Some(na), Some(nb)) = (entry_names(a, skip_root), entry_names(b, skip_root)) else {
+            return false;
+        };
+        return na == nb && na.iter().all(|n| tree_equal(&a.join(n), &b.join(n), None));
+    }
+    ta.is_file() && tb.is_file() && matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Every entry of `a` exists in `b` with the same type and bytes or target.
+fn is_subset(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+        return false;
+    };
+    let (ta, tb) = (ma.file_type(), mb.file_type());
+    if ta.is_symlink() {
+        return tb.is_symlink()
+            && matches!((fs::read_link(a), fs::read_link(b)), (Ok(x), Ok(y)) if x == y);
+    }
+    if ta.is_dir() {
+        let (Some(na), true) = (entry_names(a, None), tb.is_dir()) else {
+            return false;
+        };
+        return na.iter().all(|n| is_subset(&a.join(n), &b.join(n)));
+    }
+    ta.is_file() && tb.is_file() && matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Does `dir` carry Scenery's own `local_managed` sidecar?
+fn has_our_sidecar(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(SIDECAR))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("origin").and_then(|o| o.as_str().map(str::to_owned)))
+        .as_deref()
+        == Some(ORIGIN_LOCAL_MANAGED)
+}
+
 /// Directories that do not exist yet along `p` (outermost first).
 fn missing_ancestors(p: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = p
@@ -370,6 +547,9 @@ struct PendingInfo {
     /// The run replaces or creates the canonical directory and its marker row.
     canonical_touched: bool,
     link_created: bool,
+    /// Backup of the source whose content became the canonical copy.
+    #[serde(default)]
+    winner_backup: Option<String>,
     /// Directories this run creates (outermost first); removed again if empty.
     created_dirs: Vec<String>,
     prior: Option<PriorItem>,
@@ -515,7 +695,7 @@ fn run(
             return;
         }
     };
-    let recovered = recover_pending_locked(home, &conn);
+    let recovered = recover_pending_locked(state.root_dir.as_std_path(), home, &conn);
     if let Some(bad) = recovered
         .iter()
         .find(|r| r.result == LocalOutcome::Failed && r.id == row_id(slug))
@@ -940,13 +1120,18 @@ fn backup_locations(home: &Path, backups: &[(PathBuf, camino::Utf8PathBuf)]) -> 
         .join(", ")
 }
 
-fn finish_undo(undone: Vec<String>, kept: &str) -> String {
-    if undone.is_empty() {
-        format!("Everything was put back as it was (checked against the backup). Your backup is at {kept}.")
+fn finish_undo(rb: Rollback, kept: &str) -> String {
+    let notes = if rb.notes.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", rb.notes.join(" "))
+    };
+    if rb.errs.is_empty() {
+        format!("Everything was put back as it was (checked against the backup). Your backup is at {kept}.{notes}")
     } else {
         format!(
-            "Putting things back did not fully work ({}). Your originals are safe in the backup at {kept}; the next Scenery command will try again.",
-            undone.join("; ")
+            "Putting things back did not fully work ({}). Your originals are safe in the backup at {kept}; the next Scenery command will try again.{notes}",
+            rb.errs.join("; ")
         )
     }
 }
@@ -1035,6 +1220,9 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
         }
     }
     info.created_dirs = dirs.iter().map(|d| skey(d)).collect();
+    info.winner_backup = ctx
+        .winner
+        .and_then(|w| info.backups.get(&skey(&sources[w].path)).cloned());
     persist(conn, slug, canonical, &originals, info)?;
     crash(ctx, Stage::AfterPendingRow)?;
 
@@ -1119,6 +1307,7 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
             conv.rollback();
             return Err(e.into());
         }
+        crash(ctx, Stage::AfterCommitRecorded)?; // `conv` is dropped: intent is `Marked`
         conv.finish();
         crash(ctx, Stage::AfterCommit)?;
 
@@ -1158,10 +1347,17 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
         if same_path(p, canonical) {
             continue;
         }
-        let parent = p.parent().unwrap_or(Path::new("."));
-        let aside = parent.join(format!(".{slug}.scenery-aside-{}", unique_token()));
+        // Asides live in the data dir, never inside a skills folder.
+        let token_dir = state
+            .root_dir
+            .as_std_path()
+            .join("asides")
+            .join(unique_token());
+        let aside = token_dir.join(slug);
         info.asides.insert(skey(p), skey(&aside));
         persist(conn, slug, canonical, &originals, info)?;
+        crash(ctx, Stage::AfterAsideRecorded)?;
+        fs::create_dir_all(&token_dir).context("could not create the aside folder")?;
         move_dir(hooks, p, &aside)
             .with_context(|| format!("could not move {} aside", tilde(home, p)))?;
     }
@@ -1180,6 +1376,7 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
         // The path is free, so anything link_dir leaves there is its own work.
         info.link_created = true;
         persist(conn, slug, canonical, &originals, info)?;
+        crash(ctx, Stage::AfterLinkRecorded)?;
         let mode = (hooks.link)(canonical, claude_link);
         if !matches!(mode, Ok(LinkMode::Symlink)) {
             let _ = remove_any(claude_link);
@@ -1197,7 +1394,8 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
     }
     crash(ctx, Stage::AfterLink)?;
 
-    // Done: the row becomes `managed`.
+    // Done: the row becomes `managed`. The aside record stays until the
+    // aside copies are deleted, so a crash here is cleaned up later.
     let mut original_paths: Vec<String> = info
         .prior
         .as_ref()
@@ -1208,33 +1406,53 @@ fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result
             original_paths.push(p.clone());
         }
     }
-    local_state::upsert(
-        conn,
-        &LocalItem {
-            id: row_id(slug),
-            kind: "skill".into(),
-            slug: slug.to_string(),
-            state: "managed".into(),
-            canonical_path: Some(skey(canonical)),
-            original_paths,
-            prev_value: None,
-            changed_at: now,
-        },
-    )?;
+    let managed = |prev: Option<String>| LocalItem {
+        id: row_id(slug),
+        kind: "skill".into(),
+        slug: slug.to_string(),
+        state: "managed".into(),
+        canonical_path: Some(skey(canonical)),
+        original_paths: original_paths.clone(),
+        prev_value: prev,
+        changed_at: now.clone(),
+    };
+    let record = if info.asides.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&*info).context("encode aside record")?)
+    };
+    local_state::upsert(conn, &managed(record))?;
+    crash(ctx, Stage::AfterManaged)?;
 
-    // The aside copies are backed up and replaced; drop them.
+    // The aside copies are backed up and replaced; drop them, then the record.
+    let mut left = false;
     for aside in info.asides.values() {
-        if let Err(e) = remove_any(Path::new(aside)) {
-            warn!(error = %e, "local manage: could not delete an aside copy; it is hidden and backed up");
+        let dir = Path::new(aside).parent().unwrap_or(Path::new(aside));
+        if let Err(e) = remove_tree(dir) {
+            warn!(error = %e, "local manage: could not delete an aside copy; it is backed up and retried later");
+            left = true;
         }
+    }
+    if !left && !info.asides.is_empty() {
+        info.asides.clear();
+        local_state::upsert(conn, &managed(None))?;
     }
     Ok(())
 }
 
 // ── Undo and recovery ───────────────────────────────────────────────────────────
 
+/// What a rollback did.
+#[derive(Default)]
+struct Rollback {
+    /// What could not be undone.
+    errs: Vec<String>,
+    /// Things worth telling the user (content kept beside, left as it is).
+    notes: Vec<String>,
+}
+
 /// In-process undo after a failure: the same code recovery runs.
-fn undo(ctx: &Ctx, info: &PendingInfo) -> Vec<String> {
+fn undo(ctx: &Ctx, info: &PendingInfo) -> Rollback {
     rollback_info(
         info,
         ctx.slug,
@@ -1245,99 +1463,164 @@ fn undo(ctx: &Ctx, info: &PendingInfo) -> Vec<String> {
     )
 }
 
-fn recover_pending_locked(home: &Path, conn: &Connection) -> Vec<LocalResult> {
+fn recover_pending_locked(root: &Path, home: &Path, conn: &Connection) -> Vec<LocalResult> {
     let rows = match local_state::list(conn) {
         Ok(r) => r,
         Err(_) => return Vec::new(),
     };
+    let backups_hint = tilde(home, &root.join("restore-backups"));
     let mut results = Vec::new();
-    for row in rows
-        .into_iter()
-        .filter(|r| r.kind == "skill" && r.state == "pending")
-    {
+    for row in rows.into_iter().filter(|r| r.kind == "skill") {
+        let pending = row.state == "pending";
+        let leftover = row.state == "managed" && row.prev_value.is_some();
+        if !pending && !leftover {
+            continue;
+        }
         let fail = |msg: String| LocalResult::new(&row.id, LocalOutcome::Failed, msg);
-        let info: PendingInfo = match row
-            .prev_value
-            .as_deref()
-            .map(serde_json::from_str)
-            .unwrap_or_else(|| Ok(PendingInfo::default()))
-        {
-            Ok(i) => i,
-            Err(_) => {
-                results.push(fail(
-                    "Its recovery record is unreadable; the originals are in the backups."
-                        .to_string(),
-                ));
+        let info: PendingInfo = match row.prev_value.as_deref().map(serde_json::from_str) {
+            Some(Ok(i)) => i,
+            None if pending => PendingInfo::default(),
+            _ if leftover => continue, // not an aside record
+            _ => {
+                results.push(fail(format!(
+                    "The saved recovery record is not usable, so nothing was changed. Your originals are in the backups under {backups_hint}."
+                )));
                 continue;
             }
         };
-        if validate_single_component("skill name", &row.slug).is_err() {
-            results.push(fail("Its record has an invalid name.".into()));
+        let unusable = validate_info(&info, &row.slug, root, home)
+            .err()
+            .or_else(|| {
+                validate_single_component("skill name", &row.slug)
+                    .err()
+                    .map(|e| e.to_string())
+            });
+        if let Some(why) = unusable {
+            results.push(fail(format!(
+                "The saved recovery record is not usable ({}), so nothing was changed. Your originals are in the backups under {backups_hint}.",
+                mask(home, &why)
+            )));
+            continue;
+        }
+        if leftover {
+            // Aside copies of a finished manage: delete those that still equal
+            // their backup.
+            let mut kept: Vec<String> = Vec::new();
+            for (orig, aside) in &info.asides {
+                let a = Path::new(aside);
+                if !exists_no_follow(a) {
+                    continue;
+                }
+                let same =
+                    info.backups.get(orig).map(Path::new).and_then(fp) == fp(a) && fp(a).is_some();
+                if same {
+                    let dir = a.parent().unwrap_or(a);
+                    if remove_tree(dir).is_err() {
+                        kept.push(tilde(home, a));
+                    }
+                } else {
+                    kept.push(tilde(home, a));
+                }
+            }
+            if kept.is_empty() {
+                let mut cleared = LocalItem {
+                    prev_value: None,
+                    ..row.clone()
+                };
+                cleared.changed_at = scenery_core::timefmt::now_rfc3339();
+                let _ = local_state::upsert(conn, &cleared);
+            } else {
+                results.push(LocalResult::new(
+                    &row.id,
+                    LocalOutcome::Managed,
+                    format!(
+                        "A leftover copy was kept because it could not be removed or differs from its backup: {}.",
+                        kept.join(", ")
+                    ),
+                ));
+            }
             continue;
         }
         let canonical = home.join(".agents").join("skills").join(&row.slug);
         let claude_link = home.join(".claude").join("skills").join(&row.slug);
-        let errs = rollback_info(&info, &row.slug, &canonical, &claude_link, conn, home);
-        if errs.is_empty() {
+        let rb = rollback_info(&info, &row.slug, &canonical, &claude_link, conn, home);
+        if rb.errs.is_empty() {
+            let extra = if rb.notes.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", rb.notes.join(" "))
+            };
             results.push(LocalResult::new(
                 &row.id,
                 LocalOutcome::Restored,
-                "An interrupted attempt to manage this skill was undone; your original is back.",
+                format!(
+                    "An interrupted attempt to manage this skill was undone; your original is back.{extra}"
+                ),
             ));
         } else {
             results.push(fail(format!(
                 "Could not fully undo an interrupted attempt ({}). Your originals are in the backups.",
-                errs.join("; ")
+                rb.errs.join("; ")
             )));
         }
     }
     results
 }
 
-/// Whether `dir` is something this run could have created: it carries
-/// Scenery's own `local_managed` sidecar, or it is identical to a backup.
-fn shown_ours(dir: &Path, info: &PendingInfo) -> bool {
-    if let Ok(text) = fs::read_to_string(dir.join(SIDECAR)) {
-        if serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("origin").and_then(|o| o.as_str().map(str::to_owned)))
-            .as_deref()
-            == Some(ORIGIN_LOCAL_MANAGED)
-        {
-            return true;
+/// Put a moved-aside original back, looking at the disk: the move may not have
+/// started, may be done, or (cross-device) may have stopped half way. It never
+/// deletes or replaces anything at `orig` that is not provably part of the
+/// backup (rule A): such content stays, and the original is put beside it.
+/// Returns the path the content went to when it was not `orig`.
+fn put_back(orig: &Path, aside: &Path, backup: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let real = Hooks::real();
+    let aside_ok = backup.is_some_and(|b| fp(aside).is_some() && fp(aside) == fp(b));
+    let move_to = |dest: &Path| -> Result<(), String> {
+        if aside_ok {
+            move_dir(&real, aside, dest).map_err(|e| format!("{e:#}"))?;
+        } else if let Some(b) = backup {
+            restore_from_backup(b, dest).map_err(|e| format!("{e:#}"))?;
+            let _ = remove_tree(aside);
+        } else {
+            return Err("its aside copy is incomplete and there is no backup".into());
         }
-    }
-    match fp(dir) {
-        Some(h) => info
-            .backups
-            .values()
-            .any(|b| fp(Path::new(b)).as_deref() == Some(h.as_str())),
-        None => false,
-    }
-}
-
-/// Put a moved-aside original back. Looks at the disk: the move may not have
-/// started, may be done, or (cross-device) may have stopped half way.
-fn put_back(orig: &Path, aside: &Path, backup: Option<&Path>) -> Result<(), String> {
-    let bfp = backup.and_then(fp);
+        Ok(())
+    };
+    let done = |r: Result<(), String>| r;
     match (exists_no_follow(orig), exists_no_follow(aside)) {
-        (true, false) => Ok(()),
-        (false, true) => fs::rename(aside, orig).map_err(|e| e.to_string()),
+        (true, false) => Ok(None),
+        (false, true) => done(move_to(orig)).map(|()| None),
         (false, false) => match backup {
-            Some(b) => restore_from_backup(b, orig).map_err(|e| format!("{e:#}")),
+            Some(b) => restore_from_backup(b, orig)
+                .map(|()| None)
+                .map_err(|e| format!("{e:#}")),
             None => Err("original and its aside copy are both missing".into()),
         },
         (true, true) => {
-            let (Some(b), Some(of), Some(af)) = (bfp, fp(orig), fp(aside)) else {
-                return Err("both the original and its aside copy exist".into());
+            let Some(b) = backup else {
+                return Err(
+                    "both the original and its aside copy exist and no backup is recorded".into(),
+                );
             };
-            if of == b {
-                remove_any(aside).map_err(|e| e.to_string())
-            } else if af == b {
-                remove_any(orig).map_err(|e| e.to_string())?;
-                fs::rename(aside, orig).map_err(|e| e.to_string())
+            let orig_is_dir = fs::symlink_metadata(orig)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false);
+            if orig_is_dir && fp(orig).is_some() && fp(orig) == fp(b) {
+                // The move never started or the copy was not finished: the
+                // original is whole.
+                remove_tree(aside.parent().unwrap_or(aside)).map_err(|e| e.to_string())?;
+                Ok(None)
+            } else if orig_is_dir && is_subset(orig, b) {
+                // A removal that stopped half way: everything left is in the
+                // backup, so complete it in place.
+                remove_tree(orig).map_err(|e| e.to_string())?;
+                done(move_to(orig))?;
+                Ok(None)
             } else {
-                Err("both the original and its aside copy differ from the backup".into())
+                // New content nobody backed up: keep it exactly as it is.
+                let dest = beside_name(orig);
+                done(move_to(&dest))?;
+                Ok(Some(dest))
             }
         }
     }
@@ -1359,8 +1642,9 @@ fn restore_from_backup(backup: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Undo what `info` says a run did, deciding by what is on disk. Never
-/// deletes a directory it cannot show this run created. Returns what could
-/// not be undone; when that is empty the `pending` row is deleted (or the row
+/// deletes or replaces a directory it cannot show this run created and that
+/// still equals what the run built (rules A and B): anything else is kept and
+/// reported. When `errs` is empty the `pending` row is deleted (or the row
 /// that was there before is put back).
 fn rollback_info(
     info: &PendingInfo,
@@ -1369,9 +1653,9 @@ fn rollback_info(
     claude_link: &Path,
     conn: &Connection,
     home: &Path,
-) -> Vec<String> {
-    let mut errs: Vec<String> = Vec::new();
-    let mut note = |what: String, e: String| errs.push(format!("{what}: {}", mask(home, &e)));
+) -> Rollback {
+    let mut rb = Rollback::default();
+    let mut settled: Vec<String> = Vec::new();
 
     // The link, only if this run made it and it still is that symlink.
     if info.link_created {
@@ -1383,7 +1667,10 @@ fn rollback_info(
                         .unwrap_or(false));
             if ours {
                 if let Err(e) = fs::remove_file(claude_link) {
-                    note("the Claude Code link".into(), e.to_string());
+                    rb.errs.push(format!(
+                        "the Claude Code link: {}",
+                        mask(home, &e.to_string())
+                    ));
                 }
             }
         }
@@ -1392,62 +1679,108 @@ fn rollback_info(
     // Asides back to where they were.
     for (orig, aside) in &info.asides {
         let backup = info.backups.get(orig).map(PathBuf::from);
-        if let Err(e) = put_back(Path::new(orig), Path::new(aside), backup.as_deref()) {
-            note(format!("moving {} back", tilde(home, Path::new(orig))), e);
+        match put_back(Path::new(orig), Path::new(aside), backup.as_deref()) {
+            Ok(None) => {
+                if let Some(dir) = Path::new(aside).parent() {
+                    let _ = fs::remove_dir(dir); // the token folder, if empty
+                }
+            }
+            Ok(Some(dest)) => {
+                settled.push(orig.clone());
+                rb.notes.push(format!(
+                    "{} now holds something new, so it was left as it is; your original is at {}.",
+                    tilde(home, Path::new(orig)),
+                    tilde(home, &dest)
+                ));
+            }
+            Err(e) => rb.errs.push(format!(
+                "moving {} back: {}",
+                tilde(home, Path::new(orig)),
+                mask(home, &e)
+            )),
         }
     }
 
     // The canonical directory.
     if info.canonical_touched {
-        let canon_backup = info.backups.get(&skey(canonical)).map(PathBuf::from);
-        let present = exists_no_follow(canonical);
-        let r: Result<(), String> = if !info.canonical_existed {
-            if !present {
-                Ok(())
-            } else if shown_ours(canonical, info) {
-                remove_any(canonical).map_err(|e| e.to_string())
-            } else {
-                Err("left it alone: it cannot be shown to have been created by Scenery".into())
-            }
-        } else {
-            match &canon_backup {
-                None => Err("no backup of the original copy is recorded".into()),
-                Some(b) if !present => {
-                    restore_from_backup(b, canonical).map_err(|e| format!("{e:#}"))
+        let canon_key = skey(canonical);
+        let canon_backup = info.backups.get(&canon_key).map(PathBuf::from);
+        let winner_backup = info.winner_backup.as_ref().map(PathBuf::from);
+        let mut need_restore = info.canonical_existed;
+        if exists_no_follow(canonical) {
+            let untouched = canon_backup
+                .as_deref()
+                .is_some_and(|b| fp(canonical).is_some() && fp(canonical) == fp(b));
+            if untouched {
+                need_restore = false;
+            } else if !has_our_sidecar(canonical) {
+                // Not something this run wrote (or someone replaced it): keep it.
+                need_restore = false;
+                settled.push(canon_key.clone());
+                rb.notes.push(format!(
+                    "{} is not Scenery's new copy, so it was left as it is.",
+                    tilde(home, canonical)
+                ));
+            } else if winner_backup
+                .as_deref()
+                .is_some_and(|w| tree_equal(canonical, w, Some(SIDECAR)))
+            {
+                if let Err(e) = remove_tree(canonical) {
+                    rb.errs.push(format!(
+                        "restoring {}: {}",
+                        tilde(home, canonical),
+                        mask(home, &e.to_string())
+                    ));
+                    need_restore = false;
                 }
-                Some(b) => {
-                    if fp(canonical) == fp(b) {
-                        Ok(())
-                    } else if shown_ours(canonical, info) && fp(canonical) != fp(b) {
-                        // Scenery's uncommitted or committed new tree: swap the
-                        // original back in beside it.
-                        (|| -> Result<()> {
-                            let tmp = canonical
-                                .with_file_name(format!(".{slug}.scenery-undo-{}", unique_token()));
-                            copy_tree(b, &tmp)
-                                .context("could not rebuild the original from its backup")?;
-                            sync_dir_modes(b, &tmp);
-                            if let Err(e) = remove_any(canonical) {
-                                let _ = remove_any(&tmp);
-                                return Err(e).context("could not remove the new copy");
-                            }
-                            fs::rename(&tmp, canonical).context("could not put the original back")
-                        })()
-                        .map_err(|e| format!("{e:#}"))
-                    } else {
-                        Err("left it alone: it cannot be shown to be Scenery's new copy".into())
+            } else {
+                // Edited since Scenery built it: keep the edits.
+                let dest = beside_name(canonical);
+                match fs::rename(canonical, &dest) {
+                    Ok(()) => {
+                        let _ = remove_tree(&dest.join(SIDECAR));
+                        rb.notes.push(format!(
+                            "{} was edited after Scenery copied it, so your edited version was kept at {}.",
+                            tilde(home, canonical),
+                            tilde(home, &dest)
+                        ));
+                    }
+                    Err(e) => {
+                        need_restore = false;
+                        rb.errs.push(format!(
+                            "keeping the edited copy of {}: {}",
+                            tilde(home, canonical),
+                            mask(home, &e.to_string())
+                        ));
                     }
                 }
             }
-        };
-        if let Err(e) = r {
-            note(format!("restoring {}", tilde(home, canonical)), e);
+        }
+        if need_restore && !exists_no_follow(canonical) {
+            match &canon_backup {
+                Some(b) => {
+                    if let Err(e) = restore_from_backup(b, canonical) {
+                        rb.errs.push(format!(
+                            "restoring {}: {}",
+                            tilde(home, canonical),
+                            mask(home, &format!("{e:#}"))
+                        ));
+                    }
+                }
+                None => rb.errs.push(format!(
+                    "restoring {}: no backup of the original copy is recorded",
+                    tilde(home, canonical)
+                )),
+            }
         }
         // The ownership row, only if it is the one this run wrote.
         let key = skey(canonical);
         if marker_provenance(conn, &key).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED) {
             if let Err(e) = delete_marker_row(conn, &key) {
-                note("the ownership record".into(), format!("{e:#}"));
+                rb.errs.push(format!(
+                    "the ownership record: {}",
+                    mask(home, &format!("{e:#}"))
+                ));
             }
         }
     }
@@ -1457,20 +1790,21 @@ fn rollback_info(
         let _ = fs::remove_dir(d);
     }
 
-    // The honest check: every original holds a tree identical to its backup.
+    // The honest check: every original holds a tree identical to its backup,
+    // unless it was deliberately left alone above.
     for (orig, backup) in &info.backups {
+        if settled.contains(orig) {
+            continue;
+        }
         if fp(Path::new(orig)).is_none() || fp(Path::new(orig)) != fp(Path::new(backup)) {
-            note(
-                format!(
-                    "{} was not confirmed identical to its backup",
-                    tilde(home, Path::new(orig))
-                ),
-                "check it against the backup".into(),
-            );
+            rb.errs.push(format!(
+                "{} was not confirmed identical to its backup",
+                tilde(home, Path::new(orig))
+            ));
         }
     }
 
-    if errs.is_empty() {
+    if rb.errs.is_empty() {
         let r = match &info.prior {
             Some(p) => local_state::upsert(
                 conn,
@@ -1488,13 +1822,13 @@ fn rollback_info(
             None => local_state::delete(conn, &row_id(slug)),
         };
         if let Err(e) = r {
-            errs.push(format!(
+            rb.errs.push(format!(
                 "the free-mode record: {}",
                 mask(home, &format!("{e:#}"))
             ));
         }
     }
-    errs
+    rb
 }
 
 // ── Filesystem helpers ──────────────────────────────────────────────────────────

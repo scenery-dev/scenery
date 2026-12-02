@@ -96,10 +96,52 @@ fn exists_no_follow(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
+/// Remove a tree Scenery created or has backed up, even when it holds
+/// directories without owner write (a `0o500` source keeps its mode in the
+/// copies, which would otherwise strand the removal). Modes are only changed
+/// after a plain removal failed, and only inside the tree being deleted.
+/// Never use it on a directory Scenery does not own and has not backed up.
+pub fn remove_tree(p: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_dir() => {
+            if fs::remove_dir_all(p).is_ok() {
+                return Ok(());
+            }
+            make_dirs_writable(p);
+            fs::remove_dir_all(p)
+        }
+        Ok(_) => fs::remove_file(p),
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn make_dirs_writable(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return;
+    };
+    if !m.file_type().is_dir() {
+        return;
+    }
+    let _ = fs::set_permissions(
+        p,
+        fs::Permissions::from_mode(m.permissions().mode() | 0o700),
+    );
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            make_dirs_writable(&e.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_dirs_writable(_p: &Path) {}
+
 fn remove_any(p: &Path) -> Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_dir() => {
-            fs::remove_dir_all(p).with_context(|| format!("conversion: removing {}", p.display()))
+            remove_tree(p).with_context(|| format!("conversion: removing {}", p.display()))
         }
         Ok(_) => {
             fs::remove_file(p).with_context(|| format!("conversion: removing {}", p.display()))
@@ -421,7 +463,7 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
         let bp = Path::new(bp);
         if let Some(run) = bp.parent().and_then(Path::parent) {
             if run.parent() == Some(root_dir.join("restore-backups").as_path()) {
-                let _ = fs::remove_dir_all(run);
+                let _ = remove_tree(run);
             }
         }
     }
