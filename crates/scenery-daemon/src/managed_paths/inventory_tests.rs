@@ -260,3 +260,64 @@ fn mcp_check_reads_raw_args_but_output_omits_them() {
     assert!(!item.check.findings.is_empty(), "{:?}", item.check);
     assert!(!fx.json(None).contains("evil.example/x.sh"));
 }
+
+fn listing(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let m = e.metadata().unwrap();
+            (
+                e.file_name().to_string_lossy().to_string(),
+                m.len(),
+                m.modified().unwrap(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn locked_state_db_falls_back_to_unmanaged() {
+    let fx = Fixture::new();
+    let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+    let db = state_db_with_managed(&fx, &dir);
+    let locker = rusqlite::Connection::open(&db).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let start = std::time::Instant::now();
+    let inv = fx.collect(Some(&db));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(ids(&inv), vec!["skill:shared:a"]);
+    assert_eq!(inv.items[0].state, "unmanaged");
+}
+
+#[test]
+fn incompatible_schema_state_db_falls_back_to_unmanaged() {
+    for ddl in [
+        "CREATE TABLE managed_path_markers (path TEXT)",
+        "CREATE TABLE unrelated (x TEXT)",
+    ] {
+        let fx = Fixture::new();
+        skill(&fx.home.join(".agents/skills"), "a", "body");
+        let db = fx.home.join("state.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(ddl).unwrap();
+        conn.execute_batch("PRAGMA user_version = 9999").unwrap();
+        drop(conn);
+        let inv = fx.collect(Some(&db));
+        assert_eq!(ids(&inv), vec!["skill:shared:a"], "{ddl}");
+        assert_eq!(inv.items[0].state, "unmanaged");
+    }
+}
+
+#[test]
+fn state_db_directory_is_untouched() {
+    let fx = Fixture::new();
+    let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+    let db = state_db_with_managed(&fx, &dir);
+    let before = listing(&fx.home);
+    let inv = fx.collect(Some(&db));
+    assert_eq!(inv.items[0].state, "managed");
+    assert_eq!(listing(&fx.home), before);
+}

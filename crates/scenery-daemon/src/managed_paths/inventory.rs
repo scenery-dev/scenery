@@ -79,6 +79,8 @@ fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .and_then(|c| {
+            // Fail fast on a locked db instead of rusqlite's 5 s default wait.
+            c.busy_timeout(std::time::Duration::from_millis(100))?;
             c.query_row("SELECT COUNT(*) FROM managed_path_markers", [], |r| {
                 r.get::<_, i64>(0)
             })
