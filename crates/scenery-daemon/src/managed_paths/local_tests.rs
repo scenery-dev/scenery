@@ -614,3 +614,448 @@ fn a_second_process_is_refused_while_the_lock_is_held() {
     assert_eq!(snapshot(&env.home), before);
     drop(held);
 }
+
+// ── Fix round 1 ─────────────────────────────────────────────────────────────────
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn mkdir_mode(p: &Path, mode: u32) {
+    fs::create_dir_all(p).unwrap();
+    fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn mode_of(p: &Path) -> u32 {
+    fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+// F1: containment
+
+#[test]
+fn sources_outside_the_skills_folders_are_never_touched() {
+    let env = Env::new();
+    // Right name, wrong place.
+    let repo = env.home.join("code/repo/x");
+    skill(&repo, "x");
+    // Right place, wrong name.
+    skill(&env.claude("other"), "o");
+    // The home directory itself (holds a SKILL.md) and the filesystem root.
+    fs::write(env.home.join("SKILL.md"), "home skill").unwrap();
+    let before = snapshot(&env.home);
+    let r = manage_skill(
+        &env.state,
+        &env.home,
+        "x",
+        &[
+            env.src("outside", &repo),
+            env.src("wrong-name", &env.claude("other")),
+            env.src("home", &env.home),
+            env.src("root", Path::new("/")),
+        ],
+        None,
+    );
+    for x in &r {
+        assert_eq!(x.result, LocalOutcome::Unsupported, "{x:?}");
+        assert_eq!(
+            x.message,
+            "not in a skills folder Scenery manages; left as it is"
+        );
+    }
+    assert_eq!(snapshot(&env.home), before);
+    assert_eq!(adopted_entries(&env), 0);
+}
+
+// F2: a commit that cannot be recorded
+
+#[test]
+fn a_failed_commit_undoes_everything_and_recovery_deletes_nothing() {
+    for claude_only in [false, true] {
+        let env = Env::new();
+        let (slug, path) = if claude_only {
+            ("k", env.claude("k"))
+        } else {
+            ("k", env.agents("k"))
+        };
+        skill(&path, "keep");
+        let before = snapshot(&env.home);
+        let hooks = Hooks {
+            before_commit: || Err(anyhow::anyhow!("injected commit failure")),
+            ..Hooks::real()
+        };
+        let r = only(manage_skill_with(
+            &env.state,
+            &env.home,
+            slug,
+            &[env.src("skill:x:k", &path)],
+            None,
+            &hooks,
+        ));
+        assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+        assert!(r.message.contains("injected commit failure"));
+        assert_eq!(snapshot(&env.home), before);
+        recover_interrupted(&env.state);
+        assert!(recover_pending(&env.state, &env.home).is_empty());
+        assert_eq!(snapshot(&env.home), before, "recovery deleted nothing");
+        assert!(local_state::list(&env.conn()).unwrap().is_empty());
+    }
+}
+
+// F3: the Claude link
+
+#[test]
+fn a_correct_preexisting_link_is_kept_and_never_removed() {
+    let env = Env::new();
+    skill(&env.agents("s"), "s");
+    fs::create_dir_all(env.claude("s").parent().unwrap()).unwrap();
+    symlink(env.agents("s"), env.claude("s")).unwrap();
+
+    // A later failure leaves the user's link alone.
+    let hooks = Hooks {
+        before_commit: || Err(anyhow::anyhow!("boom")),
+        ..Hooks::real()
+    };
+    let before = snapshot(&env.home);
+    let r = only(manage_skill_with(
+        &env.state,
+        &env.home,
+        "s",
+        &[env.src("skill:shared:s", &env.agents("s"))],
+        None,
+        &hooks,
+    ));
+    assert_eq!(r.result, LocalOutcome::Failed);
+    assert_eq!(snapshot(&env.home), before);
+
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "s",
+        &[env.src("skill:shared:s", &env.agents("s"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    assert_eq!(fs::read_link(env.claude("s")).unwrap(), env.agents("s"));
+}
+
+#[test]
+fn claude_skills_folder_that_is_a_link_to_agents_skills_just_works() {
+    let env = Env::new();
+    skill(&env.agents("t"), "t");
+    fs::create_dir_all(env.home.join(".claude")).unwrap();
+    symlink(
+        env.home.join(".agents/skills"),
+        env.home.join(".claude/skills"),
+    )
+    .unwrap();
+    mkdir_mode(&env.agents("t").join("sub"), 0o750);
+    let before = snapshot(&env.agents("t"));
+
+    let hooks = Hooks {
+        before_commit: || Err(anyhow::anyhow!("boom")),
+        ..Hooks::real()
+    };
+    let r = only(manage_skill_with(
+        &env.state,
+        &env.home,
+        "t",
+        &[env.src("skill:shared:t", &env.agents("t"))],
+        None,
+        &hooks,
+    ));
+    assert_eq!(r.result, LocalOutcome::Failed);
+    assert_eq!(
+        snapshot(&env.agents("t")),
+        before,
+        "tree and modes untouched"
+    );
+
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "t",
+        &[env.src("skill:shared:t", &env.agents("t"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    assert!(fs::symlink_metadata(env.agents("t"))
+        .unwrap()
+        .file_type()
+        .is_dir());
+    assert!(env.home.join(".claude/skills").is_symlink());
+    assert_eq!(mode_of(&env.agents("t").join("sub")), 0o750);
+}
+
+// F4: crash recovery
+
+static CRASH_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+const STAGES: [Stage; 7] = [
+    Stage::AfterBackups,
+    Stage::AfterPendingRow,
+    Stage::AfterSwap,
+    Stage::AfterCommit,
+    Stage::AfterMarkerRow,
+    Stage::AfterAsides,
+    Stage::AfterLink,
+];
+
+fn crash_hooks() -> Hooks {
+    Hooks {
+        crash: |st| STAGES.iter().position(|s| *s == st) == Some(CRASH_AT.load(Ordering::SeqCst)),
+        ..Hooks::real()
+    }
+}
+
+fn crash_scenario(replace: bool) {
+    for (n, stage) in STAGES.iter().enumerate() {
+        let env = Env::new();
+        let (slug, sources, keep): (&str, Vec<SkillSource>, Option<&str>) = if replace {
+            skill(&env.agents("e"), "shared");
+            skill(&env.claude("e"), "claude");
+            mkdir_mode(&env.claude("e").join("d"), 0o750);
+            (
+                "e",
+                vec![
+                    env.src("skill:shared:e", &env.agents("e")),
+                    env.src("skill:claude:e", &env.claude("e")),
+                ],
+                Some("skill:claude:e"),
+            )
+        } else {
+            skill(&env.claude("b"), "bee");
+            mkdir_mode(&env.claude("b").join("d"), 0o700);
+            ("b", vec![env.src("skill:claude:b", &env.claude("b"))], None)
+        };
+        let before = snapshot(&env.home);
+
+        CRASH_AT.store(n, Ordering::SeqCst);
+        let r = manage_skill_with(&env.state, &env.home, slug, &sources, keep, &crash_hooks());
+        CRASH_AT.store(usize::MAX, Ordering::SeqCst);
+        assert!(
+            r.iter().all(|x| x.result == LocalOutcome::Failed),
+            "{stage:?}: {r:?}"
+        );
+
+        recover_interrupted(&env.state);
+        let rec = recover_pending(&env.state, &env.home);
+        if n >= 1 {
+            assert_eq!(rec.len(), 1, "{stage:?}");
+            assert_eq!(rec[0].result, LocalOutcome::Restored, "{stage:?}: {rec:?}");
+        }
+        assert_eq!(snapshot(&env.home), before, "{stage:?}: home restored");
+        assert!(
+            local_state::list(&env.conn()).unwrap().is_empty(),
+            "{stage:?}"
+        );
+        assert!(row_origin(&env, &env.agents(slug)).is_none(), "{stage:?}");
+
+        // A fresh manage of the same slug succeeds.
+        let r = manage_skill(&env.state, &env.home, slug, &sources, keep);
+        assert!(
+            r.iter().all(|x| x.result == LocalOutcome::Managed),
+            "{stage:?}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_crash_at_any_step_is_undone_for_a_claude_only_skill() {
+    crash_scenario(false);
+}
+
+#[test]
+fn a_crash_at_any_step_is_undone_when_a_differing_copy_replaces_the_canonical() {
+    crash_scenario(true);
+}
+
+#[test]
+fn manage_recovers_a_pending_attempt_before_doing_anything_else() {
+    let env = Env::new();
+    skill(&env.claude("b"), "bee");
+    skill(&env.claude("c"), "cee");
+    let before = snapshot(&env.home);
+    CRASH_AT.store(5, Ordering::SeqCst); // after the aside moves
+    manage_skill_with(
+        &env.state,
+        &env.home,
+        "b",
+        &[env.src("skill:claude:b", &env.claude("b"))],
+        None,
+        &crash_hooks(),
+    );
+    CRASH_AT.store(usize::MAX, Ordering::SeqCst);
+    assert!(!env.claude("b").exists(), "Claude lost the skill mid-crash");
+    // Managing a different slug runs recovery first.
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "c",
+        &[env.src("skill:claude:c", &env.claude("c"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed);
+    assert_eq!(fs::read(env.claude("b").join("SKILL.md")).unwrap(), b"bee");
+    assert!(!before.is_empty());
+}
+
+#[test]
+fn recovery_never_deletes_a_canonical_directory_it_cannot_show_it_created() {
+    let env = Env::new();
+    // A pending row claims the canonical path did not exist, but a user
+    // directory (no sidecar, matches no backup) is sitting there.
+    skill(&env.agents("u"), "users own");
+    let info = PendingInfo {
+        canonical_touched: true,
+        canonical_existed: false,
+        ..Default::default()
+    };
+    persist(&env.conn(), "u", &env.agents("u"), &[], &info).unwrap();
+    let rec = recover_pending(&env.state, &env.home);
+    assert_eq!(rec[0].result, LocalOutcome::Failed, "{rec:?}");
+    assert_eq!(
+        fs::read(env.agents("u").join("SKILL.md")).unwrap(),
+        b"users own"
+    );
+}
+
+#[test]
+fn a_rollback_is_not_reported_complete_unless_the_originals_match_their_backups() {
+    let env = Env::new();
+    let backup = env.home.join("fake-backup");
+    skill(&backup, "x");
+    let mut info = PendingInfo::default();
+    info.backups.insert(
+        env.claude("v").to_string_lossy().to_string(),
+        backup.to_string_lossy().to_string(),
+    );
+    let errs = rollback_info(
+        &info,
+        "v",
+        &env.agents("v"),
+        &env.claude("v"),
+        &env.conn(),
+        &env.home,
+    );
+    assert!(errs.iter().any(|e| e.contains("not confirmed")), "{errs:?}");
+    assert!(finish_undo(errs, "~/b").contains("did not fully work"));
+}
+
+// F5: an incomplete cross-device move
+
+#[test]
+fn a_partial_cross_device_removal_is_undone_from_the_complete_copy() {
+    let env = Env::new();
+    skill(&env.claude("w"), "w");
+    fs::write(env.claude("w").join("more.md"), "more").unwrap();
+    let before = snapshot(&env.claude("w"));
+    let hooks = Hooks {
+        rename: |from, to| {
+            if to.to_string_lossy().contains("scenery-aside") {
+                Err(io::Error::from_raw_os_error(18))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        remove_dir: |p| {
+            fs::remove_file(p.join("notes.md"))?;
+            Err(io::Error::other("injected removal failure"))
+        },
+        ..Hooks::real()
+    };
+    let r = only(manage_skill_with(
+        &env.state,
+        &env.home,
+        "w",
+        &[env.src("skill:claude:w", &env.claude("w"))],
+        None,
+        &hooks,
+    ));
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(
+        r.message.contains("checked against the backup"),
+        "{}",
+        r.message
+    );
+    assert_eq!(snapshot(&env.claude("w")), before);
+    assert!(hidden_leftovers(&env.home.join(".claude/skills")).is_empty());
+    assert!(!env.agents("w").exists());
+}
+
+// F6: Changed only for the changed source
+
+#[test]
+fn only_the_changed_copy_is_changed_the_others_are_refused() {
+    let env = Env::new();
+    skill(&env.agents("y"), "same");
+    skill(&env.claude("y"), "same");
+    let before = snapshot(&env.home);
+    let mut bad = env.src("skill:claude:y", &env.claude("y"));
+    bad.expected_hash = Some("nope".into());
+    let r = manage_skill(
+        &env.state,
+        &env.home,
+        "y",
+        &[env.src("skill:shared:y", &env.agents("y")), bad],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Refused);
+    assert_eq!(
+        r[0].message,
+        "not managed because another copy of this skill changed; scan again"
+    );
+    assert_eq!(r[1].result, LocalOutcome::Changed);
+    assert_eq!(snapshot(&env.home), before);
+}
+
+// F7: modes and messages
+
+#[test]
+fn directory_modes_are_kept_in_the_copy_and_in_the_backup() {
+    let env = Env::new();
+    skill(&env.claude("z"), "z");
+    mkdir_mode(&env.claude("z").join("a750"), 0o750);
+    fs::write(env.claude("z").join("a750/f"), "f").unwrap();
+    mkdir_mode(&env.claude("z").join("a700"), 0o700);
+    fs::write(env.claude("z").join("a700/f"), "f").unwrap();
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "z",
+        &[env.src("skill:claude:z", &env.claude("z"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    assert_eq!(mode_of(&env.agents("z").join("a750")), 0o750);
+    assert_eq!(mode_of(&env.agents("z").join("a700")), 0o700);
+    let entries = env.journal().read_all().unwrap();
+    let backup = PathBuf::from(entries[0].backup_path.clone().unwrap());
+    assert_eq!(mode_of(&backup.join("a750")), 0o750);
+    assert_eq!(mode_of(&backup.join("a700")), 0o700);
+}
+
+#[test]
+fn a_replaced_copy_says_so_and_names_its_backup_even_if_it_differs_only_in_ignored_files() {
+    let env = Env::new();
+    skill(&env.agents("q2"), "same");
+    skill(&env.claude("q2"), "same");
+    fs::write(env.agents("q2").join(".env"), "A=1").unwrap();
+    fs::write(env.claude("q2").join(".env"), "A=2").unwrap();
+    let r = manage_skill(
+        &env.state,
+        &env.home,
+        "q2",
+        &[
+            env.src("skill:shared:q2", &env.agents("q2")),
+            env.src("skill:claude:q2", &env.claude("q2")),
+        ],
+        None,
+    );
+    assert!(r.iter().all(|x| x.result == LocalOutcome::Managed), "{r:?}");
+    assert_eq!(fs::read(env.agents("q2").join(".env")).unwrap(), b"A=1");
+    assert!(
+        r[1].message.starts_with("Replaced by the copy you kept"),
+        "{}",
+        r[1].message
+    );
+    assert!(r[1].message.contains("backed up at"));
+    assert!(!r[1].message.contains(env.home.to_str().unwrap()));
+    assert!(r[0].message.starts_with("Managed."));
+}

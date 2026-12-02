@@ -250,6 +250,31 @@ impl Conversion {
         let _ = fs::remove_file(&self.intent_path);
     }
 
+    /// Fallible first half of a commit, for callers that must not go on when
+    /// the commit cannot be recorded (free mode). Records the committed phase;
+    /// on failure the in-memory phase is left as it was, nothing on disk
+    /// changed, and the caller can still [`rollback`](Self::rollback).
+    /// Follow a success with [`finish`](Self::finish).
+    pub(crate) fn commit_checked(&mut self) -> Result<()> {
+        let before = self.intent.phase;
+        self.intent.phase = Phase::Marked;
+        if let Err(e) = write_intent(&self.intent_path, &self.intent) {
+            self.intent.phase = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Second half of [`commit_checked`](Self::commit_checked): drop the old
+    /// directory and the intent. Failures are logged; recovery finishes them.
+    pub(crate) fn finish(self) {
+        if let Err(e) = remove_any(Path::new(&self.intent.old)) {
+            warn!(error = %e, "conversion: could not remove the old directory (recovery will retry)");
+            return;
+        }
+        let _ = fs::remove_file(&self.intent_path);
+    }
+
     /// Undo everything: original back in place, staging gone, backup dropped.
     /// Failures are logged; the intent stays for startup recovery.
     pub(crate) fn rollback(self) {
@@ -641,6 +666,38 @@ mod tests {
             fs::read(f.target.join("SKILL.md")).unwrap(),
             b"user original"
         );
+    }
+
+    #[test]
+    fn prebacked_swap_into_a_new_path_commits_in_two_steps() {
+        let f = fixture();
+        let new_target = f.skills.join("fresh");
+        let mut c = Conversion::begin(&f.root, "fresh", &new_target).unwrap();
+        fs::write(c.staging().join("SKILL.md"), "new").unwrap();
+        c.swap_prebacked().unwrap();
+        c.commit_checked().unwrap();
+        c.finish();
+        assert_eq!(fs::read(new_target.join("SKILL.md")).unwrap(), b"new");
+        assert!(intents(&f.root).is_empty());
+        // Recovery after a finished commit deletes nothing.
+        recover_interrupted(&f.state);
+        assert!(new_target.join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn a_commit_that_cannot_be_recorded_can_still_be_rolled_back() {
+        let f = fixture();
+        let new_target = f.skills.join("fresh");
+        let mut c = Conversion::begin(&f.root, "fresh", &new_target).unwrap();
+        fs::write(c.staging().join("SKILL.md"), "new").unwrap();
+        c.swap_prebacked().unwrap();
+        // Make the intent file unwritable by putting a directory in its place.
+        fs::remove_file(&c.intent_path).unwrap();
+        fs::create_dir(&c.intent_path).unwrap();
+        assert!(c.commit_checked().is_err());
+        assert_eq!(c.intent.phase, Phase::Swapping);
+        c.rollback();
+        assert!(!new_target.exists(), "the new tree is removed again");
     }
 
     #[test]

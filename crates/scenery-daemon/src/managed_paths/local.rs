@@ -15,24 +15,28 @@
 //!
 //! # Order of work (see [`manage_skill`])
 //!
-//! lock, recover interrupted conversions, classify and hash the sources, back
-//! every source up, build the new tree in a staging directory beside the
-//! canonical path (copy plus sidecar), swap it in under the conversion
-//! protocol ([`super::conversion`]), commit, write the marker row, move the
-//! other sources aside, link Claude Code, write the `local_items` row, delete
-//! the aside copies.
+//! lock, recover interrupted conversions and interrupted manages, classify
+//! and hash the sources, back every source up, write a `pending` `local_items`
+//! row that records everything recovery needs, build the new tree in a
+//! staging directory beside the canonical path (copy plus sidecar), swap it in
+//! under the conversion protocol ([`super::conversion`]), commit, write the
+//! marker row, move the other sources aside, link Claude Code, turn the
+//! `pending` row into `managed`, delete the aside copies.
 //!
 //! The marker row is written AFTER the conversion commits, as the pusher does:
 //! a crash before the commit rolls the canonical path back, and a row written
 //! earlier would then vouch for a directory Scenery never converted.
 //!
-//! # Failure
+//! # Crash and failure safety
 //!
-//! Anything that fails after the backups were taken is undone for this slug
-//! (aside directories moved back, link removed, canonical path restored from
-//! its backup or removed, rows deleted). Backups are always left in place and
-//! the `Failed` message names where they are. If the undo itself fails the
-//! message says so.
+//! The `pending` row (`prev_value` holds a [`PendingInfo`]) is updated right
+//! after each step, and before the aside moves and the link, so it may lag the
+//! disk by one step. Both the in-process undo and [`recover_pending`] run the
+//! same [`rollback_info`], which decides what to undo by looking at the disk,
+//! and never deletes a directory it cannot show this run created. Backups are
+//! always left in place and the `Failed` message names where they are. A
+//! rollback is only reported as complete when every original path again holds
+//! a tree identical to its backup.
 //!
 //! # Locking
 //!
@@ -48,7 +52,7 @@ use super::{
     conversion::{recover_interrupted, Conversion},
     links::{link_dir, link_is_intact, LinkMode},
     marker::{
-        db_ownership, delete_marker_row, insert_db_marker, is_already_marked,
+        db_ownership, delete_marker_row, insert_db_marker, is_already_marked, marker_provenance,
         set_marker_provenance, try_lock_skill_removal, write_file_marker_with, DbOwnership,
         ManagedPathMarker, Provenance, HASH_VERSION_TREE, ORIGIN_LOCAL_MANAGED,
     },
@@ -58,13 +62,14 @@ use rusqlite::Connection;
 use scenery_core::{
     local_state::{self, LocalItem},
     restore_journal::{sha256_hex, RestoreJournal},
-    safe_copy::{copy_tree, unique_token},
+    safe_copy::{copy_tree, tree_fingerprint, unique_token},
     safe_path::validate_single_component,
     skill_tree::survey,
     state::AppState,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -128,7 +133,14 @@ const SIDECAR: &str = ".scenery-managed.json";
 ///
 /// All `sources` share one slug. `keep` names the source whose content wins
 /// when they differ. One result per source, in input order. Never panics and
-/// never touches anything outside `home` and the state directory.
+/// never touches anything outside `home` and the state directory. A source
+/// must be a real directory named `slug` directly inside `~/.agents/skills`
+/// or a client skills folder; anything else is `Unsupported`.
+///
+/// What the copy does not preserve: hard links become independent files, and
+/// extended attributes are kept on macOS but may be lost on Linux. Symlinks
+/// inside the tree stay symlinks, file and directory modes are kept, and
+/// nothing is filtered out.
 pub fn manage_skill(
     state: &AppState,
     home: &Path,
@@ -139,56 +151,86 @@ pub fn manage_skill(
     manage_skill_with(state, home, slug, sources, keep, &Hooks::real())
 }
 
+/// Undo every free-mode manage that a crash or failure left `pending`: put
+/// the originals back, remove what the interrupted run created, delete the
+/// `pending` row. One result per pending row (`Restored`, or `Failed` with
+/// the row kept so the next call retries). Takes the same lock as
+/// [`manage_skill`], which calls this first.
+pub fn recover_pending(state: &AppState, home: &Path) -> Vec<LocalResult> {
+    let _lock = match try_lock_skill_removal(state.db_path.as_std_path()) {
+        Ok(Some(f)) => f,
+        _ => {
+            return vec![LocalResult::new(
+                "skill:*",
+                LocalOutcome::Failed,
+                "Another Scenery command is running; try again in a moment.",
+            )]
+        }
+    };
+    recover_interrupted(state);
+    match Connection::open(&state.db_path) {
+        Ok(conn) => recover_pending_locked(home, &conn),
+        Err(e) => vec![LocalResult::new(
+            "skill:*",
+            LocalOutcome::Failed,
+            format!(
+                "Could not open Scenery's state: {}",
+                mask(home, &e.to_string())
+            ),
+        )],
+    }
+}
+
 // ── Injection points (tests only replace these) ─────────────────────────────────
 
 type RenameFn = fn(&Path, &Path) -> io::Result<()>;
+type RemoveFn = fn(&Path) -> io::Result<()>;
 type LinkFn = fn(&Path, &Path) -> Result<LinkMode>;
 type StepFn = fn() -> Result<()>;
+type CrashFn = fn(Stage) -> bool;
+
+/// Points at which a test can simulate the process dying (no undo runs).
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    AfterBackups,
+    AfterPendingRow,
+    AfterSwap,
+    AfterCommit,
+    AfterMarkerRow,
+    AfterAsides,
+    AfterLink,
+}
 
 struct Hooks {
-    /// Moves a source directory aside (and back on undo).
+    /// Moves a source directory aside.
     rename: RenameFn,
+    /// Removes the old directory after a cross-device copy.
+    remove_dir: RemoveFn,
     /// Makes the Claude Code link.
     link: LinkFn,
     /// Runs just before the staged tree is swapped in.
     before_swap: StepFn,
+    /// Runs where the conversion is committed.
+    before_commit: StepFn,
+    /// `true` = pretend the process died here.
+    crash: CrashFn,
 }
 
 impl Hooks {
     fn real() -> Self {
         Self {
             rename: |from, to| fs::rename(from, to),
+            remove_dir: |p| fs::remove_dir_all(p),
             link: |canonical, link| link_dir(canonical, link, false),
             before_swap: || Ok(()),
+            before_commit: || Ok(()),
+            crash: |_| false,
         }
     }
 }
 
-// ── Entry ───────────────────────────────────────────────────────────────────────
-
-fn manage_skill_with(
-    state: &AppState,
-    home: &Path,
-    slug: &str,
-    sources: &[SkillSource],
-    keep: Option<&str>,
-    hooks: &Hooks,
-) -> Vec<LocalResult> {
-    let mut out: Vec<Option<LocalResult>> = vec![None; sources.len()];
-    run(state, home, slug, sources, keep, hooks, &mut out);
-    out.into_iter()
-        .enumerate()
-        .map(|(i, r)| {
-            r.unwrap_or_else(|| {
-                LocalResult::new(
-                    &sources[i].id,
-                    LocalOutcome::Failed,
-                    "Internal error: no result was produced. Nothing was changed.",
-                )
-            })
-        })
-        .collect()
-}
+// ── Small helpers ───────────────────────────────────────────────────────────────
 
 type Out = [Option<LocalResult>];
 
@@ -253,6 +295,138 @@ fn remove_any(p: &Path) -> io::Result<()> {
     }
 }
 
+/// Full-fidelity fingerprint of a tree (names, types, bytes, link targets).
+fn fp(p: &Path) -> Option<String> {
+    tree_fingerprint(p, &[]).ok()
+}
+
+/// Roots a source may live directly inside: `~/.agents/skills` and the client
+/// skills folders the inventory lists, computed for `home`.
+fn managed_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![
+        home.join(".agents").join("skills"),
+        home.join(".claude").join("skills"),
+        home.join(".pi").join("agent").join("skills"),
+    ];
+    if let Ok(extra) = std::env::var("SCENERY_EXTRA_SKILL_ROOTS") {
+        roots.extend(
+            extra
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    roots
+}
+
+/// A source is only managed when it is named `slug` and sits directly inside
+/// one of [`managed_roots`] (compared canonicalized).
+fn in_managed_folder(home: &Path, slug: &str, path: &Path) -> bool {
+    if path.file_name().and_then(|n| n.to_str()) != Some(slug) {
+        return false;
+    }
+    let Some(parent) = path.parent().and_then(|p| fs::canonicalize(p).ok()) else {
+        return false;
+    };
+    managed_roots(home)
+        .iter()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .any(|r| r == parent)
+}
+
+/// Directories that do not exist yet along `p` (outermost first).
+fn missing_ancestors(p: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = p
+        .ancestors()
+        .take_while(|a| !a.as_os_str().is_empty() && !exists_no_follow(a))
+        .map(Path::to_path_buf)
+        .collect();
+    v.reverse();
+    v
+}
+
+// ── The pending record ──────────────────────────────────────────────────────────
+
+/// The `local_items` row as it was before this run (restored on undo).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PriorItem {
+    state: String,
+    canonical_path: Option<String>,
+    original_paths: Vec<String>,
+    prev_value: Option<String>,
+    changed_at: String,
+}
+
+/// Everything recovery needs, stored as JSON in the `pending` row's
+/// `prev_value`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PendingInfo {
+    /// Original path -> its backup.
+    backups: BTreeMap<String, String>,
+    /// Original path -> where it was moved aside.
+    asides: BTreeMap<String, String>,
+    canonical_existed: bool,
+    /// The run replaces or creates the canonical directory and its marker row.
+    canonical_touched: bool,
+    link_created: bool,
+    /// Directories this run creates (outermost first); removed again if empty.
+    created_dirs: Vec<String>,
+    prior: Option<PriorItem>,
+}
+
+fn row_id(slug: &str) -> String {
+    format!("skill:shared:{slug}")
+}
+
+fn persist(
+    conn: &Connection,
+    slug: &str,
+    canonical: &Path,
+    originals: &[String],
+    info: &PendingInfo,
+) -> Result<()> {
+    local_state::upsert(
+        conn,
+        &LocalItem {
+            id: row_id(slug),
+            kind: "skill".into(),
+            slug: slug.to_string(),
+            state: "pending".into(),
+            canonical_path: Some(canonical.to_string_lossy().to_string()),
+            original_paths: originals.to_vec(),
+            prev_value: Some(serde_json::to_string(info).context("encode pending record")?),
+            changed_at: scenery_core::timefmt::now_rfc3339(),
+        },
+    )
+}
+
+// ── Entry ───────────────────────────────────────────────────────────────────────
+
+fn manage_skill_with(
+    state: &AppState,
+    home: &Path,
+    slug: &str,
+    sources: &[SkillSource],
+    keep: Option<&str>,
+    hooks: &Hooks,
+) -> Vec<LocalResult> {
+    let mut out: Vec<Option<LocalResult>> = vec![None; sources.len()];
+    run(state, home, slug, sources, keep, hooks, &mut out);
+    out.into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            r.unwrap_or_else(|| {
+                LocalResult::new(
+                    &sources[i].id,
+                    LocalOutcome::Failed,
+                    "Internal error: no result was produced. Nothing was changed.",
+                )
+            })
+        })
+        .collect()
+}
+
 enum Plan {
     /// The canonical copy is already Scenery's; only the other copies fold in.
     Existing,
@@ -262,7 +436,24 @@ enum Plan {
     Create,
 }
 
-// ── The work ────────────────────────────────────────────────────────────────────
+/// Everything `execute` needs.
+struct Ctx<'a> {
+    state: &'a AppState,
+    home: &'a Path,
+    slug: &'a str,
+    sources: &'a [SkillSource],
+    todo: &'a [usize],
+    winner: Option<usize>,
+    winner_hash: String,
+    plan: &'a Plan,
+    canonical: &'a Path,
+    claude_link: &'a Path,
+    /// The Claude path already resolves to the canonical directory.
+    link_already_ok: bool,
+    conn: &'a Connection,
+    backups: &'a [(PathBuf, camino::Utf8PathBuf)],
+    hooks: &'a Hooks,
+}
 
 #[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
 fn run(
@@ -303,7 +494,7 @@ fn run(
             return;
         }
     };
-    // Step 1: finish or undo any conversion a crash left half done.
+    // Finish or undo anything a crash left half done.
     recover_interrupted(state);
 
     let canonical = home.join(".agents").join("skills").join(slug);
@@ -324,6 +515,22 @@ fn run(
             return;
         }
     };
+    let recovered = recover_pending_locked(home, &conn);
+    if let Some(bad) = recovered
+        .iter()
+        .find(|r| r.result == LocalOutcome::Failed && r.id == row_id(slug))
+    {
+        fill_unset(
+            out,
+            sources,
+            LocalOutcome::Failed,
+            &format!(
+                "An earlier interrupted attempt on this skill could not be fully undone: {} Nothing new was changed.",
+                bad.message
+            ),
+        );
+        return;
+    }
 
     let canon_is_dir = fs::symlink_metadata(&canonical)
         .map(|m| m.is_dir())
@@ -366,6 +573,13 @@ fn run(
                 LocalOutcome::Unsupported,
                 "Not a skill folder; left as it is.",
             ),
+            Ok(_) if !in_managed_folder(home, slug, &s.path) => set(
+                out,
+                i,
+                sources,
+                LocalOutcome::Unsupported,
+                "not in a skills folder Scenery manages; left as it is",
+            ),
             Ok(_) => {
                 let md = fs::symlink_metadata(s.path.join("SKILL.md"));
                 if md.map(|m| m.is_file()).unwrap_or(false) {
@@ -386,9 +600,9 @@ fn run(
         return;
     }
 
-    // Step 2: every source must still be what the scan saw.
-    let mut hashes: Vec<String> = Vec::new();
-    let mut changed = false;
+    // Every source must still be what the scan saw.
+    let mut hashes: BTreeMap<usize, String> = BTreeMap::new();
+    let mut changed: Vec<usize> = Vec::new();
     for &i in &live {
         match survey(&sources[i].path) {
             Ok(sv) => {
@@ -397,9 +611,9 @@ fn run(
                     .as_deref()
                     .is_some_and(|h| h != sv.tree_hash)
                 {
-                    changed = true;
+                    changed.push(i);
                 }
-                hashes.push(sv.tree_hash);
+                hashes.insert(i, sv.tree_hash);
             }
             Err(e) => {
                 fill_unset(
@@ -416,16 +630,34 @@ fn run(
             }
         }
     }
-    if changed {
+    if !changed.is_empty() {
+        for &i in &live {
+            if changed.contains(&i) {
+                set(
+                    out,
+                    i,
+                    sources,
+                    LocalOutcome::Changed,
+                    "This skill changed after it was scanned. Nothing was touched; scan again.",
+                );
+            } else {
+                set(
+                    out,
+                    i,
+                    sources,
+                    LocalOutcome::Refused,
+                    "not managed because another copy of this skill changed; scan again",
+                );
+            }
+        }
         fill_unset(
             out,
             sources,
-            LocalOutcome::Changed,
-            "This skill changed after it was scanned. Nothing was touched; scan again.",
+            LocalOutcome::Refused,
+            "not managed because another copy of this skill changed; scan again",
         );
         return;
     }
-    let hash_of = |i: usize| -> &String { &hashes[live.iter().position(|&x| x == i).unwrap_or(0)] };
 
     // Sources that are already the managed canonical copy are a no-op.
     let mut todo: Vec<usize> = Vec::new();
@@ -453,12 +685,13 @@ fn run(
         return;
     }
 
-    // Step 3: decide what wins and where it goes.
+    // Decide what wins and where it goes.
     let canonical_in_todo = todo
         .iter()
         .any(|&i| same_path(&sources[i].path, &canonical));
     let plan;
     let mut winner: Option<usize> = None;
+    let winner_hash: String;
     if ours {
         let canon_hash = match survey(&canonical) {
             Ok(sv) => sv.tree_hash,
@@ -477,7 +710,7 @@ fn run(
                 return;
             }
         };
-        if todo.iter().any(|&i| *hash_of(i) != canon_hash) {
+        if todo.iter().any(|i| hashes[i] != canon_hash) {
             fill_idx(
                 out,
                 &todo,
@@ -492,6 +725,7 @@ fn run(
             return;
         }
         plan = Plan::Existing;
+        winner_hash = canon_hash;
     } else {
         if exists_no_follow(&canonical) && !canonical_in_todo {
             fill_idx(
@@ -507,8 +741,8 @@ fn run(
             );
             return;
         }
-        let first = hash_of(todo[0]);
-        let differ = todo.iter().any(|&i| hash_of(i) != first);
+        let first = &hashes[&todo[0]];
+        let differ = todo.iter().any(|i| &hashes[i] != first);
         winner = if differ {
             match keep.and_then(|k| todo.iter().copied().find(|&i| sources[i].id == k)) {
                 Some(i) => Some(i),
@@ -530,6 +764,7 @@ fn run(
                 .find(|&i| same_path(&sources[i].path, &canonical))
                 .or(Some(todo[0]))
         };
+        winner_hash = winner.map(|w| hashes[&w].clone()).unwrap_or_default();
         plan = if canonical_in_todo {
             Plan::InPlace
         } else {
@@ -537,16 +772,29 @@ fn run(
         };
     }
 
-    // The Claude Code path must be free, one of our sources, or already our link.
+    // The Claude Code path must be free, one of our sources, or already
+    // resolve to the canonical directory.
+    let parents_same = match (
+        claude_link.parent().and_then(|p| fs::canonicalize(p).ok()),
+        canonical.parent().and_then(|p| fs::canonicalize(p).ok()),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
+    let mut link_already_ok = parents_same;
     if let Ok(m) = fs::symlink_metadata(&claude_link) {
         let ok = if m.file_type().is_symlink() {
-            link_is_intact(&canonical, &claude_link).unwrap_or(false)
+            let good = link_is_intact(&canonical, &claude_link).unwrap_or(false)
                 || fs::read_link(&claude_link)
                     .map(|t| t == canonical)
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+            link_already_ok |= good;
+            good
         } else {
-            todo.iter()
-                .any(|&i| same_path(&sources[i].path, &claude_link))
+            parents_same
+                || todo
+                    .iter()
+                    .any(|&i| same_path(&sources[i].path, &claude_link))
         };
         if !ok {
             fill_idx(
@@ -564,18 +812,35 @@ fn run(
         }
     }
 
-    // Step 4: back every source up, recording each before the next step.
+    // Which copies end up different from the one kept (reported per source).
+    let reference = match winner {
+        Some(w) => fp(&sources[w].path),
+        None => fp(&canonical),
+    };
+    let replaced: Vec<bool> = todo
+        .iter()
+        .map(|&i| fp(&sources[i].path) != reference || fp(&sources[i].path).is_none())
+        .collect();
+
+    // Back every source up, recording each before the next step.
     let journal = RestoreJournal::for_state(state);
     let mut backups: Vec<(PathBuf, camino::Utf8PathBuf)> = Vec::new();
     for &i in &todo {
-        match super::takeover::back_up_before_delete(&journal, slug, &sources[i].path) {
-            Ok(dest) => backups.push((sources[i].path.clone(), dest)),
+        let res = super::takeover::back_up_before_delete(&journal, slug, &sources[i].path);
+        match res {
+            Ok(dest) => {
+                // The backup records directory modes too.
+                sync_dir_modes(&sources[i].path, dest.as_std_path());
+                backups.push((sources[i].path.clone(), dest));
+            }
             Err(e) => {
-                let kept = backup_locations(home, &backups);
                 let tail = if backups.is_empty() {
                     String::new()
                 } else {
-                    format!(" Backups already taken are kept at {kept}.")
+                    format!(
+                        " Backups already taken are kept at {}.",
+                        backup_locations(home, &backups)
+                    )
                 };
                 fill_idx(
                     out,
@@ -595,26 +860,25 @@ fn run(
     }
     let kept = backup_locations(home, &backups);
 
-    let mut prog = Progress::default();
-    let mut notes: Vec<String> = Vec::new();
-    let result = execute(
+    let ctx = Ctx {
         state,
         home,
         slug,
         sources,
-        &todo,
+        todo: &todo,
         winner,
-        &plan,
-        &canonical,
-        &claude_link,
-        &conn,
-        &journal,
-        &backups,
+        winner_hash,
+        plan: &plan,
+        canonical: &canonical,
+        claude_link: &claude_link,
+        link_already_ok,
+        conn: &conn,
+        backups: &backups,
         hooks,
-        &mut prog,
-        &mut notes,
-        |i| hash_of(i).clone(),
-    );
+    };
+    let mut info = PendingInfo::default();
+    let mut notes: Vec<String> = Vec::new();
+    let result = execute(&ctx, &mut info, &mut notes);
     match result {
         Ok(()) => {
             let extra = if notes.is_empty() {
@@ -622,14 +886,34 @@ fn run(
             } else {
                 format!(" {}", notes.join(" "))
             };
-            let msg = format!(
-                "Managed. The shared copy is now {}; Claude Code links to it. Originals are backed up at {kept}.{extra}",
-                tilde(home, &canonical)
+            for (n, &i) in todo.iter().enumerate() {
+                let own_backup = tilde(home, backups[n].1.as_std_path());
+                let msg = if replaced[n] && winner != Some(i) {
+                    format!(
+                        "Replaced by the copy you kept ({}). This copy is backed up at {own_backup}.",
+                        tilde(home, &canonical)
+                    )
+                } else {
+                    format!(
+                        "Managed. The shared copy is now {}; Claude Code links to it. The original is backed up at {own_backup}.{extra}",
+                        tilde(home, &canonical)
+                    )
+                };
+                set(out, i, sources, LocalOutcome::Managed, msg);
+            }
+        }
+        Err(Fail::Crash) => {
+            fill_idx(
+                out,
+                &todo,
+                sources,
+                LocalOutcome::Failed,
+                "simulated crash",
+                vec![],
             );
-            fill_idx(out, &todo, sources, LocalOutcome::Managed, &msg, vec![]);
         }
         Err(Fail::Changed) => {
-            let undone = undo(&mut prog, home, &canonical, &claude_link, &conn, hooks);
+            let undone = undo(&ctx, &info);
             let msg = format!(
                 "This skill changed while it was being copied. {}",
                 finish_undo(undone, &kept)
@@ -637,7 +921,7 @@ fn run(
             fill_idx(out, &todo, sources, LocalOutcome::Changed, &msg, vec![]);
         }
         Err(Fail::Other(reason)) => {
-            let undone = undo(&mut prog, home, &canonical, &claude_link, &conn, hooks);
+            let undone = undo(&ctx, &info);
             let msg = format!(
                 "Could not manage {slug}: {}. {}",
                 mask(home, &reason),
@@ -658,20 +942,22 @@ fn backup_locations(home: &Path, backups: &[(PathBuf, camino::Utf8PathBuf)]) -> 
 
 fn finish_undo(undone: Vec<String>, kept: &str) -> String {
     if undone.is_empty() {
-        format!("Everything was put back as it was. Your backup is at {kept}.")
+        format!("Everything was put back as it was (checked against the backup). Your backup is at {kept}.")
     } else {
         format!(
-            "Putting things back did not fully work ({}). Your originals are safe in the backup at {kept}.",
+            "Putting things back did not fully work ({}). Your originals are safe in the backup at {kept}; the next Scenery command will try again.",
             undone.join("; ")
         )
     }
 }
 
-// ── Execution and undo ──────────────────────────────────────────────────────────
+// ── Execution ───────────────────────────────────────────────────────────────────
 
 enum Fail {
     /// The source changed while it was being copied.
     Changed,
+    /// A test pretended the process died: no undo.
+    Crash,
     Other(String),
 }
 
@@ -681,58 +967,90 @@ impl From<anyhow::Error> for Fail {
     }
 }
 
-/// What has been done so far, so a failure can undo exactly that.
-#[derive(Default)]
-struct Progress {
-    /// The new tree is live at the canonical path (conversion committed).
-    swapped: bool,
-    /// The canonical path did not exist before.
-    created: bool,
-    /// Backup of what was at the canonical path before, if anything.
-    canonical_backup: Option<camino::Utf8PathBuf>,
-    row_inserted: bool,
-    /// (original path, where it was moved to).
-    asides: Vec<(PathBuf, PathBuf)>,
-    link_made: bool,
-    /// The `local_items` row before we wrote it (`Some(None)` = there was none).
-    prev_item: Option<Option<LocalItem>>,
-    item_id: String,
+fn crash(ctx: &Ctx, st: Stage) -> Result<(), Fail> {
+    if (ctx.hooks.crash)(st) {
+        Err(Fail::Crash)
+    } else {
+        Ok(())
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute(
-    state: &AppState,
-    home: &Path,
-    slug: &str,
-    sources: &[SkillSource],
-    todo: &[usize],
-    winner: Option<usize>,
-    plan: &Plan,
-    canonical: &Path,
-    claude_link: &Path,
-    conn: &Connection,
-    _journal: &RestoreJournal,
-    backups: &[(PathBuf, camino::Utf8PathBuf)],
-    hooks: &Hooks,
-    prog: &mut Progress,
-    notes: &mut Vec<String>,
-    hash_of: impl Fn(usize) -> String,
-) -> Result<(), Fail> {
+fn skey(p: &Path) -> String {
+    p.to_string_lossy().to_string()
+}
+
+fn execute(ctx: &Ctx, info: &mut PendingInfo, notes: &mut Vec<String>) -> Result<(), Fail> {
+    let Ctx {
+        state,
+        home,
+        slug,
+        sources,
+        todo,
+        canonical,
+        claude_link,
+        conn,
+        hooks,
+        ..
+    } = ctx;
+    let touched = !matches!(ctx.plan, Plan::Existing);
     let now = scenery_core::timefmt::now_rfc3339();
+    let originals: Vec<String> = todo.iter().map(|&i| skey(&sources[i].path)).collect();
+
+    crash(ctx, Stage::AfterBackups)?;
+
+    // The pending record, before the first change to any original.
+    let prior = local_state::get(conn, &row_id(slug))?.map(|p| PriorItem {
+        state: p.state,
+        canonical_path: p.canonical_path,
+        original_paths: p.original_paths,
+        prev_value: p.prev_value,
+        changed_at: p.changed_at,
+    });
+    info.backups = ctx
+        .backups
+        .iter()
+        .map(|(p, d)| (skey(p), d.to_string()))
+        .collect();
+    info.canonical_existed = exists_no_follow(canonical);
+    info.canonical_touched = touched;
+    info.prior = prior;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if touched {
+        dirs.extend(
+            canonical
+                .parent()
+                .map(missing_ancestors)
+                .unwrap_or_default(),
+        );
+    }
+    if !ctx.link_already_ok {
+        for d in claude_link
+            .parent()
+            .map(missing_ancestors)
+            .unwrap_or_default()
+        {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    info.created_dirs = dirs.iter().map(|d| skey(d)).collect();
+    persist(conn, slug, canonical, &originals, info)?;
+    crash(ctx, Stage::AfterPendingRow)?;
+
     let mut tree_hash: Option<String> = None;
     let mut skill_sha = String::new();
 
-    // Step 5: build the new tree beside the canonical path and swap it in.
-    if let (Some(w), false) = (winner, matches!(plan, Plan::Existing)) {
+    // Build the new tree beside the canonical path and swap it in.
+    if let (Some(w), true) = (ctx.winner, touched) {
         let src = &sources[w].path;
-        let winner_hash = hash_of(w);
         if let Some(parent) = canonical.parent() {
-            fs::create_dir_all(parent).with_context(|| "could not create ~/.agents/skills")?;
+            fs::create_dir_all(parent).context("could not create ~/.agents/skills")?;
         }
         let mut conv = Conversion::begin(state.root_dir.as_std_path(), slug, canonical)
             .context("could not start the conversion")?;
 
-        let built = (|| -> Result<Option<(String, bool)>, Fail> {
+        let built = (|| -> Result<Option<bool>, Fail> {
             let stats = copy_tree(src, conv.staging())
                 .with_context(|| format!("could not copy {}", tilde(home, src)))?;
             if !stats.skipped_special.is_empty() {
@@ -749,7 +1067,7 @@ fn execute(
                 remove_any(&theirs).context("could not clear the skill's own marker file")?;
             }
             let sv = survey(conv.staging()).context("could not read the copied skill")?;
-            if sv.tree_hash != winner_hash {
+            if sv.tree_hash != ctx.winner_hash {
                 return Ok(None);
             }
             let sha = sha256_hex(
@@ -766,17 +1084,14 @@ fn execute(
             sync_dir_modes(src, conv.staging());
             tree_hash = Some(sv.tree_hash);
             skill_sha = sha;
-            Ok(Some((String::new(), had_sidecar)))
+            Ok(Some(had_sidecar))
         })();
         match built {
-            Ok(Some((_, had_sidecar))) => {
-                if had_sidecar {
-                    notes.push(
-                        "A file named .scenery-managed.json that was in the skill was replaced by Scenery's own marker; the original file is in the backup."
-                            .into(),
-                    );
-                }
-            }
+            Ok(Some(true)) => notes.push(
+                "A file named .scenery-managed.json that was in the skill was replaced by Scenery's own marker; the original file is in the backup."
+                    .into(),
+            ),
+            Ok(Some(false)) => {}
             Ok(None) => {
                 conv.rollback();
                 return Err(Fail::Changed);
@@ -795,16 +1110,20 @@ fn execute(
             conv.rollback();
             return Err(e.into());
         }
-        prog.swapped = true;
-        prog.created = matches!(plan, Plan::Create);
-        prog.canonical_backup = backups
-            .iter()
-            .find(|(p, _)| same_path(p, canonical))
-            .map(|(_, d)| d.clone());
-        conv.commit();
+        if crash(ctx, Stage::AfterSwap).is_err() {
+            return Err(Fail::Crash); // `conv` is dropped: the intent stays
+        }
+        if let Err(e) = (hooks.before_commit)().and_then(|()| conv.commit_checked()) {
+            // Not recorded as committed: put everything back right now, or a
+            // later recovery would remove the live canonical directory.
+            conv.rollback();
+            return Err(e.into());
+        }
+        conv.finish();
+        crash(ctx, Stage::AfterCommit)?;
 
-        // Step 6: the marker row, after the commit.
-        let key = canonical.to_string_lossy().to_string();
+        // The marker row, after the commit.
+        let key = skey(canonical);
         if is_already_marked(conn, &key).unwrap_or(false) {
             // A leftover row without ownership proof (legacy): replace it.
             delete_marker_row(conn, &key)?;
@@ -820,7 +1139,6 @@ fn execute(
                 migrated_at: now.clone(),
             },
         )?;
-        prog.row_inserted = true;
         set_marker_provenance(
             conn,
             &key,
@@ -831,152 +1149,362 @@ fn execute(
                 ..Default::default()
             },
         )?;
+        crash(ctx, Stage::AfterMarkerRow)?;
     }
 
-    // Step 7: move the other sources aside, then link Claude Code.
-    for &i in todo {
+    // Move the other sources aside (recorded first), then link Claude Code.
+    for &i in todo.iter() {
         let p = &sources[i].path;
         if same_path(p, canonical) {
             continue;
         }
         let parent = p.parent().unwrap_or(Path::new("."));
         let aside = parent.join(format!(".{slug}.scenery-aside-{}", unique_token()));
-        move_dir(hooks.rename, p, &aside)
+        info.asides.insert(skey(p), skey(&aside));
+        persist(conn, slug, canonical, &originals, info)?;
+        move_dir(hooks, p, &aside)
             .with_context(|| format!("could not move {} aside", tilde(home, p)))?;
-        prog.asides.push((p.clone(), aside));
     }
-    let mode = (hooks.link)(canonical, claude_link);
-    // Whatever link_dir did is ours to undo: the path was free or already ours.
-    prog.link_made = exists_no_follow(claude_link);
-    match mode {
-        Ok(LinkMode::Symlink) => {}
-        Ok(LinkMode::Copy) => {
-            return Err(Fail::Other(
-                "a symlink for Claude Code could not be made on this system".into(),
-            ))
-        }
-        Err(e) => return Err(e.into()),
-    }
+    crash(ctx, Stage::AfterAsides)?;
 
-    // Step 8: the free-mode record.
-    let id = format!("skill:shared:{slug}");
-    let prev = local_state::get(conn, &id)?;
-    let mut original_paths: Vec<String> = prev
+    if !ctx.link_already_ok {
+        if exists_no_follow(claude_link) {
+            return Err(Fail::Other(format!(
+                "something appeared at {} while managing",
+                tilde(home, claude_link)
+            )));
+        }
+        if let Some(parent) = claude_link.parent() {
+            fs::create_dir_all(parent).context("could not create ~/.claude/skills")?;
+        }
+        // The path is free, so anything link_dir leaves there is its own work.
+        info.link_created = true;
+        persist(conn, slug, canonical, &originals, info)?;
+        let mode = (hooks.link)(canonical, claude_link);
+        if !matches!(mode, Ok(LinkMode::Symlink)) {
+            let _ = remove_any(claude_link);
+            info.link_created = false;
+        }
+        match mode {
+            Ok(LinkMode::Symlink) => {}
+            Ok(LinkMode::Copy) => {
+                return Err(Fail::Other(
+                    "a symlink for Claude Code could not be made on this system".into(),
+                ))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    crash(ctx, Stage::AfterLink)?;
+
+    // Done: the row becomes `managed`.
+    let mut original_paths: Vec<String> = info
+        .prior
         .as_ref()
         .map(|p| p.original_paths.clone())
         .unwrap_or_default();
-    for &i in todo {
-        let p = sources[i].path.to_string_lossy().to_string();
-        if !original_paths.contains(&p) {
-            original_paths.push(p);
+    for p in &originals {
+        if !original_paths.contains(p) {
+            original_paths.push(p.clone());
         }
     }
-    prog.item_id = id.clone();
-    prog.prev_item = Some(prev);
     local_state::upsert(
         conn,
         &LocalItem {
-            id,
+            id: row_id(slug),
             kind: "skill".into(),
             slug: slug.to_string(),
             state: "managed".into(),
-            canonical_path: Some(canonical.to_string_lossy().to_string()),
+            canonical_path: Some(skey(canonical)),
             original_paths,
             prev_value: None,
             changed_at: now,
         },
     )?;
 
-    // Done: the aside copies are backed up and replaced; drop them.
-    for (_, aside) in prog.asides.drain(..) {
-        if let Err(e) = remove_any(&aside) {
+    // The aside copies are backed up and replaced; drop them.
+    for aside in info.asides.values() {
+        if let Err(e) = remove_any(Path::new(aside)) {
             warn!(error = %e, "local manage: could not delete an aside copy; it is hidden and backed up");
         }
     }
     Ok(())
 }
 
-/// Undo what `prog` records, newest first. Returns what could not be undone.
-fn undo(
-    prog: &mut Progress,
-    home: &Path,
+// ── Undo and recovery ───────────────────────────────────────────────────────────
+
+/// In-process undo after a failure: the same code recovery runs.
+fn undo(ctx: &Ctx, info: &PendingInfo) -> Vec<String> {
+    rollback_info(
+        info,
+        ctx.slug,
+        ctx.canonical,
+        ctx.claude_link,
+        ctx.conn,
+        ctx.home,
+    )
+}
+
+fn recover_pending_locked(home: &Path, conn: &Connection) -> Vec<LocalResult> {
+    let rows = match local_state::list(conn) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let mut results = Vec::new();
+    for row in rows
+        .into_iter()
+        .filter(|r| r.kind == "skill" && r.state == "pending")
+    {
+        let fail = |msg: String| LocalResult::new(&row.id, LocalOutcome::Failed, msg);
+        let info: PendingInfo = match row
+            .prev_value
+            .as_deref()
+            .map(serde_json::from_str)
+            .unwrap_or_else(|| Ok(PendingInfo::default()))
+        {
+            Ok(i) => i,
+            Err(_) => {
+                results.push(fail(
+                    "Its recovery record is unreadable; the originals are in the backups."
+                        .to_string(),
+                ));
+                continue;
+            }
+        };
+        if validate_single_component("skill name", &row.slug).is_err() {
+            results.push(fail("Its record has an invalid name.".into()));
+            continue;
+        }
+        let canonical = home.join(".agents").join("skills").join(&row.slug);
+        let claude_link = home.join(".claude").join("skills").join(&row.slug);
+        let errs = rollback_info(&info, &row.slug, &canonical, &claude_link, conn, home);
+        if errs.is_empty() {
+            results.push(LocalResult::new(
+                &row.id,
+                LocalOutcome::Restored,
+                "An interrupted attempt to manage this skill was undone; your original is back.",
+            ));
+        } else {
+            results.push(fail(format!(
+                "Could not fully undo an interrupted attempt ({}). Your originals are in the backups.",
+                errs.join("; ")
+            )));
+        }
+    }
+    results
+}
+
+/// Whether `dir` is something this run could have created: it carries
+/// Scenery's own `local_managed` sidecar, or it is identical to a backup.
+fn shown_ours(dir: &Path, info: &PendingInfo) -> bool {
+    if let Ok(text) = fs::read_to_string(dir.join(SIDECAR)) {
+        if serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("origin").and_then(|o| o.as_str().map(str::to_owned)))
+            .as_deref()
+            == Some(ORIGIN_LOCAL_MANAGED)
+        {
+            return true;
+        }
+    }
+    match fp(dir) {
+        Some(h) => info
+            .backups
+            .values()
+            .any(|b| fp(Path::new(b)).as_deref() == Some(h.as_str())),
+        None => false,
+    }
+}
+
+/// Put a moved-aside original back. Looks at the disk: the move may not have
+/// started, may be done, or (cross-device) may have stopped half way.
+fn put_back(orig: &Path, aside: &Path, backup: Option<&Path>) -> Result<(), String> {
+    let bfp = backup.and_then(fp);
+    match (exists_no_follow(orig), exists_no_follow(aside)) {
+        (true, false) => Ok(()),
+        (false, true) => fs::rename(aside, orig).map_err(|e| e.to_string()),
+        (false, false) => match backup {
+            Some(b) => restore_from_backup(b, orig).map_err(|e| format!("{e:#}")),
+            None => Err("original and its aside copy are both missing".into()),
+        },
+        (true, true) => {
+            let (Some(b), Some(of), Some(af)) = (bfp, fp(orig), fp(aside)) else {
+                return Err("both the original and its aside copy exist".into());
+            };
+            if of == b {
+                remove_any(aside).map_err(|e| e.to_string())
+            } else if af == b {
+                remove_any(orig).map_err(|e| e.to_string())?;
+                fs::rename(aside, orig).map_err(|e| e.to_string())
+            } else {
+                Err("both the original and its aside copy differ from the backup".into())
+            }
+        }
+    }
+}
+
+/// Copy `backup` to a hidden sibling of `dest`, then rename it into place
+/// (`dest` must be absent). Directory modes come from the backup.
+fn restore_from_backup(backup: &Path, dest: &Path) -> Result<()> {
+    let parent = dest.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).ok();
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = parent.join(format!(".{name}.scenery-undo-{}", unique_token()));
+    copy_tree(backup, &tmp).context("could not rebuild the original from its backup")?;
+    sync_dir_modes(backup, &tmp);
+    fs::rename(&tmp, dest).context("could not put the original back")
+}
+
+/// Undo what `info` says a run did, deciding by what is on disk. Never
+/// deletes a directory it cannot show this run created. Returns what could
+/// not be undone; when that is empty the `pending` row is deleted (or the row
+/// that was there before is put back).
+fn rollback_info(
+    info: &PendingInfo,
+    slug: &str,
     canonical: &Path,
     claude_link: &Path,
     conn: &Connection,
-    hooks: &Hooks,
+    home: &Path,
 ) -> Vec<String> {
     let mut errs: Vec<String> = Vec::new();
-    let mut note = |what: &str, e: String| errs.push(format!("{what}: {}", mask(home, &e)));
+    let mut note = |what: String, e: String| errs.push(format!("{what}: {}", mask(home, &e)));
 
-    if let Some(prev) = prog.prev_item.take() {
-        let r = match prev {
-            Some(item) => local_state::upsert(conn, &item),
-            None => local_state::delete(conn, &prog.item_id),
+    // The link, only if this run made it and it still is that symlink.
+    if info.link_created {
+        if let Ok(m) = fs::symlink_metadata(claude_link) {
+            let ours = m.file_type().is_symlink()
+                && (link_is_intact(canonical, claude_link).unwrap_or(false)
+                    || fs::read_link(claude_link)
+                        .map(|t| t == canonical)
+                        .unwrap_or(false));
+            if ours {
+                if let Err(e) = fs::remove_file(claude_link) {
+                    note("the Claude Code link".into(), e.to_string());
+                }
+            }
+        }
+    }
+
+    // Asides back to where they were.
+    for (orig, aside) in &info.asides {
+        let backup = info.backups.get(orig).map(PathBuf::from);
+        if let Err(e) = put_back(Path::new(orig), Path::new(aside), backup.as_deref()) {
+            note(format!("moving {} back", tilde(home, Path::new(orig))), e);
+        }
+    }
+
+    // The canonical directory.
+    if info.canonical_touched {
+        let canon_backup = info.backups.get(&skey(canonical)).map(PathBuf::from);
+        let present = exists_no_follow(canonical);
+        let r: Result<(), String> = if !info.canonical_existed {
+            if !present {
+                Ok(())
+            } else if shown_ours(canonical, info) {
+                remove_any(canonical).map_err(|e| e.to_string())
+            } else {
+                Err("left it alone: it cannot be shown to have been created by Scenery".into())
+            }
+        } else {
+            match &canon_backup {
+                None => Err("no backup of the original copy is recorded".into()),
+                Some(b) if !present => {
+                    restore_from_backup(b, canonical).map_err(|e| format!("{e:#}"))
+                }
+                Some(b) => {
+                    if fp(canonical) == fp(b) {
+                        Ok(())
+                    } else if shown_ours(canonical, info) && fp(canonical) != fp(b) {
+                        // Scenery's uncommitted or committed new tree: swap the
+                        // original back in beside it.
+                        (|| -> Result<()> {
+                            let tmp = canonical
+                                .with_file_name(format!(".{slug}.scenery-undo-{}", unique_token()));
+                            copy_tree(b, &tmp)
+                                .context("could not rebuild the original from its backup")?;
+                            sync_dir_modes(b, &tmp);
+                            if let Err(e) = remove_any(canonical) {
+                                let _ = remove_any(&tmp);
+                                return Err(e).context("could not remove the new copy");
+                            }
+                            fs::rename(&tmp, canonical).context("could not put the original back")
+                        })()
+                        .map_err(|e| format!("{e:#}"))
+                    } else {
+                        Err("left it alone: it cannot be shown to be Scenery's new copy".into())
+                    }
+                }
+            }
         };
         if let Err(e) = r {
-            note("the free-mode record", format!("{e:#}"));
+            note(format!("restoring {}", tilde(home, canonical)), e);
+        }
+        // The ownership row, only if it is the one this run wrote.
+        let key = skey(canonical);
+        if marker_provenance(conn, &key).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED) {
+            if let Err(e) = delete_marker_row(conn, &key) {
+                note("the ownership record".into(), format!("{e:#}"));
+            }
         }
     }
-    if prog.link_made {
-        if let Err(e) = remove_any(claude_link) {
-            note("the Claude Code link", e.to_string());
-        }
+
+    // Directories this run created, if they are empty again.
+    for d in info.created_dirs.iter().rev() {
+        let _ = fs::remove_dir(d);
     }
-    while let Some((orig, aside)) = prog.asides.pop() {
-        if let Err(e) = move_dir(hooks.rename, &aside, &orig) {
+
+    // The honest check: every original holds a tree identical to its backup.
+    for (orig, backup) in &info.backups {
+        if fp(Path::new(orig)).is_none() || fp(Path::new(orig)) != fp(Path::new(backup)) {
             note(
-                &format!("moving {} back", tilde(home, &orig)),
-                format!("{e:#}"),
+                format!(
+                    "{} was not confirmed identical to its backup",
+                    tilde(home, Path::new(orig))
+                ),
+                "check it against the backup".into(),
             );
         }
     }
-    if prog.row_inserted {
-        if let Err(e) = delete_marker_row(conn, &canonical.to_string_lossy()) {
-            note("the ownership record", format!("{e:#}"));
-        }
-    }
-    if prog.swapped {
-        if let Err(e) = restore_canonical(prog, canonical) {
-            note(
-                &format!("restoring {}", tilde(home, canonical)),
-                format!("{e:#}"),
-            );
+
+    if errs.is_empty() {
+        let r = match &info.prior {
+            Some(p) => local_state::upsert(
+                conn,
+                &LocalItem {
+                    id: row_id(slug),
+                    kind: "skill".into(),
+                    slug: slug.to_string(),
+                    state: p.state.clone(),
+                    canonical_path: p.canonical_path.clone(),
+                    original_paths: p.original_paths.clone(),
+                    prev_value: p.prev_value.clone(),
+                    changed_at: p.changed_at.clone(),
+                },
+            ),
+            None => local_state::delete(conn, &row_id(slug)),
+        };
+        if let Err(e) = r {
+            errs.push(format!(
+                "the free-mode record: {}",
+                mask(home, &format!("{e:#}"))
+            ));
         }
     }
     errs
 }
 
-/// Put the canonical path back the way it was: removed if Scenery created it,
-/// otherwise rebuilt from its backup beside it and swapped in.
-fn restore_canonical(prog: &Progress, canonical: &Path) -> Result<()> {
-    if prog.created {
-        return remove_any(canonical).context("could not remove the new copy");
-    }
-    let Some(backup) = &prog.canonical_backup else {
-        anyhow::bail!("no backup of the original copy is recorded");
-    };
-    let parent = canonical.parent().unwrap_or(Path::new("."));
-    let slug = canonical
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(".{slug}.scenery-undo-{}", unique_token()));
-    copy_tree(backup.as_std_path(), &tmp)
-        .context("could not rebuild the original from its backup")?;
-    sync_dir_modes(backup.as_std_path(), &tmp);
-    if let Err(e) = remove_any(canonical) {
-        let _ = remove_any(&tmp);
-        return Err(e).context("could not remove the new copy");
-    }
-    fs::rename(&tmp, canonical).context("could not put the original back")
-}
-
 // ── Filesystem helpers ──────────────────────────────────────────────────────────
 
 /// Rename `from` to `to`; when the rename crosses filesystems, copy then
-/// remove (a failed copy leaves `from` untouched and removes the partial copy).
-fn move_dir(rename: RenameFn, from: &Path, to: &Path) -> Result<()> {
-    match rename(from, to) {
+/// remove (a failed copy leaves `from` untouched and removes the partial
+/// copy). A failed removal leaves a complete copy at `to` and a partly
+/// removed `from`; the caller has already recorded `to`, so undo can finish.
+fn move_dir(hooks: &Hooks, from: &Path, to: &Path) -> Result<()> {
+    match (hooks.rename)(from, to) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => {
             match copy_tree(from, to) {
@@ -991,7 +1519,7 @@ fn move_dir(rename: RenameFn, from: &Path, to: &Path) -> Result<()> {
                 }
             }
             sync_dir_modes(from, to);
-            fs::remove_dir_all(from)
+            (hooks.remove_dir)(from)
                 .context("copied across disks but could not remove the old folder")
         }
         Err(e) => Err(e.into()),
@@ -1007,8 +1535,8 @@ fn is_cross_device(e: &io::Error) -> bool {
 }
 
 /// Copy directory permission bits from `src` to the same relative directories
-/// in `dst` (`safe_copy` creates directories with default modes). The owner
-/// keeps rwx so the tree stays removable. Best effort; file modes are already
+/// in `dst` (`safe_copy` creates directories with default modes). Applied
+/// after the contents are written. Best effort; file modes are already
 /// preserved by the file copy.
 #[cfg(unix)]
 fn sync_dir_modes(src: &Path, dst: &Path) {
@@ -1026,10 +1554,7 @@ fn sync_dir_modes(src: &Path, dst: &Path) {
     }
     if let Ok(m) = fs::symlink_metadata(src) {
         if m.file_type().is_dir() {
-            let _ = fs::set_permissions(
-                dst,
-                fs::Permissions::from_mode(m.permissions().mode() | 0o700),
-            );
+            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.permissions().mode()));
         }
     }
 }
