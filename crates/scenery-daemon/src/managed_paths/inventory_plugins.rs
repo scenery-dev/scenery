@@ -37,7 +37,8 @@ struct Plugin<'a> {
     client: &'a str,
     name: &'a str,
     marketplace: Option<&'a str>,
-    dir: &'a Path,
+    /// `None` when the client gave no install path.
+    dir: Option<&'a Path>,
     enabled: Option<bool>,
     protected: bool,
 }
@@ -48,23 +49,29 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         None => format!("plugin:{}:{}", p.client, p.name),
     };
     // Follow a symlinked plugin dir so the walk starts at the real tree.
-    let real = fs::canonicalize(p.dir).unwrap_or_else(|_| p.dir.to_path_buf());
-    let (check, content_hash): (CheckResult, Option<String>) = if p.protected || !real.is_dir() {
-        (not_checked(), None)
-    } else {
-        (
+    // A relative path would resolve against the process cwd, so it is never read.
+    let real = p
+        .dir
+        .filter(|d| d.is_absolute())
+        .map(|d| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
+    let (check, content_hash): (CheckResult, Option<String>) = match real {
+        Some(real) if !p.protected && real.is_dir() => (
             check_tree(&real),
             scenery_core::skill_tree::survey(&real)
                 .ok()
                 .map(|s| s.tree_hash),
-        )
+        ),
+        _ => (not_checked(), None),
     };
     InventoryItem {
         id,
         kind: "plugin".to_string(),
         client: p.client.to_string(),
         name: p.name.to_string(),
-        path: scenery_core::path_mask::mask_user_paths_in(&p.dir.to_string_lossy(), Some(home)),
+        path: p
+            .dir
+            .map(|d| scenery_core::path_mask::mask_user_paths_in(&d.to_string_lossy(), Some(home)))
+            .unwrap_or_default(),
         content_hash: if p.protected { None } else { content_hash },
         state: "unmanaged".to_string(),
         enabled: p.enabled,
@@ -80,14 +87,8 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", file_name(path))),
+        Err(e) => Err(format!("cannot read {}: {e}", dir_name(path))),
     }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
@@ -145,24 +146,21 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
             .iter()
             .find(|e| e.get("scope").and_then(|s| s.as_str()) == Some("user"))
             .or_else(|| list.first());
-        let Some(install_path) = entry
+        let dir = entry
             .and_then(|e| e.get("installPath"))
             .and_then(|p| p.as_str())
-        else {
-            continue;
-        };
+            .map(PathBuf::from);
         let (name, marketplace) = match key.rsplit_once('@') {
             Some((n, m)) => (n, Some(m)),
             None => (key.as_str(), None),
         };
-        let dir = PathBuf::from(install_path);
         out.push(item(
             home,
             Plugin {
                 client: "claude-code",
                 name,
                 marketplace,
-                dir: &dir,
+                dir: dir.as_deref(),
                 enabled: enabled
                     .as_ref()
                     .and_then(|m| m.get(key))
@@ -205,7 +203,7 @@ fn codex(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     client: "codex",
                     name: &name,
                     marketplace: Some(&marketplace),
-                    dir: &plugin_dir,
+                    dir: Some(&plugin_dir),
                     enabled,
                     protected: marketplace.starts_with(CODEX_PROTECTED_PREFIX),
                 },
@@ -225,7 +223,7 @@ fn cursor(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     client: "cursor",
                     name: &dir_name(dir),
                     marketplace: None,
-                    dir,
+                    dir: Some(dir),
                     enabled: None,
                     protected: false,
                 },
@@ -245,7 +243,7 @@ fn gemini(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     client: "gemini-cli",
                     name: &dir_name(dir),
                     marketplace: None,
-                    dir,
+                    dir: Some(dir),
                     enabled: None,
                     protected: false,
                 },

