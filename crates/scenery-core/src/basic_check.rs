@@ -6,7 +6,6 @@
 //! the findings the Python rules produce on a regression corpus. Bump
 //! `RULESET_VERSION` together with the backend when a rule changes.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -258,53 +257,107 @@ fn finish(
     }
 }
 
-/// Collect regular files under `root` (never following symlinks), keyed by
-/// `/`-separated relative path so iteration is sorted. Unreadable directories
-/// are counted in the returned skip count.
-fn collect_files(root: &Path) -> (BTreeMap<String, std::path::PathBuf>, usize) {
-    let mut files = BTreeMap::new();
-    let mut skipped = 0;
-    let mut stack = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            skipped += 1;
+struct Walk {
+    /// Regular files in depth-first, name-sorted order (at most the cap).
+    files: Vec<(String, std::path::PathBuf)>,
+    /// Unreadable directories, symlinks and special files (never opened).
+    skipped: usize,
+    /// More than `MAX_FILES_PER_ITEM` files (or one huge directory) was seen.
+    capped: bool,
+    /// Directories whose entries were listed (bounded-work evidence for tests).
+    dirs_read: usize,
+}
+
+type DirEntries = std::vec::IntoIter<(String, fs::FileType, std::path::PathBuf)>;
+
+/// Depth-first walk, entries sorted by name, never following symlinks. Stops
+/// as soon as more than `MAX_FILES_PER_ITEM` files are seen and never lists
+/// more than `MAX_FILES_PER_ITEM + 1` entries of one directory.
+fn walk_tree(root: &Path) -> Walk {
+    let mut w = Walk {
+        files: Vec::new(),
+        skipped: 0,
+        capped: false,
+        dirs_read: 0,
+    };
+    let mut stack: Vec<(String, DirEntries)> = Vec::new();
+    match read_sorted(root, &mut w) {
+        Some(it) => stack.push((String::new(), it)),
+        None => return w,
+    }
+    while let Some((prefix, it)) = stack.last_mut() {
+        let Some((name, ft, path)) = it.next() else {
+            stack.pop();
             continue;
         };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                skipped += 1;
-                continue;
-            };
-            let Ok(ft) = entry.file_type() else {
-                skipped += 1;
-                continue;
-            };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if ft.is_symlink() {
-                continue;
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if ft.is_dir() {
+            if let Some(child) = read_sorted(&path, &mut w) {
+                stack.push((rel, child));
             }
-            if ft.is_dir() {
-                stack.push((entry.path(), rel));
-            } else if ft.is_file() {
-                files.insert(rel, entry.path());
+        } else if ft.is_file() {
+            w.files.push((rel, path));
+            if w.files.len() > MAX_FILES_PER_ITEM {
+                w.capped = true;
+                w.files.truncate(MAX_FILES_PER_ITEM);
+                return w;
             }
+        } else {
+            // symlink, fifo, socket, device: not followed or opened, but not checked.
+            w.skipped += 1;
+        }
+        if w.capped {
+            return w;
         }
     }
-    (files, skipped)
+    w
+}
+
+fn read_sorted(dir: &Path, w: &mut Walk) -> Option<DirEntries> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        w.skipped += 1;
+        return None;
+    };
+    w.dirs_read += 1;
+    let mut entries = Vec::new();
+    for entry in rd {
+        let Ok(entry) = entry else {
+            w.skipped += 1;
+            continue;
+        };
+        if entries.len() > MAX_FILES_PER_ITEM {
+            w.capped = true;
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            w.skipped += 1;
+            continue;
+        };
+        entries.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            ft,
+            entry.path(),
+        ));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(entries.into_iter())
 }
 
 /// Walk `root` (no symlink following), check every text file, apply the limits.
 pub fn check_tree(root: &Path) -> CheckResult {
-    let (files, mut skipped) = collect_files(root);
-    let capped = files.len() > MAX_FILES_PER_ITEM;
+    let Walk {
+        files,
+        mut skipped,
+        capped,
+        ..
+    } = walk_tree(root);
     let mut findings = Vec::new();
     let mut checked = 0;
-    for (rel, path) in files.into_iter().take(MAX_FILES_PER_ITEM) {
+    for (rel, path) in files {
         let Ok(file) = fs::File::open(&path) else {
             skipped += 1;
             continue;

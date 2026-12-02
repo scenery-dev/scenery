@@ -175,7 +175,28 @@ fn symlinks_are_not_followed() {
     std::os::unix::fs::symlink("/etc", dir.path().join("out")).unwrap();
     let r = check_tree(dir.path());
     assert_eq!(r.files_checked, 1);
-    assert_eq!(r.status, CheckStatus::NoKnownIndicators);
+    assert_eq!(r.files_skipped, 2);
+    assert_eq!(r.status, CheckStatus::Incomplete);
+}
+
+#[test]
+fn walk_stops_early_once_over_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    for d in ["a", "b", "c"] {
+        fs::create_dir(dir.path().join(d)).unwrap();
+        for i in 0..1500 {
+            fs::write(dir.path().join(d).join(format!("f{i:04}")), "x").unwrap();
+        }
+    }
+    let w = walk_tree(dir.path());
+    assert!(w.capped);
+    assert_eq!(w.files.len(), MAX_FILES_PER_ITEM);
+    // root + a + b listed; c never read.
+    assert_eq!(w.dirs_read, 3);
+    assert!(w.files.iter().all(|(rel, _)| !rel.starts_with("c/")));
+    let r = check_tree(dir.path());
+    assert_eq!(r.status, CheckStatus::Incomplete);
+    assert_eq!(r.files_checked, MAX_FILES_PER_ITEM);
 }
 
 #[cfg(unix)]
