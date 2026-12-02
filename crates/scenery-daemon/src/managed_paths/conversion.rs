@@ -69,6 +69,11 @@ struct Intent {
     old: String,
     #[serde(default)]
     backup_path: Option<String>,
+    /// Set by [`Conversion::swap_prebacked`] when `target` did not exist: the
+    /// staged tree was renamed into a brand-new path, so recovery removes it
+    /// instead of putting an original back.
+    #[serde(default)]
+    created_new: bool,
     phase: Phase,
     started: String,
 }
@@ -137,6 +142,7 @@ impl Conversion {
             staging: staging.to_string_lossy().to_string(),
             old: old.to_string_lossy().to_string(),
             backup_path: None,
+            created_new: false,
             phase: Phase::Staging,
             started: scenery_core::timefmt::now_rfc3339(),
         };
@@ -181,18 +187,44 @@ impl Conversion {
         self.intent.phase = Phase::Swapping;
         write_intent(&self.intent_path, &self.intent)?;
 
+        self.move_staged_into_place(&target)
+    }
+
+    /// Swap the staged tree in when the caller has ALREADY backed up and
+    /// journaled whatever sits at the target (free mode backs every source up
+    /// itself, before building anything). No backup is taken here and none is
+    /// recorded in the intent, so a rollback or crash recovery never drops the
+    /// caller's backup. `target` may be absent (a brand-new directory): the
+    /// intent then records `created_new` so recovery removes the new tree.
+    pub(crate) fn swap_prebacked(&mut self) -> Result<()> {
+        let target = PathBuf::from(&self.intent.target);
+        self.intent.created_new = !exists_no_follow(&target);
+        self.intent.phase = Phase::Swapping;
+        write_intent(&self.intent_path, &self.intent)?;
+        self.move_staged_into_place(&target)
+    }
+
+    /// `target` -> old (when present), then staging -> `target`. If the second
+    /// rename fails the original is put back at once.
+    fn move_staged_into_place(&self, target: &Path) -> Result<()> {
         let old = PathBuf::from(&self.intent.old);
-        fs::rename(&target, &old)
-            .with_context(|| format!("conversion: could not move {} aside", target.display()))?;
-        if let Err(e) = fs::rename(&self.intent.staging, &target) {
+        let had_original = exists_no_follow(target);
+        if had_original {
+            fs::rename(target, &old).with_context(|| {
+                format!("conversion: could not move {} aside", target.display())
+            })?;
+        }
+        if let Err(e) = fs::rename(&self.intent.staging, target) {
             // Put the original back right now.
-            if let Err(e2) = fs::rename(&old, &target) {
-                warn!(
-                    error = %e2,
-                    old = %old.display(),
-                    "conversion: could not restore the original after a failed swap; \
-                     startup recovery will retry"
-                );
+            if had_original {
+                if let Err(e2) = fs::rename(&old, target) {
+                    warn!(
+                        error = %e2,
+                        old = %old.display(),
+                        "conversion: could not restore the original after a failed swap; \
+                         startup recovery will retry"
+                    );
+                }
             }
             return Err(e).with_context(|| {
                 format!(
@@ -342,6 +374,11 @@ fn roll_back_intent(root_dir: &Path, intent_file: &Path, intent: &Intent) -> Res
                 target.display()
             )
         })?;
+    }
+    if intent.created_new && intent.phase == Phase::Swapping && !exists_no_follow(staging) {
+        // The staged tree was renamed into a path that had nothing in it: it
+        // is ours, and there is no original to put back.
+        remove_any(target)?;
     }
     remove_any(staging)?;
 
@@ -590,6 +627,7 @@ mod tests {
                 .to_string_lossy()
                 .to_string(),
             backup_path: None,
+            created_new: false,
             phase: Phase::Staging,
             started: "now".into(),
         };

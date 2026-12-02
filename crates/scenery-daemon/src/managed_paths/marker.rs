@@ -221,6 +221,18 @@ pub fn insert_db_marker(conn: &Connection, marker: &ManagedPathMarker) -> Result
     Ok(())
 }
 
+/// Delete the `managed_path_markers` row at exactly `path`. Returns whether a
+/// row was removed. Free mode uses it to undo a row it created.
+pub(crate) fn delete_marker_row(conn: &Connection, path: &str) -> Result<bool> {
+    let n = conn
+        .execute(
+            "DELETE FROM managed_path_markers WHERE path = ?1",
+            rusqlite::params![path],
+        )
+        .context("failed to delete managed_path_markers row")?;
+    Ok(n > 0)
+}
+
 /// Read the provenance columns of the marker row at exactly `path`.
 /// Missing row, or a row written before 2.3.0, yields the default (legacy).
 pub fn marker_provenance(conn: &Connection, path: &str) -> Provenance {

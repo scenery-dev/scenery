@@ -40,6 +40,7 @@ pub mod foreign;
 pub mod inventory;
 pub mod inventory_plugins;
 pub mod links;
+pub mod local;
 pub mod local_edits;
 pub mod marker;
 pub mod mcp_args;
