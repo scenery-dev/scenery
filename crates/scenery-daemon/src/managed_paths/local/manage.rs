@@ -13,6 +13,7 @@ use super::super::marker::{
 use super::compare::{fp, tree_equal};
 use super::fsops::{drop_aside, move_dir, remove_any, sync_dir_modes, SourceChangedDuringCopy};
 use super::lock::try_lock_commands;
+use super::ops::{parse_record, recover_ops, OpHooks};
 use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, in_managed_folder, mask, missing_ancestors,
     same_path, skey, tilde,
@@ -299,7 +300,8 @@ fn recover_earlier_attempts(
     sources: &[SkillSource],
     out: &mut Out,
 ) -> bool {
-    let recovered = recover_pending_locked(state.root_dir.as_std_path(), home, conn);
+    let mut recovered = recover_pending_locked(state.root_dir.as_std_path(), home, conn);
+    recovered.extend(recover_ops(state, home, conn, &OpHooks::real()));
     if let Some(bad) = recovered
         .iter()
         .find(|r| r.result == LocalOutcome::Failed && r.id == row_id(slug))
@@ -312,6 +314,25 @@ fn recover_earlier_attempts(
                 "An earlier interrupted attempt on this skill could not be fully undone: {} Nothing new was changed.",
                 bad.message
             ),
+        );
+        return false;
+    }
+    // A turned-off skill (or one still mid-operation) owns this slug: its
+    // only copy is in Scenery's data folder. Never replace its row.
+    let blocked = match local_state::get(conn, &row_id(slug)) {
+        Ok(Some(row)) => {
+            row.state == "disabled"
+                || parse_record(row.prev_value.as_deref()).is_some_and(|r| r.op.is_some())
+        }
+        // An unreadable row fails later, when manage reads it as the prior row.
+        Ok(None) | Err(_) => false,
+    };
+    if blocked {
+        fill_unset(
+            out,
+            sources,
+            LocalOutcome::Refused,
+            "This skill is turned off in Scenery. Turn it on (or remove it) first; nothing was changed.",
         );
         return false;
     }

@@ -603,3 +603,84 @@ fn a_tree_edited_after_a_stopped_remove_is_kept() {
     assert_eq!(rec[0].result, LocalOutcome::Managed, "{rec:?}");
     assert_on(&env, "a", &edited);
 }
+
+// ── Manage never takes over a turned-off slug (fix round 1) ─────────────────
+
+#[test]
+fn manage_refuses_a_fresh_copy_of_a_turned_off_skill() {
+    let env = Env::new();
+    let tree = managed(&env, "d");
+    disable_skill(&env.state, &env.home, &id("d"));
+    // A fresh `d` appears in Claude Code's folder.
+    skill(&env.claude("d"), "a fresh d");
+    let fresh = snapshot(&env.claude("d"));
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "d",
+        &[env.src("skill:claude:d", &env.claude("d"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert!(r.message.contains("Turn it on"), "{}", r.message);
+    assert_eq!(row(&env, "d").state, "disabled");
+    assert_eq!(snapshot(&disabled_dir(&env, "d")), tree);
+    assert_eq!(snapshot(&env.claude("d")), fresh);
+    assert!(fs::symlink_metadata(env.agents("d")).is_err());
+    assert_eq!(row_origin(&env, &env.agents("d")), None);
+}
+
+#[test]
+fn manage_first_recovers_an_interrupted_operation_then_follows_the_row() {
+    // Stopped after the move: recovery finishes turning off, manage refuses.
+    let env = Env::new();
+    let tree = managed(&env, "a");
+    assert!(stop_at(&env, "a", OpStage::AfterMove, toggle::disable));
+    skill(&env.claude("a"), "a fresh a");
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "a",
+        &[env.src("skill:claude:a", &env.claude("a"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert_eq!(row(&env, "a").state, "disabled");
+    assert!(record(&env, "a").get("op").is_none());
+    assert_eq!(snapshot(&disabled_dir(&env, "a")), tree);
+    drop(env);
+
+    // Stopped before the move: recovery undoes it, the skill is managed again.
+    let env = Env::new();
+    let tree = managed(&env, "a");
+    assert!(stop_at(&env, "a", OpStage::AfterUnlink, toggle::disable));
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "a",
+        &[env.src("skill:shared:a", &env.agents("a"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    assert_on(&env, "a", &tree);
+    drop(env);
+
+    // An interrupted remove past its delete is finished; manage then works.
+    let env = Env::new();
+    managed(&env, "a");
+    assert!(stop_at(&env, "a", OpStage::AfterDelete, remove::remove));
+    skill(&env.claude("a"), "a fresh a");
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "a",
+        &[env.src("skill:claude:a", &env.claude("a"))],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    assert_eq!(row(&env, "a").state, "managed");
+    assert_eq!(
+        fs::read(env.agents("a").join("SKILL.md")).unwrap(),
+        b"a fresh a"
+    );
+}
