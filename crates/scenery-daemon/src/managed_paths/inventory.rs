@@ -45,7 +45,8 @@ pub struct InventoryItem {
     pub path: String,
     /// Whole-tree hash for skills; `None` for MCP servers.
     pub content_hash: Option<String>,
-    /// `"unmanaged"` | `"managed"`.
+    /// `"unmanaged"` | `"managed"` | `"disabled"` (a skill turned off in free
+    /// mode; its files live in Scenery's data folder).
     pub state: String,
     /// Plugins only.
     pub enabled: Option<bool>,
@@ -62,6 +63,9 @@ pub struct InventoryItem {
 pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Result<Inventory> {
     let conn = open_marker_db(state_db)?;
     let mut items = collect_skills(&conn, home);
+    if let Some(root) = state_db.and_then(Path::parent) {
+        items.extend(collect_disabled(&conn, root, home));
+    }
     items.extend(collect_mcp(&conn, home));
     items.extend(inventory_plugins::collect(home));
     items.sort_by(|a, b| {
@@ -169,6 +173,59 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 check: check_tree(&real),
             });
         }
+    }
+    out
+}
+
+/// Skills turned off in free mode: one item per `local_items` skill row in
+/// state `disabled`, checked and hashed on `<data>/disabled/<slug>` (`root`
+/// is the directory holding `state.db`). Read-only. A missing table, a
+/// failed query or an invalid row (bad id or slug, recorded canonical path
+/// not `~/.agents/skills/<slug>`, turned-off tree missing or a symlink)
+/// gives no item, never an error.
+fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<InventoryItem> {
+    let rows: Vec<(String, String, Option<String>)> = conn
+        .prepare(
+            "SELECT id, slug, canonical_path FROM local_items \
+             WHERE kind = 'skill' AND state = 'disabled' ORDER BY id",
+        )
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    let disabled_root = root.join("disabled");
+    if std::fs::symlink_metadata(&disabled_root).map_or(true, |m| !m.file_type().is_dir()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (id, slug, canonical) in rows {
+        let valid = scenery_core::safe_path::validate_single_component("skill name", &slug).is_ok()
+            && id == format!("skill:shared:{slug}");
+        let expected = home.join(".agents").join("skills").join(&slug);
+        if !valid || canonical.as_deref().map(Path::new) != Some(expected.as_path()) {
+            continue;
+        }
+        let tree = disabled_root.join(&slug);
+        if !std::fs::symlink_metadata(&tree).is_ok_and(|m| m.file_type().is_dir()) {
+            continue;
+        }
+        out.push(InventoryItem {
+            id,
+            kind: "skill".to_string(),
+            client: "shared".to_string(),
+            name: slug,
+            path: mask(&expected.to_string_lossy(), home),
+            content_hash: scenery_core::skill_tree::survey(&tree)
+                .ok()
+                .map(|s| s.tree_hash),
+            state: "disabled".to_string(),
+            enabled: None,
+            marketplace: None,
+            protected: false,
+            paid_only: false,
+            check: check_tree(&tree),
+        });
     }
     out
 }

@@ -60,9 +60,12 @@ mod compare;
 mod fsops;
 mod lock;
 mod manage;
+mod ops;
 mod paths;
 mod record;
 mod recover;
+mod remove;
+mod toggle;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
 use anyhow::Result;
@@ -198,7 +201,31 @@ pub fn recover_pending(state: &AppState, home: &Path) -> Vec<LocalResult> {
     }
 }
 
-// ── Injection points (tests only replace these) ─────────────────────────────────
+/// Turn off a managed skill (`skill:shared:<slug>` in state `managed`): its
+/// one real copy moves to Scenery's data folder, so no AI client sees it,
+/// and the Claude Code link and the marker row go. Nothing is deleted. Any
+/// other id or state is `NotFound`. See `toggle.rs`.
+pub fn disable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    ops::run_command(state, home, id, &ops::OpHooks::real(), toggle::disable)
+}
+
+/// Turn a turned-off skill (state `disabled`) back on: the copy moves back
+/// to `~/.agents/skills/<slug>`, the marker row is written again and Claude
+/// Code is linked. `Conflict` (nothing touched) if something now sits at
+/// either path. See `toggle.rs`.
+pub fn enable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    ops::run_command(state, home, id, &ops::OpHooks::real(), toggle::enable)
+}
+
+/// Remove a `managed` or `disabled` skill: the current tree is backed up
+/// (restore-journal entry), then deleted while it still equals the backup,
+/// with its link and marker row; the row becomes `removed` and names the
+/// backup. See `remove.rs`.
+pub fn remove_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    ops::run_command(state, home, id, &ops::OpHooks::real(), remove::remove)
+}
+
+// ── Injection points (tests only replace these)─────────────────────────────────
 
 type RenameFn = fn(&Path, &Path) -> io::Result<()>;
 type RemoveFn = fn(&Path) -> io::Result<()>;
@@ -269,3 +296,6 @@ impl Hooks {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ops_tests;

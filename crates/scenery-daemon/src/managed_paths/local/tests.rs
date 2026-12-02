@@ -9,16 +9,16 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use tempfile::TempDir;
 
-struct Env {
+pub(super) struct Env {
     _tmp: TempDir,
-    home: PathBuf,
-    state: AppState,
+    pub(super) home: PathBuf,
+    pub(super) state: AppState,
     _lock: std::sync::MutexGuard<'static, ()>,
     prev_home: Option<std::ffi::OsString>,
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -37,22 +37,22 @@ impl Env {
             prev_home,
         }
     }
-    fn agents(&self, slug: &str) -> PathBuf {
+    pub(super) fn agents(&self, slug: &str) -> PathBuf {
         self.home.join(".agents/skills").join(slug)
     }
-    fn claude(&self, slug: &str) -> PathBuf {
+    pub(super) fn claude(&self, slug: &str) -> PathBuf {
         self.home.join(".claude/skills").join(slug)
     }
-    fn root(&self) -> PathBuf {
+    pub(super) fn root(&self) -> PathBuf {
         self.state.root_dir.as_std_path().to_path_buf()
     }
-    fn conn(&self) -> Connection {
+    pub(super) fn conn(&self) -> Connection {
         Connection::open(&self.state.db_path).unwrap()
     }
-    fn journal(&self) -> RestoreJournal {
+    pub(super) fn journal(&self) -> RestoreJournal {
         RestoreJournal::for_state(&self.state)
     }
-    fn src(&self, id: &str, path: &Path) -> SkillSource {
+    pub(super) fn src(&self, id: &str, path: &Path) -> SkillSource {
         SkillSource {
             id: id.into(),
             path: path.to_path_buf(),
@@ -72,18 +72,18 @@ impl Drop for Env {
     }
 }
 
-fn skill(dir: &Path, body: &str) {
+pub(super) fn skill(dir: &Path, body: &str) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("SKILL.md"), body).unwrap();
     fs::write(dir.join("notes.md"), "notes").unwrap();
 }
 
-fn hash(dir: &Path) -> String {
+pub(super) fn hash(dir: &Path) -> String {
     survey(dir).unwrap().tree_hash
 }
 
 /// Every entry under `root`: kind, mode, bytes or link target.
-fn snapshot(root: &Path) -> BTreeMap<String, String> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<String, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -106,7 +106,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
-fn row_origin(env: &Env, path: &Path) -> Option<String> {
+pub(super) fn row_origin(env: &Env, path: &Path) -> Option<String> {
     env.conn()
         .query_row(
             "SELECT origin FROM managed_path_markers WHERE path = ?1",
@@ -117,7 +117,7 @@ fn row_origin(env: &Env, path: &Path) -> Option<String> {
         .flatten()
 }
 
-fn adopted_entries(env: &Env) -> usize {
+pub(super) fn adopted_entries(env: &Env) -> usize {
     env.journal()
         .read_all()
         .unwrap()
@@ -126,12 +126,12 @@ fn adopted_entries(env: &Env) -> usize {
         .count()
 }
 
-fn only(r: Vec<LocalResult>) -> LocalResult {
+pub(super) fn only(r: Vec<LocalResult>) -> LocalResult {
     assert_eq!(r.len(), 1);
     r.into_iter().next().unwrap()
 }
 
-fn hidden_leftovers(dir: &Path) -> Vec<String> {
+pub(super) fn hidden_leftovers(dir: &Path) -> Vec<String> {
     fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
