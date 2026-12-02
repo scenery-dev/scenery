@@ -42,9 +42,9 @@ use super::{
     unit_is_healthy, wait_for_socket, InstallStatus, SystemdState, UnitFileState,
 };
 
-const SERVICE_NAME: &str = "scenery.service";
+pub(super) const SERVICE_NAME: &str = "scenery.service";
 /// `brew services`' systemd user unit for this formula.
-const BREW_SERVICE_NAME: &str = "sh.brew.scenery.service";
+pub(super) const BREW_SERVICE_NAME: &str = "sh.brew.scenery.service";
 const DESKTOP_FILENAME: &str = "scenery.desktop";
 
 /// Return `~/.config/systemd/user/scenery.service`.

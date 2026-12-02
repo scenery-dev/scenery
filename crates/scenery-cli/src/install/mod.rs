@@ -15,6 +15,12 @@ use anyhow::{Context, Result};
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+// Consumed by the `scenery local` commands (later tasks).
+#[allow(dead_code)]
+pub mod presence;
+#[allow(unused_imports)]
+pub use presence::{detect as detect_runner_presence, RunnerPresence};
+
 #[cfg(target_os = "linux")]
 pub mod linux;
 

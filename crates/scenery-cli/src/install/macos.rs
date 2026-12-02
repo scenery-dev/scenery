@@ -33,7 +33,7 @@ use super::{
 };
 
 const LABEL: &str = "com.scenery.agent";
-const PLIST_FILENAME: &str = "com.scenery.agent.plist";
+pub(super) const PLIST_FILENAME: &str = "com.scenery.agent.plist";
 
 /// `brew services`' launchd labels for this formula. Modern Homebrew uses
 /// `sh.brew.<name>`; older versions used `homebrew.mxcl.<name>`. Not
@@ -41,7 +41,8 @@ const PLIST_FILENAME: &str = "com.scenery.agent.plist";
 const BREW_SERVICE_LABELS: [&str; 2] = ["sh.brew.scenery", "homebrew.mxcl.scenery"];
 /// The matching plist filenames (same order as [`BREW_SERVICE_LABELS`]),
 /// written to the same `~/Library/LaunchAgents/` directory as our own agent.
-const BREW_PLIST_FILENAMES: [&str; 2] = ["sh.brew.scenery.plist", "homebrew.mxcl.scenery.plist"];
+pub(super) const BREW_PLIST_FILENAMES: [&str; 2] =
+    ["sh.brew.scenery.plist", "homebrew.mxcl.scenery.plist"];
 
 /// Return `~/Library/LaunchAgents/com.scenery.agent.plist`.
 fn plist_path() -> Result<std::path::PathBuf> {
