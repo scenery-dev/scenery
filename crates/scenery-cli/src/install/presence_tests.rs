@@ -44,7 +44,7 @@ fn agent_dir(f: &Fx) -> PathBuf {
 }
 
 fn run(f: &Fx) -> RunnerPresence {
-    detect_in(&f.root, &f.home, &f.sys)
+    detect_in(&f.root, &f.home, &f.sys, None)
 }
 
 #[test]
@@ -127,4 +127,50 @@ fn detect_writes_nothing() {
     let _ = run(&f);
     let _ = run(&f);
     assert_eq!(before, listing(&f.root));
+}
+
+#[test]
+fn linux_agent_files_cover_units_autostart_and_xdg() {
+    let home = Path::new("/h");
+    let xdg = Path::new("/x");
+    let v = linux_agent_files(home, Some(xdg), &["a.service", "b.service"], "a.desktop");
+    for p in [
+        "/h/.config/systemd/user/a.service",
+        "/h/.config/systemd/user/b.service",
+        "/h/.config/autostart/a.desktop",
+        "/x/systemd/user/a.service",
+        "/x/autostart/a.desktop",
+    ] {
+        assert!(v.contains(&PathBuf::from(p)), "missing {p}");
+    }
+    // A relative XDG_CONFIG_HOME is ignored, as `dirs` ignores it.
+    let v = linux_agent_files(home, Some(Path::new("rel")), &["a.service"], "a.desktop");
+    assert_eq!(v.len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn autostart_desktop_file_is_full_runner() {
+    let f = fx();
+    make_db(&f, 0);
+    let d = f.home.join(".config").join("autostart");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("scenery.desktop"), "x").unwrap();
+    assert_eq!(run(&f), RunnerPresence::FullRunner);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unit_under_xdg_config_home_is_full_runner() {
+    let f = fx();
+    make_db(&f, 0);
+    let xdg = f.home.join("alt-config");
+    let d = xdg.join("systemd").join("user");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("scenery.service"), "x").unwrap();
+    assert_eq!(
+        detect_in(&f.root, &f.home, &f.sys, Some(&xdg)),
+        RunnerPresence::FullRunner
+    );
+    assert_eq!(run(&f), RunnerPresence::FreeMode);
 }

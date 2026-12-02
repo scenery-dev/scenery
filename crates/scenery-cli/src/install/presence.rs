@@ -27,26 +27,34 @@ pub enum RunnerPresence {
 /// A `state.db` that cannot be read counts as FullRunner, the safe answer
 /// (free-mode writes refuse).
 pub fn detect(root_dir: &Path, home: &Path) -> RunnerPresence {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
     detect_in(
         root_dir,
         home,
         Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),
+        xdg.as_deref(),
     )
 }
 
-fn detect_in(root_dir: &Path, home: &Path, system_plist: &Path) -> RunnerPresence {
+fn detect_in(
+    root_dir: &Path,
+    home: &Path,
+    system_plist: &Path,
+    xdg_config_home: Option<&Path>,
+) -> RunnerPresence {
     let state_db = root_dir.join("state.db");
     if !state_db.exists() {
         return RunnerPresence::None;
     }
-    if agent_installed(home, system_plist) || has_session_or_unreadable(&state_db) {
+    if agent_installed(home, system_plist, xdg_config_home) || has_session_or_unreadable(&state_db)
+    {
         RunnerPresence::FullRunner
     } else {
         RunnerPresence::FreeMode
     }
 }
 
-fn agent_installed(home: &Path, system_plist: &Path) -> bool {
+fn agent_installed(home: &Path, system_plist: &Path, xdg_config_home: Option<&Path>) -> bool {
     if system_plist.exists() {
         return true;
     }
@@ -62,14 +70,46 @@ fn agent_installed(home: &Path, system_plist: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        use super::linux::{BREW_SERVICE_NAME, SERVICE_NAME};
-        let dir = home.join(".config").join("systemd").join("user");
-        if dir.join(SERVICE_NAME).exists() || dir.join(BREW_SERVICE_NAME).exists() {
+        use super::linux::{BREW_SERVICE_NAME, DESKTOP_FILENAME, SERVICE_NAME};
+        if linux_agent_files(
+            home,
+            xdg_config_home,
+            &[SERVICE_NAME, BREW_SERVICE_NAME],
+            DESKTOP_FILENAME,
+        )
+        .iter()
+        .any(|p| p.exists())
+        {
             return true;
         }
     }
-    let _ = home;
+    let _ = (home, xdg_config_home);
     false
+}
+
+/// Every file whose presence means a Linux agent is installed: the systemd
+/// user units and the XDG autostart entry, under `home/.config` and, when set
+/// and absolute, `$XDG_CONFIG_HOME` (which `dirs::config_dir()` honors at
+/// install time). Pure so it is testable on any platform.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_agent_files(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    unit_names: &[&str],
+    desktop_name: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![home.join(".config")];
+    if let Some(x) = xdg_config_home.filter(|x| x.is_absolute()) {
+        dirs.push(x.to_path_buf());
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        for n in unit_names {
+            out.push(d.join("systemd").join("user").join(n));
+        }
+        out.push(d.join("autostart").join(desktop_name));
+    }
+    out
 }
 
 /// True when `auth_tokens` has a row, or the db cannot be read at all.

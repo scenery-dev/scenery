@@ -45,7 +45,7 @@ use super::{
 pub(super) const SERVICE_NAME: &str = "scenery.service";
 /// `brew services`' systemd user unit for this formula.
 pub(super) const BREW_SERVICE_NAME: &str = "sh.brew.scenery.service";
-const DESKTOP_FILENAME: &str = "scenery.desktop";
+pub(super) const DESKTOP_FILENAME: &str = "scenery.desktop";
 
 /// Return `~/.config/systemd/user/scenery.service`.
 fn unit_path() -> Result<std::path::PathBuf> {
