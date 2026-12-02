@@ -45,6 +45,9 @@ reqwest.workspace = true
 sha2 = "0.10"
 hex = "0.4"
 
+# Read-only parse of Codex `config.toml` for the plugin inventory (same version scenery-mcp already uses).
+toml_edit = "0.25"
+
 # F2: managed-paths pusher — exclusive file lock on ~/.claude.json during
 # the read-modify-write cycle so concurrent daemon pushes cannot corrupt it.
 fs2 = "0.4"

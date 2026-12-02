@@ -38,6 +38,7 @@ pub mod discoveries;
 pub mod drift;
 pub mod foreign;
 pub mod inventory;
+pub mod inventory_plugins;
 pub mod links;
 pub mod local_edits;
 pub mod marker;

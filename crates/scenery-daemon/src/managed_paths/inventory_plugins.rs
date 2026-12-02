@@ -1,0 +1,259 @@
+//! Plugin collectors for the read-only inventory: Claude Code, Codex, Cursor
+//! and Gemini CLI. Read only, nothing is created; every path is `~`-masked.
+//!
+//! A client whose files are malformed contributes nothing and one warning on
+//! stderr naming the client; the other clients are still listed.
+//!
+//! Cursor's marketplace-installed plugins are not collected: their on-disk
+//! location is not confirmed, so only `~/.cursor/plugins/local/` is read
+//! rather than guessing a path.
+
+use super::inventory::InventoryItem;
+use scenery_core::basic_check::{check_tree, not_checked, CheckResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
+const CODEX_PROTECTED_PREFIX: &str = "openai-";
+
+/// Every plugin on this machine for the four supported clients.
+pub fn collect(home: &Path) -> Vec<InventoryItem> {
+    let mut out = Vec::new();
+    for (client, result) in [
+        ("claude-code", claude_code(home)),
+        ("codex", codex(home)),
+        ("cursor", cursor(home)),
+        ("gemini-cli", gemini(home)),
+    ] {
+        match result {
+            Ok(items) => out.extend(items),
+            Err(reason) => eprintln!("warning: inventory: skipping {client} plugins: {reason}"),
+        }
+    }
+    out
+}
+
+struct Plugin<'a> {
+    client: &'a str,
+    name: &'a str,
+    marketplace: Option<&'a str>,
+    dir: &'a Path,
+    enabled: Option<bool>,
+    protected: bool,
+}
+
+fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
+    let id = match p.marketplace {
+        Some(m) => format!("plugin:{}:{}@{m}", p.client, p.name),
+        None => format!("plugin:{}:{}", p.client, p.name),
+    };
+    // Follow a symlinked plugin dir so the walk starts at the real tree.
+    let real = fs::canonicalize(p.dir).unwrap_or_else(|_| p.dir.to_path_buf());
+    let (check, content_hash): (CheckResult, Option<String>) = if p.protected || !real.is_dir() {
+        (not_checked(), None)
+    } else {
+        (
+            check_tree(&real),
+            scenery_core::skill_tree::survey(&real)
+                .ok()
+                .map(|s| s.tree_hash),
+        )
+    };
+    InventoryItem {
+        id,
+        kind: "plugin".to_string(),
+        client: p.client.to_string(),
+        name: p.name.to_string(),
+        path: scenery_core::path_mask::mask_user_paths_in(&p.dir.to_string_lossy(), Some(home)),
+        content_hash: if p.protected { None } else { content_hash },
+        state: "unmanaged".to_string(),
+        enabled: p.enabled,
+        marketplace: p.marketplace.map(str::to_string),
+        protected: p.protected,
+        paid_only: false,
+        check,
+    }
+}
+
+/// Read a file that may legitimately be absent: `Ok(None)` when missing.
+fn read_optional(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", file_name(path))),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        // `is_dir` follows a symlink, so linked plugins are listed.
+        .filter(|p| p.is_dir())
+        .collect();
+    v.sort();
+    v
+}
+
+fn dir_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
+    let claude = home.join(".claude");
+    let installed_path = claude.join("plugins/installed_plugins.json");
+    let Some(text) = read_optional(&installed_path)? else {
+        return Ok(Vec::new());
+    };
+    let installed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("installed_plugins.json: {e}"))?;
+    let plugins = installed
+        .get("plugins")
+        .and_then(|p| p.as_object())
+        .ok_or("installed_plugins.json: `plugins` is not an object")?;
+
+    let enabled = match read_optional(&claude.join("settings.json"))? {
+        None => None,
+        Some(t) => {
+            let v: serde_json::Value =
+                serde_json::from_str(&t).map_err(|e| format!("settings.json: {e}"))?;
+            match v.get("enabledPlugins") {
+                None => None,
+                Some(serde_json::Value::Object(m)) => Some(m.clone()),
+                Some(_) => return Err("settings.json: `enabledPlugins` is not an object".into()),
+            }
+        }
+    };
+
+    let mut out = Vec::new();
+    for (key, entries) in plugins {
+        let Some(list) = entries.as_array() else {
+            continue;
+        };
+        let entry = list
+            .iter()
+            .find(|e| e.get("scope").and_then(|s| s.as_str()) == Some("user"))
+            .or_else(|| list.first());
+        let Some(install_path) = entry
+            .and_then(|e| e.get("installPath"))
+            .and_then(|p| p.as_str())
+        else {
+            continue;
+        };
+        let (name, marketplace) = match key.rsplit_once('@') {
+            Some((n, m)) => (n, Some(m)),
+            None => (key.as_str(), None),
+        };
+        let dir = PathBuf::from(install_path);
+        out.push(item(
+            home,
+            Plugin {
+                client: "claude-code",
+                name,
+                marketplace,
+                dir: &dir,
+                enabled: enabled
+                    .as_ref()
+                    .and_then(|m| m.get(key))
+                    .and_then(|v| v.as_bool()),
+                // Protected by marketplace name only, never by install path.
+                protected: marketplace == Some(CLAUDE_OFFICIAL_MARKETPLACE),
+            },
+        ));
+    }
+    Ok(out)
+}
+
+fn codex(home: &Path) -> Result<Vec<InventoryItem>, String> {
+    let cache = home.join(".codex/plugins/cache");
+    if !cache.is_dir() {
+        return Ok(Vec::new());
+    }
+    let config = match read_optional(&home.join(".codex/config.toml"))? {
+        None => None,
+        Some(t) => Some(
+            t.parse::<toml_edit::DocumentMut>()
+                .map_err(|e| format!("config.toml: {e}"))?,
+        ),
+    };
+    let mut out = Vec::new();
+    for market_dir in sorted_dirs(&cache) {
+        let marketplace = dir_name(&market_dir);
+        for plugin_dir in sorted_dirs(&market_dir) {
+            let name = dir_name(&plugin_dir);
+            let key = format!("{name}@{marketplace}");
+            let enabled = config
+                .as_ref()
+                .and_then(|d| d.get("plugins"))
+                .and_then(|p| p.get(key.as_str()))
+                .and_then(|t| t.get("enabled"))
+                .and_then(|v| v.as_bool());
+            out.push(item(
+                home,
+                Plugin {
+                    client: "codex",
+                    name: &name,
+                    marketplace: Some(&marketplace),
+                    dir: &plugin_dir,
+                    enabled,
+                    protected: marketplace.starts_with(CODEX_PROTECTED_PREFIX),
+                },
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn cursor(home: &Path) -> Result<Vec<InventoryItem>, String> {
+    Ok(sorted_dirs(&home.join(".cursor/plugins/local"))
+        .iter()
+        .map(|dir| {
+            item(
+                home,
+                Plugin {
+                    client: "cursor",
+                    name: &dir_name(dir),
+                    marketplace: None,
+                    dir,
+                    enabled: None,
+                    protected: false,
+                },
+            )
+        })
+        .collect())
+}
+
+fn gemini(home: &Path) -> Result<Vec<InventoryItem>, String> {
+    Ok(sorted_dirs(&home.join(".gemini/extensions"))
+        .iter()
+        .filter(|dir| dir.join("gemini-extension.json").is_file())
+        .map(|dir| {
+            item(
+                home,
+                Plugin {
+                    client: "gemini-cli",
+                    name: &dir_name(dir),
+                    marketplace: None,
+                    dir,
+                    enabled: None,
+                    protected: false,
+                },
+            )
+        })
+        .collect())
+}
+
+#[cfg(test)]
+#[path = "inventory_plugins_tests.rs"]
+mod inventory_plugins_tests;

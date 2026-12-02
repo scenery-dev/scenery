@@ -7,6 +7,7 @@
 //! output and every path is `~`-masked.
 
 use super::discoveries;
+use super::inventory_plugins;
 use super::marker::{db_ownership_in, is_builtin_path_in, DbOwnership};
 use super::{mcp_discovery, paths};
 use anyhow::Result;
@@ -59,6 +60,7 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
     let conn = open_marker_db(state_db)?;
     let mut items = collect_skills(&conn, home);
     items.extend(collect_mcp(&conn, home));
+    items.extend(inventory_plugins::collect(home));
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))
