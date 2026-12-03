@@ -4,10 +4,10 @@
 //! `scenery_daemon::managed_paths::local`; this file only reads the
 //! arguments, decides which function an id goes to, and reports.
 //!
-//! Exit codes: 0 every result is a success or a no-op; 1 at least one
-//! `failed`; 2 usage error, run as root, or refused (a full runner is
-//! present, or the data folder holds more than free mode made); 3 at least
-//! one `changed` or `conflict` and no `failed` (rescan or ask).
+//! Exit codes, in order of precedence: 1 at least one `failed`; 3 at least one
+//! `changed` or `conflict` (rescan or ask); 2 usage error, run as root, or
+//! refused (a full runner is present, or the data folder holds more than free
+//! mode made); 0 every result is a success or a no-op.
 
 use crate::install::RunnerPresence;
 use anyhow::{Context, Result};
@@ -194,15 +194,17 @@ impl Done {
 }
 
 fn exit_code(results: &[LocalResult], refused: bool) -> i32 {
-    if refused {
-        2
-    } else if results.iter().any(|r| r.result == LocalOutcome::Failed) {
+    // A failure or a change the app must act on outranks a refusal, so one
+    // refused item never hides them.
+    if results.iter().any(|r| r.result == LocalOutcome::Failed) {
         1
     } else if results
         .iter()
         .any(|r| matches!(r.result, LocalOutcome::Changed | LocalOutcome::Conflict))
     {
         3
+    } else if refused {
+        2
     } else {
         0
     }
@@ -300,6 +302,70 @@ fn not_found(id: &str) -> LocalResult {
     )
 }
 
+/// The inventory lists every managed or turned-off skill as
+/// `skill:shared:<slug>`; any other skill id is one that is not managed.
+fn not_managed(id: &str) -> LocalResult {
+    LocalResult::new(
+        id,
+        LocalOutcome::NotFound,
+        "This skill is not managed. Manage it first with `scenery local manage`; nothing was changed.",
+    )
+}
+
+/// With no `state.db`, a plugin command that would change nothing is
+/// answered here from the read-only plugin inventory, so it never opens
+/// (and so never creates) Scenery's state. `None` means a real change may
+/// be attempted. Never used once `state.db` exists: the daemon decides then.
+fn no_op_plugin(id: &str, on: bool, env: &LocalEnv) -> Option<LocalResult> {
+    if env.root.join("state.db").exists() {
+        return None;
+    }
+    let bad = |o, m: &str| Some(LocalResult::new(id, o, m));
+    let rest = id.strip_prefix("plugin:")?;
+    let Some(("claude-code", key)) = rest.split_once(':') else {
+        return bad(
+            LocalOutcome::Unsupported,
+            "Only Claude Code plugins can be turned off and on here; nothing was changed.",
+        );
+    };
+    let Some((name, marketplace)) = key.rsplit_once('@') else {
+        return bad(
+            LocalOutcome::NotFound,
+            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
+        );
+    };
+    if name.is_empty() || marketplace.is_empty() {
+        return bad(
+            LocalOutcome::NotFound,
+            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
+        );
+    }
+    if marketplace == "claude-plugins-official" {
+        return bad(
+            LocalOutcome::Protected,
+            "This plugin comes from Anthropic's official marketplace and is left alone.",
+        );
+    }
+    let found = scenery_daemon::managed_paths::inventory_plugins::collect(&env.home)
+        .into_iter()
+        .find(|i| i.id == id);
+    match found {
+        None => bad(
+            LocalOutcome::NotFound,
+            "Claude Code has no installed plugin with this id; nothing was changed.",
+        ),
+        Some(i) if i.protected => bad(
+            LocalOutcome::Protected,
+            "This plugin is left alone; nothing was changed.",
+        ),
+        Some(i) if !on && i.enabled == Some(false) => bad(
+            LocalOutcome::Off,
+            "Already turned off; nothing was changed.",
+        ),
+        Some(_) => None,
+    }
+}
+
 fn refused(id: &str) -> LocalResult {
     LocalResult::new(id, LocalOutcome::Refused, FULL_RUNNER_MSG)
 }
@@ -348,6 +414,7 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
         let r = match id_kind(id) {
             IdKind::Mcp => paid_only(id),
             IdKind::Unknown => not_found(id),
+            IdKind::Skill if !id.starts_with("skill:shared:") => not_managed(id),
             IdKind::Skill if !on && env.presence == RunnerPresence::FullRunner => {
                 refused_any = true;
                 refused(id)
@@ -366,9 +433,12 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 LocalOutcome::NotFound,
                 "Scenery has not turned anything off here.",
             ),
-            IdKind::Plugin => match state.get() {
-                Ok(s) => set_plugin_enabled(s, &env.home, id, on),
-                Err(e) => state_failed(id, &e),
+            IdKind::Plugin => match no_op_plugin(id, on, env) {
+                Some(r) => r,
+                None => match state.get() {
+                    Ok(s) => set_plugin_enabled(s, &env.home, id, on),
+                    Err(e) => state_failed(id, &e),
+                },
             },
         };
         results.push(r);
@@ -391,6 +461,7 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 LocalOutcome::Unsupported,
                 "Plugins can be turned off, not removed, in free mode; nothing was changed.",
             ),
+            IdKind::Skill if !id.starts_with("skill:shared:") => not_managed(id),
             IdKind::Skill if env.presence == RunnerPresence::FullRunner => {
                 refused_any = true;
                 refused(id)

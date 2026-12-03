@@ -120,7 +120,7 @@ Ids: `skill:` goes to the skill functions, `plugin:claude-code:<name>@<marketpla
 
 With a full runner present, `manage`, `remove`, `restore` and skill `disable` refuse ("Scenery is already managing this Mac"). `enable` and plugin off and on still work. `restore` with no `state.db` prints "nothing to restore" and creates nothing.
 
-Exit codes: 0 every result is a success or a no-op. 1 at least one `failed`. 2 usage error, run as root, or refused. 3 at least one `changed` or `conflict` and no `failed` (rescan or ask). `--json` prints `{"schema": 1, "command", "presence", "results", "set_aside"}`; `set_aside` is only for `restore`. Tests: `crates/scenery-cli/tests/local_footprint.rs` (fixture home, real binary).
+Exit codes, in order of precedence: 1 at least one `failed`. 3 at least one `changed` or `conflict` (rescan or ask). 2 usage error, run as root, or a full-runner refusal (usage and root always give 2). 0 every result is a success or a no-op. `--json` prints `{"schema": 1, "command", "presence", "results", "set_aside"}`; `set_aside` is only for `restore`. Tests: `crates/scenery-cli/tests/local_footprint.rs` (fixture home, real binary).
 
 ## Releasing
 

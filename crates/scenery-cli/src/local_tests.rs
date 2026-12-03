@@ -146,7 +146,10 @@ fn exit_code_mapping() {
         (vec![Managed, Changed], false, 3),
         (vec![Conflict, Managed], false, 3),
         (vec![Refused], true, 2),
-        (vec![Failed], true, 2),
+        (vec![Failed, Refused], true, 1),
+        (vec![Changed, Refused], true, 3),
+        (vec![Conflict, Refused], true, 3),
+        (vec![Off, Refused], true, 2),
     ];
     for (outcomes, refused, want) in cases {
         let rs: Vec<_> = outcomes.iter().cloned().map(result).collect();
@@ -226,4 +229,73 @@ fn restore_with_nothing_is_a_no_op() {
     let d = restore(&env);
     assert!(d.results.is_empty() && !d.refused);
     assert!(!env.root.as_std_path().exists());
+}
+
+fn plugin_fixture(settings: &str) -> (tempfile::TempDir, LocalEnv) {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::None, tmp.path());
+    let claude = env.home.join(".claude");
+    let dir = claude.join("plugins/cache/acme/helper/1.0.0");
+    std::fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        dir.join(".claude-plugin/plugin.json"),
+        r#"{"name":"helper","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        claude.join("plugins/installed_plugins.json"),
+        format!(
+            r#"{{"version":2,"plugins":{{"helper@acme":[{{"scope":"user","installPath":"{}"}}]}}}}"#,
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(claude.join("settings.json"), settings).unwrap();
+    (tmp, env)
+}
+
+#[test]
+fn no_op_plugin_and_skill_commands_never_create_state() {
+    let (_tmp, env) = plugin_fixture(r#"{"enabledPlugins":{"helper@acme":false}}"#);
+    let cases = [
+        (
+            "plugin:claude-code:x@claude-plugins-official",
+            LocalOutcome::Protected,
+        ),
+        ("plugin:codex:x@y", LocalOutcome::Unsupported),
+        ("plugin:claude-code:nope@acme", LocalOutcome::NotFound),
+        ("plugin:claude-code:garbled", LocalOutcome::NotFound),
+        ("plugin:claude-code:helper@acme", LocalOutcome::Off),
+    ];
+    for (id, want) in cases {
+        let d = toggle(&[id.to_string()], false, &env);
+        assert_eq!(d.results[0].result, want, "{id}");
+    }
+    for on in [false, true] {
+        let d = toggle(&["skill:shared:a".to_string()], on, &env);
+        assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+    }
+    let d = toggle(&["plugin:claude-code:helper@acme".to_string()], true, &env);
+    assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+    let d = remove(&["skill:shared:a".to_string()], &env);
+    assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+    assert!(!env.root.as_std_path().exists(), "state was created");
+}
+
+#[test]
+fn unmanaged_form_skill_id_says_to_manage_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    for presence in [RunnerPresence::None, RunnerPresence::FreeMode] {
+        let env = env_with(presence, tmp.path());
+        let ids = vec!["skill:claude-code:a".to_string()];
+        for d in [
+            toggle(&ids, false, &env),
+            toggle(&ids, true, &env),
+            remove(&ids, &env),
+        ] {
+            assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+            assert!(d.results[0].message.contains("Manage it first"));
+        }
+    }
+    assert!(!tmp.path().join("data").exists());
 }
