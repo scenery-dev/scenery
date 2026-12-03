@@ -33,7 +33,7 @@ public final class AppModel: ObservableObject {
     /// The user has answered the post-scan question (any answer); saved in app-state.json.
     @Published public private(set) var questionAnswered = false
     @Published public private(set) var lastSummary: ActionSummary?
-    /// The one sheet or alert on screen, and what waits to be shown next.
+    /// The one sheet on screen, and what waits to be shown next.
     public let presentations: PresentationCoordinator
     /// A message for a failed action that is not a runner error.
     @Published public private(set) var actionMessage: String?
@@ -511,8 +511,7 @@ public final class AppModel: ObservableObject {
         presentations.present(.removeConfirm(ids))
     }
 
-    /// Yes to the Remove alert. The view passes the ids it showed, since
-    /// SwiftUI may clear the alert before its button runs.
+    /// Yes to the Remove confirmation. The view passes the ids it showed.
     public func confirmPendingRemove(_ shownIds: [String]? = nil) async {
         guard let ids = shownIds ?? pendingRemove else { return }
         presentations.dismiss(.removeConfirm)
@@ -526,6 +525,39 @@ public final class AppModel: ObservableObject {
     }
 
     public func cancelRemove() { presentations.dismiss(.removeConfirm) }
+
+    // MARK: Confirmations (Remove, Restore, Status-screen restore)
+
+    /// What a confirmation sheet shows, or nil for any other presentation.
+    public func confirmation(for p: Presentation) -> Confirmation? {
+        switch p {
+        case .removeConfirm(let ids):
+            return Confirmation(title: Copy.text(.remove), message: confirmRemove(ids),
+                                confirmLabel: Copy.text(.removeConfirmButton), cancelLabel: Copy.text(.cancel))
+        case .restoreConfirm:
+            return Confirmation(title: Copy.text(.restoreConfirmTitle), message: Copy.text(.restoreConfirmBody),
+                                confirmLabel: Copy.text(.restoreConfirmButton), cancelLabel: Copy.text(.cancel))
+        case .statusRestoreConfirm:
+            return Confirmation(title: Copy.text(.restoreConfirmTitle), message: Copy.text(.statusRestoreConfirmBody),
+                                confirmLabel: Copy.text(.restoreConfirmButton), cancelLabel: Copy.text(.cancel))
+        default:
+            return nil
+        }
+    }
+
+    /// The user's answer to a confirmation sheet. Only an explicit
+    /// `.confirm` (the destructive button) runs anything.
+    public func answer(_ choice: ConfirmationChoice, to p: Presentation) async {
+        switch (p, choice) {
+        case (.removeConfirm(let ids), .confirm): await confirmPendingRemove(ids)
+        case (.removeConfirm, .cancel): cancelRemove()
+        case (.restoreConfirm, .confirm): await confirmPendingRestore()
+        case (.restoreConfirm, .cancel): cancelRestore()
+        case (.statusRestoreConfirm, .confirm): await runStatusRestore()
+        case (.statusRestoreConfirm, .cancel): cancelStatusRestore()
+        default: break
+        }
+    }
 
     // MARK: Restore original setup
 

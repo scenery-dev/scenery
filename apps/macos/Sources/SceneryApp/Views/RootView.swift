@@ -32,7 +32,7 @@ struct RootView: View {
         }
         .frame(minWidth: 720, minHeight: 480)
         .background(Theme.background)
-        // Every sheet and alert, on a view that stays while screens change.
+        // Every sheet (confirmations too), on a view that stays while screens change.
         .modifier(PresentationHost(model: model))
     }
 

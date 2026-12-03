@@ -54,7 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reportDestination: SavePanel(), appVersion: AppConfig.appVersion,
             machineName: { Host.current().localizedName }, handover: handover,
             bundleURL: bundleURL, home: home, enableRecords: EnableRecordStore(folder: folder),
-            fallbackHandover: plistStatus)
+            fallbackHandover: plistStatus,
+            presentations: PresentationCoordinator(isWindowVisible: { [weak window] in
+                // A sheet that never appeared is cleared only while the window could show it.
+                guard let window else { return false }
+                return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+                    && !NSApp.isHidden && window.canBecomeKey
+            }))
         Task { @MainActor in await model.start() }
         self.model = model
         window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))

@@ -165,12 +165,42 @@ struct PresentationCoordinatorTests {
         #expect(c.current?.presentation == .statusRestoreConfirm)
     }
 
-    @Test func alerts_and_sheets_are_told_apart() {
-        #expect(Presentation.restoreConfirm.isAlert)
-        #expect(Presentation.statusRestoreConfirm.isAlert)
-        #expect(Presentation.removeConfirm(["x"]).isAlert)
-        #expect(!Presentation.picker(PickerModel(mode: .manage, rows: [])).isAlert)
-        #expect(!Presentation.conflict(ConflictGroup(candidates: [])).isAlert)
+    @Test func nothing_is_discarded_while_the_window_cannot_show_it() async throws {
+        var visible = false
+        let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0,
+                                        isWindowVisible: { visible })
+        c.present(.restoreConfirm)
+        let id = try #require(c.current?.id)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        // Minimized, hidden or occluded the whole time: kept.
+        #expect(c.current?.id == id)
+        visible = true
+        try await waitUntil { c.current == nil }
+        #expect(c.current == nil)
+    }
+
+    @Test func a_cleared_conflict_is_presented_again_before_what_was_queued() async throws {
+        let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
+        let group = ConflictGroup(candidates: ["a", "b"])
+        let thanks = Presentation.leadOutcome(LeadOutcome(reportURL: nil, reportFailed: false))
+        c.present(.conflict(group))
+        c.present(thanks)
+        let first = try #require(c.current?.id)
+        try await waitUntil { (c.current?.id ?? first) != first }
+        #expect(c.current?.presentation == .conflict(group))
+        #expect(c.queue == [thanks])
+        // Shown this time: it stays until the user answers.
+        c.didShow(try #require(c.current?.id))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(c.current?.presentation == .conflict(group))
+    }
+
+    @Test func a_cleared_confirmation_is_cancelled_not_requeued() async throws {
+        let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
+        c.present(.removeConfirm(["x"]))
+        try await waitUntil { c.current == nil }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(c.current == nil && c.queue.isEmpty)
     }
 }
 
@@ -394,16 +424,38 @@ struct PresentationChainTests {
         #expect(m.picker != nil)
     }
 
-    @Test func a_dropped_remove_alert_times_out_and_remove_asks_again() async throws {
+    /// The host reports "shown" only from the confirmation sheet's
+    /// onAppear, which never runs for a dropped sheet: so no didShow here.
+    @Test func a_dropped_remove_confirmation_times_out_cancels_and_remove_asks_again() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
-        let m = model(try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json"), folder, c)
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        let m = model(f, folder, c)
         await m.start(); await m.scan()
         m.requestRemove(["skill:shared:fetcher"])
         try await waitUntil { m.pendingRemove == nil }
         #expect(m.pendingRemove == nil)
+        #expect(!f.calls.contains(.remove(["skill:shared:fetcher"])))
         m.requestRemove(["skill:shared:fetcher"])
         #expect(m.pendingRemove == ["skill:shared:fetcher"])
+        // Shown the way the host reports it (onAppear): it waits for the user.
+        c.didShow(try #require(c.current?.id))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(m.pendingRemove == ["skill:shared:fetcher"])
+    }
+
+    @Test func a_dropped_restore_confirmation_never_restores() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
+        let m = model(f, folder, c)
+        await m.start(); await m.scan()
+        m.requestRestore()
+        try await waitUntil { !m.pendingRestore }
+        #expect(!m.pendingRestore)
+        #expect(!f.calls.contains(.restore))
+        m.requestRestore()
+        #expect(m.pendingRestore)
     }
 
     @Test func cancel_picker_leaves_no_stale_state() async throws {
@@ -471,5 +523,76 @@ struct BusyPresentationTests {
         let m = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: folder),
                          appState: AppStateStore(folder: folder))
         #expect(await m.prepareToQuit(enableTimeout: 5, commandTimeout: 30) == true)
+    }
+}
+
+/// The three confirmations are sheets whose default (Return) and Escape both cancel.
+@MainActor
+struct ConfirmationTests {
+    private func scanned(_ f: FakeRunnerClient, _ folder: AppFolder,
+                         handover: HandoverClient? = nil) async -> AppModel {
+        let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: handover, presentations: steadyCoordinator())
+        await m.start(); await m.scan()
+        return m
+    }
+
+    @Test func texts_come_from_copy_and_return_and_escape_cancel() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = await scanned(try FakeRunnerClient(inventory: "inventory-managed.json"), folder)
+        let remove = try #require(m.confirmation(for: .removeConfirm(["skill:shared:fetcher"])))
+        #expect(remove.title == Copy.text(.remove))
+        #expect(remove.message == m.confirmRemove(["skill:shared:fetcher"]))
+        #expect(remove.confirmLabel == Copy.text(.removeConfirmButton))
+        #expect(remove.cancelLabel == Copy.text(.cancel))
+        let restore = try #require(m.confirmation(for: .restoreConfirm))
+        #expect(restore.title == Copy.text(.restoreConfirmTitle))
+        #expect(restore.message == Copy.text(.restoreConfirmBody))
+        #expect(restore.confirmLabel == Copy.text(.restoreConfirmButton))
+        let status = try #require(m.confirmation(for: .statusRestoreConfirm))
+        #expect(status.message == Copy.text(.statusRestoreConfirmBody))
+        for c in [remove, restore, status] {
+            #expect(c.defaultChoice == .cancel)
+            #expect(c.choice(for: .returnKey) == .cancel)
+            #expect(c.choice(for: .escape) == .cancel)
+        }
+        #expect(m.confirmation(for: .picker(PickerModel(mode: .manage, rows: []))) == nil)
+    }
+
+    @Test func return_on_remove_does_not_remove() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        let m = await scanned(f, folder)
+        m.requestRemove(["skill:shared:fetcher"])
+        let shown = try #require(m.presentations.current?.presentation)
+        let confirmation = try #require(m.confirmation(for: shown))
+        await m.answer(confirmation.choice(for: .returnKey), to: shown)
+        #expect(m.pendingRemove == nil)
+        #expect(f.calls == [.inventory])
+        viewReportsDismissed(m.presentations)
+        m.requestRemove(["skill:shared:fetcher"])
+        await m.answer(.confirm, to: try #require(m.presentations.current?.presentation))
+        #expect(f.calls.contains(.remove(["skill:shared:fetcher"])))
+    }
+
+    @Test func return_on_restore_does_not_restore() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
+        let m = await scanned(f, folder)
+        m.requestRestore()
+        let shown = try #require(m.presentations.current?.presentation)
+        await m.answer(try #require(m.confirmation(for: shown)).choice(for: .returnKey), to: shown)
+        #expect(!m.pendingRestore)
+        #expect(!f.calls.contains(.restore))
+    }
+
+    @Test func confirmation_closed_by_the_system_does_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        let m = await scanned(f, folder)
+        m.requestRemove(["skill:shared:fetcher"])
+        m.presentations.didDismiss(try #require(m.presentations.current?.id))
+        #expect(m.pendingRemove == nil)
+        #expect(f.calls == [.inventory])
     }
 }

@@ -1,0 +1,31 @@
+import Foundation
+
+public enum ConfirmationChoice: Equatable { case confirm, cancel }
+
+public enum ConfirmationKey: Equatable { case returnKey, escape }
+
+/// A confirmation sheet's texts and keys. Return and Escape both cancel:
+/// only a click on the destructive button confirms.
+public struct Confirmation: Equatable {
+    public let title: String
+    public let message: String
+    public let confirmLabel: String
+    public let cancelLabel: String
+
+    public init(title: String, message: String, confirmLabel: String, cancelLabel: String) {
+        self.title = title
+        self.message = message
+        self.confirmLabel = confirmLabel
+        self.cancelLabel = cancelLabel
+    }
+
+    /// The button drawn as the default one (Return).
+    public var defaultChoice: ConfirmationChoice { .cancel }
+
+    public func choice(for key: ConfirmationKey) -> ConfirmationChoice {
+        switch key {
+        case .returnKey: return defaultChoice
+        case .escape: return .cancel
+        }
+    }
+}

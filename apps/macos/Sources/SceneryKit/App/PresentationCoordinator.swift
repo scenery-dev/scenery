@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every sheet and alert the window can show, with what it shows.
+/// Every sheet the window can show (confirmations are sheets too), with what it shows.
 public enum Presentation: Equatable {
     case flaggedConfirm([RowPresentation])
     case picker(PickerModel)
@@ -30,14 +30,6 @@ public enum Presentation: Equatable {
         case .statusRestoreConfirm: return .statusRestoreConfirm
         }
     }
-
-    /// Alerts and sheets are bound to different modifiers in the view.
-    public var isAlert: Bool {
-        switch self {
-        case .removeConfirm, .restoreConfirm, .statusRestoreConfirm: return true
-        default: return false
-        }
-    }
 }
 
 /// One presentation on screen; the id tells one showing from the next.
@@ -46,15 +38,20 @@ public struct PresentedItem: Identifiable, Equatable {
     public var presentation: Presentation
 }
 
-/// The one place that decides which sheet or alert is up. SwiftUI drops a
+/// The one place that decides which sheet is up. SwiftUI drops a
 /// presentation asked for while another is still going away, so only one
 /// is current at a time, a request made meanwhile waits in a queue, and the
 /// next one is shown only once the view reports the current one gone.
 ///
+/// Everything, the confirmations included, is a sheet: the view reports
+/// "shown" from the sheet's onAppear, so a dropped one is never reported.
+///
 /// Two timers keep a lost callback from stranding the app: a presentation
-/// never reported shown is cleared after `showTimeout`, and one the model
-/// closed but the view never reported gone counts as gone after
-/// `dismissTimeout`.
+/// never reported shown is cleared once the window could show it for
+/// `showTimeout` in a row (never while it is minimized, hidden or
+/// occluded), and one the model closed but the view never reported gone
+/// counts as gone after `dismissTimeout`. A cleared conflict goes back to
+/// the head of the queue; a cleared confirmation is simply cancelled.
 @MainActor
 public final class PresentationCoordinator {
     public private(set) var current: PresentedItem? { willSet { onChange?() } }
@@ -64,6 +61,7 @@ public final class PresentationCoordinator {
     /// Called before any change, so the owning model can publish it.
     var onChange: (() -> Void)?
 
+    private let isWindowVisible: @MainActor () -> Bool
     private let showTimeout: TimeInterval
     private let dismissTimeout: TimeInterval
     private let settle: TimeInterval
@@ -73,8 +71,11 @@ public final class PresentationCoordinator {
     private var settling = false
 
     /// `settle`: a short pause after the view reports a presentation gone,
-    /// so an alert's window has finished closing before the next one opens.
-    public init(showTimeout: TimeInterval = 3, dismissTimeout: TimeInterval = 1.5, settle: TimeInterval = 0.15) {
+    /// so its sheet has finished closing before the next one opens.
+    /// `isWindowVisible`: whether the window can show a sheet now.
+    public init(showTimeout: TimeInterval = 3, dismissTimeout: TimeInterval = 1.5, settle: TimeInterval = 0.15,
+                isWindowVisible: @escaping @MainActor () -> Bool = { true }) {
+        self.isWindowVisible = isWindowVisible
         self.showTimeout = showTimeout
         self.dismissTimeout = dismissTimeout
         self.settle = settle
@@ -129,8 +130,8 @@ public final class PresentationCoordinator {
         if current?.id == id { shownID = id }
     }
 
-    /// The view reports the presentation fully gone (a sheet's
-    /// onDisappear, an alert's binding going false). For the current one
+    /// The view reports the presentation fully gone (the sheet's
+    /// onDisappear). For the current one
     /// that the model did not close, this is a dismissal by the system.
     public func didDismiss(_ id: Int) {
         if closingID == id {
@@ -173,13 +174,35 @@ public final class PresentationCoordinator {
         nextID += 1
         shownID = nil
         current = item
-        let id = item.id
-        after(showTimeout) { [weak self] in
-            guard let self, self.current?.id == id, self.shownID != id else { return }
-            // SwiftUI never showed it: clear it so the buttons work again.
-            self.current = nil
-            self.advance()
+        watchUntilShown(item.id)
+    }
+
+    /// Clears the item only after the window could have shown it for
+    /// `showTimeout` in a row; time while it cannot show it does not count.
+    private func watchUntilShown(_ id: Int) {
+        let poll = min(0.25, max(0.005, showTimeout / 4))
+        Task { @MainActor [weak self] in
+            var visibleFor: TimeInterval = 0
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
+                guard let self, self.current?.id == id, self.shownID != id else { return }
+                visibleFor = self.isWindowVisible() ? visibleFor + poll : 0
+                if visibleFor >= self.showTimeout {
+                    self.clearNeverShown()
+                    return
+                }
+            }
         }
+    }
+
+    /// SwiftUI never showed it: clear it so the buttons work again. A
+    /// conflict is asked again; a confirmation counts as cancelled.
+    private func clearNeverShown() {
+        guard let item = current else { return }
+        current = nil
+        shownID = nil
+        if case .conflict = item.presentation { queue.insert(item.presentation, at: 0) }
+        advance()
     }
 
     private func after(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) {
