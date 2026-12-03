@@ -31,6 +31,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var restoreReport: RestoreReportModel?
     /// Waiting for the user's yes to "Restore original setup".
     @Published public private(set) var pendingRestore = false
+    /// The last restore threw (it may be partly done): the banner says so and retries Restore.
+    @Published public private(set) var restoreInterrupted = false
     /// Presence from the last `scenery local` report (or status, later).
     private var lastPresence: Presence?
     private var conflictQueue: [ConflictGroup] = []
@@ -58,6 +60,7 @@ public final class AppModel: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         error = nil
+        restoreInterrupted = false
         defer { isBusy = false }
         do {
             adopt(try await runner.inventory())
@@ -251,14 +254,8 @@ public final class AppModel: ObservableObject {
 
     // MARK: Restore original setup
 
-    /// Whether there is anything Scenery could put back: free-mode presence
-    /// from the last report, a managed or turned-off item, or a plugin that
-    /// is off in its client.
-    public var restoreAvailable: Bool {
-        if lastPresence == .freeMode { return true }
-        guard let items = saved?.snapshot.inventory.items else { return false }
-        return items.contains { $0.state == .managed || $0.state == .disabled || $0.enabled == false }
-    }
+    /// Shown unless the last known presence is a full runner (which refuses).
+    public var restoreAvailable: Bool { lastPresence != .fullRunner }
 
     /// Restore always asks first: this only records that it is waiting.
     public func requestRestore() {
@@ -282,14 +279,19 @@ public final class AppModel: ObservableObject {
         error = nil
         actionMessage = nil
         defer { isBusy = false }
+        restoreInterrupted = false
         let result: LocalCommandResult
         do {
             result = try await runner.restore()
-        } catch let e as RunnerError {
-            error = e
-            return
         } catch {
-            self.error = .launchFailed(error.localizedDescription)
+            // The runner may have restored some items before it failed: show
+            // fresh rows and say the restore may be partly done.
+            let failure = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
+            restoreReport = nil
+            if let fresh = try? await runner.inventory() { adopt(fresh) }
+            self.error = failure
+            restoreInterrupted = true
+            route = saved == nil ? .welcome : .results
             return
         }
         lastPresence = result.report.presence
@@ -299,6 +301,13 @@ public final class AppModel: ObservableObject {
             return
         }
         let report = RestoreReportBuilder.make(result)
+        if report.nothingToRestore {
+            // Nothing changed: keep the saved scan and state.
+            actionMessage = Copy.text(.restoreNothing)
+            restoreReport = nil
+            route = saved == nil ? .welcome : .results
+            return
+        }
         restoreReport = report
         route = .restoreReport
         if report.failures.isEmpty {
@@ -318,6 +327,12 @@ public final class AppModel: ObservableObject {
         route = saved == nil ? .welcome : .results
     }
 
+    /// "Back to results" after a partial failure: rescans first, since some items may have been restored.
+    public func backToResults() async {
+        finishRestore()
+        if saved != nil { await scan() }
+    }
+
     /// Leaves the status screen (the refusal) for where the user was.
     public func closeStatus() {
         route = saved == nil ? .welcome : .results
@@ -335,6 +350,7 @@ public final class AppModel: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         error = nil
+        restoreInterrupted = false
         actionMessage = nil
         defer { isBusy = false }
         if mark { markAnswered() }

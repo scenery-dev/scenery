@@ -9,14 +9,56 @@ public struct LocalReport: Codable, Equatable {
     /// `restore` only: `~`-masked folders Scenery's copy went to because the
     /// original path holds something else.
     public let setAside: [String]?
+    /// `restore` only, when the runner says it: whether Scenery's data folder was kept.
+    public var dataKept: DataKept = .absent
 
-    public init(schema: Int, command: String, presence: Presence, results: [LocalItemResult], setAside: [String]?) {
+    public init(schema: Int, command: String, presence: Presence, results: [LocalItemResult],
+                setAside: [String]?, dataKept: DataKept = .absent) {
         self.schema = schema
         self.command = command
         self.presence = presence
         self.results = results
         self.setAside = setAside
+        self.dataKept = dataKept
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, command, presence, results, setAside
+    }
+
+    private struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        command = try c.decode(String.self, forKey: .command)
+        presence = try c.decode(Presence.self, forKey: .presence)
+        results = try c.decode([LocalItemResult].self, forKey: .results)
+        setAside = try c.decodeIfPresent([String].self, forKey: .setAside)
+        // Key absent (today's runner), present and null, or a path.
+        let d = try decoder.container(keyedBy: DynamicKey.self)
+        if let key = DynamicKey(stringValue: "dataKept"), d.contains(key) {
+            if let path = try? d.decode(String.self, forKey: key) {
+                dataKept = .kept(path)
+            } else {
+                dataKept = .removed
+            }
+        }
+    }
+}
+
+public enum DataKept: Equatable {
+    /// The runner did not say.
+    case absent
+    /// `data_kept: null`: Scenery's data folder was removed.
+    case removed
+    /// `data_kept: "<path>"`: Scenery kept its data there.
+    case kept(String)
 }
 
 public enum Presence: String, Codable {

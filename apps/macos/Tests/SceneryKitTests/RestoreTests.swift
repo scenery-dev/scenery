@@ -37,7 +37,7 @@ struct RestoreTests {
         #expect(model.lines[0].text == "Put back at ~/.claude/skills/fetcher.")
     }
 
-    @Test func nothing_to_restore() async throws {
+    @Test func nothing_to_restore_keeps_scan_and_state_and_stays_on_results() async throws {
         let r = try Fixtures.report("local-restore-nothing.json")
         let model = RestoreReportBuilder.make(LocalCommandResult(report: r, exitCode: 0))
         #expect(model.nothingToRestore)
@@ -47,9 +47,20 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore-nothing.json")
         let m = await scanned(f, folder)
+        m.notNow()
         await m.restore()
-        #expect(m.restoreReport?.nothingToRestore == true)
-        #expect(m.route == .restoreReport)
+        #expect(m.restoreReport == nil)
+        #expect(m.route == .results)
+        #expect(m.actionMessage == Copy.text(.restoreNothing))
+        #expect(m.saved != nil)
+        let fm = FileManager.default
+        #expect(fm.fileExists(atPath: folder.url.appendingPathComponent("last-inventory.json").path))
+        #expect(fm.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
+    }
+
+    @Test func empty_results_with_presence_free_mode_is_also_nothing() throws {
+        let r = LocalReport(schema: 1, command: "restore", presence: .freeMode, results: [], setAside: nil)
+        #expect(RestoreReportBuilder.make(LocalCommandResult(report: r, exitCode: 0)).nothingToRestore)
     }
 
     @Test func refused_routes_to_status() async throws {
@@ -140,36 +151,103 @@ struct RestoreTests {
         #expect(model.failures[0].text == Copy.text(.restoreExit1))
     }
 
-    @Test func restore_available_rules() async throws {
+    @Test func restore_available_unless_full_runner() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let unmanaged = try FakeRunnerClient(inventory: "inventory-unmanaged.json")
-        let m1 = await scanned(unmanaged, folder)
-        #expect(!m1.restoreAvailable)
+        // Shown with nothing known (e.g. right after a relaunch), even for an unmanaged scan.
+        let f = try FakeRunnerClient(inventory: "inventory-unmanaged.json", local: "local-manage-keep.json")
+        let m = await scanned(f, folder)
+        #expect(m.restoreAvailable)
+        await m.manage(ids: ["skill:shared:notes"])
+        #expect(m.restoreAvailable)
 
         let folder2 = tempFolder()
         defer { cleanUp(folder2) }
-        let managed = try FakeRunnerClient(inventory: "inventory-managed.json")
-        #expect(await scanned(managed, folder2).restoreAvailable)
+        let f2 = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-manage-refused.json")
+        let m2 = await scanned(f2, folder2)
+        await m2.manage(ids: ["skill:shared:notes"])
+        #expect(!m2.restoreAvailable)
+    }
 
-        // A plugin turned off in the client counts, even with nothing else managed.
-        let folder3 = tempFolder()
-        defer { cleanUp(folder3) }
-        let base = try Fixtures.inventory("inventory-unmanaged.json")
-        let inv = Inventory(schema: 1, runnerVersion: base.runnerVersion, scannedAt: base.scannedAt,
-                            items: [makeItem(kind: .plugin, name: "p@m", state: .unmanaged, enabled: false)])
-        let f3 = try FakeRunnerClient(inventory: "inventory-unmanaged.json")
-        f3.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try Fixtures.data("inventory-unmanaged.json")))
-        #expect(await scanned(f3, folder3).restoreAvailable)
+    @Test func thrown_error_rescans_and_names_the_restore() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
+        let m = await scanned(f, folder)
+        f.localResult = .failure(.timedOut(command: "restore"))
+        await m.restore()
+        #expect(f.calls.suffix(2) == [.restore, .inventory])
+        #expect(m.route == .results)
+        #expect(m.restoreInterrupted)
+        #expect(m.error == .timedOut(command: "restore"))
+        #expect(Copy.text(.restoreInterrupted).contains("Restore"))
+        // A later scan clears it.
+        await m.scan()
+        #expect(!m.restoreInterrupted)
+    }
 
-        // Free-mode presence from the last report counts too.
-        let folder4 = tempFolder()
-        defer { cleanUp(folder4) }
-        let f4 = try FakeRunnerClient(inventory: "inventory-unmanaged.json", local: "local-manage-keep.json")
-        let m4 = await scanned(f4, folder4)
-        #expect(!m4.restoreAvailable)
-        await m4.manage(ids: ["skill:shared:notes"])
-        #expect(m4.restoreAvailable)
+    @Test func try_again_that_throws_leaves_no_old_report() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
+        let m = await scanned(f, folder)
+        f.localResult = .success(try failedResult())
+        await m.restore()
+        #expect(m.restoreReport != nil)
+        f.localResult = .failure(.timedOut(command: "restore"))
+        await m.restore()
+        #expect(m.restoreReport == nil)
+        #expect(m.route == .results)
+    }
+
+    @Test func back_to_results_rescans() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
+        let m = await scanned(f, folder)
+        f.localResult = .success(try failedResult())
+        await m.restore()
+        await m.backToResults()
+        #expect(f.calls.last == .inventory)
+        #expect(m.route == .results)
+        #expect(m.restoreReport == nil)
+    }
+
+    @Test func aggregate_ids_become_general_messages() throws {
+        let r = LocalReport(schema: 1, command: "restore", presence: .freeMode, results: [
+            LocalItemResult(id: "*", result: .failed, message: "Could not read the backups.", candidates: []),
+            LocalItemResult(id: "skill:*", result: .failed, message: "x", candidates: []),
+            LocalItemResult(id: "skill:shared:a", result: .failed, message: "y", candidates: []),
+        ], setAside: nil)
+        let model = RestoreReportBuilder.make(LocalCommandResult(report: r, exitCode: 1))
+        #expect(model.failures.map(\.id) == ["", "", "skill:shared:a"])
+    }
+
+    @Test func data_kept_absent_null_or_path() throws {
+        func decode(_ extra: String) throws -> LocalReport {
+            let json = """
+            {"schema":1,"command":"restore","presence":"free_mode","results":[],"set_aside":[]\(extra)}
+            """
+            return try RunnerJSON.decoder().decode(LocalReport.self, from: Data(json.utf8))
+        }
+        #expect(try decode("").dataKept == .absent)
+        #expect(try decode(",\"data_kept\":null").dataKept == .removed)
+        #expect(try decode(",\"data_kept\":\"~/Library/Application Support/Scenery\"").dataKept
+            == .kept("~/Library/Application Support/Scenery"))
+        // The shipped fixture has no such key.
+        #expect(try Fixtures.report("local-restore.json").dataKept == .absent)
+
+        func body(_ kept: DataKept) throws -> String {
+            let base = try Fixtures.report("local-restore.json")
+            let r = LocalReport(schema: 1, command: "restore", presence: .freeMode, results: base.results,
+                                setAside: nil, dataKept: kept)
+            return RestoreReportBuilder.body(RestoreReportBuilder.make(LocalCommandResult(report: r, exitCode: 0)))
+        }
+        let absent = try body(.absent)
+        #expect(!absent.contains("removed") && !absent.contains("kept"))
+        #expect(try body(.removed).contains("removed"))
+        let kept = try body(.kept("~/Library/Application Support/Scenery"))
+        #expect(kept.contains("~/Library/Application Support/Scenery") && kept.contains("kept"))
     }
 
     @Test func confirm_flow_asks_first() async throws {
@@ -212,10 +290,22 @@ struct RestoreTests {
             == "Some original locations now hold something else, so Scenery's copy was put in ~/Scenery-restored instead:")
     }
 
-    @Test func expands_tilde_against_home() {
-        let home = URL(fileURLWithPath: "/Users/someone")
-        #expect(RestoreReportBuilder.expand("~/Scenery-restored/pdf-tools", home: home).path
-            == "/Users/someone/Scenery-restored/pdf-tools")
-        #expect(RestoreReportBuilder.expand("/abs/path", home: home).path == "/abs/path")
+    @Test func reveal_targets_stay_inside_home() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("scenery-home-\(UUID().uuidString)")
+        let existing = home.appendingPathComponent("Scenery-restored/x")
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        #expect(RestoreReportBuilder.revealTarget("~/Scenery-restored/x", home: home) == .url(existing.standardizedFileURL))
+        #expect(RestoreReportBuilder.revealTarget("~/../../etc", home: home) == .none)
+        #expect(RestoreReportBuilder.revealTarget("~/Scenery-restored/../../etc", home: home) == .none)
+        #expect(RestoreReportBuilder.revealTarget("/etc/passwd", home: home) == .none)
+        #expect(RestoreReportBuilder.revealTarget("~", home: home) == .none)
+        // Gone: its nearest existing parent inside home.
+        #expect(RestoreReportBuilder.revealTarget("~/Scenery-restored/gone/deeper", home: home)
+            == .nearestParent(home.appendingPathComponent("Scenery-restored").standardizedFileURL))
+        // Gone with no parent but home itself: only a note.
+        #expect(RestoreReportBuilder.revealTarget("~/nothing-here/y", home: home) == .missing)
     }
 }

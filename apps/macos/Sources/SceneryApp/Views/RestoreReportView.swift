@@ -13,16 +13,10 @@ struct RestoreReportView: View {
             Text(title)
                 .font(Theme.heading(28))
                 .foregroundColor(Theme.text)
-            if report.nothingToRestore {
-                Text(Copy.text(.restoreNothing))
-                    .font(Theme.body)
-                    .foregroundColor(Theme.textSupporting)
-            } else {
-                Text(Copy.text(report.failures.isEmpty ? .restoreBodyDone : .restoreBodyFailed))
-                    .font(Theme.body)
-                    .foregroundColor(Theme.textSupporting)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(RestoreReportBuilder.body(report))
+                .font(Theme.body)
+                .foregroundColor(Theme.textSupporting)
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if !report.setAside.isEmpty { setAsideBlock }
@@ -36,7 +30,8 @@ struct RestoreReportView: View {
                 if report.failures.isEmpty {
                     Button(Copy.text(.restoreDone)) { model.finishRestore() }
                 } else {
-                    Button(Copy.text(.restoreBackToResults)) { model.finishRestore() }
+                    Button(Copy.text(.restoreBackToResults)) { Task { await model.backToResults() } }
+                        .disabled(model.isBusy)
                     Button(Copy.text(.tryAgain)) { Task { await model.restore() } }
                         .disabled(model.isBusy)
                 }
@@ -57,10 +52,19 @@ struct RestoreReportView: View {
                 .foregroundColor(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(report.setAside, id: \.self) { path in
+                let target = RestoreReportBuilder.revealTarget(
+                    path, home: FileManager.default.homeDirectoryForCurrentUser)
                 HStack {
-                    Text(path).font(Theme.mono).foregroundColor(Theme.text).textSelection(.enabled)
+                    Text(path).font(Theme.mono).foregroundColor(Theme.text)
                     Spacer(minLength: 12)
-                    Button(Copy.text(.showInFinder)) { reveal(path) }
+                    switch target {
+                    case .url(let url), .nearestParent(let url):
+                        Button(Copy.text(.showInFinder)) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    case .missing:
+                        Text(Copy.text(.restoreNotThere)).font(Theme.mono).foregroundColor(Theme.textCaption)
+                    case .none:
+                        EmptyView()
+                    }
                 }
             }
         }
@@ -83,10 +87,5 @@ struct RestoreReportView: View {
                 }
             }
         }
-    }
-
-    private func reveal(_ path: String) {
-        let url = RestoreReportBuilder.expand(path, home: FileManager.default.homeDirectoryForCurrentUser)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }

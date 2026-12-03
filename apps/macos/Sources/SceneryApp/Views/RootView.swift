@@ -8,7 +8,10 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let error = model.error {
-                ErrorBanner(error: error, onRetry: startScan, retryDisabled: model.isBusy)
+                ErrorBanner(error: error,
+                            message: model.restoreInterrupted ? Copy.text(.restoreInterrupted) : nil,
+                            onRetry: model.restoreInterrupted ? { Task { await model.restore() } } : startScan,
+                            retryDisabled: model.isBusy)
                     .padding([.horizontal, .top], 24)
             }
             screen

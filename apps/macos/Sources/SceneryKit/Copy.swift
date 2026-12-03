@@ -42,6 +42,7 @@ public enum CopyKey: String, CaseIterable {
     // Restore original setup
     case restoreButton, restoreConfirmTitle, restoreConfirmBody, restoreConfirmButton
     case restoreRefused, restoreNothing, restoreExit1
+    case restoreInterrupted, restoreBodyDoneRemoved, restoreBodyDoneKept, restoreNotThere
     case restoreTitleDone, restoreTitleSetAside, restoreTitleFailed, restoreBodyDone, restoreBodyFailed
     case restoreSetAsideIntro, showInFinder, restoreBackToResults, restoreDone, restoreStatusTitle
 
@@ -180,7 +181,14 @@ public enum Copy {
         case .restoreTitleSetAside: return "Restore finished, with items set aside"
         case .restoreTitleFailed: return "Restore did not finish"
         case .restoreBodyDone:
-            return "The items below were put back with your latest edits, and Scenery's own files on this Mac were removed."
+            return "The items below were put back with your latest edits."
+        case .restoreBodyDoneRemoved:
+            return "The items below were put back with your latest edits, and Scenery's own data folder on this Mac was removed."
+        case .restoreBodyDoneKept:
+            return "The items below were put back with your latest edits. Scenery kept its own data at %@, because something there was not Scenery's to delete or could not be restored."
+        case .restoreNotThere: return "No longer there."
+        case .restoreInterrupted:
+            return "Restore original setup did not finish, so it may be partly done. The list below is up to date. Run Restore again to finish."
         case .restoreBodyFailed:
             return "Some items could not be put back. Scenery kept its backups and its saved scan. You can try again."
         case .restoreSetAsideIntro:

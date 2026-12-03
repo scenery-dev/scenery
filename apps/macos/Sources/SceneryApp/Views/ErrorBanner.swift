@@ -4,12 +4,13 @@ import SwiftUI
 /// A plain message for a failed runner command, with a retry button.
 struct ErrorBanner: View {
     let error: RunnerError
+    var message: String? = nil
     let onRetry: () -> Void
     let retryDisabled: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(Copy.message(for: error))
+            Text(message ?? Copy.message(for: error))
                 .font(Theme.small)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
