@@ -47,6 +47,24 @@ fn synced_row(conn: &Connection, slug: &str) -> Option<LocalItem> {
         .filter(|r| r.kind == "skill" && r.state == STATE_SYNCED)
 }
 
+/// Skills handed over to sync whose `~/.agents/skills/<slug>` folder is
+/// gone. Read-only; any failure gives an empty list.
+pub(crate) fn synced_folders_missing(state: &AppState, home: &Path) -> Vec<String> {
+    let Ok(conn) = Connection::open_with_flags(
+        &state.db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    local_state::list(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.kind == "skill" && r.state == STATE_SYNCED && r.id == row_id(&r.slug))
+        .filter(|r| !is_real_dir(&canonical_path(home, &r.slug)))
+        .map(|r| r.slug)
+        .collect()
+}
+
 /// Does `slug` have a `synced` free-mode row?
 pub(crate) fn is_synced(conn: &Connection, slug: &str) -> bool {
     synced_row(conn, slug).is_some()
@@ -125,14 +143,20 @@ pub(crate) fn project_synced_version(
     local: &str,
     version: &str,
 ) -> SyncedInstall {
+    // Fail closed: once free mode has a `synced` record of this name, any
+    // check that cannot be completed refuses (the pusher decides again
+    // under the command lock, see `free_mode_gate`).
+    let refuse = |p: PathBuf| SyncedInstall::Refused(p);
     let Ok(conn) = Connection::open(&state.db_path) else {
-        return SyncedInstall::NotSynced;
+        return refuse(PathBuf::new());
     };
-    let Some(row) = synced_row(&conn, local) else {
-        return SyncedInstall::NotSynced;
+    let row = match local_state::get(&conn, &row_id(local)) {
+        Ok(Some(r)) if r.kind == "skill" && r.state == STATE_SYNCED => r,
+        Ok(_) => return SyncedInstall::NotSynced,
+        Err(_) => return refuse(PathBuf::new()),
     };
     let Some(home) = dirs::home_dir() else {
-        return SyncedInstall::NotSynced;
+        return refuse(PathBuf::new());
     };
     let root = state.root_dir.as_std_path();
     let canonical = canonical_path(&home, local);
@@ -142,7 +166,8 @@ pub(crate) fn project_synced_version(
         || !is_real_dir(&canonical)
         || prov.origin.as_deref() != Some(ORIGIN_AUTO_MANAGED)
     {
-        return SyncedInstall::NotSynced;
+        warn!(local, version, "free mode: the handed-over skill's record or folder is not as expected; nothing is written");
+        return refuse(canonical);
     }
     if is_handover_version(state, local, version) {
         return SyncedInstall::InPlace;
@@ -215,7 +240,7 @@ fn put_back_source(
         )
         .ok()
         .flatten();
-    pusher.push_skill_files(local, installation_id.as_deref(), &skill_md, &files, false)?;
+    pusher.push_user_source(local, installation_id.as_deref(), &skill_md, &files)?;
     marker_provenance(conn, &skey(canonical))
         .tree_hash
         .context("no baseline after the write")

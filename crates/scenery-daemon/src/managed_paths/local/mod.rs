@@ -285,6 +285,13 @@ pub fn remove_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command(state, home, id, &ops::OpHooks::real(), remove::remove)
 }
 
+/// Skills handed over to sync (`synced` rows) whose `~/.agents/skills/<slug>`
+/// folder is gone (the user deleted it): nothing is reinstalled over the
+/// name, and `scenery doctor` lists them. Read-only.
+pub fn synced_folders_missing(state: &AppState, home: &Path) -> Vec<String> {
+    synced::synced_folders_missing(state, home)
+}
+
 /// What [`restore_all`] did: one result per item, and where content that
 /// could not go back to its original path was kept instead.
 #[derive(Debug, Clone, Default, Serialize)]

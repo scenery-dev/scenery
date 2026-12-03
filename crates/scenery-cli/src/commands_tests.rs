@@ -1070,3 +1070,49 @@ fn doctor_lists_held_and_blocked_skills_tracked_counts_and_backup_size() {
     );
     assert!(text.contains("Restore backups:"), "{text}");
 }
+
+#[test]
+fn doctor_lists_handed_over_skills_whose_folder_is_gone() {
+    use scenery_core::local_state::{self, LocalItem, STATE_SYNCED};
+    use scenery_core::state::AppState;
+
+    let _lock = crate::HOME_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join(".agents/skills/here")).unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    let state = AppState::bootstrap_in(root).unwrap();
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    for slug in ["gone", "here"] {
+        local_state::upsert(
+            &conn,
+            &LocalItem {
+                id: format!("skill:shared:{slug}"),
+                kind: "skill".into(),
+                slug: slug.into(),
+                state: STATE_SYNCED.into(),
+                canonical_path: Some(
+                    home.join(".agents/skills")
+                        .join(slug)
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+                original_paths: vec![],
+                prev_value: None,
+                changed_at: "2026-12-01T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+    }
+    let prev = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+    let text = super::auto_manage_status_lines(&state).join("\n");
+    match prev {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    assert!(text.contains("folder missing: gone"), "{text}");
+    assert!(!text.contains("folder missing: here"), "{text}");
+}

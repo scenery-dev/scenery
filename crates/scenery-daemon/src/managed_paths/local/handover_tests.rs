@@ -11,8 +11,8 @@ use super::super::super::marker::{marker_provenance, ORIGIN_AUTO_MANAGED};
 use super::super::super::ENV_MUTEX;
 use super::super::tests::snapshot;
 use super::super::{
-    disable_skill, enable_skill_under_runner, manage_skill, remove_skill, restore_all,
-    LocalOutcome, SkillSource,
+    disable_skill, enable_skill_under_runner, manage_skill, project_synced_version, remove_skill,
+    restore_all, LocalOutcome, SkillSource, SyncedInstall,
 };
 use super::*;
 use mockito::{Mock, Server, ServerGuard};
@@ -464,6 +464,7 @@ async fn crash_after_registration_is_idempotent() {
     let hooks = HandoverHooks {
         crash: |st| st == HandoverStage::AfterRegister,
         after_register: |_| {},
+        in_register: || {},
     };
     run_handover_tick_with(&env.state, &env.url(), &hooks).await;
     first.assert();
@@ -506,6 +507,7 @@ async fn crash_after_each_local_write_converges() {
                 _ => |s| s == HandoverStage::AfterSidecar,
             },
             after_register: |_| {},
+            in_register: || {},
         };
         run_handover_tick_with(&env.state, &env.url(), &hooks).await;
         first.assert();
@@ -546,6 +548,7 @@ async fn crash_after_commit_finishes_the_sidecar() {
     let hooks = HandoverHooks {
         crash: |st| st == HandoverStage::AfterCommit,
         after_register: |_| {},
+        in_register: || {},
     };
     run_handover_tick_with(&env.state, &env.url(), &hooks).await;
     assert_eq!(env.row("a").state, "synced");
@@ -571,6 +574,7 @@ async fn edit_during_registration_defers() {
     let hooks = HandoverHooks {
         crash: |_| false,
         after_register: |dir| fs::write(dir.join("new.md"), "written while registering").unwrap(),
+        in_register: || {},
     };
     let s = run_handover_tick_with(&env.state, &env.url(), &hooks).await;
     assert_eq!(s.deferred, 1, "{s:?}");
@@ -881,6 +885,7 @@ async fn guards_let_go_exactly_at_the_commit() {
     let hooks = HandoverHooks {
         crash: |st| st == HandoverStage::AfterInstall,
         after_register: |_| {},
+        in_register: || {},
     };
     run_handover_tick_with(&env.state, &env.url(), &hooks).await;
     assert_eq!(
@@ -1204,6 +1209,7 @@ async fn name_is_recorded_before_a_deferred_commit() {
     let hooks = HandoverHooks {
         crash: |_| false,
         after_register: |dir| fs::write(dir.join("new.md"), "edited").unwrap(),
+        in_register: || {},
     };
     let s = run_handover_tick_with(&env.state, &env.url(), &hooks).await;
     assert_eq!(s.deferred, 1, "{s:?}");
@@ -1259,4 +1265,136 @@ async fn nothing_to_hand_over_takes_no_lock() {
     let s = run_handover_tick(&env.state, &env.url()).await;
     assert_eq!(s, HandoverSummary::default(), "the tick wanted the lock");
     drop(held);
+}
+
+// ── Fix round 2 ──────────────────────────────────────────────────────────────
+
+/// N1, the race: an Install of the handed-over version is projected while the
+/// row still says `managed` (nothing to project), then the hand-over commit
+/// lands, then the push runs. The pusher, deciding under the command lock,
+/// refuses: the user's SKILL.md is untouched.
+#[tokio::test]
+async fn commit_between_projection_and_push_is_refused() {
+    let mut env = Env::new().await;
+    env.login();
+    env.free_mode("a", rich);
+    env.seed_registry_version("a", "1.0.0");
+    let _m = env.register(false).create();
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    // The reconciler's projection, before the commit.
+    assert_eq!(
+        project_synced_version(&env.state, Some(&pusher), "a", "1.0.0"),
+        SyncedInstall::NotSynced
+    );
+    // The commit lands.
+    assert_eq!(
+        run_handover_tick(&env.state, &env.url()).await.handed_over,
+        1
+    );
+    let canonical = env.agents("a");
+    let before = snapshot(&canonical);
+    // The push of the registry copy, as `push_skill_to_claude` does it.
+    let compiled = fs::read(env.root().join("skills/a/versions/1.0.0/SKILL.md")).unwrap();
+    let err = pusher
+        .push_skill_files("a", Some(INSTALLATION), &compiled, &[], false)
+        .unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::HandedOverSkill>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(snapshot(&canonical), before);
+}
+
+/// N1, fail-open: a check on a `synced` row that cannot be completed refuses
+/// (never "not synced"), and the install writes nothing over the tree.
+#[tokio::test]
+async fn failed_checks_on_a_synced_row_refuse() {
+    for cause in ["invalid row", "marker origin"] {
+        let mut env = Env::new().await;
+        let canonical = handed_over(&mut env).await;
+        let key = canonical.to_string_lossy().to_string();
+        match cause {
+            "invalid row" => {
+                let mut row = env.row("a");
+                row.canonical_path = Some("/elsewhere/a".into());
+                local_state::upsert(&env.conn(), &row).unwrap();
+            }
+            _ => {
+                env.conn()
+                    .execute(
+                        "UPDATE managed_path_markers SET origin = NULL WHERE path = ?1",
+                        [&key],
+                    )
+                    .unwrap();
+            }
+        }
+        let before = snapshot(&canonical);
+        let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+        assert!(
+            matches!(
+                project_synced_version(&env.state, Some(&pusher), "a", "1.0.1"),
+                SyncedInstall::Refused(_)
+            ),
+            "{cause}"
+        );
+        let v = env.root().join("skills/a/versions/1.0.1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("SKILL.md"), "---\nname: a\n---\n\nCOMPILED 1.0.1\n").unwrap();
+        crate::sync::reconciler::install_verified_version(
+            uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+            "a",
+            "1.0.1",
+            &env.state,
+            &env.url(),
+            Some(&pusher),
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot(&canonical), before, "{cause}");
+    }
+}
+
+/// A handed-over skill whose folder the user deleted: nothing for the tick to
+/// do (no lock taken), and listed for `scenery doctor`.
+#[tokio::test]
+async fn deleted_synced_folder_is_nothing_to_do() {
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    fs::remove_dir_all(&canonical).unwrap();
+    fs::remove_file(env.claude("a")).unwrap();
+    let held =
+        crate::managed_paths::marker::try_lock_skill_removal(env.state.db_path.as_std_path())
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        run_handover_tick(&env.state, &env.url()).await,
+        HandoverSummary::default()
+    );
+    drop(held);
+    assert_eq!(
+        super::super::synced_folders_missing(&env.state, &env.home),
+        vec!["a".to_string()]
+    );
+}
+
+/// M4: a registration task that panics records a failed attempt (backoff).
+#[tokio::test]
+async fn register_task_panic_records_a_failed_attempt() {
+    let mut env = Env::new().await;
+    env.login();
+    env.free_mode("a", plain);
+    let m = env.register(false).expect(0).create();
+    let hooks = HandoverHooks {
+        crash: |_| false,
+        after_register: |_| {},
+        in_register: || panic!("simulated register task panic"),
+    };
+    let s = run_handover_tick_with(&env.state, &env.url(), &hooks).await;
+    m.assert();
+    assert_eq!(s.failed, 1, "{s:?}");
+    let a = get_attempt(&env.state, "a", &env.agents("a").to_string_lossy()).unwrap();
+    assert_eq!(a.status, "failed");
+    assert!(a.next_try_at > scenery_core::timefmt::now_unix());
+    assert_eq!(env.row("a").state, "managed");
 }

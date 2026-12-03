@@ -127,6 +127,23 @@ impl std::fmt::Display for FreeModeSkill {
 
 impl std::error::Error for FreeModeSkill {}
 
+/// A push of registry content refused because the folder is the user's own
+/// tree, handed over from free mode (a `synced` row): the registry's
+/// compiled `SKILL.md` is never written over it. Only the rollback put-back
+/// of the user's own registered source writes there.
+#[derive(Debug, Clone)]
+pub struct HandedOverSkill {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for HandedOverSkill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the user's own skill (handed over from free mode); registry content is not written over it")
+    }
+}
+
+impl std::error::Error for HandedOverSkill {}
+
 // ── ManagedPathsPusher ────────────────────────────────────────────────────────
 
 /// Pushes Scenery-managed items into Claude Code's native directories.
@@ -217,6 +234,7 @@ impl ManagedPathsPusher {
             skill_md_bytes,
             &as_plain_files(referenced_files),
             false,
+            false,
         )
     }
 
@@ -240,6 +258,7 @@ impl ManagedPathsPusher {
             skill_md_bytes,
             &as_plain_files(referenced_files),
             true,
+            false,
         )
     }
 
@@ -267,6 +286,7 @@ impl ManagedPathsPusher {
             skill_md_bytes,
             &borrowed,
             adopt_in_place,
+            false,
         )
     }
 
@@ -298,6 +318,77 @@ impl ManagedPathsPusher {
             }));
         }
         Ok(())
+    }
+
+    /// The last line of defence for a slug free mode has a record of: with
+    /// no `local_items` row for `slug` (a Mac with no free-mode data) nothing
+    /// changes and no lock is taken. Otherwise the free-mode command lock is
+    /// taken (without waiting; busy refuses, and the next snapshot retries)
+    /// and the record is read again under it: free mode's own skill
+    /// (`FreeModeSkill`), or one handed over to sync (`HandedOverSkill`,
+    /// unless this is the put-back of the user's own registered source),
+    /// refuses. A check that cannot be completed refuses. The returned lock
+    /// is held by the caller until the write is done, so a hand-over commit
+    /// cannot land between this decision and the write.
+    fn free_mode_gate(&self, slug: &str, dir: &Path, put_back: bool) -> Result<Option<fs::File>> {
+        let has_row = Connection::open(&self.db_path)
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM local_items WHERE kind = 'skill' AND slug = ?1)",
+                    [slug],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .unwrap_or(true);
+        if !has_row {
+            return Ok(None);
+        }
+        let refuse_free = || {
+            anyhow::Error::new(FreeModeSkill {
+                path: dir.to_path_buf(),
+            })
+        };
+        let lock = super::marker::try_lock_skill_removal(self.db_path.as_std_path())
+            .ok()
+            .flatten()
+            .ok_or_else(refuse_free)?;
+        let conn = Connection::open(&self.db_path).map_err(|_| refuse_free())?;
+        if super::marker::is_local_managed_path(&conn, dir)
+            || super::marker::free_mode_owns_slug(&conn, slug)
+        {
+            return Err(refuse_free());
+        }
+        if super::local::is_synced(&conn, slug) && !put_back {
+            warn!(path = %dir.display(), "pusher: the user's own handed-over skill; registry content not written");
+            return Err(anyhow::Error::new(HandedOverSkill {
+                path: dir.to_path_buf(),
+            }));
+        }
+        Ok(Some(lock))
+    }
+
+    /// Put the user's own registered source of a skill handed over to sync
+    /// back over its tree (a rollback to the handed-over version). The tree
+    /// is backed up first.
+    pub(crate) fn push_user_source(
+        &self,
+        slug: &str,
+        installation_id: Option<&str>,
+        skill_md_bytes: &[u8],
+        files: &[TreeFile],
+    ) -> Result<PushOutcome> {
+        let borrowed: Vec<(&str, &[u8], bool)> = files
+            .iter()
+            .map(|f| (f.rel.as_str(), f.bytes.as_slice(), f.executable))
+            .collect();
+        self.push_skill_inner(
+            slug,
+            installation_id,
+            skill_md_bytes,
+            &borrowed,
+            false,
+            true,
+        )
     }
 
     /// True iff `link` is a copy of the DB-owned `canonical` (see
@@ -333,6 +424,7 @@ impl ManagedPathsPusher {
         skill_md_bytes: &[u8],
         referenced_files: &[(&str, &[u8], bool)],
         adopt_in_place: bool,
+        put_back: bool,
     ) -> Result<PushOutcome> {
         if reconciler_disabled() {
             return Ok(PushOutcome::default());
@@ -343,6 +435,9 @@ impl ManagedPathsPusher {
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
         self.refuse_free_mode(slug, &skill_dir)?;
+        // Free mode's record of this slug decides, under the command lock the
+        // hand-over commit also takes, held until the write is done.
+        let _free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.

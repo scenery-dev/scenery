@@ -1110,6 +1110,13 @@ fn auto_manage_status_lines(state: &scenery_core::state::AppState) -> Vec<String
             a.reason.as_deref().unwrap_or("unknown reason")
         ));
     }
+    if let Some(home) = dirs::home_dir() {
+        for slug in scenery_daemon::managed_paths::local::synced_folders_missing(state, &home) {
+            out.push(format!(
+                "  folder missing: {slug} (handed over from free mode; ~/.agents/skills/{slug} was deleted, so Scenery does not put the registry copy there; `scenery uninstall` puts your original back)"
+            ));
+        }
+    }
     for slug in scenery_daemon::managed_paths::local_edits::update_blocked_slugs(state) {
         out.push(format!(
             "  update blocked: {slug} (local edits not uploaded yet; the catalog update waits)"

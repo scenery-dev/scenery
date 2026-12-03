@@ -145,6 +145,8 @@ struct HandoverHooks {
     crash: fn(HandoverStage) -> bool,
     /// Runs with the canonical path right after the backend answered.
     after_register: fn(&Path),
+    /// Runs inside the registration task (tests make it panic).
+    in_register: fn(),
 }
 
 impl HandoverHooks {
@@ -152,6 +154,7 @@ impl HandoverHooks {
         Self {
             crash: |_| false,
             after_register: |_| {},
+            in_register: || {},
         }
     }
 }
@@ -433,11 +436,17 @@ fn has_work(state: &AppState, home: &Path) -> bool {
         match r.state.as_str() {
             "managed" => asides || due(state, &r.slug, &canonical_path(home, &r.slug)),
             STATE_SYNCED => {
-                asides
-                    || !read_file_marker(&canonical_path(home, &r.slug))
+                // Only a sidecar the finish step can actually write: a folder
+                // the user deleted or replaced is nothing to do (doctor lists
+                // a deleted one).
+                let canonical = canonical_path(home, &r.slug);
+                let unfinished = is_real_dir(&canonical)
+                    && marker_provenance(&conn, &skey(&canonical)).is_auto_managed()
+                    && !read_file_marker(&canonical)
                         .ok()
                         .flatten()
-                        .is_some_and(|m| m.origin.as_deref() == Some(ORIGIN_AUTO_MANAGED))
+                        .is_some_and(|m| m.origin.as_deref() == Some(ORIGIN_AUTO_MANAGED));
+                asides || unfinished
             }
             _ => false,
         }
@@ -760,7 +769,9 @@ async fn hand_over_one(
         slug.clone(),
         hash.clone(),
     );
+    let in_register = hooks.in_register;
     let reply = tokio::task::spawn_blocking(move || {
+        in_register();
         RegistryClient::new(url)
             .with_auth(token)
             .register_skill(RegisterSkillRequest {

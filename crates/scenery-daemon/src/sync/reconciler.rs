@@ -3107,9 +3107,9 @@ pub(crate) async fn install_verified_version(
         crate::managed_paths::local::project_synced_version(&st, p.as_ref(), &id, &ver)
     })
     .await
-    .unwrap_or_else(|_| {
-        crate::managed_paths::local::SyncedInstall::Refused(std::path::PathBuf::new())
-    });
+    // A panic falls back to the ordinary push: the pusher itself refuses a
+    // handed-over skill (`HandedOverSkill`).
+    .unwrap_or(crate::managed_paths::local::SyncedInstall::NotSynced);
     use crate::managed_paths::local::SyncedInstall;
     use crate::managed_paths::projection_outcome::{record, ProjectionOutcome};
     let outcome = match synced {
@@ -3397,6 +3397,13 @@ fn push_skill_to_claude(
                 {
                     ProjectionOutcome::PushRefused {
                         path: c.path.clone(),
+                    }
+                } else if let Some(h) =
+                    e.downcast_ref::<crate::managed_paths::pusher::HandedOverSkill>()
+                {
+                    // The user's own tree, handed over from free mode.
+                    ProjectionOutcome::PushRefused {
+                        path: h.path.clone(),
                     }
                 } else if let Some(f) =
                     e.downcast_ref::<crate::managed_paths::pusher::FreeModeSkill>()
