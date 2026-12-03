@@ -299,3 +299,35 @@ fn unmanaged_form_skill_id_says_to_manage_first() {
     }
     assert!(!tmp.path().join("data").exists());
 }
+
+#[test]
+fn unreadable_plugin_files_fail_or_refuse_without_state() {
+    let id = "plugin:claude-code:helper@acme".to_string();
+    let (_t, env) = plugin_fixture("{}");
+    let claude = env.home.join(".claude");
+
+    // Malformed installed_plugins.json: failed, exit 1.
+    std::fs::write(claude.join("plugins/installed_plugins.json"), "{nope").unwrap();
+    let d = toggle(std::slice::from_ref(&id), false, &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Failed);
+    assert_eq!(exit_code(&d.results, d.refused), 1);
+    assert!(!env.root.as_std_path().exists());
+
+    // Malformed settings.json: failed.
+    let (_t, env) = plugin_fixture("{nope");
+    let d = toggle(std::slice::from_ref(&id), false, &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Failed);
+    assert_eq!(exit_code(&d.results, d.refused), 1);
+    assert!(!env.root.as_std_path().exists());
+
+    // Symlinked settings.json: unsupported.
+    let (_t, env) = plugin_fixture("{}");
+    let settings = env.home.join(".claude/settings.json");
+    let real = env.home.join("real-settings.json");
+    std::fs::write(&real, r#"{"enabledPlugins":{"helper@acme":true}}"#).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink(&real, &settings).unwrap();
+    let d = toggle(std::slice::from_ref(&id), false, &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Unsupported);
+    assert!(!env.root.as_std_path().exists());
+}

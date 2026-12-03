@@ -37,7 +37,10 @@ use crate::managed_paths::conversion::recover_interrupted;
 use rusqlite::Connection;
 use scenery_core::{atomic_file::write_atomic, local_state, state::AppState};
 use serde_json::Value;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 const ATTEMPTS: usize = 3;
 const OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
@@ -48,6 +51,119 @@ const ABSENT: &str = "absent";
 type Change<'a> = dyn FnMut(&str) -> Result<Option<String>, String> + 'a;
 
 type ReadHook<'a> = &'a dyn Fn(&Path);
+
+/// The decisions made before anything is written: id shape, the protected
+/// marketplace, whether Claude Code has the plugin (turning off only), and a
+/// symlinked settings file. `Ok((key, name, settings path))` means go on;
+/// `Err` is the final result. Reads only. The one source for both
+/// [`set_enabled_with`] and [`preflight`].
+fn checks(home: &Path, id: &str, enabled: bool) -> Result<(String, String, PathBuf), LocalResult> {
+    let done = |r, m: &str| LocalResult::new(id, r, m);
+    let shape =
+        "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.";
+    let Some(rest) = id.strip_prefix("plugin:") else {
+        return Err(done(
+            LocalOutcome::NotFound,
+            "This is not a plugin id; nothing was changed.",
+        ));
+    };
+    let Some(("claude-code", key)) = rest.split_once(':') else {
+        return Err(done(
+            LocalOutcome::Unsupported,
+            "Only Claude Code plugins can be turned off and on here; nothing was changed.",
+        ));
+    };
+    let Some((name, marketplace)) = key.rsplit_once('@') else {
+        return Err(done(LocalOutcome::NotFound, shape));
+    };
+    if name.is_empty() || marketplace.is_empty() {
+        return Err(done(LocalOutcome::NotFound, shape));
+    }
+    if marketplace == OFFICIAL_MARKETPLACE {
+        return Err(done(
+            LocalOutcome::Protected,
+            "This plugin comes from Anthropic's official marketplace and is left alone.",
+        ));
+    }
+    let claude = home.join(".claude");
+    // Turning back on never asks whether the plugin is still installed: the
+    // `off` row is the way back, even if Claude Code dropped the plugin since.
+    if !enabled {
+        match installed(&claude.join("plugins/installed_plugins.json"), key) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(done(
+                    LocalOutcome::NotFound,
+                    "Claude Code has no installed plugin with this id; nothing was changed.",
+                ))
+            }
+            Err(e) => {
+                return Err(done(
+                    LocalOutcome::Failed,
+                    &format!("{} Nothing was changed.", mask(home, &e)),
+                ))
+            }
+        }
+    }
+    let settings = claude.join("settings.json");
+    if let Ok(m) = fs::symlink_metadata(&settings) {
+        if m.file_type().is_symlink() {
+            return Err(done(
+                LocalOutcome::Unsupported,
+                "~/.claude/settings.json is a symlink; left as it is.",
+            ));
+        }
+    }
+    Ok((key.to_string(), name.to_string(), settings))
+}
+
+/// What [`set_plugin_enabled`] would answer without a change, decided from
+/// the files alone: touches no state and writes nothing. For the case where
+/// Scenery has no `state.db` yet (so there is no record of an earlier turn
+/// off). `Some` is the final result (a refusal, a failure or a no-op);
+/// `None` means a real change will be attempted and state is needed.
+pub(super) fn preflight(home: &Path, id: &str, enabled: bool) -> Option<LocalResult> {
+    let (key, _, settings) = match checks(home, id, enabled) {
+        Ok(c) => c,
+        Err(r) => return Some(r),
+    };
+    if enabled {
+        return Some(LocalResult::new(
+            id,
+            LocalOutcome::NotFound,
+            "Scenery did not turn this plugin off; nothing was changed.",
+        ));
+    }
+    let fail = |m: String| {
+        Some(LocalResult::new(
+            id,
+            LocalOutcome::Failed,
+            format!("{} Nothing was changed.", mask(home, &m)),
+        ))
+    };
+    let text = match fs::read(&settings) {
+        Ok(b) => match String::from_utf8(b) {
+            Ok(t) => t,
+            Err(_) => return fail("~/.claude/settings.json is not valid UTF-8.".into()),
+        },
+        Err(e) => return fail(format!("Could not read ~/.claude/settings.json: {e}.")),
+    };
+    let current = match current_value(&text, &key) {
+        Ok(Some(c)) => c,
+        Ok(None) => return fail(NO_PLUGINS.into()),
+        Err(e) => return fail(e),
+    };
+    if let Err(e) = locate(&text, &key) {
+        return fail(e);
+    }
+    (current == Some(Value::Bool(false))).then(|| {
+        LocalResult::new(
+            id,
+            LocalOutcome::Off,
+            "Already turned off; nothing was changed.",
+        )
+    })
+}
 
 pub(super) fn set_enabled(state: &AppState, home: &Path, id: &str, enabled: bool) -> LocalResult {
     set_enabled_with(state, home, id, enabled, &|_| {})
@@ -60,63 +176,12 @@ pub(super) fn set_enabled_with(
     enabled: bool,
     hook: ReadHook<'_>,
 ) -> LocalResult {
-    let done = |r, m: &str| LocalResult::new(id, r, m);
     let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, m);
-    let Some(rest) = id.strip_prefix("plugin:") else {
-        return done(
-            LocalOutcome::NotFound,
-            "This is not a plugin id; nothing was changed.",
-        );
+    let (key, name, settings) = match checks(home, id, enabled) {
+        Ok(c) => c,
+        Err(r) => return r,
     };
-    let Some(("claude-code", key)) = rest.split_once(':') else {
-        return done(
-            LocalOutcome::Unsupported,
-            "Only Claude Code plugins can be turned off and on here; nothing was changed.",
-        );
-    };
-    let Some((name, marketplace)) = key.rsplit_once('@') else {
-        return done(
-            LocalOutcome::NotFound,
-            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
-        );
-    };
-    if name.is_empty() || marketplace.is_empty() {
-        return done(
-            LocalOutcome::NotFound,
-            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
-        );
-    }
-    if marketplace == OFFICIAL_MARKETPLACE {
-        return done(
-            LocalOutcome::Protected,
-            "This plugin comes from Anthropic's official marketplace and is left alone.",
-        );
-    }
-    let claude = home.join(".claude");
-    // Turning back on never asks whether the plugin is still installed: the
-    // `off` row is the way back, even if Claude Code dropped the plugin since.
-    if !enabled {
-        match installed(&claude.join("plugins/installed_plugins.json"), key) {
-            Ok(true) => {}
-            Ok(false) => {
-                return done(
-                    LocalOutcome::NotFound,
-                    "Claude Code has no installed plugin with this id; nothing was changed.",
-                )
-            }
-            Err(e) => return fail(format!("{} Nothing was changed.", mask(home, &e))),
-        }
-    }
-    let settings = claude.join("settings.json");
-    match fs::symlink_metadata(&settings) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return done(
-                LocalOutcome::Unsupported,
-                "~/.claude/settings.json is a symlink; left as it is.",
-            )
-        }
-        _ => {}
-    }
+    let (key, name, settings) = (key.as_str(), name.as_str(), settings.as_path());
 
     let _lock = match try_lock_commands(state) {
         Ok(Some(f)) => f,
@@ -155,9 +220,9 @@ pub(super) fn set_enabled_with(
         }
     };
     let result = if enabled {
-        turn_on(&conn, id, key, &settings, row, hook)
+        turn_on(&conn, id, key, settings, row, hook)
     } else {
-        turn_off(&conn, id, name, key, &settings, row, hook)
+        turn_off(&conn, id, name, key, settings, row, hook)
     };
     match result {
         Ok(r) => r,

@@ -254,6 +254,15 @@ pub fn set_plugin_enabled(state: &AppState, home: &Path, id: &str, enabled: bool
     plugins::set_enabled(state, home, id, enabled)
 }
 
+/// What [`set_plugin_enabled`] would answer without changing anything, from
+/// the files alone: no state is opened and nothing is written. Use it when
+/// Scenery has no `state.db` yet. `Some` is the final result (refused, failed
+/// or a no-op); `None` means a real change will be attempted and state is
+/// needed. Shares its checks with `set_plugin_enabled`.
+pub fn plugin_preflight(home: &Path, id: &str, enabled: bool) -> Option<LocalResult> {
+    plugins::preflight(home, id, enabled)
+}
+
 // ── Injection points (tests only replace these)─────────────────────────────────
 
 type RenameFn = fn(&Path, &Path) -> io::Result<()>;

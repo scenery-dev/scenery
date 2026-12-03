@@ -15,8 +15,8 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_skill, enable_skill, manage_skill, remove_skill, set_plugin_enabled, LocalOutcome,
-    LocalResult, SkillSource,
+    disable_skill, enable_skill, manage_skill, plugin_preflight, remove_skill, set_plugin_enabled,
+    LocalOutcome, LocalResult, SkillSource,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -312,58 +312,13 @@ fn not_managed(id: &str) -> LocalResult {
     )
 }
 
-/// With no `state.db`, a plugin command that would change nothing is
-/// answered here from the read-only plugin inventory, so it never opens
-/// (and so never creates) Scenery's state. `None` means a real change may
-/// be attempted. Never used once `state.db` exists: the daemon decides then.
-fn no_op_plugin(id: &str, on: bool, env: &LocalEnv) -> Option<LocalResult> {
+/// With no `state.db`, the daemon's own read-only checks answer a plugin
+/// command that would change nothing, so it never creates Scenery's state.
+fn plugin_no_op(id: &str, on: bool, env: &LocalEnv) -> Option<LocalResult> {
     if env.root.join("state.db").exists() {
         return None;
     }
-    let bad = |o, m: &str| Some(LocalResult::new(id, o, m));
-    let rest = id.strip_prefix("plugin:")?;
-    let Some(("claude-code", key)) = rest.split_once(':') else {
-        return bad(
-            LocalOutcome::Unsupported,
-            "Only Claude Code plugins can be turned off and on here; nothing was changed.",
-        );
-    };
-    let Some((name, marketplace)) = key.rsplit_once('@') else {
-        return bad(
-            LocalOutcome::NotFound,
-            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
-        );
-    };
-    if name.is_empty() || marketplace.is_empty() {
-        return bad(
-            LocalOutcome::NotFound,
-            "Plugin ids look like plugin:claude-code:<name>@<marketplace>; nothing was changed.",
-        );
-    }
-    if marketplace == "claude-plugins-official" {
-        return bad(
-            LocalOutcome::Protected,
-            "This plugin comes from Anthropic's official marketplace and is left alone.",
-        );
-    }
-    let found = scenery_daemon::managed_paths::inventory_plugins::collect(&env.home)
-        .into_iter()
-        .find(|i| i.id == id);
-    match found {
-        None => bad(
-            LocalOutcome::NotFound,
-            "Claude Code has no installed plugin with this id; nothing was changed.",
-        ),
-        Some(i) if i.protected => bad(
-            LocalOutcome::Protected,
-            "This plugin is left alone; nothing was changed.",
-        ),
-        Some(i) if !on && i.enabled == Some(false) => bad(
-            LocalOutcome::Off,
-            "Already turned off; nothing was changed.",
-        ),
-        Some(_) => None,
-    }
+    plugin_preflight(&env.home, id, on)
 }
 
 fn refused(id: &str) -> LocalResult {
@@ -433,7 +388,7 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 LocalOutcome::NotFound,
                 "Scenery has not turned anything off here.",
             ),
-            IdKind::Plugin => match no_op_plugin(id, on, env) {
+            IdKind::Plugin => match plugin_no_op(id, on, env) {
                 Some(r) => r,
                 None => match state.get() {
                     Ok(s) => set_plugin_enabled(s, &env.home, id, on),
