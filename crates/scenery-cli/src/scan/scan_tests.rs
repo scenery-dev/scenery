@@ -73,6 +73,7 @@ impl Fixture {
             open_browser: |_| false,
             login_timeout: Duration::from_secs(10),
             watch_signals: false,
+            system_plist: self.tmpdir.join("no-system-plist"),
         }
     }
 }
@@ -229,4 +230,63 @@ fn save_is_private() {
         assert_eq!(mode, 0o600);
     }
     assert!(report::save(&rep, Some(&path)).is_err());
+}
+
+/// A free-mode `state.db` (only `local_items` rows, no session, no agent):
+/// the scan runs and lists the skills.
+#[test]
+fn scan_runs_in_free_mode() {
+    let fx = Fixture::new();
+    let state = scenery_core::state::AppState::bootstrap().unwrap();
+    let conn = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    scenery_core::local_state::upsert(
+        &conn,
+        &scenery_core::local_state::LocalItem {
+            id: "skill:shared:notes".into(),
+            kind: "skill".into(),
+            slug: "notes".into(),
+            state: "managed".into(),
+            canonical_path: Some(
+                fx.home
+                    .join(".agents/skills/notes")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            original_paths: vec![fx
+                .home
+                .join(".agents/skills/notes")
+                .to_string_lossy()
+                .to_string()],
+            prev_value: None,
+            changed_at: "2026-12-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    drop(conn);
+    let mut out = Vec::new();
+    let code = block(run_to(args(true, false), &fx.env(501), &mut out)).unwrap();
+    assert_eq!(code, 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("already installed"), "{text}");
+    assert!(text.contains("2 skills"), "{text}");
+}
+
+/// A signed-in `state.db` (an `auth_tokens` row) is a full runner: no scan.
+#[test]
+fn scan_skips_with_full_runner() {
+    let fx = Fixture::new();
+    let state = scenery_core::state::AppState::bootstrap().unwrap();
+    let conn = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    conn.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r', 'x', 'y')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let mut out = Vec::new();
+    let code = block(run_to(args(true, false), &fx.env(501), &mut out)).unwrap();
+    assert_eq!(code, 0);
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("already installed"));
 }

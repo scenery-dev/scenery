@@ -1256,7 +1256,7 @@ fn scrub_report_hashes(mut events: Vec<DriftReportItem>) -> Vec<DriftReportItem>
 /// its directory removal and its row removal and report a teardown as a user
 /// deletion. Under the lock the marker row is either still there with the
 /// directory gone (a real deletion) or already gone (a finished teardown).
-fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
+pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
     if outcome.kind != "skill" {
         return true;
     }
@@ -1277,6 +1277,11 @@ fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
+    // Short: this runs on the runtime thread. A busy database defers the
+    // report (and the free-mode transition below) to the next cycle.
+    if conn.busy_timeout(DELETION_BUSY_TIMEOUT).is_err() {
+        return false;
+    }
     let row_present: bool = conn
         .query_row(
             "SELECT 1 FROM managed_path_markers WHERE path = ?1",
@@ -1288,8 +1293,11 @@ fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
     if confirmed && outcome.kind == "skill" {
         // A free-mode skill handed over to sync that the user deleted: its
         // free-mode record becomes `removed` (backups kept), still under the
-        // lock, so the name behaves like any deleted own skill.
-        super::local::note_deleted_synced(
+        // lock, so the name behaves like any deleted own skill. If that save
+        // fails the deletion is not confirmed: the marker row stays and the
+        // next cycle retries, so the row is never left `synced` with no
+        // marker.
+        return super::local::note_deleted_synced(
             &conn,
             state.root_dir.as_std_path(),
             &outcome.slug,
@@ -1298,6 +1306,9 @@ fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
     }
     confirmed
 }
+
+/// How long drift's deletion check waits for a busy `state.db`.
+const DELETION_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn drop_marker(state: &AppState, path: &str) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;

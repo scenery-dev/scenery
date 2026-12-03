@@ -128,12 +128,24 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
 /// original from its manage backups), and the hand-over is forgotten, so a
 /// reinstall writes into the empty folder like for any own skill. Anything
 /// else: nothing.
-pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, path: &Path) {
-    let Some(row) = synced_row(conn, slug) else {
-        return;
+///
+/// Returns `false` only when the record could not be read or saved (a busy
+/// or broken database): the caller must then keep the marker row so the next
+/// drift cycle tries again, and never leave the row `synced` with no marker.
+#[must_use]
+pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, path: &Path) -> bool {
+    let row = match local_state::get(conn, &row_id(slug)) {
+        Ok(r) => r.filter(|r| r.kind == "skill" && r.state == STATE_SYNCED),
+        Err(e) => {
+            warn!(slug, error = %e, "free mode: could not read the record of a deleted skill; retrying later");
+            return false;
+        }
+    };
+    let Some(row) = row else {
+        return true;
     };
     let Some(home) = dirs::home_dir() else {
-        return;
+        return true;
     };
     let absent = matches!(
         std::fs::symlink_metadata(path),
@@ -144,7 +156,7 @@ pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, pa
         || validate_row(&row, slug, root, &home).is_err()
         || super::ops::parse_record(row.prev_value.as_deref()).is_some_and(|r| r.op.is_some())
     {
-        return;
+        return true;
     }
     let rec = OpRecord {
         schema: 1,
@@ -152,7 +164,7 @@ pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, pa
         ..Default::default()
     };
     let Ok(prev) = serde_json::to_string(&rec) else {
-        return;
+        return false;
     };
     let removed = LocalItem {
         state: "removed".into(),
@@ -167,9 +179,58 @@ pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, pa
                 slug,
                 "free mode: a handed-over skill was deleted; its record is kept as removed"
             );
+            true
         }
-        Err(e) => warn!(slug, error = %e, "free mode: could not record the deleted skill"),
+        Err(e) => {
+            warn!(slug, error = %e, "free mode: could not record the deleted skill; retrying on the next drift cycle");
+            false
+        }
     }
+}
+
+/// After the free restore put a skill handed over to sync back at its
+/// original paths (`scenery uninstall`): drop what the paid side kept for it
+/// inside the data dir, so no later daemon re-projects the registry copy
+/// over the restored tree. Removes the `installed_skills`, `skill_versions`
+/// and `skill_local_state` rows of the folder name and of every registry id
+/// mapped to it, those name mappings, the hand-over key and kept sources, and
+/// each versioned layout `<data>/skills/<id>` that is a real folder (Scenery
+/// created it there; a symlink inside is unlinked, never followed). Nothing
+/// outside the data dir is touched.
+pub fn forget_paid_copy(state: &AppState, slug: &str) -> Result<()> {
+    scenery_core::safe_path::validate_single_component("skill name", slug)?;
+    let root = state.root_dir.as_std_path();
+    let conn = Connection::open(&state.db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut ids = vec![slug.to_string()];
+    {
+        let mut st =
+            conn.prepare("SELECT registry_id FROM skill_local_names WHERE local_slug = ?1")?;
+        for id in st.query_map([slug], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    for id in &ids {
+        if scenery_core::safe_path::validate_single_component("skill id", id).is_ok() {
+            let dir = root.join("skills").join(id);
+            if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(&dir)
+                    .with_context(|| format!("could not remove {}", dir.display()))?;
+            }
+        }
+        for table in ["skill_versions", "installed_skills", "skill_local_state"] {
+            conn.execute(&format!("DELETE FROM {table} WHERE skill_id = ?1"), [id])?;
+        }
+    }
+    conn.execute(
+        "DELETE FROM skill_local_names WHERE local_slug = ?1",
+        [slug],
+    )?;
+    forget_handover(&conn, root, slug);
+    Ok(())
 }
 
 /// What [`project_synced_version`] did.

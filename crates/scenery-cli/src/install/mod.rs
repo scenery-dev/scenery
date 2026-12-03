@@ -111,21 +111,38 @@ pub fn install() -> Result<()> {
     )
 }
 
-/// Remove the platform auto-start unit and stop the daemon.
-///
-/// If nothing is installed, prints a notice and returns `Ok(())`.
-pub fn uninstall() -> Result<()> {
+/// What [`uninstall`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRemoval {
+    Removed,
+    NothingToRemove,
+}
+
+/// Removes only the per-user agent `scenery daemon install` created
+/// (macOS `~/Library/LaunchAgents/com.scenery.agent.plist`, Linux its systemd
+/// unit or autostart entry) and stops the daemon it runs. Never the pkg or
+/// brew agent, never state. Prints its progress lines to stdout.
+pub fn uninstall() -> Result<AgentRemoval> {
+    uninstall_to(&mut std::io::stdout())
+}
+
+/// [`uninstall`] with its progress lines written to `out` (`io::sink()` for
+/// `scenery daemon uninstall --json`, whose stdout is the JSON only).
+pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     #[cfg(target_os = "macos")]
-    return macos::uninstall();
+    return macos::uninstall_to(out);
 
     #[cfg(target_os = "linux")]
-    return linux::uninstall();
+    return linux::uninstall_to(out);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    anyhow::bail!(
-        "scenery daemon uninstall is not yet supported on this platform \
-         (macOS and Linux only)"
-    )
+    {
+        let _ = out;
+        anyhow::bail!(
+            "scenery daemon uninstall is not yet supported on this platform \
+             (macOS and Linux only)"
+        )
+    }
 }
 
 /// Stop and deregister `brew services`' own unit for this formula

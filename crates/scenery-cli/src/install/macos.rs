@@ -29,7 +29,7 @@ use std::{fs, process::Command};
 
 use super::{
     daemon_socket_path, reap_stray_daemon_via_socket, socket_is_reachable, wait_for_socket,
-    InstallStatus,
+    AgentRemoval, InstallStatus,
 };
 
 const LABEL: &str = "com.scenery.agent";
@@ -685,35 +685,47 @@ fn self_heal_remove_our_agent(plist: &std::path::Path, uid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Stop the daemon and remove the LaunchAgent plist.
-pub fn uninstall() -> Result<()> {
+/// Stop the daemon and remove the LaunchAgent plist. Removes only the
+/// per-user agent `scenery daemon install` created; never the pkg or brew
+/// agent, never state. Progress lines go to `out`.
+pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     let plist = plist_path().context("failed to resolve plist path")?;
     let uid = current_uid();
+    uninstall_with(&plist, service_is_loaded(uid), uid, &launchctl, out)
+}
 
-    let loaded = service_is_loaded(uid);
+/// [`uninstall_to`] with the plist path, launchd's answer and `launchctl`
+/// injected (tests pass a fixture path and a recording fake).
+fn uninstall_with(
+    plist: &std::path::Path,
+    loaded: bool,
+    uid: u32,
+    launchctl: &dyn Fn(&[&str]) -> Result<()>,
+    out: &mut dyn std::io::Write,
+) -> Result<AgentRemoval> {
     let plist_exists = plist.exists();
 
     if !loaded && !plist_exists {
-        println!("Scenery daemon is not installed — nothing to remove.");
-        return Ok(());
+        let _ = writeln!(out, "Scenery daemon is not installed — nothing to remove.");
+        return Ok(AgentRemoval::NothingToRemove);
     }
 
     // ── 1. Stop + unload the service ──────────────────────────────────────────
     if loaded {
         launchctl(&["bootout", &service_target(uid)])
             .context("failed to bootout LaunchAgent (daemon may still be running)")?;
-        println!("LaunchAgent stopped and unloaded.");
+        let _ = writeln!(out, "LaunchAgent stopped and unloaded.");
     }
 
     // ── 2. Remove the plist file ──────────────────────────────────────────────
     if plist_exists {
-        fs::remove_file(&plist)
+        fs::remove_file(plist)
             .with_context(|| format!("failed to remove plist: {}", plist.display()))?;
-        println!("Removed plist: {}", plist.display());
+        let _ = writeln!(out, "Removed plist: {}", plist.display());
     }
 
-    println!("Scenery daemon uninstalled.");
-    Ok(())
+    let _ = writeln!(out, "Scenery daemon uninstalled.");
+    Ok(AgentRemoval::Removed)
 }
 
 /// Stop `brew services`' agent for this formula and remove its plist, so it
@@ -781,6 +793,10 @@ pub fn status() -> Result<InstallStatus> {
         Ok(InstallStatus::InstalledNotRunning { unit_path })
     }
 }
+
+#[cfg(test)]
+#[path = "macos_uninstall_tests.rs"]
+mod uninstall_tests;
 
 #[cfg(test)]
 mod tests {

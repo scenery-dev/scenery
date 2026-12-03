@@ -69,6 +69,9 @@ pub(crate) struct ScanEnv {
     /// Revoke a `--login` session on SIGINT/SIGTERM/SIGHUP (off in unit
     /// tests: the handlers would stay installed in the test process).
     pub watch_signals: bool,
+    /// The pkg agent's plist (production:
+    /// `scenery_core::pkg_mode::SYSTEM_PLIST_PATH`), for runner presence.
+    pub system_plist: PathBuf,
 }
 
 fn real_euid() -> u32 {
@@ -100,6 +103,7 @@ pub async fn run(args: ScanArgs) -> Result<i32> {
         },
         watch_signals: true,
         login_timeout: login::SIGN_IN_TIMEOUT,
+        system_plist: PathBuf::from(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),
     };
     run_to(args, &env, &mut std::io::stdout()).await
 }
@@ -116,8 +120,18 @@ pub(crate) async fn run_to(
         );
         return Ok(2);
     }
+    // No runner and free mode scan; only a full runner (an agent, or a
+    // signed-in `state.db`) makes the scan unnecessary. Files only, and
+    // `state.db` is peeked at immutable: nothing is created or locked.
     let root = scenery_core::state::AppState::resolve_root_dir()?;
-    if root.join("state.db").exists() {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    if crate::install::presence::detect_in_immutable(
+        root.as_std_path(),
+        &env.home,
+        &env.system_plist,
+        xdg.as_deref(),
+    ) == crate::install::RunnerPresence::FullRunner
+    {
         writeln!(
             out,
             "The Scenery runner is already installed on this machine, so no \

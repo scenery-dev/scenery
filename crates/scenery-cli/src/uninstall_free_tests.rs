@@ -508,3 +508,275 @@ fn free_mode_purge_keeps_trees_holding_user_content() {
     purge_data_dir_keeping(&root, &[]).unwrap();
     assert!(!root.exists());
 }
+
+// ── Task 4: the order of the steps, and handed-over skills ───────────────────
+
+use super::super::test_steps;
+
+/// Clears the stop-failure switch when dropped (also on a panic).
+struct StopFailsGuard;
+
+impl Drop for StopFailsGuard {
+    fn drop(&mut self) {
+        test_steps::set_stop_fails(false);
+    }
+}
+
+/// (relative path -> kind, mode, bytes or link target, mtime) under `root`.
+fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, String>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().to_string();
+            let m = fs::symlink_metadata(&p).unwrap();
+            let what = if m.file_type().is_symlink() {
+                format!("link {:?}", fs::read_link(&p).unwrap())
+            } else if m.is_dir() {
+                walk(base, &p, out);
+                "dir".to_string()
+            } else {
+                format!("file {:?} {}", fs::read(&p).unwrap(), m.mtime_nsec())
+            };
+            out.insert(rel, format!("{what} {:o}", m.mode()));
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// `b` managed in free mode plus a full-runner row: the FreeFirst route.
+fn free_first_fixture(label: &str) -> (PathBuf, AppState, HomeGuard) {
+    let (home, state, guard) = fake_home(label);
+    manage_b(&home, &state);
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    conn.execute(
+        "INSERT INTO tracked_skills (path, slug, reason) VALUES ('/nowhere/t', 't', 'dev')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeFirst(..)
+    ));
+    (home, state, guard)
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn free_restore_runs_after_daemons_stop() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, _state, _home_guard) = free_first_fixture("order");
+    test_steps::take();
+
+    let result = uninstall(&home, true).await;
+    let steps = test_steps::take();
+    let b_real = fs::symlink_metadata(home.join(".claude/skills/b")).is_ok_and(|m| m.is_dir());
+    let _ = fs::remove_dir_all(&home);
+
+    result.expect("the uninstall succeeds");
+    assert_eq!(steps, vec!["stop_daemons", "free_restore"]);
+    assert!(b_real);
+}
+
+/// A daemon that cannot be stopped: nothing is restored and nothing is
+/// deleted, and the error says so.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_daemon_that_cannot_be_stopped_stops_the_uninstall_before_any_restore() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = free_first_fixture("stop-fails");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let config_path = home.join(".claude.json");
+    let config = r#"{"mcpServers":{"scenery":{"command":"scenery"}}}"#;
+    fs::write(&config_path, config).unwrap();
+    let before = tree_snapshot(&home);
+    test_steps::take();
+    test_steps::set_stop_fails(true);
+    let _reset = StopFailsGuard;
+
+    let result = uninstall(&home, true).await;
+    let steps = test_steps::take();
+    let mut after = tree_snapshot(&home);
+    // The plan's report folder is the only thing written before the stop.
+    after.retain(|k, _| !k.starts_with("report"));
+    let mut before = before;
+    before.retain(|k, _| !k.starts_with("report"));
+    let rows_left = local_state::list(&Connection::open(root.join("state.db")).unwrap())
+        .unwrap()
+        .len();
+    let _ = fs::remove_dir_all(&home);
+
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.contains("nothing was restored or removed"), "{err}");
+    assert_eq!(steps, vec!["stop_daemons"], "the free restore never ran");
+    assert_eq!(after, before, "nothing was changed");
+    assert_eq!(rows_left, 1, "the free-mode record is kept");
+}
+
+/// A free restore that fails after the daemons were stopped stops the
+/// uninstall with everything kept and says so; once the cause is gone, a
+/// second `scenery uninstall` finishes the job.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_second_uninstall_finishes_after_a_failed_free_restore() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = free_first_fixture("second-run");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    fs::create_dir_all(root.join("disabled/z")).unwrap();
+    fs::write(root.join("disabled/z/SKILL.md"), "only copy").unwrap();
+
+    let first = uninstall(&home, true).await;
+    let stray_after_first = fs::read(root.join("disabled/z/SKILL.md")).ok();
+    let backups_after_first = root.join("restore-backups").exists();
+    let journal_after_first = root.join("restore-journal.json").exists();
+    // The user moves the stray copy away, then runs uninstall again.
+    fs::rename(root.join("disabled/z"), home.join("z-kept")).unwrap();
+    let second = uninstall(&home, true).await;
+    let b_real = fs::symlink_metadata(home.join(".claude/skills/b")).is_ok_and(|m| m.is_dir());
+    let notes = fs::read_to_string(home.join(".claude/skills/b/notes.md")).ok();
+    let _ = fs::remove_dir_all(&home);
+
+    let err = format!("{:#}", first.unwrap_err());
+    assert!(
+        err.contains("background service was stopped") && err.contains("again"),
+        "{err}"
+    );
+    assert_eq!(stray_after_first.as_deref(), Some(&b"only copy"[..]));
+    assert!(backups_after_first, "the backups are kept");
+    assert!(journal_after_first, "the journal is kept");
+    second.expect("the second uninstall finishes");
+    assert!(b_real);
+    assert_eq!(notes.as_deref(), Some("edited"));
+}
+
+/// A skill managed from `~/.claude/skills/a`, then handed over to sync (what
+/// the daemon's hand-over commit writes, plus the paid side's install row,
+/// versioned layout, name mapping, kept source and a session), then edited.
+/// `scenery uninstall --local-only` restores the edited tree exactly once at
+/// the original path and cleans the paid-side leftovers without touching it.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn full_uninstall_after_handover_restores_originals() {
+    use scenery_daemon::managed_paths::local::HANDOVER_VERSION_KEY_PREFIX;
+    use scenery_daemon::managed_paths::marker::{
+        set_marker_provenance, write_file_marker_with, Provenance, HASH_VERSION_TREE,
+        ORIGIN_AUTO_MANAGED,
+    };
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("handed-over");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let claude = home.join(".claude/skills/a");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("SKILL.md"),
+        "---\nname: a\ndescription: d\n---\nmine\n",
+    )
+    .unwrap();
+    let r = manage_skill(
+        &state,
+        &home,
+        "a",
+        &[SkillSource {
+            id: "skill:claude-code:a".into(),
+            path: claude.clone(),
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
+    let canonical = home.join(".agents/skills/a");
+    let key = canonical.to_string_lossy().to_string();
+
+    // The hand-over commit.
+    let prov = Provenance {
+        origin: Some(ORIGIN_AUTO_MANAGED.into()),
+        skill_id: Some("adam~a".into()),
+        skill_uuid: None,
+        tree_hash: Some("h".into()),
+        hash_version: Some(HASH_VERSION_TREE),
+    };
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    set_marker_provenance(&conn, &key, &prov).unwrap();
+    let mut row = local_state::get(&conn, "skill:shared:a").unwrap().unwrap();
+    row.state = local_state::STATE_SYNCED.into();
+    local_state::upsert(&conn, &row).unwrap();
+    conn.execute(
+        "INSERT INTO sync_state (key, value) VALUES (?1, '1.0.0\th')",
+        [format!("{HANDOVER_VERSION_KEY_PREFIX}a")],
+    )
+    .unwrap();
+    write_file_marker_with(&canonical, None, "sha", "2026-12-01T00:00:00Z", &prov).unwrap();
+    // The paid side's leftovers.
+    let layout = root.join("skills/a");
+    fs::create_dir_all(layout.join("versions/1.0.0")).unwrap();
+    fs::write(layout.join("versions/1.0.0/SKILL.md"), "COMPILED body").unwrap();
+    conn.execute(
+        "INSERT INTO installed_skills (skill_id, active_version, install_root) \
+         VALUES ('a', '1.0.0', ?1)",
+        [layout.to_string_lossy().to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('adam~a', 'a')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) \
+         VALUES ('https://app.scenery.invalid', 'x', 'y')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    fs::create_dir_all(root.join("handover-sources/a")).unwrap();
+    fs::write(root.join("handover-sources/a/1.0.0.tar.gz"), "gz").unwrap();
+    // The user's edits after the hand-over.
+    let edited = "---\nname: a\ndescription: d\n---\nmine, edited\n";
+    fs::write(canonical.join("SKILL.md"), edited).unwrap();
+    fs::write(canonical.join("notes.md"), "edited").unwrap();
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeFirst(..)
+    ));
+
+    let result = uninstall(&home, true).await;
+
+    let a_real = fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir());
+    let skill_md = fs::read_to_string(claude.join("SKILL.md")).ok();
+    let notes = copies_of(&home, &root, "edited");
+    let sidecar = claude.join(".scenery-managed.json").exists();
+    let shared = fs::symlink_metadata(&canonical).is_ok();
+    let layout_left = layout.exists();
+    let sources_left = root.join("handover-sources/a").exists();
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let installed = count("SELECT COUNT(*) FROM installed_skills");
+    let names = count("SELECT COUNT(*) FROM skill_local_names");
+    let key_left = count(&format!(
+        "SELECT COUNT(*) FROM sync_state WHERE key = '{HANDOVER_VERSION_KEY_PREFIX}a'"
+    ));
+    let free_rows = local_state::list(&conn).unwrap().len();
+    drop(conn);
+    let _ = fs::remove_dir_all(&home);
+
+    result.expect("the uninstall succeeds");
+    assert!(a_real, "~/.claude/skills/a is a real folder again");
+    assert_eq!(skill_md.as_deref(), Some(edited), "the edited bytes");
+    assert_eq!(
+        notes,
+        vec![claude.join("notes.md")],
+        "edited content exactly once"
+    );
+    assert!(!sidecar, "no .scenery-managed.json left");
+    assert!(!shared, "~/.agents/skills/a is gone");
+    assert_eq!(free_rows, 0);
+    assert_eq!(installed, 0, "the paid install row is gone");
+    assert_eq!(names, 0, "the name mapping is gone");
+    assert_eq!(key_left, 0);
+    assert!(!layout_left, "the versioned layout is gone");
+    assert!(!sources_left, "the kept source is gone");
+}

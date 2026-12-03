@@ -89,7 +89,8 @@ fn unflag_free_mode_skills(items: &mut [DiscoveryItem]) {
     }
 }
 
-/// This user's `state.db`, read-only, when the file exists. Never creates it.
+/// This user's `state.db`, read-only and immutable (no lock, no journal,
+/// `-wal` or `-shm` file), when the file exists. Never creates it.
 fn open_state_db_read_only() -> Option<rusqlite::Connection> {
     let db = scenery_core::state::AppState::resolve_root_dir()
         .ok()?
@@ -97,14 +98,7 @@ fn open_state_db_read_only() -> Option<rusqlite::Connection> {
     if !db.as_std_path().is_file() {
         return None;
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        db.as_std_path(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    conn.busy_timeout(std::time::Duration::from_millis(100))
-        .ok()?;
-    Some(conn)
+    scenery_core::state::open_read_only_immutable(db.as_std_path()).ok()
 }
 
 /// Top-level and marketplace plugins as `kind: "plugin"` items. `detail`

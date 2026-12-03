@@ -687,8 +687,12 @@ fn daemon_install_parses() {
 fn daemon_uninstall_parses() {
     use super::{Command, DaemonCommand};
     match parse(&["daemon", "uninstall"]).command {
-        Command::Daemon(DaemonCommand::Uninstall) => {}
+        Command::Daemon(DaemonCommand::Uninstall { json: false }) => {}
         other => panic!("expected Daemon(Uninstall), got {other:?}"),
+    }
+    match parse(&["daemon", "uninstall", "--json"]).command {
+        Command::Daemon(DaemonCommand::Uninstall { json: true }) => {}
+        other => panic!("expected Daemon(Uninstall --json), got {other:?}"),
     }
 }
 

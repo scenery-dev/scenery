@@ -1165,7 +1165,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 /// no config; the passes that write wait for sign-in. `Enforce` (pkg/MDM)
 /// wires as always, because the wired entry is how those users sign in
 /// (Claude Code `/mcp` Authenticate). Once paired, every pass is as before.
-pub(crate) fn wire_tick(
+pub fn wire_tick(
     home: &std::path::Path,
     system_root: &std::path::Path,
     policy: scenery_mcp::wire::WirePolicy,

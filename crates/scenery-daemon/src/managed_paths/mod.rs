@@ -216,7 +216,7 @@ pub async fn signed_in_setup(
 /// when the daemon was paired before) [`signed_in_setup`]. The first four
 /// touch only Scenery's own entries, so they are no-ops on a never-paired
 /// Mac. Honors `SCENERY_DISABLE_FILESYSTEM_RECONCILER`.
-pub(crate) async fn startup_file_work(state: &AppState, registry_url: &str, alert: PendingAlert) {
+pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: PendingAlert) {
     if filesystem_reconciler_disabled() {
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping start-up file work");
         return;

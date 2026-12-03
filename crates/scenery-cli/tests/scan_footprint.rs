@@ -144,6 +144,67 @@ fn scan_leaves_no_footprint() {
     assert!(group_members(pgid).is_empty(), "process left after upload");
 }
 
+/// The data dir a child with `HOME = home` (and no `XDG_DATA_HOME`) resolves.
+fn data_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Scenery")
+    } else {
+        home.join(".local/share/Scenery")
+    }
+}
+
+/// Free mode on this Mac (a `state.db` with a managed skill, no agent, no
+/// session): the scan runs, and leaves `state.db` and the whole data dir
+/// byte-, mtime- and mode-identical, with no journal, `-wal` or `-shm` file
+/// created (even briefly: the folder's mtime would change).
+#[test]
+fn free_mode_state_db_is_not_modified() {
+    use scenery_daemon::managed_paths::local::{manage_skill, LocalOutcome, SkillSource};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let tmpdir = tmp.path().join("tmp");
+    fs::create_dir_all(&tmpdir).unwrap();
+    build_home(&home);
+    let claude = home.join(".claude/skills/memo");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("SKILL.md"),
+        "---\nname: memo\ndescription: d\n---\nbody\n",
+    )
+    .unwrap();
+    let root = data_dir(&home);
+    let state = scenery_core::state::AppState::bootstrap_in(
+        camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap(),
+    )
+    .unwrap();
+    let r = manage_skill(
+        &state,
+        &home,
+        "memo",
+        &[SkillSource {
+            id: "skill:claude-code:memo".into(),
+            path: claude,
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
+    drop(state);
+    assert!(root.join("state.db").is_file());
+    let before = snapshot(&home);
+
+    let out_path = tmpdir.join("scan.stdout");
+    let pgid = run_scan(&home, &tmpdir, "http://127.0.0.1:9", true);
+    let printed = fs::read_to_string(&out_path).unwrap();
+    assert!(!printed.contains("already installed"), "{printed}");
+    assert!(printed.contains("memo"), "the scan ran: {printed}");
+    let after = snapshot(&home);
+    let new: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    assert!(new.is_empty(), "new paths: {new:?}");
+    assert_eq!(after, before, "HOME (data dir included) changed");
+    assert!(group_members(pgid).is_empty(), "process left");
+}
+
 /// The leftover check is not vacuous: a background child that outlives its
 /// parent (same group) is seen by `group_members`.
 #[test]

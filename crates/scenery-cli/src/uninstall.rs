@@ -210,21 +210,32 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
         return Ok(());
     }
 
-    // ── 1b. Free-mode items first. Their own restore puts the user's
+    // ── 2. Stop every daemon first. ──
+    // A running daemon re-pushes client configs, re-saves refreshed tokens,
+    // and could re-manage or hand over a skill mid-restore, so nothing below
+    // may run while one is up — including the `brew services` one, which
+    // `install::uninstall` does not own.
+    let stop_failures = stop_daemons().await?;
+
+    // ── 2b. Free-mode items next. Their own restore puts the user's
     //        current content back; the steps below must never meet a
-    //        free-mode copy. Any item not restored stops the uninstall here,
-    //        with everything kept. ──
+    //        free-mode copy. With a daemon that could not be stopped nothing
+    //        is restored or removed; an item not restored stops the
+    //        uninstall here, with everything kept. ──
     if let Some((root, home)) = free_first {
-        free::restore_before_full(root, &home)?;
+        if !stop_failures.is_empty() {
+            anyhow::bail!(
+                "could not stop Scenery's background service ({}), so nothing was restored or \
+                 removed. Stop it and run `scenery uninstall` again",
+                stop_failures.join("; ")
+            );
+        }
+        let handed_over = free::restore_before_full(root, &home)?;
         // The free-mode restore removed the journal entries it used.
         journal_entries = load_journal_entries(&mut report);
+        forget_handed_over(&handed_over, &mut report);
     }
-
-    // ── 2. Stop every daemon first. ──
-    // A running daemon re-pushes client configs and re-saves refreshed
-    // tokens, so nothing below may run while one is up — including the
-    // `brew services` one, which `install::uninstall` does not own.
-    stop_daemons(&mut report).await?;
+    report.warnings.extend(stop_failures);
 
     // ── 3. Restore first, so a failure mid-way never loses user data. ──
     // Native `~/.claude` takeovers + adopted originals from the restore journal.
@@ -352,35 +363,94 @@ fn remove_lock_files(report: &mut RestoreReport) {
 }
 
 /// Stop and deregister our own service unit and the `brew services` one.
-async fn stop_daemons(report: &mut RestoreReport) -> Result<()> {
+/// Returns what could not be stopped (one message each; empty when every
+/// daemon is down). `Err` only when the stop task itself panicked.
+async fn stop_daemons() -> Result<Vec<String>> {
     // Test seam: unit tests run this path with a fixture HOME, and the
     // service checks below ask the real launchd/systemd about the real user,
     // so they would stop a daemon running on the developer's machine.
-    if cfg!(test) {
-        return Ok(());
-    }
-    if let Err(e) = tokio::task::spawn_blocking(crate::install::uninstall)
-        .await
-        .context("uninstall task panicked")?
+    #[cfg(test)]
     {
-        report
-            .warnings
-            .push(format!("failed to remove the background service: {e:#}"));
+        let _ = crate::install::stop_brew_service as fn() -> Result<bool>;
+        test_steps::push("stop_daemons");
+        Ok(test_steps::stop_failures())
     }
-    if let Err(e) = tokio::task::spawn_blocking(crate::install::stop_brew_service)
-        .await
-        .context("uninstall task panicked")?
+    #[cfg(not(test))]
     {
-        report
-            .warnings
-            .push(format!("failed to stop the brew services daemon: {e:#}"));
+        let mut failures = Vec::new();
+        if let Err(e) = tokio::task::spawn_blocking(crate::install::uninstall)
+            .await
+            .context("uninstall task panicked")?
+        {
+            failures.push(format!("failed to remove the background service: {e:#}"));
+        }
+        if let Err(e) = tokio::task::spawn_blocking(crate::install::stop_brew_service)
+            .await
+            .context("uninstall task panicked")?
+        {
+            failures.push(format!("failed to stop the brew services daemon: {e:#}"));
+        }
+        Ok(failures)
     }
-    Ok(())
 }
 
-/// Clear the tokens for `registry_url` and every other registry this machine
-/// signed in to, the device session, and the H3 local key. Uninstall is not
-/// `auth logout`: no Scenery secret may stay behind on the machine.
+/// Skills handed over to sync that the free restore just put back: drop the
+/// paid side's rows and versioned layout for each (see
+/// `local::forget_paid_copy`). Touches nothing outside the data dir; a
+/// failure is a warning (the restored files are already in place).
+fn forget_handed_over(slugs: &[String], report: &mut RestoreReport) {
+    if slugs.is_empty() {
+        return;
+    }
+    let state = match scenery_core::state::AppState::bootstrap() {
+        Ok(s) => s,
+        Err(e) => {
+            report.warnings.push(format!(
+                "could not open Scenery state to forget handed-over skills: {e:#}"
+            ));
+            return;
+        }
+    };
+    for slug in slugs {
+        if let Err(e) = scenery_daemon::managed_paths::local::forget_paid_copy(&state, slug) {
+            report.warnings.push(format!(
+                "could not forget Scenery's synced copy of '{slug}': {e:#}"
+            ));
+        }
+    }
+}
+
+/// The order of `scenery uninstall`'s steps, for tests, and a switch that
+/// makes the daemon stop fail.
+#[cfg(test)]
+pub(crate) mod test_steps {
+    use std::sync::Mutex;
+
+    static STEPS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    static STOP_FAILS: Mutex<bool> = Mutex::new(false);
+
+    pub(crate) fn push(step: &'static str) {
+        STEPS.lock().unwrap_or_else(|e| e.into_inner()).push(step);
+    }
+
+    /// Take the steps logged so far (and clear the log).
+    pub(crate) fn take() -> Vec<&'static str> {
+        std::mem::take(&mut *STEPS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn set_stop_fails(on: bool) {
+        *STOP_FAILS.lock().unwrap_or_else(|e| e.into_inner()) = on;
+    }
+
+    pub(super) fn stop_failures() -> Vec<String> {
+        if *STOP_FAILS.lock().unwrap_or_else(|e| e.into_inner()) {
+            vec!["failed to remove the background service: test".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 async fn sign_out_everywhere(registry_url: &str, report: &mut RestoreReport) {
     use scenery_core::auth::{clear_tokens, load_all_tokens};
     use scenery_core::{secret_file, state::AppState};

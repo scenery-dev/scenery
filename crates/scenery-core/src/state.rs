@@ -1036,6 +1036,33 @@ pub fn ephemeral_schema_connection() -> Result<Connection> {
     Ok(conn)
 }
 
+/// Open `path` read-only AND immutable (`file:…?immutable=1`): SQLite takes
+/// no file lock and never creates a journal, `-wal` or `-shm` file beside
+/// it. For callers whose contract is to change nothing on disk (`scenery
+/// scan`). A read racing a writer may misread or fail; callers treat a
+/// failure as the safe answer. Errors on a path that is not valid UTF-8.
+pub fn open_read_only_immutable(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let s = path
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+    let mut uri = String::from("file:");
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                uri.push(b as char)
+            }
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+}
+
 // ── Schema helpers ────────────────────────────────────────────────────────────
 
 /// Execute an `ALTER TABLE … ADD COLUMN …` statement, ignoring the error if

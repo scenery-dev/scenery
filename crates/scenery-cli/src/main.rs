@@ -37,6 +37,7 @@ use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::DEFAULT_REGISTRY_URL;
 
 mod commands_migrate;
+mod daemon_uninstall;
 mod device_trust;
 mod install;
 mod inventory;
@@ -603,8 +604,16 @@ pub enum DaemonCommand {
     /// Install the scenery LaunchAgent (macOS) or systemd user unit (Linux).
     Install,
 
-    /// Remove the scenery LaunchAgent / systemd user unit.
-    Uninstall,
+    /// Remove the scenery LaunchAgent / systemd user unit. Only the per-user
+    /// agent `daemon install` created; never a pkg or brew agent, never
+    /// state or skills.
+    Uninstall {
+        /// Print one JSON object (`"command": "remove_agent"`) instead of
+        /// progress lines. Exit 0 removed or nothing to remove, 1 failed,
+        /// 2 refused (run as root, or only a pkg/brew agent is present).
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Stop and start the daemon in place. Picks up a refreshed auth token
     /// or environment changes without re-running install.
@@ -996,7 +1005,14 @@ async fn run(cli: Cli) -> Result<()> {
             ollama_model,
         }) => cmd_daemon_run(registry_url, ollama_url, ollama_model).await,
         Command::Daemon(DaemonCommand::Install) => cmd_daemon_install().await,
-        Command::Daemon(DaemonCommand::Uninstall) => cmd_daemon_uninstall().await,
+        Command::Daemon(DaemonCommand::Uninstall { json: false }) => cmd_daemon_uninstall().await,
+        Command::Daemon(DaemonCommand::Uninstall { json: true }) => {
+            let code = cmd_daemon_uninstall_json().await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Daemon(DaemonCommand::Restart) => cmd_daemon_restart().await,
 
         Command::Plugin(PluginCommand::Export {
@@ -6280,6 +6296,27 @@ async fn cmd_daemon_uninstall() -> Result<()> {
         .await
         .context("uninstall task panicked")?
         .context("daemon uninstall failed")
+        .map(|_| ())
+}
+
+/// `scenery daemon uninstall --json` (see `daemon_uninstall`).
+async fn cmd_daemon_uninstall_json() -> Result<i32> {
+    tokio::task::spawn_blocking(|| -> Result<i32> {
+        let home = dirs::home_dir().context("could not resolve the home directory")?;
+        let root = scenery_core::state::AppState::resolve_root_dir()?.into_std_path_buf();
+        let remove = || install::uninstall_to(&mut std::io::sink());
+        let env = daemon_uninstall::RemoveAgentEnv {
+            euid: inventory::real_euid(),
+            home,
+            root,
+            system_plist: std::path::PathBuf::from(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from),
+            remove: &remove,
+        };
+        daemon_uninstall::run_json(&env, &mut std::io::stdout())
+    })
+    .await
+    .context("uninstall task panicked")?
 }
 
 async fn cmd_daemon_restart() -> Result<()> {

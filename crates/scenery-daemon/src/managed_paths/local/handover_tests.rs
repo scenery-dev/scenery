@@ -1606,3 +1606,52 @@ async fn deleted_handed_over_skill_becomes_removed() {
     }
     assert_eq!(copies, 1, "{:?}", report);
 }
+
+/// Task 4 carry-over: drift confirms the deletion of a handed-over skill
+/// while another connection holds the write lock. The free-mode record
+/// cannot be saved, so the deletion is not confirmed: the marker row stays
+/// and the row stays `synced`. Once the lock is gone the next check makes
+/// the row `removed` and confirms, so the row is never left `synced` with
+/// its marker dropped.
+#[tokio::test]
+async fn deleted_handed_over_skill_retries_while_the_database_is_busy() {
+    use crate::managed_paths::drift::{deletion_confirmed, DriftOutcome, DriftStatus};
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    fs::remove_dir_all(&canonical).unwrap();
+    fs::remove_file(env.claude("a")).unwrap();
+    let outcome = DriftOutcome {
+        slug: "a".into(),
+        kind: "skill".into(),
+        path: canonical.to_string_lossy().to_string(),
+        expected_hash: String::new(),
+        current_hash: None,
+        status: DriftStatus::Deleted,
+    };
+    let marker_rows = |env: &Env| -> i64 {
+        env.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM managed_path_markers WHERE path = ?1",
+                [canonical.to_string_lossy().to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    let holder = env.conn();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let confirmed = deletion_confirmed(&env.state, &outcome);
+    holder.execute_batch("COMMIT").unwrap();
+    drop(holder);
+
+    assert!(
+        !confirmed,
+        "a deletion whose record could not be saved is retried"
+    );
+    assert_eq!(env.row("a").state, STATE_SYNCED);
+    assert_eq!(marker_rows(&env), 1, "the marker is kept for the retry");
+
+    assert!(deletion_confirmed(&env.state, &outcome));
+    assert_eq!(env.row("a").state, "removed");
+    assert!(!env.root().join("handover-sources/a").exists());
+}

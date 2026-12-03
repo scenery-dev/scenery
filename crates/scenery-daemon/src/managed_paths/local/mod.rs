@@ -97,6 +97,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+pub use synced::forget_paid_copy;
 pub(crate) use synced::{
     is_synced, note_deleted_synced, project_synced_version, retire_synced, SyncedInstall,
 };

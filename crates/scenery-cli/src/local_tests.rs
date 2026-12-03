@@ -446,3 +446,48 @@ fn plugin_toggle_with_full_runner_keeps_conversion_intents() {
     );
     assert!(staging.exists());
 }
+
+/// A freshly installed pkg/brew/per-user runner has an agent but no
+/// `state.db` yet: presence is FullRunner, so `manage` refuses (exit 2)
+/// and creates no `state.db`.
+#[test]
+fn manage_refuses_on_fresh_full_runner_without_state_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("data");
+    #[cfg(target_os = "macos")]
+    let agent = home.join("Library/LaunchAgents/com.scenery.agent.plist");
+    #[cfg(not(target_os = "macos"))]
+    let agent = home.join(".config/systemd/user/scenery.service");
+    std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    std::fs::write(&agent, "x").unwrap();
+    let presence = crate::install::presence::detect_in(
+        &root,
+        &home,
+        &tmp.path().join("no-system-plist"),
+        None,
+    );
+    let mut env = env_with(presence, tmp.path());
+    env.home = home;
+    let inv_file = tmp.path().join("inv.json");
+    std::fs::write(
+        &inv_file,
+        r#"{"schema":1,"items":[{"id":"skill:shared:a","kind":"skill","name":"a","path":"~/.agents/skills/a","content_hash":"h","state":"unmanaged"}]}"#,
+    )
+    .unwrap();
+    let args = LocalArgs {
+        command: LocalCommand::Manage(ManageArgs {
+            from: inv_file,
+            all: true,
+            id: vec![],
+            keep: vec![],
+            json: true,
+        }),
+    };
+    let mut out = Vec::new();
+    let code = run_to(args, &env, &mut out).unwrap();
+    assert_eq!(code, 2, "{}", String::from_utf8_lossy(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["presence"], "full_runner");
+    assert!(!root.join("state.db").exists(), "state.db was created");
+}

@@ -214,7 +214,14 @@ pub(super) fn run_free_mode(
 /// other data ([`Route::FreeFirst`]): restore them, delete only the backups
 /// that restore used, and leave the rest of the data dir to the full
 /// uninstall. `Err` (nothing else may run) if any item was not restored.
-pub(super) fn restore_before_full(root: Utf8PathBuf, home: &Path) -> Result<()> {
+///
+/// Runs after the daemons were stopped, so no daemon can re-manage or hand
+/// over a skill mid-restore. `Ok` names the skills that had been handed over
+/// to sync and are now restored: the full path drops what the paid side kept
+/// for them ([`super::forget_handed_over`]).
+pub(super) fn restore_before_full(root: Utf8PathBuf, home: &Path) -> Result<Vec<String>> {
+    #[cfg(test)]
+    super::test_steps::push("free_restore");
     println!("Putting back what Scenery's free mode changed first.");
     let state = AppState::bootstrap_in(root)?;
     let done = restore_free_mode(&state, home, false);
@@ -224,17 +231,20 @@ pub(super) fn restore_before_full(root: Utf8PathBuf, home: &Path) -> Result<()> 
             println!("  Could not remove Scenery's data: {e}");
         }
         anyhow::bail!(
-            "some free-mode items could not be restored, so the uninstall stopped here and \
-             nothing else was changed; Scenery's data, with your backups, is kept. Run \
-             `scenery uninstall` again to retry"
+            "Scenery's background service was stopped, but some free-mode items could not be \
+             restored, so the uninstall stopped here and nothing else was changed; Scenery's \
+             data, with your backups, is kept. Run `scenery uninstall` again to finish"
         );
     }
-    Ok(())
+    Ok(done.handed_over)
 }
 
 /// What [`restore_free_mode`] did.
 pub(crate) struct FreeModeRestore {
     pub report: RestoreReport,
+    /// Skills that had been handed over to sync (state `synced`) and were
+    /// restored by this run.
+    pub handed_over: Vec<String>,
     /// Any item failed: the data needed to retry was kept.
     pub failed: bool,
     /// `~`-masked data dir, when part of it was kept.
@@ -264,6 +274,18 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
     let rows_before = list_rows(state);
 
     let report = restore_all(state, home);
+    let after_ids: Option<HashSet<String>> =
+        list_rows(state).map(|v| v.into_iter().map(|r| r.id).collect());
+    let handed_over: Vec<String> = match (&rows_before, &after_ids) {
+        (Some(before), Some(after)) => before
+            .iter()
+            .filter(|r| {
+                r.kind == "skill" && r.state == local_state::STATE_SYNCED && !after.contains(&r.id)
+            })
+            .map(|r| r.slug.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
     let failed = report
         .results
         .iter()
@@ -285,6 +307,7 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
         }
         return FreeModeRestore {
             report,
+            handed_over,
             failed: true,
             kept_at: Some(mask_home(home, &root.display().to_string())),
             purge_error,
@@ -292,9 +315,7 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
     }
 
     // The exact backups the rows this run restored named.
-    let after: HashSet<String> = list_rows(state)
-        .map(|v| v.into_iter().map(|r| r.id).collect())
-        .unwrap_or_default();
+    let after: HashSet<String> = after_ids.unwrap_or_default();
     let used: HashSet<String> = rows_before
         .unwrap_or_default()
         .iter()
@@ -320,6 +341,7 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
         }
         return FreeModeRestore {
             report,
+            handed_over,
             failed: purge_error.is_some(),
             kept_at: (!keep.is_empty()).then(|| mask_home(home, &root.display().to_string())),
             purge_error,
@@ -360,6 +382,7 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
     }
     FreeModeRestore {
         report,
+        handed_over,
         failed: purge_error.is_some(),
         kept_at: root
             .exists()

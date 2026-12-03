@@ -39,7 +39,7 @@ use super::{
     cgroup_is_service, cgroup_owning_service, cmdline_is_daemon_run, daemon_socket_path,
     exe_is_stale, find_other_owning_daemon_unit, parse_unit_file_state, resolve_daemon_bin_path,
     should_remove_our_unit, should_start_other_unit, socket_is_reachable, take_over_verified_pid,
-    unit_is_healthy, wait_for_socket, InstallStatus, SystemdState, UnitFileState,
+    unit_is_healthy, wait_for_socket, AgentRemoval, InstallStatus, SystemdState, UnitFileState,
 };
 
 pub(super) const SERVICE_NAME: &str = "scenery.service";
@@ -1068,11 +1068,11 @@ fn install_desktop_fallback(bin_path: &std::path::Path) -> Result<()> {
 }
 
 /// Stop and uninstall the daemon (systemd or autostart fallback).
-pub fn uninstall() -> Result<()> {
+pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     if systemctl_available() {
-        uninstall_systemd()
+        uninstall_systemd(out)
     } else {
-        uninstall_desktop_fallback()
+        uninstall_desktop_fallback(out)
     }
 }
 
@@ -1096,51 +1096,51 @@ pub fn stop_brew_service() -> Result<bool> {
     Ok(true)
 }
 
-fn uninstall_systemd() -> Result<()> {
+fn uninstall_systemd(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     let unit = unit_path().context("failed to resolve unit file path")?;
     let enabled = unit_is_enabled();
     let unit_exists = unit.exists();
 
     if !enabled && !unit_exists {
-        println!("Scenery daemon is not installed — nothing to remove.");
-        return Ok(());
+        let _ = writeln!(out, "Scenery daemon is not installed — nothing to remove.");
+        return Ok(AgentRemoval::NothingToRemove);
     }
 
     // ── 1. Disable + stop ─────────────────────────────────────────────────────
     if enabled {
         systemctl_user(&["disable", "--now", SERVICE_NAME])
             .context("failed to disable and stop systemd unit")?;
-        println!("Systemd unit disabled and stopped.");
+        let _ = writeln!(out, "Systemd unit disabled and stopped.");
     }
 
     // ── 2. Remove unit file ───────────────────────────────────────────────────
     if unit_exists {
         fs::remove_file(&unit)
             .with_context(|| format!("failed to remove unit file: {}", unit.display()))?;
-        println!("Removed unit file: {}", unit.display());
+        let _ = writeln!(out, "Removed unit file: {}", unit.display());
     }
 
     // ── 3. daemon-reload ──────────────────────────────────────────────────────
     let _ = systemctl_user(&["daemon-reload"]);
 
-    println!("Scenery daemon uninstalled.");
-    Ok(())
+    let _ = writeln!(out, "Scenery daemon uninstalled.");
+    Ok(AgentRemoval::Removed)
 }
 
-fn uninstall_desktop_fallback() -> Result<()> {
+fn uninstall_desktop_fallback(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     let desktop = desktop_path().context("failed to resolve desktop entry path")?;
 
     if !desktop.exists() {
-        println!("Scenery daemon is not installed — nothing to remove.");
-        return Ok(());
+        let _ = writeln!(out, "Scenery daemon is not installed — nothing to remove.");
+        return Ok(AgentRemoval::NothingToRemove);
     }
 
     fs::remove_file(&desktop)
         .with_context(|| format!("failed to remove desktop entry: {}", desktop.display()))?;
 
-    println!("Removed autostart entry: {}", desktop.display());
-    println!("Scenery daemon uninstalled.");
-    Ok(())
+    let _ = writeln!(out, "Removed autostart entry: {}", desktop.display());
+    let _ = writeln!(out, "Scenery daemon uninstalled.");
+    Ok(AgentRemoval::Removed)
 }
 
 /// Stop and start the daemon in place via `systemctl --user restart`.

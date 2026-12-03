@@ -91,6 +91,89 @@ fn brew_plist_is_full_runner() {
     assert_eq!(run(&f), RunnerPresence::FullRunner);
 }
 
+// Agent files are checked before `state.db`: a freshly installed runner
+// (agent, no `state.db` yet) is a full runner.
+
+#[test]
+fn user_plist_without_state_db_is_full_runner() {
+    let f = fx();
+    #[cfg(target_os = "macos")]
+    let name = crate::install::macos::PLIST_FILENAME;
+    #[cfg(not(target_os = "macos"))]
+    let name = "scenery.service";
+    fs::write(agent_dir(&f).join(name), "x").unwrap();
+    assert_eq!(run(&f), RunnerPresence::FullRunner);
+    assert!(!f.root.join("state.db").exists());
+}
+
+#[test]
+fn pkg_plist_without_state_db_is_full_runner() {
+    let f = fx();
+    fs::write(&f.sys, "x").unwrap();
+    assert_eq!(run(&f), RunnerPresence::FullRunner);
+    assert!(!f.root.join("state.db").exists());
+}
+
+#[test]
+fn brew_plist_without_state_db_is_full_runner() {
+    let f = fx();
+    #[cfg(target_os = "macos")]
+    let name = "sh.brew.scenery.plist";
+    #[cfg(not(target_os = "macos"))]
+    let name = "sh.brew.scenery.service";
+    fs::write(agent_dir(&f).join(name), "x").unwrap();
+    assert_eq!(run(&f), RunnerPresence::FullRunner);
+    assert!(!f.root.join("state.db").exists());
+}
+
+#[test]
+fn foreign_agent_is_pkg_or_brew_only() {
+    let f = fx();
+    assert!(!foreign_agent_installed(&f.home, &f.sys, None));
+    #[cfg(target_os = "macos")]
+    let own = crate::install::macos::PLIST_FILENAME;
+    #[cfg(not(target_os = "macos"))]
+    let own = "scenery.service";
+    fs::write(agent_dir(&f).join(own), "x").unwrap();
+    assert!(
+        !foreign_agent_installed(&f.home, &f.sys, None),
+        "the per-user agent is ours"
+    );
+    #[cfg(target_os = "macos")]
+    let brew = "homebrew.mxcl.scenery.plist";
+    #[cfg(not(target_os = "macos"))]
+    let brew = "sh.brew.scenery.service";
+    fs::write(agent_dir(&f).join(brew), "x").unwrap();
+    assert!(foreign_agent_installed(&f.home, &f.sys, None));
+    fs::remove_file(agent_dir(&f).join(brew)).unwrap();
+    fs::write(&f.sys, "x").unwrap();
+    assert!(foreign_agent_installed(&f.home, &f.sys, None));
+}
+
+/// The immutable peek reads the same answer and leaves no journal, `-wal`
+/// or `-shm` file and no changed byte or mtime beside `state.db`.
+#[test]
+fn immutable_peek_matches_and_writes_nothing() {
+    let f = fx();
+    make_db(&f, 0);
+    let before = listing(&f.root);
+    assert_eq!(
+        detect_in_immutable(&f.root, &f.home, &f.sys, None),
+        RunnerPresence::FreeMode
+    );
+    assert_eq!(before, listing(&f.root));
+    let c = Connection::open(f.root.join("state.db")).unwrap();
+    c.execute("INSERT INTO auth_tokens VALUES ('r')", [])
+        .unwrap();
+    drop(c);
+    let before = listing(&f.root);
+    assert_eq!(
+        detect_in_immutable(&f.root, &f.home, &f.sys, None),
+        RunnerPresence::FullRunner
+    );
+    assert_eq!(before, listing(&f.root));
+}
+
 #[test]
 fn system_plist_is_full_runner() {
     let f = fx();
