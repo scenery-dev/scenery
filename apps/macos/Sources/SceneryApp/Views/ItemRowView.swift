@@ -1,9 +1,11 @@
 import SceneryKit
 import SwiftUI
 
-/// One skill, plugin or MCP server. Display only; the actions come later.
+/// One skill, plugin or MCP server. Only Manage is wired so far.
 struct ItemRowView: View {
     let row: RowPresentation
+    let isBusy: Bool
+    let onManage: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -19,6 +21,10 @@ struct ItemRowView: View {
                     Text(row.stateText)
                         .font(Theme.mono)
                         .foregroundColor(Theme.textSupporting)
+                }
+                if row.actions.contains(.manage) {
+                    Button(Copy.text(.pickerManageButton), action: onManage)
+                        .disabled(isBusy)
                 }
             }
             Text(row.path)

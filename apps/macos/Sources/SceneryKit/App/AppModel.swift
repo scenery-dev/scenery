@@ -11,6 +11,17 @@ public final class AppModel: ObservableObject {
     /// The last scan is on screen but could not be written to disk.
     @Published public private(set) var saveFailed = false
     @Published public var error: RunnerError?
+    /// The user has answered the post-scan question (any answer); saved in app-state.json.
+    @Published public private(set) var questionAnswered = false
+    @Published public private(set) var lastSummary: ActionSummary?
+    @Published public var pendingConflict: ConflictGroup?
+    /// Manageable items the basic check flagged, shown before "Manage all" runs.
+    @Published public var confirmFlagged: [RowPresentation]?
+    /// The open picker, if any.
+    @Published public var picker: PickerModel?
+    /// A message for a failed action that is not a runner error.
+    @Published public private(set) var actionMessage: String?
+    private var conflictQueue: [ConflictGroup] = []
 
     private let runner: RunnerClient
     private let scans: ScanStore
@@ -25,6 +36,7 @@ public final class AppModel: ObservableObject {
     /// Loads the saved scan without running the helper.
     public func start() {
         saved = scans.load()
+        questionAnswered = appState.load().questionAnswered
         route = saved == nil ? .welcome : .results
     }
 
@@ -36,19 +48,162 @@ public final class AppModel: ObservableObject {
         error = nil
         defer { isBusy = false }
         do {
-            let snapshot = try await runner.inventory()
-            do {
-                saved = try scans.save(snapshot)
-                saveFailed = false
-            } catch {
-                saved = SavedScan(snapshot: snapshot, fileURL: scans.fileURL)
-                saveFailed = true
-            }
+            adopt(try await runner.inventory())
             route = .results
         } catch let e as RunnerError {
             error = e
         } catch {
             self.error = .launchFailed(error.localizedDescription)
+        }
+    }
+
+    private func adopt(_ snapshot: InventorySnapshot) {
+        do {
+            saved = try scans.save(snapshot)
+            saveFailed = false
+        } catch {
+            saved = SavedScan(snapshot: snapshot, fileURL: scans.fileURL)
+            saveFailed = true
+        }
+    }
+
+    // MARK: The post-scan question
+
+    /// The question shows only with a saved scan, while unanswered, and
+    /// when something can be managed. Otherwise it is the "Manage..." button.
+    public var question: QuestionState {
+        saved != nil && !questionAnswered && hasManageableRows ? .asking : .collapsed
+    }
+
+    /// Whether the "Manage..." button has anything to open.
+    public var hasManageableRows: Bool {
+        guard let inventory = saved?.snapshot.inventory else { return false }
+        return !PickerModel.make(.manage, inventory: inventory).rows.isEmpty
+    }
+
+    /// "Not now": remembers the answer and changes nothing else.
+    public func notNow() {
+        markAnswered()
+    }
+
+    private func markAnswered() {
+        guard !questionAnswered else { return }
+        questionAnswered = true
+        try? appState.save(AppState(questionAnswered: true))
+    }
+
+    public func openPicker(_ mode: PickerMode) {
+        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
+        picker = PickerModel.make(mode, inventory: inventory)
+    }
+
+    /// "Manage all" as the button does it: asks first when any manageable
+    /// item was flagged, otherwise runs.
+    public func requestManageAll() async {
+        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
+        let rows = PickerModel.make(.manage, inventory: inventory).rows
+        let flagged = Set(inventory.items.filter { $0.check.status == .findings }.map(\.id))
+        let flaggedRows = rows.filter { flagged.contains($0.id) }
+        if flaggedRows.isEmpty {
+            await manageAll()
+        } else {
+            confirmFlagged = flaggedRows
+        }
+    }
+
+    // MARK: Manage
+
+    /// `scenery local manage --from <saved scan> --all`.
+    public func manageAll() async {
+        confirmFlagged = nil
+        await perform(markAnswered: true) { runner, file in
+            try await runner.manage(from: file, selection: .all, keep: [])
+        }
+    }
+
+    /// `scenery local manage --from <saved scan> --id ...`.
+    public func manage(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        picker = nil
+        await perform(markAnswered: true) { runner, file in
+            try await runner.manage(from: file, selection: .ids(ids), keep: [])
+        }
+    }
+
+    /// Manages every candidate and keeps the chosen copy.
+    public func resolveConflict(_ g: ConflictGroup, keep: String) async {
+        guard !isBusy else { return }
+        pendingConflict = nil
+        conflictQueue.removeAll { $0 == g }
+        await perform(markAnswered: true) { runner, file in
+            try await runner.manage(from: file, selection: .ids(g.candidates), keep: [keep])
+        }
+    }
+
+    /// The conflict sheet was dismissed without a choice.
+    public func dismissConflict() {
+        pendingConflict = nil
+        conflictQueue.removeAll()
+    }
+
+    public func dismissSummary() {
+        lastSummary = nil
+        actionMessage = nil
+    }
+
+    /// One runner command at a time. Runs it, shows what happened, rescans
+    /// and saves. A thrown `RunnerError` leaves the saved scan alone.
+    private func perform(markAnswered mark: Bool,
+                         _ command: (RunnerClient, URL) async throws -> LocalCommandResult) async {
+        guard !isBusy else { return }
+        isBusy = true
+        error = nil
+        actionMessage = nil
+        defer { isBusy = false }
+        if mark { markAnswered() }
+        guard let file = fileForManage() else { return }
+        let result: LocalCommandResult
+        do {
+            result = try await command(runner, file)
+        } catch let e as RunnerError {
+            error = e
+            return
+        } catch {
+            self.error = .launchFailed(error.localizedDescription)
+            return
+        }
+        let summary = ActionSummarizer.summarize(result)
+        lastSummary = summary
+        do {
+            adopt(try await runner.inventory())
+        } catch let e as RunnerError {
+            error = e
+        } catch {
+            self.error = .launchFailed(error.localizedDescription)
+        }
+        if !summary.conflicts.isEmpty {
+            conflictQueue = summary.conflicts
+        }
+        pendingConflict = conflictQueue.first
+    }
+
+    /// The file to hand to `manage --from`. When the last save failed the
+    /// stored URL may be old or missing, so the scan on screen is written
+    /// again first; if that fails nothing is run.
+    private func fileForManage() -> URL? {
+        guard let current = saved else {
+            actionMessage = Copy.text(.actionNoFile)
+            return nil
+        }
+        if !saveFailed { return current.fileURL }
+        do {
+            let fresh = try scans.save(current.snapshot)
+            saved = fresh
+            saveFailed = false
+            return fresh.fileURL
+        } catch {
+            actionMessage = Copy.text(.actionNoFileSave)
+            return nil
         }
     }
 }

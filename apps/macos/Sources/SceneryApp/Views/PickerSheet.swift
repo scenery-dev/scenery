@@ -1,0 +1,93 @@
+import SceneryKit
+import SwiftUI
+
+/// Tick the items to act on. Flagged rows show their findings inline.
+struct PickerSheet: View {
+    @State var picker: PickerModel
+    let isBusy: Bool
+    let onConfirm: ([String]) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Copy.text(.pickerManageTitle))
+                .font(Theme.heading(24))
+                .foregroundColor(Theme.text)
+            if picker.rows.isEmpty {
+                Text(Copy.text(.pickerEmpty))
+                    .font(Theme.small)
+                    .foregroundColor(Theme.textSupporting)
+            }
+            List {
+                ForEach(picker.rows) { row in
+                    Toggle(isOn: binding(row.id)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.name).font(Theme.body).foregroundColor(Theme.text)
+                            Text(row.checkText)
+                                .font(Theme.mono)
+                                .foregroundColor(row.checkTone == .critical ? Theme.critical
+                                    : (row.checkTone == .warning ? Theme.accent : Theme.textCaption))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(Copy.text(.cancel), action: onCancel)
+                Button(Copy.text(.pickerManageButton)) { onConfirm(picker.selectedIds) }
+                    .disabled(isBusy || picker.selected.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 520, minHeight: 420)
+        .background(Theme.background)
+    }
+
+    private func binding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { picker.selected.contains(id) },
+            set: { on in
+                if on { picker.selected.insert(id) } else { picker.selected.remove(id) }
+            })
+    }
+}
+
+/// Shown before "Manage all" when the basic check flagged something.
+struct FlaggedConfirmSheet: View {
+    let rows: [RowPresentation]
+    let onManageAll: () -> Void
+    let onChoose: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Copy.text(.confirmTitle))
+                .font(Theme.heading(24))
+                .foregroundColor(Theme.text)
+            Text(Copy.text(.confirmBody))
+                .font(Theme.small)
+                .foregroundColor(Theme.textSupporting)
+            List {
+                ForEach(rows) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).font(Theme.body).foregroundColor(Theme.text)
+                        Text(row.checkText)
+                            .font(Theme.mono)
+                            .foregroundColor(row.checkTone == .critical ? Theme.critical : Theme.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(Copy.text(.cancel), action: onCancel)
+                Button(Copy.text(.choose), action: onChoose)
+                Button(Copy.text(.manageAll), action: onManageAll)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 520, minHeight: 360)
+        .background(Theme.background)
+    }
+}

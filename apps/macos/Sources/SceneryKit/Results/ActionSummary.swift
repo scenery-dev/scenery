@@ -1,0 +1,125 @@
+import Foundation
+
+public struct ConflictGroup: Equatable, Identifiable {
+    /// The sorted candidates joined by "|".
+    public let id: String
+    public let candidates: [String]
+
+    public init(candidates: [String]) {
+        let sorted = candidates.sorted()
+        self.candidates = sorted
+        self.id = sorted.joined(separator: "|")
+    }
+}
+
+public struct ItemNotice: Equatable {
+    public let id: String
+    public let text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+/// What one `scenery local` command did, in the app's terms.
+public struct ActionSummary: Equatable {
+    public let succeeded: [String]
+    public let conflicts: [ConflictGroup]
+    public let changed: [String]
+    public let fullRunnerRefused: Bool
+    public let notices: [ItemNotice]
+    public let failures: [ItemNotice]
+
+    public init(succeeded: [String], conflicts: [ConflictGroup], changed: [String], fullRunnerRefused: Bool,
+                notices: [ItemNotice], failures: [ItemNotice]) {
+        self.succeeded = succeeded
+        self.conflicts = conflicts
+        self.changed = changed
+        self.fullRunnerRefused = fullRunnerRefused
+        self.notices = notices
+        self.failures = failures
+    }
+
+    public var isEmpty: Bool {
+        succeeded.isEmpty && conflicts.isEmpty && changed.isEmpty && !fullRunnerRefused
+            && notices.isEmpty && failures.isEmpty
+    }
+}
+
+public enum ActionSummarizer {
+    public static func summarize(_ r: LocalCommandResult) -> ActionSummary {
+        var succeeded: [String] = []
+        var groups: [ConflictGroup] = []
+        var changed: [String] = []
+        var refused = false
+        var notices: [ItemNotice] = []
+        var failures: [ItemNotice] = []
+
+        for item in r.report.results {
+            switch item.result {
+            case .managed, .disabled, .enabled, .removed, .off, .on, .restored:
+                succeeded.append(item.id)
+            case .conflict:
+                let group = ConflictGroup(candidates: item.candidates.isEmpty ? [item.id] : item.candidates)
+                if !groups.contains(group) { groups.append(group) }
+            case .changed:
+                changed.append(item.id)
+            case .refused:
+                refused = true
+            case .protected:
+                notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeProtected)))
+            case .paidOnly:
+                notices.append(ItemNotice(id: item.id, text: Copy.text(.noticePaidOnly)))
+            case .unsupported:
+                notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeUnsupported)))
+            case .notFound:
+                notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeNotFound)))
+            case .failed:
+                failures.append(ItemNotice(id: item.id, text: item.message))
+            case .unknown:
+                failures.append(ItemNotice(id: item.id, text: Copy.text(.noticeUnknownOutcome)))
+            }
+        }
+
+        if r.exitCode == 1 && failures.isEmpty {
+            failures.append(ItemNotice(id: "", text: Copy.text(.noticeExit1)))
+        }
+        if r.exitCode == 3 && changed.isEmpty && groups.isEmpty {
+            // Exit 3 means "rescan": treat every item as changed. With no
+            // results at all, one empty id still triggers the notice.
+            let ids = r.report.results.map(\.id)
+            changed = ids.isEmpty ? [""] : ids
+        }
+        return ActionSummary(
+            succeeded: succeeded, conflicts: groups, changed: changed, fullRunnerRefused: refused,
+            notices: notices, failures: failures)
+    }
+
+    /// The item's name from its id (`kind:client:name`).
+    public static func displayName(_ id: String) -> String {
+        let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count == 3 ? String(parts[2]) : id
+    }
+
+    /// The summary as lines of plain text for the notice at the top of the results.
+    public static func lines(_ s: ActionSummary) -> [String] {
+        var out: [String] = []
+        if !s.succeeded.isEmpty {
+            out.append(s.succeeded.count == 1
+                ? Copy.text(.summaryDoneOne) : Copy.format(.summaryDoneMany, s.succeeded.count))
+        }
+        for g in s.conflicts {
+            out.append(Copy.format(.summaryConflict, displayName(g.candidates.first ?? "")))
+        }
+        if !s.changed.isEmpty { out.append(Copy.text(.noticeChanged)) }
+        if s.fullRunnerRefused { out.append(Copy.text(.noticeFullRunner)) }
+        for n in s.notices { out.append(line(n)) }
+        for f in s.failures { out.append(line(f)) }
+        return out
+    }
+
+    private static func line(_ n: ItemNotice) -> String {
+        n.id.isEmpty ? n.text : "\(displayName(n.id)): \(n.text)"
+    }
+}

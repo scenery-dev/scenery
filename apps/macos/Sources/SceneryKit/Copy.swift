@@ -23,6 +23,16 @@ public enum CopyKey: String, CaseIterable {
     case emptyInventory
     case stateManaged, stateOff, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
+    // Question, picker, manage
+    case questionTitle, questionBody, manageAll, choose, notNow, manageMenu
+    case confirmTitle, confirmBody, cancel
+    case pickerManageTitle, pickerManageButton, pickerEmpty
+    case conflictTitle, conflictKeep
+    case noticeProtected, noticePaidOnly, noticeUnsupported, noticeNotFound, noticeUnknownOutcome, noticeExit1
+    case noticeChanged, noticeFullRunner
+    case summaryDoneOne, summaryDoneMany, summaryConflict, dismiss
+    case actionNoFile, actionNoFileSave
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -89,6 +99,39 @@ public enum Copy {
         case .stateProtected: return "built in · left alone"
         case .stateListedOnly: return "listed only"
         case .stateTeamsFeature: return "Teams feature"
+
+        case .questionTitle: return "What would you like to do?"
+        case .questionBody:
+            return "Scenery can manage your skills and plugins. Originals are backed up first, and one click restores them."
+        case .manageAll: return "Manage all"
+        case .choose: return "Choose..."
+        case .notNow: return "Not now"
+        case .manageMenu: return "Manage..."
+        case .confirmTitle: return "Some of these were flagged by the basic check"
+        case .confirmBody:
+            return "Review the findings before they are managed. Managing keeps a backup of each original."
+        case .cancel: return "Cancel"
+        case .pickerManageTitle: return "Choose what to manage"
+        case .pickerManageButton: return "Manage"
+        case .pickerEmpty: return "Nothing here can be managed right now."
+        case .conflictTitle: return "These copies of %@ differ. Choose the one to keep. The other is backed up, not merged."
+        case .conflictKeep: return "Keep this one"
+        case .noticeProtected: return "Built in. Scenery leaves it alone."
+        case .noticePaidOnly: return "MCP servers are a Scenery for teams feature. Nothing was changed."
+        case .noticeUnsupported: return "Scenery can't change this item here yet. Nothing was changed."
+        case .noticeNotFound: return "This item is no longer there. The list is updated."
+        case .noticeUnknownOutcome: return "The helper returned a result this app does not know. Update Scenery."
+        case .noticeExit1: return "Something went wrong. Nothing more was changed."
+        case .noticeChanged:
+            return "Something changed since the scan, so it was left alone. The list is updated; check it and try again."
+        case .noticeFullRunner:
+            return "Scenery is already managing this Mac through sync. Manage it from Status."
+        case .summaryDoneOne: return "Done: 1 item."
+        case .summaryDoneMany: return "Done: %d items."
+        case .summaryConflict: return "Not managed yet: copies of %@ differ"
+        case .dismiss: return "Dismiss"
+        case .actionNoFile: return "The saved scan is missing, so nothing was changed. Scan again."
+        case .actionNoFileSave: return "Scenery could not save the scan to its folder, so nothing was changed. Scan again."
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

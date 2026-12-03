@@ -21,7 +21,7 @@ struct RootView: View {
         switch model.route {
         case .results:
             if let scan = model.saved {
-                ResultsView(scan: scan, isBusy: model.isBusy, saveFailed: model.saveFailed, onScanAgain: startScan)
+                ResultsView(model: model, scan: scan, onScanAgain: startScan)
             } else {
                 WelcomeView(isBusy: model.isBusy, onScan: startScan)
             }

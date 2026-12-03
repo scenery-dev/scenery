@@ -2,10 +2,11 @@ import SceneryKit
 import SwiftUI
 
 struct ResultsView: View {
+    @ObservedObject var model: AppModel
     let scan: SavedScan
-    let isBusy: Bool
-    let saveFailed: Bool
     let onScanAgain: () -> Void
+    private var isBusy: Bool { model.isBusy }
+    private var saveFailed: Bool { model.saveFailed }
 
     var body: some View {
         let inventory = scan.snapshot.inventory
@@ -31,6 +32,11 @@ struct ResultsView: View {
             Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
                 .font(Theme.mono)
                 .foregroundColor(Theme.textSupporting)
+            if model.lastSummary != nil || model.actionMessage != nil {
+                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                                 onDismiss: model.dismissSummary)
+            }
+            QuestionBar(model: model)
             if inventory.items.isEmpty {
                 Text(Copy.text(.emptyInventory))
                     .font(Theme.small)
@@ -41,7 +47,7 @@ struct ResultsView: View {
                 ForEach(ResultsSections.make(inventory, managementAllowed: true)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in
-                            ItemRowView(row: row)
+                            ItemRowView(row: row, isBusy: isBusy) { Task { await model.manage(ids: [row.id]) } }
                         }
                     }
                 }
@@ -57,5 +63,39 @@ struct ResultsView: View {
             }
         }
         .padding(24)
+        .sheet(item: pickerBinding) { _ in
+            if let picker = model.picker {
+                PickerSheet(picker: picker, isBusy: isBusy,
+                            onConfirm: { ids in Task { await model.manage(ids: ids) } },
+                            onCancel: { model.picker = nil })
+            }
+        }
+        .background(Color.clear.sheet(isPresented: confirmBinding) {
+            FlaggedConfirmSheet(
+                rows: model.confirmFlagged ?? [],
+                onManageAll: { Task { await model.manageAll() } },
+                onChoose: { model.confirmFlagged = nil; model.openPicker(.manage) },
+                onCancel: { model.confirmFlagged = nil })
+        })
+        .background(Color.clear.sheet(item: conflictBinding) { group in
+            ConflictSheet(
+                group: group, inventory: inventory,
+                onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
+                onCancel: { model.dismissConflict() })
+        })
+    }
+
+    private var pickerBinding: Binding<PickerSheetID?> {
+        Binding(get: { model.picker == nil ? nil : PickerSheetID() }, set: { if $0 == nil { model.picker = nil } })
+    }
+
+    private var confirmBinding: Binding<Bool> {
+        Binding(get: { model.confirmFlagged != nil }, set: { if !$0 { model.confirmFlagged = nil } })
+    }
+
+    private var conflictBinding: Binding<ConflictGroup?> {
+        Binding(get: { model.pendingConflict }, set: { if $0 == nil { model.dismissConflict() } })
     }
 }
+
+private struct PickerSheetID: Identifiable { let id = 0 }
