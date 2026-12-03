@@ -3280,13 +3280,23 @@ fn push_skill_to_claude(
                 "reconciler: F2 push_skill failed (non-fatal)"
             );
             record_outcome(
-                match e.downcast_ref::<crate::managed_paths::pusher::CollisionRefused>() {
-                    Some(c) => ProjectionOutcome::PushRefused {
+                if let Some(c) = e.downcast_ref::<crate::managed_paths::pusher::CollisionRefused>()
+                {
+                    ProjectionOutcome::PushRefused {
                         path: c.path.clone(),
-                    },
-                    None => ProjectionOutcome::PushFailed {
+                    }
+                } else if let Some(f) =
+                    e.downcast_ref::<crate::managed_paths::pusher::FreeModeSkill>()
+                {
+                    // Free mode owns the folder until the hand-over: a refusal
+                    // like a collision, not a failure to retry.
+                    ProjectionOutcome::PushRefused {
+                        path: f.path.clone(),
+                    }
+                } else {
+                    ProjectionOutcome::PushFailed {
                         detail: format!("{e:#}"),
-                    },
+                    }
                 },
             );
             return;

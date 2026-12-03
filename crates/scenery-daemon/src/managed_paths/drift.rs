@@ -718,6 +718,7 @@ pub async fn handle_drift_resolution(
 fn accept_local(state: &AppState, slug: &str, kind: &str) -> Result<()> {
     let marker = find_marker_by_slug_kind(state, slug, kind)?
         .ok_or_else(|| anyhow::anyhow!("drift: no marker for slug={slug} kind={kind}"))?;
+    refuse_free_mode(state, slug, kind, &marker, "accept_local")?;
     let current = match current_hash_for(&marker)? {
         Some(h) => h,
         None => {
@@ -745,6 +746,7 @@ fn accept_local(state: &AppState, slug: &str, kind: &str) -> Result<()> {
 fn restore_canonical(state: &AppState, slug: &str, kind: &str) -> Result<()> {
     let marker = find_marker_by_slug_kind(state, slug, kind)?
         .ok_or_else(|| anyhow::anyhow!("drift: no marker for slug={slug} kind={kind}"))?;
+    refuse_free_mode(state, slug, kind, &marker, "restore_canonical")?;
     // The user's own skill is never discarded on an admin's say-so: its
     // "canonical" version is whatever the owner last wrote, and replacing it
     // with the registry copy would throw their work away.
@@ -785,6 +787,29 @@ fn restore_canonical(state: &AppState, slug: &str, kind: &str) -> Result<()> {
         slug,
         "drift: restored canonical (removed local; awaiting re-install via snapshot)"
     );
+    Ok(())
+}
+
+/// A drift resolution never touches a free-mode skill (marker origin
+/// `local_managed`): free mode owns its tree and its row until the hand-over.
+/// Refused like an own skill: logged, and the resolution is still acked.
+fn refuse_free_mode(
+    state: &AppState,
+    slug: &str,
+    kind: &str,
+    marker: &ManagedPathMarker,
+    resolution: &str,
+) -> Result<()> {
+    if kind != "skill" {
+        return Ok(());
+    }
+    let conn = Connection::open(state.db_path.as_std_path())?;
+    if super::marker::marker_provenance(&conn, &marker.path).is_local_managed() {
+        anyhow::bail!(
+            "drift: refusing {resolution} for {slug}: it is managed in free mode; \
+             Scenery syncs it shortly"
+        );
+    }
     Ok(())
 }
 

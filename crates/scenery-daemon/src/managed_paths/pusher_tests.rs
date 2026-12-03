@@ -2224,3 +2224,56 @@ fn revoke_of_same_slug_keeps_local_managed_dir() {
     assert_eq!(fm::tree(&env.home), before, "HOME changed");
     assert_eq!(marker_rows(&env.conn()), rows_before);
 }
+
+#[test]
+fn catalog_push_refuses_a_slug_free_mode_disabled() {
+    use crate::managed_paths::local::{self, LocalOutcome};
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "a");
+    let r = local::disable_skill(&env.state, &env.home, "skill:shared:a");
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    let canonical = env.home.join(".agents/skills/a");
+    let link = env.home.join(".claude/skills/a");
+    assert!(fs::symlink_metadata(&canonical).is_err());
+    let disabled = env.state.root_dir.as_std_path().join("disabled/a");
+    let disabled_before = fm::tree(&disabled);
+    assert!(!disabled_before.is_empty());
+    let rows_before = marker_rows(&env.conn());
+
+    let pusher = ManagedPathsPusher::new(&env.state);
+    let err = pusher
+        .push_skill("a", Some("inst-1"), b"---\nname: a\n---\ncatalog", &[])
+        .unwrap_err();
+    assert!(err.downcast_ref::<FreeModeSkill>().is_some(), "{err:#}");
+    let err = pusher.remove_skill_for_revoke("a").unwrap_err();
+    assert!(err.downcast_ref::<FreeModeSkill>().is_some(), "{err:#}");
+
+    assert!(
+        fs::symlink_metadata(&canonical).is_err(),
+        "canonical created"
+    );
+    assert!(fs::symlink_metadata(&link).is_err(), "link created");
+    assert_eq!(fm::tree(&disabled), disabled_before);
+    assert_eq!(marker_rows(&env.conn()), rows_before);
+}
+
+#[test]
+fn catalog_push_of_a_removed_free_mode_slug_proceeds() {
+    use crate::managed_paths::local::{self, LocalOutcome};
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "a");
+    let r = local::remove_skill(&env.state, &env.home, "skill:shared:a");
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+
+    ManagedPathsPusher::new(&env.state)
+        .push_skill("a", Some("inst-1"), b"---\nname: a\n---\ncatalog", &[])
+        .unwrap();
+    let canonical = env.home.join(".agents/skills/a");
+    assert_eq!(
+        fs::read(canonical.join("SKILL.md")).unwrap(),
+        b"---\nname: a\n---\ncatalog"
+    );
+    assert!(env.home.join(".claude/skills/a").is_symlink());
+}

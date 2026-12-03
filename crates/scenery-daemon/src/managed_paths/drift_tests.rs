@@ -1079,3 +1079,52 @@ async fn drift_ignores_local_managed_skills() {
         m.assert_async().await;
     }
 }
+
+#[test]
+fn drift_resolutions_leave_local_managed_skills_alone() {
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "alpha");
+    env.sign_in("http://127.0.0.1:9");
+    let dir = env.home.join(".agents/skills/alpha");
+    fs::write(dir.join("SKILL.md"), "---\nname: alpha\n---\nmy edit\n").unwrap();
+    let row = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT path, slug, origin, tree_hash, hash_version, source_sha256 \
+             FROM managed_path_markers WHERE slug = 'alpha'",
+            [],
+            |r| {
+                Ok(format!(
+                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, String>(5)?
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let before = fm::tree(&env.home);
+    let row_before = row(&env.conn());
+    let data_before = fm::tree(env.state.root_dir.as_std_path());
+
+    let err = restore_canonical(&env.state, "alpha", "skill").unwrap_err();
+    assert!(format!("{err:#}").contains("free mode"), "{err:#}");
+    let err = accept_local(&env.state, "alpha", "skill").unwrap_err();
+    assert!(format!("{err:#}").contains("free mode"), "{err:#}");
+
+    assert_eq!(fm::tree(&env.home), before, "HOME changed");
+    assert_eq!(row(&env.conn()), row_before, "marker row changed");
+    let mut data_after = fm::tree(env.state.root_dir.as_std_path());
+    let mut data_before = data_before;
+    // SQLite may touch its own files; compare everything else.
+    data_after.retain(|k, _| !k.starts_with("state.db"));
+    data_before.retain(|k, _| !k.starts_with("state.db"));
+    assert_eq!(
+        data_after, data_before,
+        "a backup or journal entry was written"
+    );
+}

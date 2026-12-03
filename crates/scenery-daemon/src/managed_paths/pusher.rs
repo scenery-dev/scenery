@@ -277,13 +277,19 @@ impl ManagedPathsPusher {
             .unwrap_or(false)
     }
 
-    /// `Err(FreeModeSkill)` when `dir`'s marker row is `local_managed`: free
-    /// mode owns that tree until the hand-over, so no paid write or delete may
-    /// touch it, its sidecar or its links. A DB that cannot be opened answers
-    /// "not free mode"; the ownership checks then refuse on their own.
-    fn refuse_free_mode(&self, dir: &Path) -> Result<()> {
+    /// `Err(FreeModeSkill)` when free mode owns `slug` (canonical dir `dir`):
+    /// its marker row is `local_managed`, or a `local_items` skill row for the
+    /// slug exists in any state but `removed` (managed before its marker row
+    /// is written, disabled with no marker row, or mid-operation). No paid
+    /// write or delete may touch that tree, its sidecar or its links until the
+    /// hand-over. A DB that cannot be opened answers "not free mode"; the
+    /// ownership checks then refuse on their own.
+    fn refuse_free_mode(&self, slug: &str, dir: &Path) -> Result<()> {
         let free = Connection::open(&self.db_path)
-            .map(|c| super::marker::is_local_managed_path(&c, dir))
+            .map(|c| {
+                super::marker::is_local_managed_path(&c, dir)
+                    || super::marker::free_mode_owns_slug(&c, slug)
+            })
             .unwrap_or(false);
         if free {
             warn!(path = %dir.display(), "pusher: skill is managed in free mode; left as it is");
@@ -336,7 +342,7 @@ impl ManagedPathsPusher {
 
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
-        self.refuse_free_mode(&skill_dir)?;
+        self.refuse_free_mode(slug, &skill_dir)?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -687,7 +693,7 @@ impl ManagedPathsPusher {
         scenery_core::safe_path::validate_single_component("skill slug", slug)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         // Before the lock and before any link is touched.
-        self.refuse_free_mode(&resolve_skills_dir()?.join(slug))?;
+        self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
         // Held to the end: drift must not see the directory gone while the
         // row is still present (it would report a false "deleted").
         let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;

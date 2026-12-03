@@ -342,6 +342,19 @@ pub fn is_local_managed_path(conn: &Connection, dir: &Path) -> bool {
     }
 }
 
+/// Does free mode hold the skill named `slug`: a `local_items` row of kind
+/// `skill` for it in any state but `removed`? A missing table or a failed
+/// query answers `false`.
+pub fn free_mode_owns_slug(conn: &Connection, slug: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM local_items WHERE kind = 'skill' AND slug = ?1 AND state != 'removed' \
+         LIMIT 1",
+        [slug],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 /// Update `installation_id` for an existing marker row.
 pub fn update_db_marker_installation_id(
     conn: &Connection,
