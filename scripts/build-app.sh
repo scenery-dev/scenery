@@ -48,6 +48,12 @@ chmod 755 "$APP/Contents/MacOS/SceneryApp" "$APP/Contents/MacOS/scenery"
 codesign --force -s - "$APP/Contents/MacOS/scenery"
 codesign --force -s - "$APP"
 codesign --verify --strict "$APP"
+codesign --verify --strict "$APP/Contents/MacOS/scenery"
+HELPER_VERSION=$("$APP/Contents/MacOS/scenery" --version | awk '{print $NF}')
+if [ "$HELPER_VERSION" != "$VERSION" ]; then
+    echo "build-app.sh: bundled helper reports $HELPER_VERSION, workspace version is $VERSION" >&2
+    exit 1
+fi
 
 echo "built $APP ($VERSION)"
 [ "$MAKE_DMG" -eq 1 ] || exit 0

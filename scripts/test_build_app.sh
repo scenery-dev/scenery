@@ -30,6 +30,8 @@ for b in "$SM" "$HELPER"; do
     check "system libs only $b" test -z "$bad"
 done
 check "codesign verify" codesign --verify --strict "$APP"
+check "codesign verify helper" codesign --verify --strict "$HELPER"
+check "helper version equals workspace version" test "$("$HELPER" --version | awk '{print $NF}')" = "$VERSION"
 
 MNT=$(mktemp -d)
 if hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null 2>&1; then
