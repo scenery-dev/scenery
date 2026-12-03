@@ -17,8 +17,11 @@ public struct StatusPresentation: Equatable {
     /// `bundledRunnerVersion` is the runner inside this app (nil: no
     /// version check).
     public static func make(_ s: RunnerStatus, bundledRunnerVersion: String? = nil, now: Date = Date()) -> StatusPresentation {
-        let notice = bundledRunnerVersion.flatMap {
-            LaunchRouter.runnerOutdated(s, bundledVersion: $0) ? Copy.text(.statusRunnerOutdated) : nil
+        let notice = bundledRunnerVersion.flatMap { bundled -> String? in
+            guard LaunchRouter.runnerOutdated(s, bundledVersion: bundled) else { return nil }
+            // Null can also be a current daemon that has not started yet: say only what is known.
+            return s.daemonVersion.flatMap(RunnerVersion.init) == nil
+                ? Copy.text(.statusRunnerVersionUnknown) : Copy.text(.statusRunnerOutdated)
         }
         guard s.detailsKnown else {
             // Only the install is known: claim nothing about sign-in or sync.
@@ -47,10 +50,16 @@ public struct StatusPresentation: Equatable {
             account: account,
             notice: notice,
             sync: Copy.text(s.daemonRunning ? .statusSyncRunning : .statusSyncNotRunning),
-            managed: Copy.format(.statusManaging, s.managed.skills, s.managed.plugins, s.managed.mcp),
+            managed: Copy.format(.statusManaging, count(s.managed.skills, .countSkillOne, .countSkillMany),
+                                 count(s.managed.plugins, .countPluginOne, .countPluginMany),
+                                 count(s.managed.mcp, .countMcpOne, .countMcpMany)),
             lastSync: last,
             backups: s.backupLocation.map { Copy.format(.statusBackups, $0) },
             registry: s.registry.flatMap { isProduction($0) ? nil : Copy.format(.statusRegistry, $0) })
+    }
+
+    private static func count(_ n: Int, _ one: CopyKey, _ many: CopyKey) -> String {
+        n == 1 ? Copy.text(one) : Copy.format(many, n)
     }
 
     private static func isProduction(_ registry: String) -> Bool {

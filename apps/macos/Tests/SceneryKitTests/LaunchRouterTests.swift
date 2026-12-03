@@ -250,7 +250,7 @@ struct StatusPresentationTests {
         #expect(p.account == "Signed in as ada@example.com · Example Co")
         #expect(p.notice == nil)
         #expect(p.sync == "Background agent not running")
-        #expect(p.managed == "Managed by Scenery: 1 skills · 0 plugins · 1 MCP servers")
+        #expect(p.managed == "Managed by Scenery: 1 skill · 0 plugins · 1 MCP server")
         #expect(p.lastSync?.hasPrefix("Last sync ") == true)
         #expect(p.lastSync?.contains("2 hours ago") == true, "\(p.lastSync ?? "")")
         #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/restore-backups")
@@ -283,7 +283,11 @@ struct StatusPresentationTests {
     @Test func old_daemon_notice() throws {
         let brew = try Fixtures.status("status-brew-old-daemon.json")
         let p = StatusPresentation.make(brew, bundledRunnerVersion: "2.9.0", now: now)
-        #expect(p.notice == Copy.text(.statusRunnerOutdated))
+        // No version: it may be older or not started yet; "older" is not claimed.
+        #expect(p.notice == Copy.text(.statusRunnerVersionUnknown))
+        #expect(!(p.notice ?? "").contains("on this Mac is older than this app"))
+        let free = StatusPresentation.make(try Fixtures.status("status-free-mode.json"), now: now)
+        #expect(free.managed == "Managed by Scenery: 3 skills · 0 plugins · 0 MCP servers")
         let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.9.0", now: now).notice == nil)
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.10.0", now: now).notice

@@ -179,13 +179,63 @@ struct EnableLaunchRecoveryTests {
         defer { cleanUp(folder) }
         try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
         let h = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .userAgent)))
-        h.removeResult = AgentRemoval(schema: 1, removed: false, presence: .fullRunner, message: "failed")
+        h.removeResult = AgentRemoval(schema: 1, removed: false, presence: .fullRunner, message: "failed", exitCode: 1)
         let m = model(h, folder)
         await m.start()
         #expect(m.route == .welcome)
         #expect(m.managementAllowed && m.enableVisible)
         #expect(m.launchNotice == Copy.text(.enableLeftoverNotRemoved))
         #expect(EnableRecordStore(folder: folder).load() != nil, "kept to try again next launch")
+    }
+
+    /// Exit 1 with presence `free_mode` (plist gone, job still loaded) is a
+    /// failure: the record stays, the notice says so, the next launch retries.
+    @Test func leftover_removal_exit_1_keeps_the_record_whatever_presence_says() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-not-signed-in.json")))
+        h.removeResult = try RunnerJSON.decoder().decode(AgentRemoval.self, from: Data(failedRemovalJSON.utf8))
+        h.removeResult.exitCode = 1
+        let m = model(h, folder)
+        await m.start()
+        #expect(h.calls == [.status, .removeAgent])
+        #expect(m.launchNotice == Copy.text(.enableLeftoverNotRemoved))
+        #expect(EnableRecordStore(folder: folder).load() != nil)
+        // Next launch tries again.
+        let again = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-not-signed-in.json")))
+        again.removeResult = try Fixtures.removal("remove-agent-removed.json")
+        await model(again, folder).start()
+        #expect(again.calls.contains(.removeAgent))
+        #expect(EnableRecordStore(folder: folder).load() == nil)
+    }
+
+    @Test func leftover_nothing_to_remove_says_so() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-not-signed-in.json")))
+        h.removeResult = try Fixtures.removal("remove-agent-nothing.json")
+        let m = model(h, folder)
+        await m.start()
+        #expect(m.launchNotice == Copy.text(.enableLeftoverNothing))
+        #expect(m.launchNotice != Copy.text(.enableLeftoverRemoved))
+        #expect(EnableRecordStore(folder: folder).load() == nil)
+    }
+
+    /// Exit 2: the agent is not the app's (pkg or brew). The record goes, no removal is claimed.
+    @Test func leftover_refused_clears_without_claiming() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-not-signed-in.json")))
+        h.removeResult = try Fixtures.removal("remove-agent-refused.json")
+        #expect(h.removeResult.exitCode == 2)
+        let m = model(h, folder)
+        await m.start()
+        #expect(h.calls == [.status, .removeAgent])
+        #expect(m.launchNotice == nil)
+        #expect(EnableRecordStore(folder: folder).load() == nil)
     }
 
     @Test func leftover_record_signed_in_clears_and_shows_status() async throws {

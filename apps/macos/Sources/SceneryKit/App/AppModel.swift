@@ -192,11 +192,19 @@ public final class AppModel: ObservableObject {
             try? enableRecords.clear()
             return
         }
-        if let removal = try? await handover.removeAgentAfterFailedSignIn(), removal.agentGone {
+        switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
+        case .removed:
             try? enableRecords.clear()
             launchNotice = Copy.text(.enableLeftoverRemoved)
             status = await readStatus()
-        } else {
+        case .nothingToRemove:
+            try? enableRecords.clear()
+            launchNotice = Copy.text(.enableLeftoverNothing)
+            status = await readStatus()
+        case .refused:
+            // Not the app's agent (pkg or brew): nothing to claim.
+            try? enableRecords.clear()
+        case .failed, nil:
             leftoverAgent = true
             launchNotice = Copy.text(.enableLeftoverNotRemoved)
         }

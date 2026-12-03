@@ -20,8 +20,9 @@ public enum LaunchRouter {
     }
 
     /// A full runner with an agent whose daemon is older than the runner
-    /// this app bundles (or never said its version): the app shows a notice
-    /// and offers no free-mode actions. Never true for a guessed status.
+    /// this app bundles, or has not reported its version (older than
+    /// `status`, or not started yet): the app shows a notice and offers no
+    /// free-mode actions. Never true for a guessed status.
     public static func runnerOutdated(_ status: RunnerStatus?, bundledVersion: String) -> Bool {
         guard let s = status, s.detailsKnown, s.presence == .fullRunner, s.installKind != nil else { return false }
         guard let daemon = s.daemonVersion.flatMap(RunnerVersion.init) else { return true }

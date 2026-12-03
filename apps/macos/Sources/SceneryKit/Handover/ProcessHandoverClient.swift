@@ -29,8 +29,9 @@ public struct ProcessHandoverClient: HandoverClient {
     public func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
         let out = try await runner.run(HandoverCommands.removeAgent, timeout: HandoverTimeouts.removeAgent)
         if out.terminatedBySignal { throw HandoverRunner.unreadable(out) }
-        let removal = try HandoverRunner.decode(AgentRemoval.self, out)
+        var removal = try HandoverRunner.decode(AgentRemoval.self, out)
         guard (0...2).contains(out.exitCode) else { throw HandoverRunner.unreadable(out) }
+        removal.exitCode = out.exitCode
         return removal
     }
 

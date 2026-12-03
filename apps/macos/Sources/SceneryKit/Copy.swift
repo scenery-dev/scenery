@@ -58,10 +58,10 @@ public enum CopyKey: String, CaseIterable {
     case enableMoveToApplications, enableStatusFailed, enableInstallFailed
     case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
     case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
-    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusRunnerOutdated
+    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusRunnerOutdated, statusRunnerVersionUnknown
     case statusBackups, statusRegistry, statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
-    case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, checkingThisMac
+    case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
 
     // Errors
@@ -274,10 +274,12 @@ public enum Copy {
         case .statusSignedInAsOrg: return "Signed in as %@ · %@"
         case .statusSyncRunning: return "Background agent running"
         case .statusSyncNotRunning: return "Background agent not running"
-        case .statusManaging: return "Managed by Scenery: %d skills · %d plugins · %d MCP servers"
+        case .statusManaging: return "Managed by Scenery: %@ · %@ · %@"
         case .statusLastSync: return "Last sync %@"
         case .statusRunnerOutdated:
             return "The Scenery runner on this Mac is older than this app. Update it before using this app to manage your AI tools."
+        case .statusRunnerVersionUnknown:
+            return "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to manage your AI tools."
         case .statusBackups: return "Backups: %@"
         case .statusRegistry: return "Registry: %@"
         case .statusInstalled: return "Scenery is set up on this Mac."
@@ -291,6 +293,10 @@ public enum Copy {
             return "Scenery could not save its progress in its own folder, so nothing was changed. Try again."
         case .enableLeftoverRemoved:
             return "An earlier sign-in to Scenery did not finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed."
+        case .enableLeftoverNothing:
+            return "An earlier sign-in to Scenery did not finish. Its background agent was no longer on this Mac, so nothing needed removing."
+        case .enableSignInFailedNothing:
+            return "Sign-in didn't finish. Scenery's background agent was no longer on this Mac, so nothing needed removing. Your skills, plugins and AI client settings were not changed."
         case .enableLeftoverNotRemoved:
             return "An earlier sign-in to Scenery did not finish, and Scenery could not remove the background agent it had set up. It will try again next time you open Scenery."
         case .checkingThisMac: return "Checking this Mac…"

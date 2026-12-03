@@ -50,7 +50,11 @@ extension Fixtures {
     }
 
     /// `scenery daemon uninstall --json` (`remove-agent-*.json`).
+    /// `scenery daemon uninstall --json` (`remove-agent-*.json`), with the
+    /// exit code the manifest recorded.
     static func removal(_ file: String) throws -> AgentRemoval {
-        try RunnerJSON.decoder().decode(AgentRemoval.self, from: data(file))
+        var r = try RunnerJSON.decoder().decode(AgentRemoval.self, from: data(file))
+        r.exitCode = try entry(file).exit
+        return r
     }
 }

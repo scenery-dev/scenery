@@ -85,18 +85,42 @@ public struct AgentRemoval: Codable, Equatable {
     public let removed: Bool
     public let presence: Presence
     public let message: String
+    /// The command's exit code (not in the JSON; set by the client).
+    public var exitCode: Int32 = 0
 
-    public init(schema: Int, command: String = "remove_agent", removed: Bool, presence: Presence, message: String) {
+    enum CodingKeys: String, CodingKey { case schema, command, removed, presence, message }
+
+    public init(schema: Int, command: String = "remove_agent", removed: Bool, presence: Presence, message: String,
+                exitCode: Int32 = 0) {
         self.schema = schema
         self.command = command
         self.removed = removed
         self.presence = presence
         self.message = message
+        self.exitCode = exitCode
     }
 
-    /// No agent is left: it was removed, or there was none to remove
-    /// (presence is no longer a full runner).
-    public var agentGone: Bool { removed || (presence != .fullRunner && presence != .unknown) }
+    /// What happened, from the exit code first: only exit 0 means no agent
+    /// of ours is left. Exit 1 can come with any presence (a job still loaded
+    /// after its plist is gone reads `free_mode`).
+    public var outcome: AgentRemovalOutcome {
+        switch exitCode {
+        case 0: return removed ? .removed : .nothingToRemove
+        case 2: return .refused
+        default: return .failed
+        }
+    }
+}
+
+public enum AgentRemovalOutcome: Equatable {
+    /// Exit 0, `removed: true`.
+    case removed
+    /// Exit 0, `removed: false`: there was no per-user agent.
+    case nothingToRemove
+    /// Exit 1: the removal failed; the agent may still run.
+    case failed
+    /// Exit 2: run as root, or the agent is a pkg or brew one (not the app's).
+    case refused
 }
 
 /// Anything that can answer `status()`.

@@ -69,11 +69,11 @@ struct HandoverDecodingTests {
         #expect(pkg.installKind == .pkg && pkg.mdmManaged)
 
         let removed = try Fixtures.removal("remove-agent-removed.json")
-        #expect(removed.removed && removed.agentGone && removed.presence == .freeMode)
+        #expect(removed.removed && removed.outcome == .removed && removed.presence == .freeMode)
         let nothing = try Fixtures.removal("remove-agent-nothing.json")
-        #expect(!nothing.removed && nothing.agentGone)
+        #expect(!nothing.removed && nothing.outcome == .nothingToRemove)
         let refused = try Fixtures.removal("remove-agent-refused.json")
-        #expect(!refused.removed && !refused.agentGone && refused.presence == .fullRunner)
+        #expect(!refused.removed && refused.outcome == .refused && refused.presence == .fullRunner)
         #expect(try Fixtures.entry("remove-agent-refused.json").exit == 2)
     }
 
@@ -157,13 +157,14 @@ struct ProcessHandoverClientTests {
         #expect(removed.removed)
         #expect(ok.calls.map(\.arguments) == [["daemon", "uninstall", "--json"]])
         let nothing = FakeExecutor(exitCode: 0, stdout: try Fixtures.data("remove-agent-nothing.json"))
-        #expect(try await client(nothing).removeAgentAfterFailedSignIn().agentGone)
+        #expect(try await client(nothing).removeAgentAfterFailedSignIn().outcome == .nothingToRemove)
         let refusedExec = FakeExecutor(exitCode: 2, stdout: try Fixtures.data("remove-agent-refused.json"))
         let refused = try await client(refusedExec).removeAgentAfterFailedSignIn()
-        #expect(!refused.removed && !refused.agentGone)
-        let failed = #"{"schema":1,"command":"remove_agent","removed":false,"presence":"full_runner","message":"Could not remove."}"#
-        let failedExec = FakeExecutor(exitCode: 1, stdout: Data(failed.utf8))
-        #expect(try await !client(failedExec).removeAgentAfterFailedSignIn().agentGone)
+        #expect(!refused.removed && refused.outcome == .refused && refused.exitCode == 2)
+        // Exit 1 is a failure whatever presence says (free_mode once the plist is gone).
+        let failedExec = FakeExecutor(exitCode: 1, stdout: Data(failedRemovalJSON.utf8))
+        let failed = try await client(failedExec).removeAgentAfterFailedSignIn()
+        #expect(failed.outcome == .failed && failed.presence == .freeMode)
         await #expect(throws: RunnerError.self) {
             try await client(FakeExecutor(exitCode: 3, stdout: try Fixtures.data("remove-agent-removed.json")))
                 .removeAgentAfterFailedSignIn()
@@ -336,6 +337,41 @@ struct EnableModelTests {
         await m.signIn()
         #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
         #expect(m.phase == .failed(Copy.text(.enableRemoveFailed)))
+    }
+
+    /// A refusal (exit 2) claims nothing was removed.
+    @Test func refused_removal_claims_nothing() async throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let e = scripted(home) { args in
+            switch args {
+            case loginArgv: return output(1)
+            case removeArgv: return output(2)
+            default: return output(0)
+            }
+        }
+        let m = model(process(home, e), home: home)
+        await m.signIn()
+        #expect(m.phase == .failed(Copy.text(.enableSignInFailedKept)))
+    }
+
+    /// The agent was already gone (exit 0, nothing to remove): not "removed".
+    @Test func nothing_to_remove_is_not_called_removed() async throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let plist = home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist")
+        let e = scripted(home) { args in
+            if args == loginArgv {
+                try? FileManager.default.removeItem(at: plist)
+                return output(1)
+            }
+            return output(0)
+        }
+        let m = model(process(home, e), home: home)
+        await m.signIn()
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
+        #expect(m.phase == .failed(Copy.text(.enableSignInFailedNothing)))
+        #expect(!Copy.text(.enableSignInFailedNothing).contains("removed the"))
     }
 
     @Test func cancel_removes_only_the_agent() async throws {
