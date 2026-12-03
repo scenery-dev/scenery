@@ -74,30 +74,48 @@ public struct LeadForm: Equatable {
     /// Plain-text reasons the form cannot be sent yet.
     public var errors: [String] {
         var out: [String] = []
-        if trimmed(name).isEmpty { out.append(Copy.text(.leadErrorName)) }
+        if cleaned(name).isEmpty { out.append(Copy.text(.leadErrorName)) }
         if !Self.looksLikeEmail(trimmed(email)) { out.append(Copy.text(.leadErrorEmail)) }
         return out
     }
 
     public func payload(summary: ScanSummary?, appVersion: String) -> LeadPayload {
         func optional(_ s: String) -> String? {
-            let t = String(trimmed(s).prefix(Self.textLimit))
+            let t = Self.cap(cleaned(s), Self.textLimit)
             return t.isEmpty ? nil : t
         }
         return LeadPayload(
-            name: String(trimmed(name).prefix(Self.textLimit)),
-            email: String(trimmed(email).prefix(Self.emailLimit)),
+            name: Self.cap(cleaned(name), Self.textLimit),
+            email: Self.cap(trimmed(email), Self.emailLimit),
             company: optional(company), role: optional(role), demoRequested: demoRequested,
             source: "mac_app", scanSummary: summary, appVersion: appVersion)
     }
 
     private func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Control, format (zero-width, bidi) and line-break scalars become spaces, then trimmed.
+    private func cleaned(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars {
+            let bad = u.properties.generalCategory == .control || u.properties.generalCategory == .format
+                || u.properties.generalCategory == .lineSeparator || u.properties.generalCategory == .paragraphSeparator
+            out.append(bad ? " " : u)
+        }
+        return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The limits are the backend's, which counts code points.
+    static func cap(_ s: String, _ limit: Int) -> String {
+        var scalars = String.UnicodeScalarView()
+        for u in s.unicodeScalars.prefix(limit) { scalars.append(u) }
+        return String(scalars)
+    }
+
     private static let emailPattern = try! NSRegularExpression(
         pattern: #"^[^@\s<>,;"']+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$"#)
 
     static func looksLikeEmail(_ s: String) -> Bool {
-        s.count <= emailLimit
+        s.unicodeScalars.count <= emailLimit
             && emailPattern.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 }

@@ -7,6 +7,7 @@ struct ResultsView: View {
     let onScanAgain: () -> Void
     private var isBusy: Bool { model.isBusy }
     private var saveFailed: Bool { model.saveFailed }
+    @State private var presentedOutcome: LeadOutcome?
 
     var body: some View {
         let inventory = scan.snapshot.inventory
@@ -124,11 +125,15 @@ struct ResultsView: View {
                          onClose: { model.dismissUpgrade() })
         })
         .background(Color.clear.sheet(isPresented: leadFormBinding) { LeadFormView(model: model) })
-        .background(Color.clear.sheet(item: outcomeBinding) { _ in
-            if let outcome = model.leadOutcome {
+        .background(Color.clear.sheet(isPresented: outcomeBinding) {
+            if let outcome = presentedOutcome {
                 ReportSavedView(outcome: outcome, onClose: { model.closeLeadOutcome() })
             }
         })
+        // The thanks sheet waits one runloop tick so the form sheet is gone first.
+        .onReceive(model.$leadOutcome) { outcome in
+            DispatchQueue.main.async { presentedOutcome = outcome }
+        }
         .background(Color.clear.alert(isPresented: removeBinding) {
             // The ids are captured now: SwiftUI may clear the binding before a button runs.
             let ids = model.pendingRemove ?? []
@@ -171,8 +176,8 @@ struct ResultsView: View {
         Binding(get: { model.leadFlow != nil }, set: { if !$0 { model.closeLeadForm() } })
     }
 
-    private var outcomeBinding: Binding<PickerSheetID?> {
-        Binding(get: { model.leadOutcome == nil ? nil : PickerSheetID() }, set: { if $0 == nil { model.closeLeadOutcome() } })
+    private var outcomeBinding: Binding<Bool> {
+        Binding(get: { presentedOutcome != nil }, set: { if !$0 { model.closeLeadOutcome() } })
     }
 
     private var removeBinding: Binding<Bool> {

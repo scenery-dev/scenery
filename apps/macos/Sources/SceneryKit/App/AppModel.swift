@@ -141,6 +141,8 @@ public final class AppModel: ObservableObject {
         defer { isSubmittingLead = false }
         let inventory = saved?.snapshot.inventory
         let payload = form.payload(summary: inventory.map { ScanSummary(ResultsSections.counts($0)) }, appVersion: appVersion)
+        // On disk before the send starts, so an app quit mid-send still retries.
+        try? pendingLeads?.add(payload)
         let sender = leads
         let sending = Task.detached { await sender?.send(payload) ?? .rejected }
         var outcome = LeadOutcome(reportURL: nil, reportFailed: false)
@@ -159,7 +161,10 @@ public final class AppModel: ObservableObject {
         }
         leadFlow = nil
         leadOutcome = outcome
-        if await sending.value == .retryLater { try? pendingLeads?.add(payload) }
+        switch await sending.value {
+        case .sent, .rejected: try? pendingLeads?.remove(payload)
+        case .retryLater: break
+        }
     }
 
     /// One attempt for every lead left from earlier launches, once per launch.
@@ -168,9 +173,13 @@ public final class AppModel: ObservableObject {
         retriedPendingLeads = true
         guard let leads, let store = pendingLeads else { return }
         for lead in store.all() {
+            // The try is recorded first: when it cannot be written, or the
+            // lead is too old or used up, it is not sent. A failed removal
+            // therefore cannot cause an endless resend.
+            guard (try? store.beginAttempt(lead)) == true else { continue }
             switch await leads.send(lead) {
             case .sent, .rejected: try? store.remove(lead)
-            case .retryLater: break
+            case .retryLater: store.dropIfExhausted(lead)
             }
         }
     }

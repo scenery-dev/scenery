@@ -46,21 +46,24 @@ public enum ReportBuilder {
         Copy.format(.reportFileName, format(date, "yyyy-MM-dd"))
     }
 
-    /// `& < > " '` become entities.
+    /// `& < > " '` become entities. Works on scalars, so a special character
+    /// followed by a combining mark or joiner is still escaped. Control
+    /// characters become spaces and bidi override/isolate characters are removed.
     public static func escape(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.count)
-        for c in s {
-            switch c {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            case "\"": out += "&quot;"
-            case "'": out += "&#39;"
-            default: out.append(c)
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars {
+            switch u.value {
+            case 0x26: out.append(contentsOf: "&amp;".unicodeScalars)
+            case 0x3C: out.append(contentsOf: "&lt;".unicodeScalars)
+            case 0x3E: out.append(contentsOf: "&gt;".unicodeScalars)
+            case 0x22: out.append(contentsOf: "&quot;".unicodeScalars)
+            case 0x27: out.append(contentsOf: "&#39;".unicodeScalars)
+            case 0x202A...0x202E, 0x2066...0x2069: continue
+            case 0x00...0x1F, 0x7F...0x9F: out.append(" ")
+            default: out.append(u)
             }
         }
-        return out
+        return String(out)
     }
 
     private static func tone(_ t: CheckTone) -> String {

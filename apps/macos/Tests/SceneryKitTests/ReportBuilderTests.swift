@@ -79,4 +79,47 @@ struct ReportBuilderTests {
         #expect(!html.contains("Turn off"))
         #expect(!html.contains("Manage"))
     }
+
+    @Test func escape_handles_specials_followed_by_combining_marks_and_joiners() {
+        let entities = ["<": "&lt;", ">": "&gt;", "&": "&amp;", "\"": "&quot;", "'": "&#39;"]
+        for (ch, entity) in entities {
+            for tail in ["\u{301}", "\u{200D}"] {
+                let out = ReportBuilder.escape("a" + ch + tail + "b")
+                #expect(!out.unicodeScalars.contains(ch.unicodeScalars.first!) || ch == "&", "\(ch)")
+                #expect(out.unicodeScalars.elementsEqual(("a" + entity + tail + "b").unicodeScalars), "\(ch) \(tail.unicodeScalars.first!.value)")
+            }
+        }
+    }
+
+    @Test func hostile_names_stay_inert() {
+        let names = ["\" onmouseover=\"alert(1)", "' autofocus onfocus='x", "</script><script>alert(1)</script>",
+                     "</td></tr></table><h1>x", "<\u{301}img src=x onerror=alert(1)>"]
+        let html = ReportBuilder.html(inventory: inventory(names.map { makeItem(name: $0) }), generatedAt: date, machineName: names[2])
+        #expect(!html.lowercased().contains("<script"))
+        #expect(!html.contains("</script"))
+        #expect(!html.contains("<img"))
+        #expect(!html.contains("<\u{301}img"))
+        #expect(!html.contains("\" onmouse"))
+        #expect(!html.contains("<h1>x"))
+        #expect(html.components(separatedBy: "<h1>").count == 2)
+    }
+
+    @Test func bidi_and_control_characters_are_removed() {
+        let name = "pdf\u{202E}fdp\u{2066}x\u{2069}\u{202A}\u{202D}\u{0}\u{7}\u{85}\u{9F}y\nz"
+        let html = ReportBuilder.html(inventory: inventory([makeItem(name: name)]), generatedAt: date, machineName: name)
+        for v in [0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0, 7, 0x85, 0x9F] {
+            #expect(!html.unicodeScalars.contains { $0.value == UInt32(v) }, "\(v)")
+        }
+        #expect(html.contains("pdf"))
+        #expect(html.contains("y z"))
+    }
+
+    @Test func no_hidden_url_forms() {
+        let html = ReportBuilder.html(inventory: inventory(sample), generatedAt: date, machineName: "Mac")
+        #expect(!html.contains("url("))
+        #expect(!html.contains("data:"))
+        #expect(html.components(separatedBy: "//").count == 2)   // only the one link
+        #expect(!html.contains("@import"))
+        #expect(!html.contains("<link") && !html.contains("<img") && !html.contains("<iframe"))
+    }
 }
