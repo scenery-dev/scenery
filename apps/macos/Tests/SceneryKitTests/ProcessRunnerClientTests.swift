@@ -213,6 +213,27 @@ struct ProcessExecutorTests {
         #expect(Date().timeIntervalSince(start) < 10)
     }
 
+    /// Still running at the timeout, exits normally on SIGTERM while a child
+    /// keeps stdout open: the call must still end.
+    @Test func term_trapping_helper_with_child_holding_pipes_times_out() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("pid")
+        let script = "trap 'exit 0' TERM; (trap '' TERM; exec sleep 30) & echo $! > '\(pidFile.path)'; while :; do sleep 0.1; done"
+        let start = Date()
+        var timedOut = false
+        do {
+            _ = try await ProcessExecutor().run(sh, ["-c", script], environment: ["PATH": "/usr/bin:/bin"], timeout: 0.5)
+        } catch RunnerError.timedOut {
+            timedOut = true
+        }
+        if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+           let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) { kill(pid, SIGKILL) }
+        #expect(timedOut)
+        #expect(Date().timeIntervalSince(start) < 15)
+    }
+
     /// Only a process we killed for the timeout counts as timed out; one that
     /// exited by itself keeps its output even if the timer fired meanwhile.
     @Test func timeout_applies_only_to_a_process_we_killed() {

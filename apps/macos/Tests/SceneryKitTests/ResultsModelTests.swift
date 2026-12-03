@@ -199,6 +199,20 @@ struct AppModelTests {
 }
 
 struct ErrorCopyTests {
+    @Test func retry_only_where_it_can_help() {
+        #expect(!RunnerError.helperMissing.isRetryable)
+        #expect(!RunnerError.incompatibleSchema(2).isRetryable)
+        #expect(!RunnerError.usage(stderr: "x").isRetryable)
+        #expect(RunnerError.timedOut(command: "x").isRetryable)
+        #expect(RunnerError.rootRefused.isRetryable)
+        #expect(RunnerError.unreadableOutput(exitCode: 1, stderr: "").isRetryable)
+        #expect(RunnerError.launchFailed("x").isRetryable)
+    }
+
+    @Test func empty_inventory_text() {
+        #expect(Copy.text(.emptyInventory).hasPrefix("Nothing was found."))
+    }
+
     @Test func every_error_has_plain_text() throws {
         let errors: [RunnerError] = [
             .helperMissing, .incompatibleSchema(2), .incompatibleSchema(nil),

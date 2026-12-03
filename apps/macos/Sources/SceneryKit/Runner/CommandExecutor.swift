@@ -91,6 +91,11 @@ public struct ProcessExecutor: CommandExecutor {
                     DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
                         if process.isRunning { kill(pid, SIGKILL) }
                     }
+                    // It may exit normally on SIGTERM while a child keeps the
+                    // pipes open; then nothing else would end the call.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace + Self.pipeGrace) {
+                        run.finish(.failure(RunnerError.timedOut(command: command)))
+                    }
                 } else {
                     // The process is gone but something it started still holds
                     // the pipes. Output that is already complete wins the

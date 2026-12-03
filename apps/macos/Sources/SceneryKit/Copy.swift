@@ -19,7 +19,8 @@ public enum CopyKey: String, CaseIterable {
     case basicCheckScope, saveFailedNote
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
-    case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore
+    case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
+    case emptyInventory
     case stateManaged, stateOff, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
     // Errors
@@ -79,6 +80,9 @@ public enum Copy {
         case .checkNotChecked: return "Not checked"
         case .checkFinding: return "finding"
         case .checkMore: return " (+%d more)"
+        case .checkIncompleteSuffix: return "not fully checked"
+        case .emptyInventory:
+            return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
         case .stateManaged: return "managed · all clients"
         case .stateOff: return "off"
         case .stateOn: return "on"
@@ -107,6 +111,17 @@ public enum Copy {
     /// `text(key)` as a `String(format:)` template.
     public static func format(_ key: CopyKey, _ args: CVarArg...) -> String {
         String(format: text(key), arguments: args)
+    }
+}
+
+extension RunnerError {
+    /// Whether trying the same command again could work. A missing or
+    /// incompatible helper, or a refused request, will fail the same way.
+    public var isRetryable: Bool {
+        switch self {
+        case .helperMissing, .incompatibleSchema, .usage: return false
+        case .unreadableOutput, .rootRefused, .timedOut, .launchFailed: return true
+        }
     }
 }
 

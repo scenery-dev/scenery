@@ -39,17 +39,32 @@ public enum RowPresenter {
         case .noKnownIndicators:
             return (Copy.text(.checkNoIndicators), .neutral)
         case .findings:
-            let worst = check.worst ?? check.findings.first?.severity ?? .unknown
-            let label = worst == .unknown ? Copy.text(.checkFinding) : worst.rawValue
-            var text = "⚑ " + label
-            if let first = check.findings.first { text += ": " + first.message }
-            if check.findings.count > 1 { text += Copy.format(.checkMore, check.findings.count - 1) }
-            return (text, worst == .critical ? .critical : .warning)
+            return findingsText(check, notFullyChecked: false)
         case .incomplete:
-            return (Copy.text(.checkIncomplete), .muted)
+            // The runner says incomplete whenever a file was skipped, even
+            // when other files had findings: those must still show.
+            if check.findings.isEmpty { return (Copy.text(.checkIncomplete), .muted) }
+            return findingsText(check, notFullyChecked: true)
         case .notChecked, .unknown:
             return (Copy.text(.checkNotChecked), .muted)
         }
+    }
+
+    private static func findingsText(_ check: CheckResult, notFullyChecked: Bool) -> (String, CheckTone) {
+        func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
+        // Highest severity first; the sort is stable.
+        let sorted = check.findings.enumerated()
+            .sorted { rank($0.element.severity) != rank($1.element.severity)
+                ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }
+            .map(\.element)
+        var worst = sorted.first?.severity ?? check.worst ?? .unknown
+        if let w = check.worst, rank(w) > rank(worst) { worst = w }
+        let label = worst == .unknown ? Copy.text(.checkFinding) : worst.rawValue
+        var text = "⚑ " + label
+        if let first = sorted.first { text += ": " + first.message }
+        if sorted.count > 1 { text += Copy.format(.checkMore, sorted.count - 1) }
+        if notFullyChecked { text += " · " + Copy.text(.checkIncompleteSuffix) }
+        return (text, worst == .critical ? .critical : .warning)
     }
 
     private static func isTeamsFeature(_ item: InventoryItem) -> Bool {
@@ -57,8 +72,8 @@ public enum RowPresenter {
     }
 
     private static func stateText(_ item: InventoryItem) -> String {
-        if isTeamsFeature(item) { return Copy.text(.stateTeamsFeature) }
         if item.protected { return Copy.text(.stateProtected) }
+        if isTeamsFeature(item) { return Copy.text(.stateTeamsFeature) }
         switch item.kind {
         case .skill:
             switch item.state {
@@ -77,8 +92,9 @@ public enum RowPresenter {
     }
 
     private static func actions(_ item: InventoryItem, managementAllowed: Bool) -> [RowAction] {
+        if item.protected { return [] }
         if isTeamsFeature(item) { return [.teamsFeature] }
-        guard managementAllowed, !item.protected else { return [] }
+        guard managementAllowed else { return [] }
         switch item.kind {
         case .skill:
             switch item.state {

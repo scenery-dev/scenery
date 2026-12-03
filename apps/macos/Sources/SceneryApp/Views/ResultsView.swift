@@ -31,6 +31,12 @@ struct ResultsView: View {
             Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
                 .font(Theme.mono)
                 .foregroundColor(Theme.textSupporting)
+            if inventory.items.isEmpty {
+                Text(Copy.text(.emptyInventory))
+                    .font(Theme.small)
+                    .foregroundColor(Theme.textSupporting)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
             List {
                 ForEach(ResultsSections.make(inventory, managementAllowed: true)) { section in
                     Section(header: Text(section.title)) {

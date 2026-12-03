@@ -14,8 +14,10 @@ struct ErrorBanner: View {
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            Button(Copy.text(.tryAgain), action: onRetry)
-                .disabled(retryDisabled)
+            if error.isRetryable {
+                Button(Copy.text(.tryAgain), action: onRetry)
+                    .disabled(retryDisabled)
+            }
         }
         .padding(12)
         .background(Theme.card)

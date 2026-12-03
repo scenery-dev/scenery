@@ -26,7 +26,7 @@ struct RowPresentationTests {
     @Test func more_findings_are_counted() {
         let r = RowPresenter.make(
             makeItem(status: .findings, worst: .high,
-                     findings: [makeFinding("first", severity: .high), makeFinding("b"), makeFinding("c")]),
+                     findings: [makeFinding("first", severity: .high), makeFinding("b", severity: .high), makeFinding("c", severity: .high)]),
             managementAllowed: true)
         #expect(r.checkText == "⚑ high: first (+2 more)")
         #expect(r.checkTone == .warning)
@@ -139,5 +139,20 @@ struct RowPresentationTests {
                 }
             }
         }
+    }
+
+    @Test func incomplete_with_findings_still_shows_them() {
+        let r = RowPresenter.make(
+            makeItem(status: .incomplete, worst: .critical,
+                     findings: [makeFinding("minor", severity: .high), makeFinding("bad pipe")]),
+            managementAllowed: true)
+        #expect(r.checkText == "⚑ critical: bad pipe (+1 more) · not fully checked")
+        #expect(r.checkTone == .critical)
+    }
+
+    @Test func scenerys_own_mcp_entry_is_left_alone_without_upsell() {
+        let r = RowPresenter.make(makeItem(kind: .mcp, isProtected: true, paidOnly: true), managementAllowed: true)
+        #expect(r.stateText == "built in · left alone")
+        #expect(r.actions.isEmpty)
     }
 }
