@@ -1,20 +1,28 @@
 #!/bin/sh
 # build-app.sh: build Scenery for Mac and assemble dist/Scenery.app.
-#
-# Usage: scripts/build-app.sh --no-dmg
-#
 # Builds the runner (`scenery`, the bundled helper) and the SwiftUI app
 # (apps/macos), assembles the bundle by hand (no Xcode), ad-hoc signs the
 # helper and then the bundle, and verifies the signature. arm64 only for now.
-# The .dmg step does not exist yet, so --no-dmg is required.
+# Then makes dist/Scenery-<version>-arm64.dmg (UDZO, with an Applications
+# symlink) and dist/BUILD-INFO.txt (paths, runner version, git commit).
+# Re-runnable from a clean tree: dist/ is rebuilt each time.
+#
+# Usage: scripts/build-app.sh [--no-dmg]
+#
+# A universal build is a later step (see apps/macos/README.md).
 set -eu
 
 usage() {
-    echo "usage: scripts/build-app.sh --no-dmg" >&2
+    echo "usage: scripts/build-app.sh [--no-dmg]" >&2
     exit 2
 }
 
-[ "$#" -eq 1 ] && [ "$1" = "--no-dmg" ] || usage
+MAKE_DMG=1
+case "$#:${1:-}" in
+    0:) ;;
+    1:--no-dmg) MAKE_DMG=0 ;;
+    *) usage ;;
+esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -42,3 +50,28 @@ codesign --force -s - "$APP"
 codesign --verify --strict "$APP"
 
 echo "built $APP ($VERSION)"
+[ "$MAKE_DMG" -eq 1 ] || exit 0
+
+DMG=dist/Scenery-$VERSION-arm64.dmg
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+ditto "$APP" "$STAGE/Scenery.app"
+ln -s /Applications "$STAGE/Applications"
+rm -f dist/Scenery-*-arm64.dmg dist/BUILD-INFO.txt
+hdiutil create -volname Scenery -srcfolder "$STAGE" -format UDZO -ov "$DMG" >/dev/null
+
+RUNNER_VERSION=$("$APP/Contents/MacOS/scenery" --version)
+GIT_COMMIT=$(git rev-parse HEAD)
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then GIT_COMMIT="$GIT_COMMIT-dirty"; fi
+BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+{
+    echo "app:            $ROOT/$APP"
+    echo "dmg:            $ROOT/$DMG"
+    echo "version:        $VERSION"
+    echo "runner version: $RUNNER_VERSION"
+    echo "git commit:     $GIT_COMMIT"
+    echo "arch:           arm64"
+    echo "built at:       $BUILT_AT"
+    echo "dmg sha256:     $(shasum -a 256 "$DMG" | cut -d" " -f1)"
+} >dist/BUILD-INFO.txt
+cat dist/BUILD-INFO.txt

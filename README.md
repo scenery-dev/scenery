@@ -68,6 +68,8 @@ See [`docs/AUTHORING.md`](docs/AUTHORING.md) for the full authoring guide and
 [`crates/scenery-manifest/schemas/skill_md_frontmatter.json`](crates/scenery-manifest/schemas/skill_md_frontmatter.json)
 for the JSON Schema.
 
+The Scenery for Mac app (free mode, scan and manage local AI tools) lives in `apps/macos/`; build it with `scripts/build-app.sh` (see `apps/macos/README.md`).
+
 Example skills are in [`examples/skills/`](examples/skills/):
 - `minimal/` — bare minimum (name + description + prompt body)
 - `medium/` — permissions, execution limits, triggers
