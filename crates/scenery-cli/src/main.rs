@@ -40,6 +40,7 @@ mod commands_migrate;
 mod device_trust;
 mod install;
 mod inventory;
+mod local;
 mod logging;
 mod pair;
 mod rotating_file;
@@ -72,6 +73,8 @@ pub enum Command {
     Scan(scan::ScanArgs),
     /// List this machine's skills, plugins and MCP servers with a local basic check (read-only).
     Inventory(inventory::InventoryArgs),
+    /// Free local mode: manage, turn off and on, remove and restore skills and plugins (no runner needed).
+    Local(local::LocalArgs),
     /// Print health status: daemon reachability, state directory, versions.
     Doctor {
         /// Registry URL to probe for reachability check.
@@ -820,6 +823,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Inventory(args) => {
             let code = inventory::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Local(args) => {
+            let code = local::run(args)?;
             if code != 0 {
                 std::process::exit(code);
             }

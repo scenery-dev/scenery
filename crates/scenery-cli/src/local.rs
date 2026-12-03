@@ -1,0 +1,611 @@
+//! `scenery local`: free local mode. Manage a skill, turn skills and plugins
+//! off and on, remove a skill, and put everything back. No daemon, no agent,
+//! no network, no keychain. The work is done by
+//! `scenery_daemon::managed_paths::local`; this file only reads the
+//! arguments, decides which function an id goes to, and reports.
+//!
+//! Exit codes: 0 every result is a success or a no-op; 1 at least one
+//! `failed`; 2 usage error, run as root, or refused (a full runner is
+//! present, or the data folder holds more than free mode made); 3 at least
+//! one `changed` or `conflict` and no `failed` (rescan or ask).
+
+use crate::install::RunnerPresence;
+use anyhow::{Context, Result};
+use camino::Utf8PathBuf;
+use clap::{Args, Subcommand};
+use scenery_core::state::AppState;
+use scenery_daemon::managed_paths::local::{
+    disable_skill, enable_skill, manage_skill, remove_skill, set_plugin_enabled, LocalOutcome,
+    LocalResult, SkillSource,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+const FULL_RUNNER_MSG: &str = "Scenery is already managing this Mac";
+
+#[derive(Debug, Clone, Args)]
+pub struct LocalArgs {
+    #[command(subcommand)]
+    pub command: LocalCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum LocalCommand {
+    /// Manage skills found by `scenery inventory --json`.
+    Manage(ManageArgs),
+    /// Turn managed skills or plugins off.
+    Disable(IdsArgs),
+    /// Turn skills or plugins back on.
+    Enable(IdsArgs),
+    /// Remove managed or turned-off skills (a backup is kept).
+    Remove(IdsArgs),
+    /// Put everything free mode changed back where it was.
+    Restore(JsonArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ManageArgs {
+    /// Inventory file written by `scenery inventory --json`.
+    #[arg(long)]
+    pub from: PathBuf,
+    /// Manage every unmanaged, unprotected skill in the file.
+    #[arg(long, conflicts_with = "id", required_unless_present = "id")]
+    pub all: bool,
+    /// Manage this item (repeatable).
+    #[arg(long)]
+    pub id: Vec<String>,
+    /// When copies of a skill differ, keep the content of this item.
+    #[arg(long)]
+    pub keep: Vec<String>,
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct IdsArgs {
+    /// Item ids, as printed by `scenery inventory --json`.
+    #[arg(required = true)]
+    pub ids: Vec<String>,
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct JsonArgs {
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Everything the command needs from the machine, injected so tests use a
+/// fixture home and need no real euid.
+pub(crate) struct LocalEnv {
+    pub euid: u32,
+    pub home: PathBuf,
+    pub root: Utf8PathBuf,
+    pub presence: RunnerPresence,
+}
+
+pub fn run(args: LocalArgs) -> Result<i32> {
+    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let root = AppState::resolve_root_dir()?;
+    let presence = crate::install::presence::detect(root.as_std_path(), &home);
+    let env = LocalEnv {
+        euid: crate::inventory::real_euid(),
+        home,
+        root,
+        presence,
+    };
+    run_to(args, &env, &mut std::io::stdout())
+}
+
+// ── Inventory file ────────────────────────────────────────────────────────────
+
+/// The fields of `scenery inventory --json` this command reads.
+#[derive(Debug, Deserialize)]
+struct InvFile {
+    schema: u32,
+    items: Vec<InvItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InvItem {
+    id: String,
+    kind: String,
+    name: String,
+    path: String,
+    #[serde(default)]
+    content_hash: Option<String>,
+    state: String,
+    #[serde(default)]
+    protected: bool,
+    #[serde(default)]
+    paid_only: bool,
+}
+
+/// A usage error: printed to stderr, exit 2.
+struct Usage(String);
+
+fn read_inventory(path: &Path) -> std::result::Result<InvFile, Usage> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Usage(format!("cannot read {}: {e}", path.display())))?;
+    let inv: InvFile = serde_json::from_str(&text)
+        .map_err(|e| Usage(format!("{} is not an inventory file: {e}", path.display())))?;
+    if inv.schema != 1 {
+        return Err(Usage(format!(
+            "{} has inventory schema {}; this scenery reads schema 1",
+            path.display(),
+            inv.schema
+        )));
+    }
+    Ok(inv)
+}
+
+// ── Output ────────────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct Report<'a> {
+    schema: u32,
+    command: &'a str,
+    presence: &'a str,
+    results: &'a [LocalResult],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set_aside: Option<&'a [String]>,
+}
+
+fn presence_name(p: RunnerPresence) -> &'static str {
+    match p {
+        RunnerPresence::None => "none",
+        RunnerPresence::FreeMode => "free_mode",
+        RunnerPresence::FullRunner => "full_runner",
+    }
+}
+
+fn outcome_name(o: &LocalOutcome) -> String {
+    serde_json::to_value(o)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+struct Done {
+    command: &'static str,
+    results: Vec<LocalResult>,
+    set_aside: Option<Vec<String>>,
+    /// Extra plain-text lines (not in the JSON).
+    notes: Vec<String>,
+    /// Exit 2: the command did not run (a refusal).
+    refused: bool,
+}
+
+impl Done {
+    fn new(command: &'static str, results: Vec<LocalResult>) -> Self {
+        Self {
+            command,
+            results,
+            set_aside: None,
+            notes: Vec::new(),
+            refused: false,
+        }
+    }
+}
+
+fn exit_code(results: &[LocalResult], refused: bool) -> i32 {
+    if refused {
+        2
+    } else if results.iter().any(|r| r.result == LocalOutcome::Failed) {
+        1
+    } else if results
+        .iter()
+        .any(|r| matches!(r.result, LocalOutcome::Changed | LocalOutcome::Conflict))
+    {
+        3
+    } else {
+        0
+    }
+}
+
+fn emit(
+    done: &Done,
+    presence: RunnerPresence,
+    json: bool,
+    out: &mut dyn std::io::Write,
+) -> Result<i32> {
+    if json {
+        let r = Report {
+            schema: 1,
+            command: done.command,
+            presence: presence_name(presence),
+            results: &done.results,
+            set_aside: done.set_aside.as_deref(),
+        };
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        for r in &done.results {
+            writeln!(out, "{}  {}  {}", r.id, outcome_name(&r.result), r.message)?;
+        }
+        for p in done.set_aside.iter().flatten() {
+            writeln!(
+                out,
+                "Kept Scenery's copy at {p} (the original path holds something else)."
+            )?;
+        }
+        for n in &done.notes {
+            writeln!(out, "{n}")?;
+        }
+    }
+    Ok(exit_code(&done.results, done.refused))
+}
+
+// ── Dispatch ──────────────────────────────────────────────────────────────────
+
+pub(crate) fn run_to(args: LocalArgs, env: &LocalEnv, out: &mut dyn std::io::Write) -> Result<i32> {
+    if env.euid == 0 {
+        eprintln!(
+            "scenery local: refusing to run as root. Run it as the user whose \
+             skills you want to manage, not with sudo."
+        );
+        return Ok(2);
+    }
+    let (done, json) = match args.command {
+        LocalCommand::Manage(a) => match manage(&a, env) {
+            Ok(d) => (d, a.json),
+            Err(Usage(m)) => {
+                eprintln!("scenery local: {m}");
+                return Ok(2);
+            }
+        },
+        LocalCommand::Disable(a) => (toggle(&a.ids, false, env), a.json),
+        LocalCommand::Enable(a) => (toggle(&a.ids, true, env), a.json),
+        LocalCommand::Remove(a) => (remove(&a.ids, env), a.json),
+        LocalCommand::Restore(a) => (restore(env), a.json),
+    };
+    emit(&done, env.presence, json, out)
+}
+
+/// Which function an id goes to.
+#[derive(Debug, PartialEq, Eq)]
+enum IdKind {
+    Skill,
+    Plugin,
+    Mcp,
+    Unknown,
+}
+
+fn id_kind(id: &str) -> IdKind {
+    match id.split_once(':').map(|(k, _)| k) {
+        Some("skill") => IdKind::Skill,
+        Some("plugin") => IdKind::Plugin,
+        Some("mcp") => IdKind::Mcp,
+        _ => IdKind::Unknown,
+    }
+}
+
+fn paid_only(id: &str) -> LocalResult {
+    LocalResult::new(
+        id,
+        LocalOutcome::PaidOnly,
+        "MCP servers are listed but not managed in free mode; nothing was changed.",
+    )
+}
+
+fn not_found(id: &str) -> LocalResult {
+    LocalResult::new(
+        id,
+        LocalOutcome::NotFound,
+        "No item with this id; nothing was changed.",
+    )
+}
+
+fn refused(id: &str) -> LocalResult {
+    LocalResult::new(id, LocalOutcome::Refused, FULL_RUNNER_MSG)
+}
+
+/// Opens Scenery's state the first time a command needs it, so a command
+/// that changes nothing never creates `state.db`.
+struct LazyState {
+    root: Utf8PathBuf,
+    state: Option<std::result::Result<AppState, String>>,
+}
+
+impl LazyState {
+    fn new(root: &Utf8PathBuf) -> Self {
+        Self {
+            root: root.clone(),
+            state: None,
+        }
+    }
+
+    fn get(&mut self) -> std::result::Result<&AppState, String> {
+        let root = &self.root;
+        self.state
+            .get_or_insert_with(|| {
+                AppState::bootstrap_in(root.clone()).map_err(|e| format!("{e:#}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+fn state_failed(id: &str, why: &str) -> LocalResult {
+    LocalResult::new(
+        id,
+        LocalOutcome::Failed,
+        format!("Could not open Scenery's state: {why}"),
+    )
+}
+
+/// `disable` (`on == false`) and `enable` (`on == true`).
+fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
+    let command = if on { "enable" } else { "disable" };
+    let mut state = LazyState::new(&env.root);
+    let mut refused_any = false;
+    let mut results = Vec::new();
+    for id in ids {
+        let r = match id_kind(id) {
+            IdKind::Mcp => paid_only(id),
+            IdKind::Unknown => not_found(id),
+            IdKind::Skill if !on && env.presence == RunnerPresence::FullRunner => {
+                refused_any = true;
+                refused(id)
+            }
+            IdKind::Skill if env.presence == RunnerPresence::None => {
+                LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
+            }
+            IdKind::Skill => match state.get() {
+                Ok(s) if on => enable_skill(s, &env.home, id),
+                Ok(s) => disable_skill(s, &env.home, id),
+                Err(e) => state_failed(id, &e),
+            },
+            // Turning a plugin back on needs a row that turned it off.
+            IdKind::Plugin if on && env.presence == RunnerPresence::None => LocalResult::new(
+                id,
+                LocalOutcome::NotFound,
+                "Scenery has not turned anything off here.",
+            ),
+            IdKind::Plugin => match state.get() {
+                Ok(s) => set_plugin_enabled(s, &env.home, id, on),
+                Err(e) => state_failed(id, &e),
+            },
+        };
+        results.push(r);
+    }
+    let mut d = Done::new(command, results);
+    d.refused = refused_any;
+    d
+}
+
+fn remove(ids: &[String], env: &LocalEnv) -> Done {
+    let mut state = LazyState::new(&env.root);
+    let mut refused_any = false;
+    let mut results = Vec::new();
+    for id in ids {
+        let r = match id_kind(id) {
+            IdKind::Mcp => paid_only(id),
+            IdKind::Unknown => not_found(id),
+            IdKind::Plugin => LocalResult::new(
+                id,
+                LocalOutcome::Unsupported,
+                "Plugins can be turned off, not removed, in free mode; nothing was changed.",
+            ),
+            IdKind::Skill if env.presence == RunnerPresence::FullRunner => {
+                refused_any = true;
+                refused(id)
+            }
+            IdKind::Skill if env.presence == RunnerPresence::None => {
+                LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
+            }
+            IdKind::Skill => match state.get() {
+                Ok(s) => remove_skill(s, &env.home, id),
+                Err(e) => state_failed(id, &e),
+            },
+        };
+        results.push(r);
+    }
+    let mut d = Done::new("remove", results);
+    d.refused = refused_any;
+    d
+}
+
+/// Exactly what `scenery uninstall` does in free mode, minus the prompt.
+fn restore(env: &LocalEnv) -> Done {
+    use crate::uninstall::free::{only_free_mode_data, restore_free_mode};
+    match env.presence {
+        RunnerPresence::None => {
+            let mut d = Done::new("restore", Vec::new());
+            d.set_aside = Some(Vec::new());
+            d.notes.push("nothing to restore".to_string());
+            d
+        }
+        RunnerPresence::FullRunner => {
+            let mut d = Done::new("restore", vec![refused("*")]);
+            d.refused = true;
+            d
+        }
+        RunnerPresence::FreeMode => {
+            if !only_free_mode_data(env.root.as_std_path()) {
+                let mut d = Done::new(
+                    "restore",
+                    vec![LocalResult::new(
+                        "*",
+                        LocalOutcome::Refused,
+                        "The Scenery data folder holds more than free mode made. \
+                         Run `scenery uninstall` instead; nothing was changed.",
+                    )],
+                );
+                d.refused = true;
+                return d;
+            }
+            let state = match AppState::bootstrap_in(env.root.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    return Done::new("restore", vec![state_failed("*", &format!("{e:#}"))]);
+                }
+            };
+            let done = restore_free_mode(&state, &env.home);
+            let mut results = done.report.results;
+            if done.failed && !results.iter().any(|r| r.result == LocalOutcome::Failed) {
+                results.push(LocalResult::new(
+                    "*",
+                    LocalOutcome::Failed,
+                    done.purge_error
+                        .clone()
+                        .unwrap_or_else(|| "Some items were not restored.".to_string()),
+                ));
+            }
+            let mut d = Done::new("restore", results);
+            d.set_aside = Some(done.report.set_aside);
+            if let Some(at) = done.kept_at {
+                d.notes
+                    .push(format!("Scenery's data and your backups are kept at {at}."));
+            }
+            d
+        }
+    }
+}
+
+// ── manage ────────────────────────────────────────────────────────────────────
+
+/// Expand a `~`-masked inventory path against `home`. The result must be
+/// inside `home` and contain no `..`.
+fn expand_path(home: &Path, masked: &str) -> std::result::Result<PathBuf, String> {
+    let full = match masked.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if masked == "~" => home.to_path_buf(),
+        None => PathBuf::from(masked),
+    };
+    let clean = full.is_absolute()
+        && full.starts_with(home)
+        && !full.components().any(|c| c == Component::ParentDir);
+    if clean {
+        Ok(full)
+    } else {
+        Err(format!(
+            "The path {masked} is not inside your home folder; nothing was changed."
+        ))
+    }
+}
+
+/// What `manage` does with each requested item, before any state is opened.
+struct ManagePlan {
+    /// One slot per requested item; `None` waits for a `manage_skill` result.
+    results: Vec<Option<LocalResult>>,
+    /// slug -> (slot, source), in request order.
+    groups: BTreeMap<String, Vec<(usize, SkillSource)>>,
+}
+
+fn select<'a>(inv: &'a InvFile, args: &ManageArgs) -> Vec<(String, Option<&'a InvItem>)> {
+    if args.all {
+        inv.items
+            .iter()
+            .filter(|i| i.kind == "skill" && i.state == "unmanaged" && !i.protected)
+            .map(|i| (i.id.clone(), Some(i)))
+            .collect()
+    } else {
+        args.id
+            .iter()
+            .map(|id| (id.clone(), inv.items.iter().find(|i| &i.id == id)))
+            .collect()
+    }
+}
+
+fn plan_manage(requested: &[(String, Option<&InvItem>)], home: &Path) -> ManagePlan {
+    let mut plan = ManagePlan {
+        results: Vec::new(),
+        groups: BTreeMap::new(),
+    };
+    for (slot, (id, item)) in requested.iter().enumerate() {
+        let early = match item {
+            None => Some(not_found(id)),
+            Some(i) if i.kind == "mcp" || i.paid_only || id_kind(id) == IdKind::Mcp => {
+                Some(paid_only(id))
+            }
+            Some(i) if i.protected => Some(LocalResult::new(
+                id,
+                LocalOutcome::Protected,
+                "This item belongs to the AI client and is left as it is.",
+            )),
+            Some(i) if i.kind != "skill" => Some(LocalResult::new(
+                id,
+                LocalOutcome::Unsupported,
+                "Only skills can be managed in free mode; nothing was changed.",
+            )),
+            Some(i) if i.state != "unmanaged" => Some(LocalResult::new(
+                id,
+                LocalOutcome::Refused,
+                format!("Already {}; nothing was changed.", i.state),
+            )),
+            Some(i) => match expand_path(home, &i.path) {
+                Err(m) => Some(LocalResult::new(id, LocalOutcome::Failed, m)),
+                Ok(path) => {
+                    plan.groups.entry(i.name.clone()).or_default().push((
+                        slot,
+                        SkillSource {
+                            id: id.clone(),
+                            path,
+                            expected_hash: i.content_hash.clone(),
+                        },
+                    ));
+                    None
+                }
+            },
+        };
+        plan.results.push(early);
+    }
+    plan
+}
+
+fn manage(args: &ManageArgs, env: &LocalEnv) -> std::result::Result<Done, Usage> {
+    let inv = read_inventory(&args.from)?;
+    let requested = select(&inv, args);
+    if env.presence == RunnerPresence::FullRunner {
+        let mut d = Done::new(
+            "manage",
+            requested.iter().map(|(id, _)| refused(id)).collect(),
+        );
+        d.refused = true;
+        return Ok(d);
+    }
+    let mut plan = plan_manage(&requested, &env.home);
+    let mut state = LazyState::new(&env.root);
+    for (slug, members) in &plan.groups {
+        let sources: Vec<SkillSource> = members
+            .iter()
+            .map(|(_, s)| SkillSource {
+                id: s.id.clone(),
+                path: s.path.clone(),
+                expected_hash: s.expected_hash.clone(),
+            })
+            .collect();
+        let keep = args
+            .keep
+            .iter()
+            .find(|k| sources.iter().any(|s| &s.id == *k))
+            .map(String::as_str);
+        let results = match state.get() {
+            Ok(s) => manage_skill(s, &env.home, slug, &sources, keep),
+            Err(e) => sources.iter().map(|s| state_failed(&s.id, &e)).collect(),
+        };
+        for ((slot, _), r) in members.iter().zip(results) {
+            plan.results[*slot] = Some(r);
+        }
+    }
+    let results = plan
+        .results
+        .into_iter()
+        .zip(&requested)
+        .map(|(r, (id, _))| {
+            r.unwrap_or_else(|| {
+                LocalResult::new(id, LocalOutcome::Failed, "No result was produced.")
+            })
+        })
+        .collect();
+    Ok(Done::new("manage", results))
+}
+
+#[cfg(test)]
+#[path = "local_tests.rs"]
+mod tests;

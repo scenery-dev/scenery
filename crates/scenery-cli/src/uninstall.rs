@@ -35,7 +35,7 @@ use serde::Serialize;
 #[path = "uninstall_clients.rs"]
 mod clients;
 #[path = "uninstall_free.rs"]
-mod free;
+pub(crate) mod free;
 use clients::strip_client_configs;
 use std::path::{Path, PathBuf};
 

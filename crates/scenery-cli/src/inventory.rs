@@ -27,7 +27,7 @@ pub(crate) struct InventoryEnv {
     pub now: OffsetDateTime,
 }
 
-fn real_euid() -> u32 {
+pub(crate) fn real_euid() -> u32 {
     #[cfg(unix)]
     {
         // SAFETY: geteuid has no preconditions and cannot fail.

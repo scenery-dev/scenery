@@ -74,7 +74,7 @@ pub(super) fn route(system_plist: &Path) -> Option<(Utf8PathBuf, PathBuf)> {
 /// entry owned by a `local_items` row, every backup tree named by a journal
 /// entry, nothing in `merges/` or `skills/`. Anything unreadable is `false`.
 /// Read-only.
-pub(super) fn only_free_mode_data(root: &Path) -> bool {
+pub(crate) fn only_free_mode_data(root: &Path) -> bool {
     let Ok(conn) = Connection::open_with_flags(
         root.join("state.db"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

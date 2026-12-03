@@ -37,7 +37,7 @@ crates/
 
 ## Binaries
 
-- `scenery` — the single shipped binary and user-facing CLI. `scenery daemon run` is the long-running daemon (started by LaunchAgent / systemd-user; users don't invoke it directly). `scenery mcp serve` is what AI clients spawn (the shim). `scenery skill install`, `scenery doctor`, etc. are user commands. `scenery inventory [--json]` lists local skills, plugins and MCP servers with a basic check (read-only, no runner needed).
+- `scenery` — the single shipped binary and user-facing CLI. `scenery daemon run` is the long-running daemon (started by LaunchAgent / systemd-user; users don't invoke it directly). `scenery mcp serve` is what AI clients spawn (the shim). `scenery skill install`, `scenery doctor`, etc. are user commands. `scenery inventory [--json]` lists local skills, plugins and MCP servers with a basic check (read-only, no runner needed). `scenery local manage|disable|enable|remove|restore` manages skills and turns plugins off and on with no runner: `manage` keeps one real copy in `~/.agents/skills/<slug>` and a link at `~/.claude/skills/<slug>`, and `restore` puts everything back. Exit codes: 0 ok, 1 failed, 2 usage error or refused, 3 changed or conflict (rescan).
 - `scn` — a short alias for `scenery` (a symlink next to the binary in every install path: Homebrew, `install.sh`, release tarball). `scn --help` and `scenery --help` behave identically.
 
 ## Build
