@@ -38,9 +38,9 @@ struct RowActionTests {
         await m.scan()
         await m.perform(.turnOn, on: ["plugin:claude-code:off-one@m"])
         #expect(f.calls.contains(.enable(["plugin:claude-code:off-one@m"])))
-        // The plugin turned off in settings.json is not offered Turn on.
-        await m.perform(.turnOn, on: ["plugin:claude-code:acme-toolkit@acme"])
-        #expect(!f.calls.contains(.enable(["plugin:claude-code:acme-toolkit@acme"])))
+        // The plugin the user turned off in settings.json is not offered Turn on.
+        await m.perform(.turnOn, on: ["plugin:claude-code:user-off@acme"])
+        #expect(!f.calls.contains(.enable(["plugin:claude-code:user-off@acme"])))
     }
 
     private func snapshotWithScenerysOffPlugin() throws -> InventorySnapshot {

@@ -11,8 +11,7 @@ public protocol SignInHandle: Sendable {
 
 /// Everything the app asks of the runner to turn sync on, show its status,
 /// and take it off again.
-public protocol HandoverClient: Sendable {
-    func status() async throws -> RunnerStatus
+public protocol HandoverClient: RunnerStatusSource {
     func installAgent() async throws -> CommandOutput
     /// Starts the browser sign-in. It is stopped after 600 s.
     func signIn() throws -> SignInHandle

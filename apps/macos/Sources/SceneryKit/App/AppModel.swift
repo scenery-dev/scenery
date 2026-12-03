@@ -59,7 +59,7 @@ public final class AppModel: ObservableObject {
     private let home: URL
     private let registry: URL
     private let enableRecords: EnableRecordStore
-    private let fallbackHandover: HandoverClient?
+    private let fallbackStatus: RunnerStatusSource?
     private let statusTimeout: UInt64
     /// The app's own agent from an unfinished sign-in could not be removed
     /// at launch: free mode carries on and the next launch tries again.
@@ -88,7 +88,7 @@ public final class AppModel: ObservableObject {
                 machineName: @escaping () -> String? = { nil }, handover: HandoverClient? = nil,
                 bundleURL: URL = Bundle.main.bundleURL,
                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                enableRecords: EnableRecordStore? = nil, fallbackHandover: HandoverClient? = nil,
+                enableRecords: EnableRecordStore? = nil, fallbackStatus: RunnerStatusSource? = nil,
                 statusTimeout: UInt64 = 5_000_000_000,
                 presentations: PresentationCoordinator? = nil) {
         self.runner = runner
@@ -104,7 +104,7 @@ public final class AppModel: ObservableObject {
         self.home = home
         self.registry = registry
         self.enableRecords = enableRecords ?? EnableRecordStore(folder: nil)
-        self.fallbackHandover = fallbackHandover
+        self.fallbackStatus = fallbackStatus
         self.statusTimeout = statusTimeout
         self.presentations = presentations ?? PresentationCoordinator()
         self.presentations.onChange = { [weak self] in self?.objectWillChange.send() }
@@ -174,17 +174,25 @@ public final class AppModel: ObservableObject {
         Task { await retryPendingLeads() }
     }
 
-    /// An Enable that never finished (quit, crash): when the runner is not
-    /// signed in, the agent the app installed is removed and free mode
-    /// carries on; when it is signed in, the record is simply cleared.
+    /// An Enable that never finished (quit, crash): when the runner says it
+    /// is not signed in, the agent the app installed is removed and free mode
+    /// carries on; when it is signed in, the record is simply cleared. When
+    /// the status is not known (the runner's `status` failed or was too slow
+    /// and the plist fallback answered), nothing is removed and the record
+    /// stays for the next launch.
     private func finishLeftoverEnable() async {
         // Without a helper nothing can be removed: keep the record for later.
         guard let record = enableRecords.load(), let handover else { return }
-        guard status?.signedIn != true, record.appInstalledAgent else {
+        guard record.appInstalledAgent else {
             try? enableRecords.clear()
             return
         }
-        if let removal = try? await handover.removeAgentAfterFailedSignIn(), removal.removed {
+        guard let known = status, known.detailsKnown else { return }
+        if known.signedIn {
+            try? enableRecords.clear()
+            return
+        }
+        if let removal = try? await handover.removeAgentAfterFailedSignIn(), removal.agentGone {
             try? enableRecords.clear()
             launchNotice = Copy.text(.enableLeftoverRemoved)
             status = await readStatus()
@@ -198,8 +206,8 @@ public final class AppModel: ObservableObject {
 
     private enum StatusOutcome { case status(RunnerStatus), failed, timedOut }
 
-    /// `status()` with a short timeout; past it, the plist-based answer.
-    /// A thrown error is free mode (nil).
+    /// `status()` with a short timeout. Past it, or when it fails, the
+    /// plist-based answer (`detailsKnown == false`); nil when there is none.
     private func readStatus() async -> RunnerStatus? {
         guard let handover else { return nil }
         let timeout = statusTimeout
@@ -217,8 +225,7 @@ public final class AppModel: ObservableObject {
         }
         switch outcome {
         case .status(let s): return s
-        case .failed: return nil
-        case .timedOut: return try? await fallbackHandover?.status()
+        case .failed, .timedOut: return try? await fallbackStatus?.status()
         }
     }
 
@@ -232,7 +239,21 @@ public final class AppModel: ObservableObject {
     /// question. Off under a full runner (from status or the last report).
     public var managementAllowed: Bool {
         (leftoverAgent || LaunchRouter.managementAllowed(status)) && !handedOver && lastPresence != .fullRunner
+            && !runnerOutdated
     }
+
+    /// The runner on this Mac is older than the one in this app: Status says
+    /// so and no row offers any action until it is updated. Never for the
+    /// app's own leftover agent (installed from this app's runner).
+    public var runnerOutdated: Bool {
+        !leftoverAgent && LaunchRouter.runnerOutdated(status, bundledVersion: appVersion)
+    }
+
+    /// Row actions (Turn on/off included); off while the runner is outdated.
+    public var rowActionsAllowed: Bool { !runnerOutdated }
+
+    /// The runner version this app bundles (the app and its helper share it), for the Status screen.
+    public var bundledRunnerVersion: String { appVersion }
 
     /// "Enable sync with Scenery" (otherwise the Status button).
     public var enableVisible: Bool { handover != nil && managementAllowed }
@@ -359,7 +380,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func picker(_ mode: PickerMode, _ inventory: Inventory) -> PickerModel {
-        PickerModel.make(mode, inventory: inventory, managementAllowed: managementAllowed)
+        PickerModel.make(mode, inventory: inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
     }
 
     /// "Not now": remembers the answer and changes nothing else.
@@ -449,7 +470,8 @@ public final class AppModel: ObservableObject {
     /// offer ever reaches the runner (an `mcp:` id never does).
     public func perform(_ action: RowAction, on ids: [String]) async {
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed).flatMap(\.rows)
+        let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
+            .flatMap(\.rows)
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         switch action {
         case .shareWithTeam:

@@ -6,6 +6,8 @@ private let helper = URL(fileURLWithPath: "/Applications/Scenery.app/Contents/Ma
 private let registry = URL(string: "https://app.scenery.dev")!
 private let baseEnv = ["HOME": "/Users/someone", "PATH": "/usr/bin:/bin"]
 private let installArgv = ["daemon", "install"]
+private let statusArgv = ["status", "--json"]
+private let removeArgv = ["daemon", "uninstall", "--json"]
 private let loginArgv = ["auth", "login", "--registry-url", "https://app.scenery.dev"]
 private let goodBundle = URL(fileURLWithPath: "/Applications/Scenery.app")
 
@@ -21,9 +23,17 @@ private func touch(_ url: URL) throws {
     try Data().write(to: url)
 }
 
-private func stub(_ home: URL, _ executor: CommandExecutor, systemPlist: URL? = nil) -> StubHandoverClient {
-    StubHandoverClient(home: home, systemPlist: systemPlist ?? home.appendingPathComponent("no-system.plist"),
-                       helper: helper, registry: registry, executor: executor)
+private func fallback(_ home: URL, systemPlist: URL? = nil) -> PlistStatusFallback {
+    PlistStatusFallback(home: home, systemPlist: systemPlist ?? home.appendingPathComponent("no-system.plist"))
+}
+
+/// The real client over a helper that answers like the runner for `home`.
+private func process(_ home: URL, _ e: CommandExecutor) -> ProcessHandoverClient {
+    ProcessHandoverClient(helper: helper, registry: registry, executor: e, baseEnvironment: baseEnv)
+}
+
+private func scripted(_ home: URL, _ other: @escaping ScriptedExecutor.Reply) -> ScriptedExecutor {
+    ScriptedExecutor(runnerAnswering(home: home, other))
 }
 
 /// Commands the failure paths must never run.
@@ -32,34 +42,45 @@ private func ranRestoreOrUninstall(_ calls: [[String]]) -> Bool {
 }
 
 struct HandoverDecodingTests {
-    @Test func decodes_every_expected_fixture() throws {
-        let manifest = try Fixtures.expectedManifest()
-        #expect(manifest.count == 6)
-        for entry in manifest {
-            let data = try Fixtures.expected(entry.file)
-            if entry.file.hasPrefix("status-") {
-                let s = try RunnerJSON.decoder().decode(RunnerStatus.self, from: data)
-                #expect(s.schema == 1, "\(entry.file)")
-            } else {
-                let r = try RunnerJSON.decoder().decode(AgentRemoval.self, from: data)
-                #expect(r.schema == 1, "\(entry.file)")
-            }
-        }
+    @Test func decodes_every_generated_status_and_removal() throws {
+        let entries = try Fixtures.manifest().filter { $0.argv == HandoverCommands.status || $0.argv == HandoverCommands.removeAgent }
+        #expect(entries.count == 8)
         let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
         #expect(signedIn.presence == .fullRunner)
         #expect(signedIn.installKind == .userAgent)
         #expect(signedIn.signedIn && signedIn.user == "ada@example.com" && signedIn.org == "Example Co")
-        #expect(signedIn.managed == ManagedCounts(skills: 12, plugins: 2, mcp: 4))
-        #expect(signedIn.daemonRunning)
-        #expect(signedIn.lastSync == "2026-12-02T14:02:00Z")
-        let pkg = try Fixtures.status("status-pkg-mdm.json")
-        #expect(pkg.installKind == .pkg && pkg.mdmManaged)
-        #expect(pkg.signedIn && pkg.user == nil && pkg.org == nil)
+        #expect(signedIn.registry == "https://dev.scenery.dev")
+        #expect(signedIn.managed == ManagedCounts(skills: 1, plugins: 0, mcp: 1))
+        #expect(!signedIn.daemonRunning)
+        #expect(signedIn.lastSync == "2026-12-02T14:02:00+00:00")
+        #expect(RunnerJSON.parseDate(signedIn.lastSync!) == RunnerJSON.parseDate("2026-12-02T14:02:00Z"))
+        #expect(signedIn.backupLocation == "~/Library/Application Support/Scenery/restore-backups")
+        #expect(signedIn.daemonVersion == "2.9.0")
+        let brew = try Fixtures.status("status-brew-old-daemon.json")
+        #expect(brew.installKind == .brew && brew.presence == .fullRunner)
+        #expect(brew.signedIn && brew.user == nil && brew.org == nil && brew.daemonVersion == nil)
+        let notSignedIn = try Fixtures.status("status-user-agent-not-signed-in.json")
+        #expect(notSignedIn.presence == .fullRunner && !notSignedIn.signedIn && notSignedIn.installKind == .userAgent)
         let none = try Fixtures.status("status-none.json")
-        #expect(none.presence == .none && none.installKind == nil)
-        #expect(try Fixtures.status("status-free-mode.json").presence == .freeMode)
-        let refused = try RunnerJSON.decoder().decode(AgentRemoval.self, from: Fixtures.expected("remove-agent-refused.json"))
-        #expect(!refused.removed && refused.presence == .fullRunner)
+        #expect(none.presence == .none && none.installKind == nil && !none.signedIn)
+        let free = try Fixtures.status("status-free-mode.json")
+        #expect(free.presence == .freeMode && free.managed.skills == 3 && free.installKind == nil)
+        let pkg = try pkgMdmStatus()
+        #expect(pkg.installKind == .pkg && pkg.mdmManaged)
+
+        let removed = try Fixtures.removal("remove-agent-removed.json")
+        #expect(removed.removed && removed.agentGone && removed.presence == .freeMode)
+        let nothing = try Fixtures.removal("remove-agent-nothing.json")
+        #expect(!nothing.removed && nothing.agentGone)
+        let refused = try Fixtures.removal("remove-agent-refused.json")
+        #expect(!refused.removed && !refused.agentGone && refused.presence == .fullRunner)
+        #expect(try Fixtures.entry("remove-agent-refused.json").exit == 2)
+    }
+
+    @Test func extra_keys_are_ignored_and_daemon_version_may_be_missing() throws {
+        let json = #"{"schema":1,"command":"status","presence":"none","signed_in":false,"user":null,"org":null,"registry":null,"daemon_running":false,"install_kind":null,"mdm_managed":false,"managed":{"skills":0,"plugins":0,"mcp":0,"agents":7},"last_sync":null,"backup_location":null,"future_field":{"x":1}}"#
+        let s = try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(json.utf8))
+        #expect(s.daemonVersion == nil && s.presence == .none)
     }
 
     @Test func unknown_install_kind_decodes_as_unknown() throws {
@@ -68,15 +89,22 @@ struct HandoverDecodingTests {
         #expect(s.installKind == .unknown)
     }
 
-    /// A future runner may report a skill the daemon now owns as `synced`:
-    /// it decodes and is offered no action.
-    @Test func unknown_inventory_state_is_not_actionable() throws {
+    /// A skill handed over to sync reads `synced`: managed by Scenery sync,
+    /// no action in the app. A state this app does not know decodes as unknown.
+    @Test func synced_skill_is_managed_by_sync_and_not_actionable() throws {
         let raw = String(decoding: try Fixtures.data("inventory-unmanaged.json"), as: UTF8.self)
-            .replacingOccurrences(of: "\"unmanaged\"", with: "\"synced\"")
-        let inv = try RunnerJSON.decoder().decode(Inventory.self, from: Data(raw.utf8))
-        for item in inv.items where item.kind == .skill {
-            #expect(item.state == .unknown)
-            #expect(RowPresenter.make(item, managementAllowed: true).actions.isEmpty)
+        for (word, want) in [("synced", ItemState.synced), ("adopted", ItemState.unknown)] {
+            let inv = try RunnerJSON.decoder().decode(
+                Inventory.self, from: Data(raw.replacingOccurrences(of: "\"unmanaged\"", with: "\"\(word)\"").utf8))
+            for item in inv.items where item.kind == .skill {
+                #expect(item.state == want)
+                for allowed in [true, false] {
+                    #expect(RowPresenter.make(item, managementAllowed: allowed).actions.isEmpty)
+                }
+                if want == .synced {
+                    #expect(RowPresenter.make(item, managementAllowed: true).stateText == "managed by Scenery sync")
+                }
+            }
         }
     }
 }
@@ -87,7 +115,7 @@ struct ProcessHandoverClientTests {
     }
 
     @Test func status_argv() async throws {
-        let e = FakeExecutor(exitCode: 0, stdout: try Fixtures.expected("status-user-agent-signed-in.json"))
+        let e = FakeExecutor(exitCode: 0, stdout: try Fixtures.data("status-user-agent-signed-in.json"))
         let s = try await client(e).status()
         #expect(s.installKind == .userAgent)
         let call = try #require(e.calls.first)
@@ -99,8 +127,8 @@ struct ProcessHandoverClientTests {
     }
 
     @Test func status_schema_2_rejected() async throws {
-        let json = String(decoding: try Fixtures.expected("status-none.json"), as: UTF8.self)
-            .replacingOccurrences(of: "\"schema\":1", with: "\"schema\":2")
+        let json = String(decoding: try Fixtures.data("status-none.json"), as: UTF8.self)
+            .replacingOccurrences(of: "\"schema\": 1", with: "\"schema\": 2")
         let e = FakeExecutor(exitCode: 0, stdout: Data(json.utf8))
         await #expect(throws: RunnerError.incompatibleSchema(2)) { try await client(e).status() }
     }
@@ -123,14 +151,30 @@ struct ProcessHandoverClientTests {
         #expect(HandoverCommands.fullUninstall == ["uninstall", "--yes"])
     }
 
-    @Test func remove_agent_reads_json_for_exit_0_and_2() async throws {
-        let ok = FakeExecutor(exitCode: 0, stdout: try Fixtures.expected("remove-agent-removed.json"))
+    @Test func remove_agent_reads_json_for_exit_0_1_and_2() async throws {
+        let ok = FakeExecutor(exitCode: 0, stdout: try Fixtures.data("remove-agent-removed.json"))
         let removed = try await client(ok).removeAgentAfterFailedSignIn()
         #expect(removed.removed)
         #expect(ok.calls.map(\.arguments) == [["daemon", "uninstall", "--json"]])
-        let refusedExec = FakeExecutor(exitCode: 2, stdout: try Fixtures.expected("remove-agent-refused.json"))
+        let nothing = FakeExecutor(exitCode: 0, stdout: try Fixtures.data("remove-agent-nothing.json"))
+        #expect(try await client(nothing).removeAgentAfterFailedSignIn().agentGone)
+        let refusedExec = FakeExecutor(exitCode: 2, stdout: try Fixtures.data("remove-agent-refused.json"))
         let refused = try await client(refusedExec).removeAgentAfterFailedSignIn()
-        #expect(!refused.removed)
+        #expect(!refused.removed && !refused.agentGone)
+        let failed = #"{"schema":1,"command":"remove_agent","removed":false,"presence":"full_runner","message":"Could not remove."}"#
+        let failedExec = FakeExecutor(exitCode: 1, stdout: Data(failed.utf8))
+        #expect(try await !client(failedExec).removeAgentAfterFailedSignIn().agentGone)
+        await #expect(throws: RunnerError.self) {
+            try await client(FakeExecutor(exitCode: 3, stdout: try Fixtures.data("remove-agent-removed.json")))
+                .removeAgentAfterFailedSignIn()
+        }
+    }
+
+    @Test func status_root_prints_json_and_exit_2() async throws {
+        let json = #"{"schema": 1, "command": "status", "error": "run_as_root"}"#
+        await #expect(throws: RunnerError.rootRefused) {
+            try await client(FakeExecutor(exitCode: 2, stdout: Data(json.utf8))).status()
+        }
     }
 
     @Test func full_uninstall_and_install_are_plain_text() async throws {
@@ -153,34 +197,33 @@ struct ProcessHandoverClientTests {
     }
 }
 
-struct StubHandoverClientTests {
-    @Test func stub_status_from_plists() async throws {
-        let e = FakeExecutor()
+struct PlistStatusFallbackTests {
+    @Test func fallback_status_from_plists() async throws {
         do {
             let home = try tempHome()
             defer { try? FileManager.default.removeItem(at: home) }
-            let s = try await stub(home, e).status()
+            let s = try await fallback(home).status()
             #expect(s.presence == .none && s.installKind == nil && !s.mdmManaged && !s.signedIn)
         }
         do {
             let home = try tempHome()
             defer { try? FileManager.default.removeItem(at: home) }
             try touch(home.appendingPathComponent("Library/Application Support/Scenery/state.db"))
-            let s = try await stub(home, e).status()
+            let s = try await fallback(home).status()
             #expect(s.presence == .freeMode && s.installKind == nil)
         }
         do {
             let home = try tempHome()
             defer { try? FileManager.default.removeItem(at: home) }
             try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
-            let s = try await stub(home, e).status()
+            let s = try await fallback(home).status()
             #expect(s.presence == .fullRunner && s.installKind == .userAgent)
         }
         for brew in ["sh.brew.scenery.plist", "homebrew.mxcl.scenery.plist"] {
             let home = try tempHome()
             defer { try? FileManager.default.removeItem(at: home) }
             try touch(home.appendingPathComponent("Library/LaunchAgents/\(brew)"))
-            let s = try await stub(home, e).status()
+            let s = try await fallback(home).status()
             #expect(s.presence == .fullRunner && s.installKind == .brew, "\(brew)")
         }
         do {
@@ -189,22 +232,9 @@ struct StubHandoverClientTests {
             let system = home.appendingPathComponent("system/dev.scenery.agent.plist")
             try touch(system)
             try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
-            let s = try await stub(home, e, systemPlist: system).status()
+            let s = try await fallback(home, systemPlist: system).status()
             #expect(s.presence == .fullRunner && s.installKind == .pkg && !s.mdmManaged)
         }
-        #expect(e.calls.isEmpty, "status runs nothing")
-    }
-
-    @Test func stub_remove_agent_runs_todays_daemon_uninstall() async throws {
-        let home = try tempHome()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let ok = FakeExecutor(exitCode: 0, stdout: Data("Scenery daemon uninstalled.".utf8))
-        let r = try await stub(home, ok).removeAgentAfterFailedSignIn()
-        #expect(r.removed && r.presence == .none && r.schema == 1)
-        #expect(ok.calls.map(\.arguments) == [["daemon", "uninstall"]])
-        let bad = FakeExecutor(exitCode: 1, stderr: "failed")
-        let r2 = try await stub(home, bad).removeAgentAfterFailedSignIn()
-        #expect(!r2.removed)
     }
 }
 
@@ -235,11 +265,11 @@ struct EnableModelTests {
     @Test func enable_runs_install_then_login() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { _ in output(0) }
-        let m = model(stub(home, e), home: home)
+        let e = scripted(home) { _ in output(0) }
+        let m = model(process(home, e), home: home)
         #expect(m.phase == .explaining)
         await m.signIn()
-        #expect(e.calls == [installArgv, loginArgv])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, statusArgv])
         #expect(m.phase == .done)
         #expect(e.environments.allSatisfy { $0["SCENERY_REGISTRY_URL"] == "https://app.scenery.dev" })
     }
@@ -247,8 +277,8 @@ struct EnableModelTests {
     @Test func enable_refuses_translocated_bundle() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { _ in output(0) }
-        let m = model(stub(home, e), bundle: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Scenery.app"),
+        let e = scripted(home) { _ in output(0) }
+        let m = model(process(home, e), bundle: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Scenery.app"),
                       home: home)
         await m.signIn()
         #expect(m.phase == .failed(Copy.text(.enableMoveToApplications)))
@@ -258,8 +288,8 @@ struct EnableModelTests {
     @Test func enable_refuses_outside_applications() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { _ in output(0) }
-        let m = model(stub(home, e), bundle: home.appendingPathComponent("Downloads/Scenery.app"), home: home)
+        let e = scripted(home) { _ in output(0) }
+        let m = model(process(home, e), bundle: home.appendingPathComponent("Downloads/Scenery.app"), home: home)
         await m.signIn()
         #expect(m.phase == .failed("Move Scenery to Applications first, then open it again."))
         #expect(e.calls.isEmpty)
@@ -269,59 +299,56 @@ struct EnableModelTests {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
         for bundle in [goodBundle, home.appendingPathComponent("Applications/Scenery.app")] {
-            let e = ScriptedExecutor { _ in output(0) }
-            let m = model(stub(home, e), bundle: bundle, home: home)
+            let e = scripted(home) { _ in output(0) }
+            let m = model(process(home, e), bundle: bundle, home: home)
             await m.signIn()
             #expect(m.phase == .done, "\(bundle.path)")
-            #expect(e.calls == [installArgv, loginArgv])
+            #expect(e.calls == [statusArgv, installArgv, loginArgv, statusArgv])
         }
     }
 
     @Test func failed_login_removes_only_the_agent() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { args in args.first == "auth" ? output(1) : output(0) }
-        let m = model(stub(home, e), home: home)
+        let e = scripted(home) { args in args.first == "auth" ? output(1) : output(0) }
+        let m = model(process(home, e), home: home)
         await m.signIn()
-        #expect(e.calls == [installArgv, loginArgv, ["daemon", "uninstall"]])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
         #expect(!ranRestoreOrUninstall(e.calls))
         #expect(m.phase == .failed(Copy.text(.enableSignInFailed)))
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist").path))
         #expect(Copy.text(.enableSignInFailed)
-            == "Sign-in didn't finish. Scenery removed the background agent it had set up, and the skills and plugins on this Mac were not changed.")
+            == "Sign-in didn't finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed.")
     }
 
-    @Test func failed_login_with_the_future_runner_uses_remove_agent() async throws {
+    /// A removal that fails (exit 1, JSON still printed) says so.
+    @Test func failed_removal_says_so() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let status = try Fixtures.expected("status-none.json")
-        let removed = try Fixtures.expected("remove-agent-removed.json")
-        let e = ScriptedExecutor { args in
-            switch args.first {
-            case "status": return CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: status, stderr: Data())
-            case "auth": return output(1)
-            case "daemon" where args.contains("--json"):
-                return CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: removed, stderr: Data())
+        let e = scripted(home) { args in
+            switch args {
+            case loginArgv: return output(1)
+            case removeArgv: return output(1)
             default: return output(0)
             }
         }
-        let client = ProcessHandoverClient(helper: helper, registry: registry, executor: e, baseEnvironment: baseEnv)
-        let m = model(client, home: home)
+        let m = model(process(home, e), home: home)
         await m.signIn()
-        #expect(e.calls == [["status", "--json"], installArgv, loginArgv, ["daemon", "uninstall", "--json"]])
-        #expect(m.phase == .failed(Copy.text(.enableSignInFailed)))
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
+        #expect(m.phase == .failed(Copy.text(.enableRemoveFailed)))
     }
 
     @Test func cancel_removes_only_the_agent() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { args in args.first == "auth" ? await untilCancelled() : output(0) }
-        let m = model(stub(home, e), home: home)
+        let e = scripted(home) { args in args.first == "auth" ? await untilCancelled() : output(0) }
+        let m = model(process(home, e), home: home)
         let running = Task { await m.signIn() }
         #expect(await eventually { m.phase == .waitingForBrowser })
         m.cancel()
         await running.value
         #expect(m.phase == .cancelled)
-        #expect(e.calls == [installArgv, loginArgv, ["daemon", "uninstall"]])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
         #expect(!ranRestoreOrUninstall(e.calls))
     }
 
@@ -331,12 +358,12 @@ struct EnableModelTests {
     @Test func install_failure_removes_only_the_agent() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { args in
+        let e = scripted(home) { args in
             args == installArgv ? output(1, stderr: "daemon install failed: no LaunchAgents") : output(0)
         }
-        let m = model(stub(home, e), home: home)
+        let m = model(process(home, e), home: home)
         await m.signIn()
-        #expect(e.calls == [installArgv, ["daemon", "uninstall"]])
+        #expect(e.calls == [statusArgv, installArgv, removeArgv])
         #expect(!ranRestoreOrUninstall(e.calls))
         #expect(m.phase == .failed("daemon install failed: no LaunchAgents"))
     }
@@ -345,8 +372,8 @@ struct EnableModelTests {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
         try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
-        let e = ScriptedExecutor { args in args.first == "auth" ? output(1) : output(0) }
-        let m = model(stub(home, e), home: home)
+        let e = scripted(home) { args in args.first == "auth" ? output(1) : output(0) }
+        let m = model(process(home, e), home: home)
         await m.signIn()
         #expect(!e.calls.contains { $0.first == "daemon" && $0.contains("uninstall") })
         #expect(!ranRestoreOrUninstall(e.calls))
@@ -359,14 +386,14 @@ struct EnableModelTests {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let tries = Counter()
-        let e = ScriptedExecutor { args in
+        let e = scripted(home) { args in
             guard args.first == "auth" else { return output(0) }
             return tries.next() < 3 ? output(2, stderr: "requires the running daemon") : output(0)
         }
-        let m = model(stub(home, e), home: home)
+        let m = model(process(home, e), home: home)
         await m.signIn()
         #expect(m.phase == .done)
-        #expect(e.calls == [installArgv, loginArgv, loginArgv, loginArgv, loginArgv])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, loginArgv, loginArgv, loginArgv, statusArgv])
     }
 
     @Test func status_error_before_install_runs_nothing() async throws {

@@ -6,7 +6,8 @@ private let helper = URL(fileURLWithPath: "/Applications/Scenery.app/Contents/Ma
 private let registry = URL(string: "https://app.scenery.dev")!
 private let installArgv = ["daemon", "install"]
 private let loginArgv = ["auth", "login", "--registry-url", "https://app.scenery.dev"]
-private let removeArgv = ["daemon", "uninstall"]
+private let removeArgv = ["daemon", "uninstall", "--json"]
+private let statusArgv = ["status", "--json"]
 private let bundle = URL(fileURLWithPath: "/Applications/Scenery.app")
 
 private func tempHome() throws -> URL {
@@ -25,9 +26,9 @@ private func writeAgent(_ home: URL) {
     try? Data().write(to: url)
 }
 
-private func stub(_ home: URL, _ e: CommandExecutor) -> StubHandoverClient {
-    StubHandoverClient(home: home, systemPlist: home.appendingPathComponent("none.plist"),
-                       helper: helper, registry: registry, executor: e)
+/// The real client over a helper that answers like the runner for `home`.
+private func process(_ home: URL, _ e: CommandExecutor) -> ProcessHandoverClient {
+    ProcessHandoverClient(helper: helper, registry: registry, executor: e, baseEnvironment: ["HOME": home.path])
 }
 
 struct EnableRecordStoreTests {
@@ -57,11 +58,11 @@ struct EnableRecordFlowTests {
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         let store = EnableRecordStore(folder: folder)
         let seenAtInstall = Counter()
-        let e = ScriptedExecutor { args in
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in
             if args == installArgv, store.load()?.agentExisted == false { _ = seenAtInstall.next() }
             return output(0)
-        }
-        let m = model(stub(home, e), store, home: home)
+        })
+        let m = model(process(home, e), store, home: home)
         await m.signIn()
         #expect(m.phase == .done)
         #expect(seenAtInstall.next() == 1, "the record existed when daemon install ran")
@@ -73,10 +74,10 @@ struct EnableRecordFlowTests {
         let folder = tempFolder()
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         let store = EnableRecordStore(folder: folder)
-        let e = ScriptedExecutor { args in args.first == "auth" ? output(1) : output(0) }
-        let m = model(stub(home, e), store, home: home)
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in args.first == "auth" ? output(1) : output(0) })
+        let m = model(process(home, e), store, home: home)
         await m.signIn()
-        #expect(e.calls == [installArgv, loginArgv, removeArgv])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
         #expect(store.load() == nil)
     }
 
@@ -88,19 +89,20 @@ struct EnableRecordFlowTests {
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         let store = EnableRecordStore(folder: folder)
         let removals = Counter()
-        let e = ScriptedExecutor { args in
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in
             switch args {
             case installArgv: writeAgent(home); return output(0)
+            case loginArgv: return output(1)
             case removeArgv: return removals.next() == 0 ? output(1, stderr: "busy") : output(0)
             default: return output(1)
             }
-        }
-        let m = model(stub(home, e), store, home: home)
+        })
+        let m = model(process(home, e), store, home: home)
         await m.signIn()
         #expect(m.phase == .failed(Copy.text(.enableRemoveFailed)))
         #expect(store.load()?.agentExisted == false)
         await m.signIn()
-        #expect(e.calls == [installArgv, loginArgv, removeArgv, installArgv, loginArgv, removeArgv])
+        #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv, installArgv, loginArgv, removeArgv])
         #expect(m.phase == .failed(Copy.text(.enableSignInFailed)))
         #expect(store.load() == nil)
     }
@@ -111,8 +113,8 @@ struct EnableRecordFlowTests {
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         writeAgent(home)
         let store = EnableRecordStore(folder: folder)
-        let e = ScriptedExecutor { args in args.first == "auth" ? output(1) : output(0) }
-        let m = model(stub(home, e), store, home: home)
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in args.first == "auth" ? output(1) : output(0) })
+        let m = model(process(home, e), store, home: home)
         await m.signIn()
         #expect(!e.calls.contains(removeArgv))
         #expect(m.phase == .failed(Copy.text(.enableSignInFailedKept)))
@@ -125,12 +127,12 @@ struct EnableRecordFlowTests {
         let folder = tempFolder()
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         let store = EnableRecordStore(folder: folder)
-        let e = ScriptedExecutor { args in
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in
             guard args.first == "auth" else { return output(0) }
             _ = await untilCancelled()
             return output(0)
-        }
-        let m = model(stub(home, e), store, home: home)
+        })
+        let m = model(process(home, e), store, home: home)
         let running = Task { await m.signIn() }
         #expect(await eventually { m.phase == .waitingForBrowser })
         m.cancel()
@@ -143,11 +145,11 @@ struct EnableRecordFlowTests {
 
 @MainActor
 struct EnableLaunchRecoveryTests {
-    private func model(_ h: FakeHandoverClient, _ folder: AppFolder, fallback: HandoverClient? = nil,
+    private func model(_ h: FakeHandoverClient, _ folder: AppFolder, fallback: RunnerStatusSource? = nil,
                        timeout: UInt64 = 5_000_000_000) -> AppModel {
         AppModel(runner: try! FakeRunnerClient(), scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                  handover: h, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"),
-                 enableRecords: EnableRecordStore(folder: folder), fallbackHandover: fallback, statusTimeout: timeout)
+                 enableRecords: EnableRecordStore(folder: folder), fallbackStatus: fallback, statusTimeout: timeout)
     }
 
     private func saveScan(_ folder: AppFolder) throws {
@@ -225,6 +227,55 @@ struct EnableLaunchRecoveryTests {
         #expect(m.route == .status)
     }
 
+    /// The runner's status is too slow: the plist fallback routes the
+    /// launch, but it does not know whether the runner is signed in, so the
+    /// agent is left alone and the record kept for the next launch.
+    @Test func leftover_record_with_slow_status_removes_nothing() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
+        let slow = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .userAgent)))
+        slow.statusDelay = 3_000_000_000
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        writeAgent(home)
+        let fallback = PlistStatusFallback(home: home, systemPlist: home.appendingPathComponent("none.plist"))
+        let m = model(slow, folder, fallback: fallback, timeout: 50_000_000)
+        await m.start()
+        #expect(!slow.calls.contains(.removeAgent))
+        #expect(m.status?.detailsKnown == false)
+        #expect(m.launchNotice == nil)
+        #expect(EnableRecordStore(folder: folder).load() != nil, "kept for the next launch")
+    }
+
+    /// `status` fails outright: the same, through the fallback.
+    @Test func leftover_record_with_failed_status_removes_nothing() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
+        let failing = FakeHandoverClient(status: .failure(.unreadableOutput(exitCode: 1, stderr: "boom")))
+        let fallback = FakeHandoverClient(status: .success(
+            RunnerStatus(schema: 1, presence: .fullRunner, signedIn: false, user: nil, org: nil, registry: nil,
+                         daemonRunning: false, installKind: .userAgent, mdmManaged: false,
+                         managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil, backupLocation: nil,
+                         detailsKnown: false)))
+        let m = model(failing, folder, fallback: fallback)
+        await m.start()
+        #expect(failing.calls == [.status])
+        #expect(fallback.calls == [.status])
+        #expect(m.route == .status)
+        #expect(EnableRecordStore(folder: folder).load() != nil)
+
+        // Next launch, the runner answers: not signed in, so the agent goes.
+        let next = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-not-signed-in.json")))
+        next.statusAfterRemove = try Fixtures.status("status-free-mode.json")
+        let m2 = model(next, folder)
+        await m2.start()
+        #expect(next.calls == [.status, .removeAgent, .status])
+        #expect(m2.launchNotice == Copy.text(.enableLeftoverRemoved))
+        #expect(EnableRecordStore(folder: folder).load() == nil)
+    }
+
     @Test func starting_state_is_shown_until_status_is_known() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -242,9 +293,9 @@ struct EnableLaunchRecoveryTests {
         let folder = tempFolder()
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
         try saveScan(folder)
-        let e = ScriptedExecutor { args in args.first == "auth" ? await untilCancelled() : output(0) }
+        let e = ScriptedExecutor(runnerAnswering(home: home) { args in args.first == "auth" ? await untilCancelled() : output(0) })
         let m = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: folder),
-                         appState: AppStateStore(folder: folder), handover: stub(home, e), bundleURL: bundle,
+                         appState: AppStateStore(folder: folder), handover: process(home, e), bundleURL: bundle,
                          home: home, enableRecords: EnableRecordStore(folder: folder))
         await m.start()
         m.openEnable()
@@ -253,7 +304,7 @@ struct EnableLaunchRecoveryTests {
         let finished = await m.prepareToQuit(enableTimeout: 3, commandTimeout: 3)
         #expect(finished)
         await running.value
-        #expect(e.calls == [installArgv, loginArgv, removeArgv])
+        #expect(e.calls == [statusArgv, statusArgv, installArgv, loginArgv, removeArgv, statusArgv])
         #expect(EnableRecordStore(folder: folder).load() == nil)
     }
 

@@ -147,7 +147,7 @@ public final class EnableModel: ObservableObject {
             try? records.clear()
             return true
         }
-        guard let removal = try? await client.removeAgentAfterFailedSignIn(), removal.removed else { return false }
+        guard let removal = try? await client.removeAgentAfterFailedSignIn(), removal.agentGone else { return false }
         try? records.clear()
         return true
     }

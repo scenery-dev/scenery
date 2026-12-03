@@ -9,7 +9,8 @@ public struct LocalReport: Codable, Equatable {
     /// `restore` only: `~`-masked folders Scenery's copy went to because the
     /// original path holds something else.
     public let setAside: [String]?
-    /// `restore` only, when the runner says it: whether Scenery's data folder was kept.
+    /// `restore` only (always present there: null or a path): whether
+    /// Scenery's data folder was kept. `.absent` for the other commands.
     public var dataKept: DataKept = .absent
 
     public init(schema: Int, command: String, presence: Presence, results: [LocalItemResult],

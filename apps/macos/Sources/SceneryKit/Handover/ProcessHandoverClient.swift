@@ -1,7 +1,8 @@
 import Foundation
 
-/// The hand-over through the runner's own `status` and `daemon uninstall
-/// --json` (FREE 3). Not used until FREE 3 merges; see `StubHandoverClient`.
+/// The hand-over through the bundled runner's `status --json` and `daemon
+/// uninstall --json`. When `status` is slow or fails at launch, the app
+/// falls back to `PlistStatusFallback` for routing only.
 public struct ProcessHandoverClient: HandoverClient {
     private let runner: HandoverRunner
 

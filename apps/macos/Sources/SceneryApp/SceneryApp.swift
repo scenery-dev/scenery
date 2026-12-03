@@ -40,12 +40,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bundleURL = Bundle.main.bundleURL
         let home = FileManager.default.homeDirectoryForCurrentUser
         let runner = LiveRunner.make(bundleURL: bundleURL, environment: environment, registry: registry)
-        // The plist-based answer, also the fallback when `status` is slow.
-        let plistStatus: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
-            StubHandoverClient(home: home, helper: $0, registry: registry, baseEnvironment: environment)
+        // Status and agent removal through the bundled runner.
+        let handover: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
+            ProcessHandoverClient(helper: $0, registry: registry, baseEnvironment: environment)
         }
-        // FREE 3: switch to ProcessHandoverClient
-        let handover = plistStatus
+        // Only when `status` fails or takes over 5 s at launch: routing from the plists alone.
+        let plistStatus: RunnerStatusSource? = handover == nil ? nil : PlistStatusFallback(home: home)
         let model = AppModel(
             runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
             registry: registry,
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reportDestination: SavePanel(), appVersion: AppConfig.appVersion,
             machineName: { Host.current().localizedName }, handover: handover,
             bundleURL: bundleURL, home: home, enableRecords: EnableRecordStore(folder: folder),
-            fallbackHandover: plistStatus,
+            fallbackStatus: plistStatus,
             presentations: PresentationCoordinator(isWindowVisible: { [weak window] in
                 // A sheet that never appeared is cleared only while the window could show it.
                 guard let window else { return false }

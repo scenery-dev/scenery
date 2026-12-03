@@ -1,19 +1,28 @@
 import Foundation
 
-/// The Status screen's lines. A nil line is not shown.
+/// The Status screen's lines, from what `scenery status --json` reported.
+/// A nil line is not shown: a value the runner did not give is never filled in.
 public struct StatusPresentation: Equatable {
     public let account: String
+    /// The runner on this Mac is older than the one in this app.
+    public let notice: String?
     public let sync: String?
     public let managed: String?
     public let lastSync: String?
     /// Shown in mono.
     public let backups: String?
+    /// Only when it is not production.
     public let registry: String?
 
-    public static func make(_ s: RunnerStatus, now: Date = Date()) -> StatusPresentation {
+    /// `bundledRunnerVersion` is the runner inside this app (nil: no
+    /// version check).
+    public static func make(_ s: RunnerStatus, bundledRunnerVersion: String? = nil, now: Date = Date()) -> StatusPresentation {
+        let notice = bundledRunnerVersion.flatMap {
+            LaunchRouter.runnerOutdated(s, bundledVersion: $0) ? Copy.text(.statusRunnerOutdated) : nil
+        }
         guard s.detailsKnown else {
             // Only the install is known: claim nothing about sign-in or sync.
-            return StatusPresentation(account: installedText(s.installKind), sync: nil, managed: nil,
+            return StatusPresentation(account: installedText(s.installKind), notice: notice, sync: nil, managed: nil,
                                       lastSync: nil, backups: nil, registry: nil)
         }
         let account: String
@@ -28,21 +37,26 @@ public struct StatusPresentation: Equatable {
         } else {
             account = Copy.text(.statusSignedIn)
         }
-        let last: String
+        var last: String?
         if let raw = s.lastSync, let date = RunnerJSON.parseDate(raw) {
             let f = RelativeDateTimeFormatter()
             f.unitsStyle = .full
             last = Copy.format(.statusLastSync, f.localizedString(for: date, relativeTo: now))
-        } else {
-            last = Copy.text(.statusNotSynced)
         }
         return StatusPresentation(
             account: account,
+            notice: notice,
             sync: Copy.text(s.daemonRunning ? .statusSyncRunning : .statusSyncNotRunning),
             managed: Copy.format(.statusManaging, s.managed.skills, s.managed.plugins, s.managed.mcp),
             lastSync: last,
             backups: s.backupLocation.map { Copy.format(.statusBackups, $0) },
-            registry: s.registry.map { Copy.format(.statusRegistry, $0) })
+            registry: s.registry.flatMap { isProduction($0) ? nil : Copy.format(.statusRegistry, $0) })
+    }
+
+    private static func isProduction(_ registry: String) -> Bool {
+        var r = registry.trimmingCharacters(in: .whitespaces).lowercased()
+        while r.hasSuffix("/") { r.removeLast() }
+        return r == AppConfig.defaultRegistry.absoluteString.lowercased()
     }
 
     private static func installedText(_ kind: InstallKind?) -> String {

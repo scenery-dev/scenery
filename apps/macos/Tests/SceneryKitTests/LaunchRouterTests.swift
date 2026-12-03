@@ -34,7 +34,7 @@ struct LaunchRouterTests {
     }
 
     @Test func pkg_mdm_hides_restore() throws {
-        let s = try Fixtures.status("status-pkg-mdm.json")
+        let s = try pkgMdmStatus()
         #expect(LaunchRouter.route(status: s, saved: nil) == .status)
         #expect(!LaunchRouter.restoreOnStatusVisible(s))
         #expect(!LaunchRouter.enableVisible(s))
@@ -233,7 +233,7 @@ struct HandoverAppModelTests {
     @Test func mdm_hides_status_restore_and_refuses_it() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-pkg-mdm.json")))
+        let h = FakeHandoverClient(status: .success(try pkgMdmStatus()))
         let m = model(try FakeRunnerClient(), h, folder)
         await m.start()
         #expect(!m.restoreOnStatusVisible)
@@ -248,44 +248,62 @@ struct StatusPresentationTests {
     @Test func signed_in_lines() throws {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"), now: now)
         #expect(p.account == "Signed in as ada@example.com · Example Co")
-        #expect(p.sync == "Sync running")
-        #expect(p.managed == "Managing 12 skills · 2 plugins · 4 MCP servers")
+        #expect(p.notice == nil)
+        #expect(p.sync == "Background agent not running")
+        #expect(p.managed == "Managed by Scenery: 1 skills · 0 plugins · 1 MCP servers")
         #expect(p.lastSync?.hasPrefix("Last sync ") == true)
-        #expect(p.lastSync?.contains("2 hours ago") == true)
-        #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/backups")
-        #expect(p.registry == "Registry: https://app.scenery.dev")
+        #expect(p.lastSync?.contains("2 hours ago") == true, "\(p.lastSync ?? "")")
+        #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/restore-backups")
+        #expect(p.registry == "Registry: https://dev.scenery.dev")
     }
 
     @Test func signed_in_without_a_name() throws {
-        let p = StatusPresentation.make(try Fixtures.status("status-pkg-mdm.json"), now: now)
+        let p = StatusPresentation.make(try pkgMdmStatus(), now: now)
         #expect(p.account == "Signed in")
+        #expect(p.sync == "Background agent running")
         #expect(p.backups == nil)
+        #expect(p.registry == nil, "production is not named")
+        let brew = StatusPresentation.make(try Fixtures.status("status-brew-old-daemon.json"), now: now)
+        #expect(brew.account == "Signed in")
+        #expect(brew.registry == nil)
         let userOnly = StatusPresentation.make(makeStatus(presence: .fullRunner, signedIn: true, user: "a@b.co"), now: now)
         #expect(userOnly.account == "Signed in as a@b.co")
     }
 
-    @Test func not_synced_and_not_running() {
-        let p = StatusPresentation.make(makeStatus(presence: .fullRunner, installKind: .userAgent, signedIn: true), now: now)
-        #expect(p.sync == "Sync not running")
-        #expect(p.lastSync == "Not synced yet")
+    /// A value the runner did not give is not shown.
+    @Test func unknown_values_are_not_shown() throws {
+        let p = StatusPresentation.make(try Fixtures.status("status-user-agent-not-signed-in.json"), now: now)
+        #expect(p.account == "Not signed in")
+        #expect(p.sync == "Background agent not running")
+        #expect(p.lastSync == nil)
+        #expect(p.backups == nil)
         #expect(p.registry == nil)
     }
 
-    /// The stub only knows that a runner is installed: the screen says so
-    /// and claims nothing about sign-in or sync.
-    @Test func stub_status_claims_nothing_it_does_not_know() async throws {
+    @Test func old_daemon_notice() throws {
+        let brew = try Fixtures.status("status-brew-old-daemon.json")
+        let p = StatusPresentation.make(brew, bundledRunnerVersion: "2.9.0", now: now)
+        #expect(p.notice == Copy.text(.statusRunnerOutdated))
+        let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
+        #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.9.0", now: now).notice == nil)
+        #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.10.0", now: now).notice
+            == Copy.text(.statusRunnerOutdated))
+        #expect(StatusPresentation.make(signedIn, now: now).notice == nil, "no version given, no check")
+    }
+
+    /// The plist fallback only knows that a runner is installed: the screen
+    /// says so and claims nothing about sign-in or sync.
+    @Test func fallback_status_claims_nothing_it_does_not_know() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("scenery-home-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         let plist = home.appendingPathComponent("Library/LaunchAgents/sh.brew.scenery.plist")
         try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: plist)
-        let s = try await StubHandoverClient(
-            home: home, systemPlist: home.appendingPathComponent("none.plist"),
-            helper: URL(fileURLWithPath: "/x/scenery"), registry: URL(string: "https://app.scenery.dev")!,
-            executor: FakeExecutor()).status()
+        let s = try await PlistStatusFallback(home: home, systemPlist: home.appendingPathComponent("none.plist")).status()
         #expect(!s.detailsKnown)
-        let p = StatusPresentation.make(s, now: now)
+        let p = StatusPresentation.make(s, bundledRunnerVersion: "2.9.0", now: now)
         #expect(p.account == "Scenery is set up on this Mac (installed with Homebrew).")
+        #expect(p.notice == nil, "a guessed status says nothing about the daemon's version")
         #expect(p.sync == nil && p.managed == nil && p.lastSync == nil && p.backups == nil)
     }
 }

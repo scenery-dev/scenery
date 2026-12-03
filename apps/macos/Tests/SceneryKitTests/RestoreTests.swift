@@ -234,8 +234,12 @@ struct RestoreTests {
         #expect(try decode(",\"data_kept\":null").dataKept == .removed)
         #expect(try decode(",\"data_kept\":\"~/Library/Application Support/Scenery\"").dataKept
             == .kept("~/Library/Application Support/Scenery"))
-        // The shipped fixture has no such key.
-        #expect(try Fixtures.report("local-restore.json").dataKept == .absent)
+        // The runner always says it for restore: null when the data folder went.
+        #expect(try Fixtures.report("local-restore.json").dataKept == .removed)
+        #expect(try Fixtures.report("local-restore-nothing.json").dataKept == .removed)
+        #expect(try Fixtures.report("local-restore-refused.json").dataKept == .removed)
+        // Other commands do not carry it.
+        #expect(try Fixtures.report("local-disable.json").dataKept == .absent)
 
         func body(_ kept: DataKept) throws -> String {
             let base = try Fixtures.report("local-restore.json")
@@ -280,8 +284,10 @@ struct RestoreTests {
     @Test func confirm_and_report_strings() {
         #expect(Copy.text(.restoreButton) == "Restore original setup")
         #expect(Copy.text(.restoreConfirmTitle) == "Restore original setup?")
+        // The confirm does not promise the data folder goes: the report says what happened.
         #expect(Copy.text(.restoreConfirmBody)
-            == "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery's own files on this Mac are removed.")
+            == "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened.")
+        #expect(!Copy.text(.restoreConfirmBody).contains("files on this Mac are removed"))
         #expect(Copy.text(.restoreConfirmButton) == "Restore")
         #expect(Copy.text(.restoreRefused)
             == "Scenery is managing this Mac through sync. Use Restore on the Status screen.")

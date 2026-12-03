@@ -61,7 +61,8 @@ struct ResultsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             List {
-                ForEach(ResultsSections.make(inventory, managementAllowed: model.managementAllowed)) { section in
+                ForEach(ResultsSections.make(inventory, managementAllowed: model.managementAllowed,
+                                             actionsAllowed: model.rowActionsAllowed)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in
                             ItemRowView(row: row, isBusy: isBusy) { action in

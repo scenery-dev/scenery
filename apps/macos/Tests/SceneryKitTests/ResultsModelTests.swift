@@ -28,7 +28,7 @@ struct ResultsSectionsTests {
 
     @Test func counts_from_unmanaged_fixture() throws {
         let counts = ResultsSections.counts(try Fixtures.inventory("inventory-unmanaged.json"))
-        #expect(counts == Counts(skills: 4, plugins: 2, mcpServers: 1, clients: 2))
+        #expect(counts == Counts(skills: 4, plugins: 3, mcpServers: 1, clients: 2))
     }
 
     @Test func unknown_client_uses_raw_id() {
@@ -41,7 +41,7 @@ struct ResultsSectionsTests {
         let sections = ResultsSections.make(try Fixtures.inventory("inventory-unmanaged.json"), managementAllowed: true)
         #expect(sections.map(\.id) == ["shared", "claude-code"])
         #expect(sections[0].rows.map(\.id) == ["skill:shared:notes"])
-        #expect(sections[1].rows.count == 6)
+        #expect(sections[1].rows.count == 7)
     }
 
     @Test func counts_line_wording() {

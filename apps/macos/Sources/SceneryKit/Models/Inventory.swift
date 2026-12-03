@@ -59,8 +59,10 @@ public enum ItemKind: String, Codable {
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
 }
 
+/// `disabled` is a skill or plugin Scenery turned off. `synced` is a skill
+/// handed over to Scenery sync: the daemon manages it, the app offers no action.
 public enum ItemState: String, Codable {
-    case unmanaged, managed, disabled, unknown
+    case unmanaged, managed, disabled, synced, unknown
 
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
 }

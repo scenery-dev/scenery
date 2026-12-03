@@ -20,11 +20,13 @@ public struct ManagedCounts: Codable, Equatable {
 }
 
 /// `scenery status --json`, schema 1. Decode with `RunnerJSON.decoder()`.
+/// Keys this app does not know are ignored. Exit 0, or 2 when run as root.
 public struct RunnerStatus: Codable, Equatable {
     public let schema: Int
     public let presence: Presence
     public let signedIn: Bool
-    /// The signed-in email. May be nil while `signedIn` is true (a runner signed in before this field existed).
+    /// The signed-in email, from the identity cached at sign-in. May be nil
+    /// while `signedIn` is true (nothing cached, or cached for another registry).
     public let user: String?
     public let org: String?
     public let registry: String?
@@ -36,18 +38,22 @@ public struct RunnerStatus: Codable, Equatable {
     public let lastSync: String?
     /// `~`-masked.
     public let backupLocation: String?
-    /// False when the status was guessed from files (the stub): only
+    /// The version the daemon recorded at its last start. Nil for a daemon
+    /// older than `scenery status`, or one that never started.
+    public let daemonVersion: String?
+    /// False when the status was guessed from files (the fallback): only
     /// `presence` and `installKind` are then known. Never in the JSON.
     public var detailsKnown = true
 
     enum CodingKeys: String, CodingKey {
         case schema, presence, signedIn, user, org, registry, daemonRunning, installKind, mdmManaged, managed
-        case lastSync, backupLocation
+        case lastSync, backupLocation, daemonVersion
     }
 
     public init(schema: Int, presence: Presence, signedIn: Bool, user: String?, org: String?, registry: String?,
                 daemonRunning: Bool, installKind: InstallKind?, mdmManaged: Bool, managed: ManagedCounts,
-                lastSync: String?, backupLocation: String?, detailsKnown: Bool = true) {
+                lastSync: String?, backupLocation: String?, daemonVersion: String? = nil,
+                detailsKnown: Bool = true) {
         self.schema = schema
         self.presence = presence
         self.signedIn = signedIn
@@ -60,6 +66,7 @@ public struct RunnerStatus: Codable, Equatable {
         self.managed = managed
         self.lastSync = lastSync
         self.backupLocation = backupLocation
+        self.daemonVersion = daemonVersion
         self.detailsKnown = detailsKnown
     }
 
@@ -69,18 +76,32 @@ public struct RunnerStatus: Codable, Equatable {
 
 /// `scenery daemon uninstall --json`: only the per-user agent
 /// (`~/Library/LaunchAgents/com.scenery.agent.plist`) is ever removed.
+/// `{"schema": 1, "command": "remove_agent", "removed", "presence", "message"}`;
+/// `presence` is read after the removal. Exit 0 removed or nothing to
+/// remove, 1 the removal failed, 2 run as root or the agent is a pkg or brew one.
 public struct AgentRemoval: Codable, Equatable {
     public let schema: Int
+    public let command: String
     public let removed: Bool
     public let presence: Presence
     public let message: String
 
-    public init(schema: Int, removed: Bool, presence: Presence, message: String) {
+    public init(schema: Int, command: String = "remove_agent", removed: Bool, presence: Presence, message: String) {
         self.schema = schema
+        self.command = command
         self.removed = removed
         self.presence = presence
         self.message = message
     }
+
+    /// No agent is left: it was removed, or there was none to remove
+    /// (presence is no longer a full runner).
+    public var agentGone: Bool { removed || (presence != .fullRunner && presence != .unknown) }
+}
+
+/// Anything that can answer `status()`.
+public protocol RunnerStatusSource: Sendable {
+    func status() async throws -> RunnerStatus
 }
 
 /// The runner commands the hand-over uses (the FREE 3 contract).
@@ -88,11 +109,11 @@ public enum HandoverCommands {
     public static let status = ["status", "--json"]
     /// Removes only the per-user agent; exit 0 removed or nothing to remove, 1 failed, 2 refused.
     public static let removeAgent = ["daemon", "uninstall", "--json"]
-    /// Exists today, plain text.
+    /// Plain text.
     public static let installAgent = ["daemon", "install"]
     public static func signIn(registry: URL) -> [String] {
         ["auth", "login", "--registry-url", registry.absoluteString]
     }
-    /// Exists today, plain text (no `--json`).
+    /// Plain text (no `--json`).
     public static let fullUninstall = ["uninstall", "--yes"]
 }

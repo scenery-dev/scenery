@@ -21,7 +21,7 @@ public enum CopyKey: String, CaseIterable {
     case kindSkill, kindPlugin, kindMcp, kindUnknown
     case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
     case emptyInventory
-    case stateManaged, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
+    case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
     // Question, picker, manage
     case questionTitle, questionBody, manageAll, choose, notNow, manageMenu
@@ -58,7 +58,7 @@ public enum CopyKey: String, CaseIterable {
     case enableMoveToApplications, enableStatusFailed, enableInstallFailed
     case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
     case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
-    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusNotSynced
+    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusRunnerOutdated
     case statusBackups, statusRegistry, statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
     case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, checkingThisMac
@@ -125,6 +125,7 @@ public enum Copy {
         case .emptyInventory:
             return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
         case .stateManaged: return "managed · all clients"
+        case .stateSynced: return "managed by Scenery sync"
         case .stateOff: return "off"
         case .stateOffInClient: return "off · turned off in Claude Code"
         case .stateOn: return "on"
@@ -222,7 +223,7 @@ public enum Copy {
         case .restoreButton: return "Restore original setup"
         case .restoreConfirmTitle: return "Restore original setup?"
         case .restoreConfirmBody:
-            return "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery's own files on this Mac are removed."
+            return "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened."
         case .restoreConfirmButton: return "Restore"
         case .restoreRefused: return "Scenery is managing this Mac through sync. Use Restore on the Status screen."
         case .restoreNothing: return "There was nothing to restore."
@@ -259,7 +260,7 @@ public enum Copy {
             return "Scenery could not check how this Mac is set up, so nothing was changed. Try again."
         case .enableInstallFailed: return "Scenery could not set up its background agent."
         case .enableSignInFailed:
-            return "Sign-in didn't finish. Scenery removed the background agent it had set up, and the skills and plugins on this Mac were not changed."
+            return "Sign-in didn't finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed."
         case .enableSignInFailedKept:
             return "Sign-in didn't finish. Scenery was already set up on this Mac before you started, so nothing was removed."
         case .enableRemoveFailed:
@@ -271,11 +272,12 @@ public enum Copy {
         case .statusSignedIn: return "Signed in"
         case .statusSignedInAs: return "Signed in as %@"
         case .statusSignedInAsOrg: return "Signed in as %@ · %@"
-        case .statusSyncRunning: return "Sync running"
-        case .statusSyncNotRunning: return "Sync not running"
-        case .statusManaging: return "Managing %d skills · %d plugins · %d MCP servers"
+        case .statusSyncRunning: return "Background agent running"
+        case .statusSyncNotRunning: return "Background agent not running"
+        case .statusManaging: return "Managed by Scenery: %d skills · %d plugins · %d MCP servers"
         case .statusLastSync: return "Last sync %@"
-        case .statusNotSynced: return "Not synced yet"
+        case .statusRunnerOutdated:
+            return "The Scenery runner on this Mac is older than this app. Update it before using this app to manage your AI tools."
         case .statusBackups: return "Backups: %@"
         case .statusRegistry: return "Registry: %@"
         case .statusInstalled: return "Scenery is set up on this Mac."
@@ -288,7 +290,7 @@ public enum Copy {
         case .enableRecordFailed:
             return "Scenery could not save its progress in its own folder, so nothing was changed. Try again."
         case .enableLeftoverRemoved:
-            return "An earlier sign-in to Scenery did not finish. Scenery removed the background agent it had set up; your skills and plugins were not changed."
+            return "An earlier sign-in to Scenery did not finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed."
         case .enableLeftoverNotRemoved:
             return "An earlier sign-in to Scenery did not finish, and Scenery could not remove the background agent it had set up. It will try again next time you open Scenery."
         case .checkingThisMac: return "Checking this Mac…"

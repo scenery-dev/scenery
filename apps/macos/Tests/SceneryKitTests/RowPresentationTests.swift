@@ -72,7 +72,7 @@ struct RowPresentationTests {
     }
 
     @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
-        let r = try row("inventory-disabled.json", "plugin:claude-code:acme-toolkit@acme")
+        let r = try row("inventory-disabled.json", "plugin:claude-code:user-off@acme")
         #expect(r.actions.isEmpty)
         #expect(r.stateText == "off · turned off in Claude Code")
     }

@@ -23,12 +23,12 @@ public struct ClientSection: Equatable, Identifiable {
 public enum ResultsSections {
     /// One section per client: `shared` first, then by title. Rows sort by
     /// kind (skill, plugin, MCP server), then name.
-    public static func make(_ inventory: Inventory, managementAllowed: Bool) -> [ClientSection] {
+    public static func make(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true) -> [ClientSection] {
         let byClient = Dictionary(grouping: inventory.items, by: \.client)
         let sections = byClient.map { client, items in
             ClientSection(
                 id: client, title: clientTitle(client),
-                rows: items.sorted(by: order).map { RowPresenter.make($0, managementAllowed: managementAllowed) })
+                rows: items.sorted(by: order).map { RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed) })
         }
         return sections.sorted { a, b in
             if (a.id == "shared") != (b.id == "shared") { return a.id == "shared" }

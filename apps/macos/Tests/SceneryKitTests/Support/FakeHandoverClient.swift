@@ -76,8 +76,18 @@ struct FixedSignIn: SignInHandle {
 }
 
 func makeStatus(presence: Presence = .none, installKind: InstallKind? = nil, mdm: Bool = false,
-                signedIn: Bool = false, user: String? = nil, org: String? = nil) -> RunnerStatus {
+                signedIn: Bool = false, user: String? = nil, org: String? = nil,
+                daemonVersion: String? = nil) -> RunnerStatus {
     RunnerStatus(schema: 1, presence: presence, signedIn: signedIn, user: user, org: org, registry: nil,
                  daemonRunning: false, installKind: installKind, mdmManaged: mdm,
-                 managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil, backupLocation: nil)
+                 managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil, backupLocation: nil,
+                 daemonVersion: daemonVersion)
+}
+
+/// A pkg install under MDM, signed in with no cached identity: the runner's
+/// JSON for a case the contract test cannot build (the pkg plist lives
+/// outside any fixture home).
+func pkgMdmStatus() throws -> RunnerStatus {
+    let json = #"{"schema":1,"command":"status","presence":"full_runner","signed_in":true,"user":null,"org":null,"registry":"https://app.scenery.dev","daemon_running":true,"install_kind":"pkg","mdm_managed":true,"managed":{"skills":4,"plugins":0,"mcp":2},"last_sync":null,"backup_location":null,"daemon_version":"2.9.0"}"#
+    return try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(json.utf8))
 }

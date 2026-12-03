@@ -5,12 +5,19 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 14)
+        #expect(manifest.count == 22)
         for entry in manifest {
             if entry.argv.first == "inventory" {
                 let inv = try Fixtures.inventory(entry.file)
                 #expect(inv.schema == 1, "\(entry.file)")
                 #expect(!inv.items.isEmpty, "\(entry.file)")
+            } else if entry.argv == HandoverCommands.status {
+                #expect(try Fixtures.status(entry.file).schema == 1, "\(entry.file)")
+                #expect(entry.exit == 0)
+            } else if entry.argv == HandoverCommands.removeAgent {
+                let r = try Fixtures.removal(entry.file)
+                #expect(r.schema == 1 && r.command == "remove_agent", "\(entry.file)")
+                #expect((0...2).contains(entry.exit))
             } else {
                 let report = try Fixtures.report(entry.file)
                 #expect(report.schema == 1, "\(entry.file)")
@@ -64,8 +71,10 @@ struct ModelDecodingTests {
         #expect(pdf.state == .disabled)
         #expect(pdf.path == "~/.agents/skills/pdf-tools")
         let acme = try #require(disabled.items.first { $0.id == "plugin:claude-code:acme-toolkit@acme" })
-        #expect(acme.state == .unmanaged)
+        #expect(acme.state == .disabled, "turned off by Scenery")
         #expect(acme.enabled == false)
+        let userOff = try #require(disabled.items.first { $0.id == "plugin:claude-code:user-off@acme" })
+        #expect(userOff.state == .unmanaged && userOff.enabled == false, "turned off by the user")
     }
 
     @Test func conflict_candidates() throws {

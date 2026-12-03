@@ -19,12 +19,13 @@ public struct RowPresentation: Equatable, Identifiable {
 }
 
 public enum RowPresenter {
-    public static func make(_ item: InventoryItem, managementAllowed: Bool) -> RowPresentation {
+    /// `actionsAllowed` false offers nothing at all (an outdated runner on this Mac).
+    public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true) -> RowPresentation {
         let (checkText, tone) = check(item.check)
         return RowPresentation(
             id: item.id, name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: stateText(item),
-            actions: actions(item, managementAllowed: managementAllowed))
+            actions: actionsAllowed ? actions(item, managementAllowed: managementAllowed) : [])
     }
 
     private static func kindLabel(_ kind: ItemKind) -> String {
@@ -81,6 +82,7 @@ public enum RowPresenter {
             switch item.state {
             case .managed: return Copy.text(.stateManaged)
             case .disabled: return Copy.text(.stateOff)
+            case .synced: return Copy.text(.stateSynced)
             case .unmanaged, .unknown: return ""
             }
         case .plugin:
@@ -109,7 +111,7 @@ public enum RowPresenter {
             case .unmanaged: return [.manage]
             case .managed: return [.turnOff, .remove, .shareWithTeam]
             case .disabled: return [.turnOn, .remove]
-            case .unknown: return []
+            case .synced, .unknown: return []
             }
         case .plugin:
             guard item.client == "claude-code" else { return [] }

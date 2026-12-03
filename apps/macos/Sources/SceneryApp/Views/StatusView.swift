@@ -19,7 +19,7 @@ struct StatusView: View {
             if let outcome = model.uninstallOutcome {
                 uninstallBlock(outcome)
             } else if let status = model.status {
-                details(StatusPresentation.make(status))
+                details(StatusPresentation.make(status, bundledRunnerVersion: model.runnerOutdated ? model.bundledRunnerVersion : nil))
             } else if model.handedOver {
                 Text(Copy.text(.statusSignedIn)).font(Theme.bodyLarge).foregroundColor(Theme.text)
             }
@@ -52,6 +52,10 @@ struct StatusView: View {
     private func details(_ p: StatusPresentation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(p.account).font(Theme.bodyLarge).foregroundColor(Theme.text)
+            if let notice = p.notice {
+                Text(notice).font(Theme.body).foregroundColor(Theme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach([p.sync, p.managed, p.lastSync].compactMap { $0 }, id: \.self) { line in
                 Text(line).font(Theme.body).foregroundColor(Theme.textSecondary)
             }

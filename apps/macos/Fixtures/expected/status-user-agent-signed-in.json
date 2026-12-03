@@ -1,1 +1,0 @@
-{"schema":1,"command":"status","presence":"full_runner","signed_in":true,"user":"ada@example.com","org":"Example Co","registry":"https://app.scenery.dev","daemon_running":true,"install_kind":"user_agent","mdm_managed":false,"managed":{"skills":12,"plugins":2,"mcp":4},"last_sync":"2026-12-02T14:02:00Z","backup_location":"~/Library/Application Support/Scenery/backups"}
