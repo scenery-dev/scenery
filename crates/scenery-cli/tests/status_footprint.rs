@@ -130,3 +130,73 @@ fn status_with_a_full_runner_changes_nothing() {
     assert_eq!(v["install_kind"], "user_agent");
     assert_eq!(v["daemon_running"], false);
 }
+
+/// `state.db` in WAL mode with a live `-wal` (a writer holds it open, the
+/// newest row is only in the `-wal`): status reads that row and creates no
+/// file; `state.db` and its `-wal` keep their size and mtime.
+#[test]
+fn status_reads_a_live_wal_and_creates_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = home(tmp.path());
+    let inv = scenery(&home, &["inventory", "--json"]);
+    let inv_file = tmp.path().join("inv.json");
+    fs::write(&inv_file, &inv.stdout).unwrap();
+    let out = scenery(
+        &home,
+        &[
+            "local",
+            "manage",
+            "--from",
+            inv_file.to_str().unwrap(),
+            "--all",
+            "--json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let db = find(&home, "state.db").expect("state.db");
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    writer
+        .execute(
+            "INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, changed_at) \
+             VALUES ('skill:shared:later', 'skill', 'later', 'disabled', NULL, '[]', 'now')",
+            [],
+        )
+        .unwrap();
+    let wal = db.with_file_name("state.db-wal");
+    assert!(wal.is_file() && fs::metadata(&wal).unwrap().len() > 0);
+
+    let mut before = snapshot(&home);
+    // The live writer owns the shared-memory index; only creations and the
+    // database files themselves are compared.
+    before.retain(|p, _| !p.ends_with("state.db-shm"));
+    let out = scenery(&home, &["status", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut after = snapshot(&home);
+    after.retain(|p, _| !p.ends_with("state.db-shm"));
+    assert_eq!(after, before, "status changed or created a file");
+    assert_eq!(v["managed"]["skills"], 2, "the -wal row was not read: {v}");
+    drop(writer);
+}
+
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in fs::read_dir(dir).ok()? {
+        let p = e.ok()?.path();
+        if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+        if p.is_dir() && !p.is_symlink() {
+            if let Some(f) = find(&p, name) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}

@@ -160,6 +160,19 @@ impl scenery_mcp::aggregator::TokensSavedHook for SyncControllerHook {
     fn on_tokens_saved(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let sync_controller = Arc::clone(&self.0);
         Box::pin(async move {
+            // Who signed in, for `scenery status` (best effort, off thread).
+            let state = (*sync_controller.state).clone();
+            let url = sync_controller.registry_url.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                match scenery_core::auth::load_tokens(&state, &url) {
+                    Ok(Some(t)) => Some((state, url, t.access_token)),
+                    _ => None,
+                }
+            })
+            .await
+            .ok()
+            .flatten()
+            .map(|(state, url, token)| spawn_identity_refresh(state, url, token));
             if sync_controller.ensure_started().await {
                 info!("scenery_login: device registered / sync started");
             } else {
@@ -253,6 +266,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     )?;
 
     state.seed_block_third_party_from_sync_state();
+    record_daemon_version(&state);
 
     // Crash reporting: the lock above proves any run marker left on disk
     // belongs to a dead daemon, so it is reported as an unclean shutdown.
@@ -289,7 +303,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     if let Ok(pat) = std::env::var("SCENERY_TOKEN") {
         if pat.starts_with("scn_pat_") {
             match scenery_core::auth::save_tokens(&state, &registry_url, &pat, &pat) {
-                Ok(()) => info!("SCENERY_TOKEN: PAT saved for {registry_url}"),
+                Ok(()) => {
+                    info!("SCENERY_TOKEN: PAT saved for {registry_url}");
+                    spawn_identity_refresh(state.clone(), registry_url.clone(), pat.clone());
+                }
                 Err(e) => warn!(error = %e, "SCENERY_TOKEN: failed to save PAT to state DB"),
             }
         } else {
@@ -1787,6 +1804,31 @@ pub struct SyncController {
 
 /// The adoption alert `run_daemon` owns, and the kick that wakes the
 /// AI-client wire loop.
+/// Record this daemon's version in `state.db` (`meta.daemon_version`) so
+/// `scenery status` can tell an older daemon from this one. One small write
+/// to a database the daemon already writes at start; a failure is logged.
+pub(crate) fn record_daemon_version(state: &AppState) {
+    if let Err(e) = state.record_daemon_version(scenery_core::http::RUNNER_VERSION) {
+        warn!(error = %e, "startup: could not record the daemon version");
+    }
+}
+
+/// Best effort, on a blocking thread: cache who just signed in
+/// ([`scenery_core::auth::refresh_identity`]). Never delays the sign-in; a
+/// failure leaves the cached identity cleared and is logged.
+pub(crate) fn spawn_identity_refresh(
+    state: AppState,
+    registry_url: String,
+    access_token: String,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        match scenery_core::auth::refresh_identity(&state, &registry_url, &access_token) {
+            Ok(_) => info!("sign-in: identity cached for scenery status"),
+            Err(e) => warn!(error = %format!("{e:#}"), "sign-in: identity not cached"),
+        }
+    })
+}
+
 struct SignedInHook {
     alert: managed_paths::PendingAlert,
     wire_kick: Arc<Notify>,

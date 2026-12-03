@@ -123,6 +123,20 @@ pub(crate) fn reset_signed_in_setup() {
     SIGNED_IN_SETUP_RUNS.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Tests only: [`signed_in_setup`] blocks its thread this many milliseconds
+/// before its file work, so a test can hold it "in progress".
+#[cfg(test)]
+pub(crate) static SETUP_HOLD_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn setup_test_hold() {
+    let ms = SETUP_HOLD_MS.load(std::sync::atomic::Ordering::SeqCst);
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 fn filesystem_reconciler_disabled() -> bool {
     std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_ok()
 }
@@ -147,7 +161,11 @@ pub async fn signed_in_setup(
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping migration");
         return false;
     }
-    if never_paired(&state) {
+    let probe = Arc::clone(&state);
+    if tokio::task::spawn_blocking(move || never_paired(&probe))
+        .await
+        .unwrap_or(true)
+    {
         return false;
     }
     if SIGNED_IN_SETUP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -156,6 +174,42 @@ pub async fn signed_in_setup(
     #[cfg(test)]
     SIGNED_IN_SETUP_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
+    // Discoveries and drift wait while this runs, so neither sees the
+    // built-in skill before its marker row exists.
+    let _gate = setup_gate().write().await;
+    // The work (recursive plugin copies, DB writes, the migration POSTs) runs
+    // on a blocking thread: on the daemon's single-threaded runtime it would
+    // stall every connected client. The POSTs are driven through the runtime
+    // handle, whose I/O the runtime thread keeps serving.
+    let handle = tokio::runtime::Handle::current();
+    let joined = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        setup_test_hold();
+        handle.block_on(setup_work(state, registry_url, alert));
+    })
+    .await;
+    if let Err(e) = joined {
+        warn!(error = %e, "managed_paths: signed-in setup task failed");
+    }
+    true
+}
+
+/// Held for writing while [`signed_in_setup`] runs; discoveries and drift
+/// hold it for reading for a whole cycle.
+pub(crate) fn setup_gate() -> &'static tokio::sync::RwLock<()> {
+    static GATE: std::sync::OnceLock<tokio::sync::RwLock<()>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::RwLock::new(()))
+}
+
+/// True while [`signed_in_setup`] is doing its file work.
+#[cfg(test)]
+pub(crate) fn setup_in_progress() -> bool {
+    setup_gate().try_read().is_err()
+}
+
+/// The body of [`signed_in_setup`], in order: built-in skill, then F1
+/// migration with the adoption alert. Runs on a blocking thread.
+async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAlert) {
     // The built-in skill that teaches the AI client to use Scenery's
     // authoring tools is written (or refreshed after an upgrade) before
     // anything is scanned.
@@ -207,15 +261,17 @@ pub async fn signed_in_setup(
             warn!(error = %e, "managed_paths: reconciler initialisation failed; skipping migration");
         }
     }
-    true
 }
 
 /// Everything `run_daemon` does to files at start, in order: the
 /// active-skill self-heal, the stale `scenery` MCP entry repair, the
 /// command-skill de-bloat, the native-marketplace cleanup, and then (only
-/// when the daemon was paired before) [`signed_in_setup`]. The first four
-/// touch only Scenery's own entries, so they are no-ops on a never-paired
-/// Mac. Honors `SCENERY_DISABLE_FILESYSTEM_RECONCILER`.
+/// when the daemon was paired before) [`signed_in_setup`]. On a never-paired
+/// daemon the self-heal has no installed skill to push, the native cleanup
+/// has no marker row or journal entry for a native plugin path (it removes a
+/// sidecar only when one of those names it), the MCP entry repair is skipped
+/// unless this is a pkg install, and the de-bloat is skipped. Honors
+/// `SCENERY_DISABLE_FILESYSTEM_RECONCILER`.
 pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: PendingAlert) {
     if filesystem_reconciler_disabled() {
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping start-up file work");
@@ -242,23 +298,35 @@ pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: Pend
     // bin path. Covers machines upgraded headlessly over SSH, where the brew
     // post_install `mcp setup` hook can't run. Idempotent; only the `scenery`
     // entry is touched.
-    let repaired_mcp_clients = scenery_mcp::setup::repair_stale_mcp_entries();
-    if !repaired_mcp_clients.is_empty() {
-        info!(
-            clients = ?repaired_mcp_clients,
-            "heal: rewrote stale scenery MCP command to the stable bin path"
-        );
+    //
+    // A never-paired daemon edits no client config (the one exception is a
+    // pkg/MDM install, where IT chose to wire clients) and deletes no folder:
+    // the de-bloat below removes folders by name only, so a user's own skill
+    // with one of those names would go.
+    let unpaired = never_paired(state);
+    if unpaired && !scenery_core::pkg_mode::is_pkg_managed() {
+        info!("heal: never paired — stale scenery MCP entries are left until sign-in");
+    } else {
+        let repaired_mcp_clients = scenery_mcp::setup::repair_stale_mcp_entries();
+        if !repaired_mcp_clients.is_empty() {
+            info!(
+                clients = ?repaired_mcp_clients,
+                "heal: rewrote stale scenery MCP command to the stable bin path"
+            );
+        }
     }
 
     // De-bloat: remove Scenery's own management command-skills (/scenery,
     // /skill-*, /mcp-*) from ~/.claude/skills/. User skills are untouched.
-    match scenery_mcp::setup::uninstall_claude_skills() {
-        Ok(removed) if !removed.is_empty() => info!(
-            removed = removed.len(),
-            "debloat: removed Scenery command-skills from ~/.claude/skills/"
-        ),
-        Ok(_) => {}
-        Err(e) => warn!(error = %e, "debloat: command-skill removal failed (non-fatal)"),
+    if !unpaired {
+        match scenery_mcp::setup::uninstall_claude_skills() {
+            Ok(removed) if !removed.is_empty() => info!(
+                removed = removed.len(),
+                "debloat: removed Scenery command-skills from ~/.claude/skills/"
+            ),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "debloat: command-skill removal failed (non-fatal)"),
+        }
     }
 
     // Native-content cleanup: earlier builds adopted plugins from Anthropic's

@@ -35,20 +35,24 @@ fn db(f: &Fx) -> Connection {
     Connection::open(s.db_path.as_std_path()).unwrap()
 }
 
+/// A marker row; its slug is the last `/` or `#` segment of the path.
 fn marker(c: &Connection, path: &str, kind: &str, origin: Option<&str>) {
+    let slug = path.rsplit(['/', '#']).next().unwrap();
     c.execute(
         "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin) \
-         VALUES (?1, ?2, 's', 'x', 'now', ?3)",
-        rusqlite::params![path, kind, origin],
+         VALUES (?1, ?2, ?3, 'x', 'now', ?4)",
+        rusqlite::params![path, kind, slug, origin],
     )
     .unwrap();
 }
 
+/// A `local_items` row; its slug is the last `:` segment of the id.
 fn item(c: &Connection, id: &str, kind: &str, state: &str) {
+    let slug = id.rsplit(':').next().unwrap();
     c.execute(
         "INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, changed_at) \
-         VALUES (?1, ?2, 's', ?3, NULL, '[]', 'now')",
-        rusqlite::params![id, kind, state],
+         VALUES (?1, ?2, ?3, ?4, NULL, '[]', 'now')",
+        rusqlite::params![id, kind, slug, state],
     )
     .unwrap();
 }
@@ -99,7 +103,7 @@ fn status_counts_free_mode_items() {
     let c = db(&f);
     marker(&c, "/a", "skill", Some("local_managed"));
     marker(&c, "/b", "skill", Some("auto_managed"));
-    marker(&c, "/c", "skill", Some("catalog"));
+    marker(&c, "/builtin", "skill", Some("builtin"));
     marker(&c, "/p", "plugin", None);
     item(&c, "skill:shared:d", "skill", "disabled");
     item(&c, "skill:shared:r", "skill", "removed");
@@ -115,6 +119,113 @@ fn status_counts_free_mode_items() {
             mcp: 0
         }
     );
+}
+
+/// Catalog-installed skills and MCP servers count too, each item once: a
+/// catalog skill (marker + installed row), a handed-over own skill (marker +
+/// private installed row under its local name), a catalog skill not yet
+/// projected, an MCP server taken over and one brokered, plus one that is
+/// both.
+#[test]
+fn status_counts_catalog_items_once() {
+    let f = fx();
+    let c = db(&f);
+    marker(&c, "/h/.agents/skills/report", "skill", None);
+    marker(&c, "/h/.agents/skills/notes", "skill", Some("auto_managed"));
+    marker(&c, "/h/.agents/skills/builtin", "skill", Some("builtin"));
+    for (id, status) in [
+        ("report", "active"),
+        ("acme~my-notes", "active"),
+        ("lint", "active"),
+        ("gone", "deactivated"),
+    ] {
+        c.execute(
+            "INSERT INTO installed_skills (skill_id, active_version, install_root, current_status) \
+             VALUES (?1, '1.0.0', '/x', ?2)",
+            rusqlite::params![id, status],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('acme~my-notes', 'notes')",
+        [],
+    )
+    .unwrap();
+    marker(&c, "/h/.claude.json#fs", "mcp", None);
+    marker(&c, "/h/.claude.json#github", "mcp", None);
+    for (id, name) in [("1", "GitHub"), ("2", "slack")] {
+        c.execute(
+            "INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, \
+             package_source, auth_type) VALUES (?1, ?1, ?2, 'npm', 'none')",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
+    }
+    drop(c);
+    let r = collect(&f.env);
+    assert_eq!(
+        r.managed,
+        Managed {
+            skills: 3,
+            plugins: 0,
+            mcp: 3
+        },
+        "report, notes, lint; fs, github, slack"
+    );
+}
+
+#[test]
+fn status_reports_the_daemon_version() {
+    let f = fx();
+    let state = AppState::bootstrap_in(f.env.root.clone()).unwrap();
+    assert!(collect(&f.env).daemon_version.is_none());
+    state.record_daemon_version("9.9.9").unwrap();
+    assert_eq!(collect(&f.env).daemon_version.as_deref(), Some("9.9.9"));
+}
+
+/// A `state.db` that cannot be read is never reported as a confident
+/// "signed out with nothing managed": `signed_in` follows presence and the
+/// text output says the state could not be read.
+#[test]
+fn status_unreadable_state_is_not_signed_out() {
+    let f = fx();
+    fs::create_dir_all(f.env.root.as_std_path()).unwrap();
+    fs::write(f.env.root.join("state.db"), b"not a sqlite database at all").unwrap();
+    let r = collect(&f.env);
+    assert_eq!(r.presence, "full_runner");
+    assert!(r.signed_in);
+    assert!(r.state_unreadable);
+    let mut out = Vec::new();
+    run_to(&StatusArgs { json: false }, &f.env, &mut out).unwrap();
+    let t = String::from_utf8(out).unwrap();
+    assert!(t.contains("could not be read"), "{t}");
+    let mut out = Vec::new();
+    run_to(&StatusArgs { json: true }, &f.env, &mut out).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["signed_in"], true);
+    assert!(v.get("state_unreadable").is_none());
+}
+
+/// While a daemon holds its write lock, status waits briefly and then
+/// reports the state as unreadable; it never reads past the lock.
+#[test]
+fn status_honors_a_writing_daemon_lock() {
+    let f = fx();
+    let c = db(&f);
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r.example', '', '')",
+        [],
+    )
+    .unwrap();
+    assert!(collect(&f.env).signed_in);
+    c.execute_batch("BEGIN EXCLUSIVE; DELETE FROM auth_tokens;")
+        .unwrap();
+    let r = collect(&f.env);
+    assert!(r.state_unreadable, "the lock was not honored");
+    assert!(r.signed_in, "a locked read must not say signed out");
+    c.execute_batch("ROLLBACK").unwrap();
+    let r = collect(&f.env);
+    assert!(r.signed_in && !r.state_unreadable);
 }
 
 #[test]
@@ -258,6 +369,7 @@ fn status_json_keys_are_exactly_the_contract() {
         "managed",
         "last_sync",
         "backup_location",
+        "daemon_version",
     ];
     want.sort_unstable();
     assert_eq!(keys, want);
@@ -280,7 +392,7 @@ fn status_text_has_one_line_per_field() {
     run_to(&StatusArgs { json: false }, &f.env, &mut out).unwrap();
     let t = String::from_utf8(out).unwrap();
     assert!(t.starts_with("presence: none\n"), "{t}");
-    assert_eq!(t.lines().count(), 13, "{t}");
+    assert_eq!(t.lines().count(), 14, "{t}");
 }
 
 #[test]

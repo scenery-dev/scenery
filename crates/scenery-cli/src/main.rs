@@ -1615,6 +1615,29 @@ async fn finish_auth(state: &scenery_core::state::AppState) {
     }
 }
 
+/// Best effort after a sign-in saved `access_token`: cache who it belongs to
+/// for `scenery status` ([`scenery_core::auth::refresh_identity`], on a
+/// blocking thread). A failure is a warning and leaves the cache cleared.
+async fn cache_identity_after_sign_in(
+    state: &scenery_core::state::AppState,
+    registry_url: &str,
+    access_token: &str,
+) {
+    let (st, url, tok) = (
+        state.clone(),
+        registry_url.to_string(),
+        access_token.to_string(),
+    );
+    let done =
+        tokio::task::spawn_blocking(move || scenery_core::auth::refresh_identity(&st, &url, &tok))
+            .await;
+    match done {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => eprintln!("warning: could not cache who signed in: {e:#}"),
+        Err(e) => eprintln!("warning: could not cache who signed in: {e}"),
+    }
+}
+
 /// Pin the registry origin (and org, when known) this device just paired
 /// against, and warn when signed mode is not possible for it yet.
 fn note_pairing(state: &scenery_core::state::AppState, registry_url: &str, org_id: Option<&str>) {
@@ -4968,6 +4991,10 @@ async fn cmd_auth_login(registry_url: &str) -> Result<()> {
         }
         Err(e) => {
             eprintln!("warning: could not fetch user info: {e:#}");
+            // Never leave an earlier sign-in's identity cached.
+            if let Err(e) = scenery_core::auth::forget_identity(&state) {
+                eprintln!("warning: could not clear the cached identity: {e:#}");
+            }
             println!("Login succeeded (token saved).");
         }
     }
@@ -5364,9 +5391,9 @@ async fn cmd_auth_pair(code: Option<&str>, registry_url: &str) -> Result<()> {
     )
     .context("failed to save auth token")?;
     note_pairing(&state, registry_url, pair.org_id.as_deref());
-    // Pairing does not learn the user's email; drop any earlier sign-in's
-    // cached identity so `scenery status` never names the wrong person.
-    let _ = state.delete_sync_state(scenery_core::auth::ACCOUNT_IDENTITY_KEY);
+    // Who paired, for `scenery status` (best effort; a failure leaves the
+    // cache cleared, never an earlier sign-in's identity).
+    cache_identity_after_sign_in(&state, registry_url, &pair.access_token).await;
 
     // Persist device_uuid and device_id so the daemon uses this registration.
     state

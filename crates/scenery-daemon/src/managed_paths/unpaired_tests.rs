@@ -345,6 +345,39 @@ async fn unpaired_daemon_touches_nothing() {
     }
 }
 
+/// The start-up heals that edit client configs or delete folders under
+/// `~/.claude/skills` by name do nothing on a never-paired daemon: a stale
+/// `scenery` entry in `~/.claude.json` is not rewritten and a user's skill
+/// folder that shares a name with an old Scenery command-skill is kept.
+#[tokio::test]
+async fn unpaired_daemon_keeps_client_configs_and_named_skill_folders() {
+    let env = Env::new();
+    free_mode_skill(&env, "alpha");
+    fs::create_dir_all(env.home.join(".claude")).unwrap();
+    fs::write(
+        env.home.join(".claude.json"),
+        r#"{"mcpServers":{"scenery":{"command":"/opt/gone/Cellar/scenery/1.0.0/bin/scenery","args":["mcp","serve"]}}}"#,
+    )
+    .unwrap();
+    let user_skill = env.home.join(".claude/skills/skill-create");
+    fs::create_dir_all(&user_skill).unwrap();
+    fs::write(
+        user_skill.join("SKILL.md"),
+        "---\nname: skill-create\ndescription: mine\n---\nmy own\n",
+    )
+    .unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let mocks = no_calls(&mut server).await;
+    assert!(never_paired(&env.state));
+
+    let home_before = tree(&env.home);
+    startup_file_work(&env.state, &server.url(), no_alert()).await;
+    assert_eq!(tree(&env.home), home_before, "HOME changed");
+    for m in mocks {
+        m.assert_async().await;
+    }
+}
+
 #[tokio::test]
 async fn signed_in_setup_runs_once() {
     let env = Env::new();

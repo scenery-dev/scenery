@@ -920,6 +920,13 @@ async fn device_exchange_first_run(
                 .ctx
                 .state
                 .set_sync_state(SYNC_STATE_USER_KEY, &claims.sub);
+            // Best effort and off the request path: who signed in, for
+            // `scenery status`.
+            crate::spawn_identity_refresh(
+                state.ctx.state.clone(),
+                state.ctx.registry_url.clone(),
+                body.access_token.clone(),
+            );
 
             info!(
                 device_id = %body.device_id,

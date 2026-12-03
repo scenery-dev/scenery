@@ -181,9 +181,10 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
 }
 
 /// A plugin Scenery turned off (a `local_items` plugin row in state `off`)
-/// reads `"disabled"`. A plugin the user disabled themselves keeps its state
-/// and shows `enabled: false`. Read-only; a missing table or failed query
-/// changes nothing.
+/// reads `"disabled"`, unless the user turned it back on by hand (`enabled:
+/// true`), which keeps its normal state. A plugin the user disabled
+/// themselves keeps its state and shows `enabled: false`. Read-only; a
+/// missing table or failed query changes nothing.
 fn mark_plugins_turned_off(conn: &Connection, plugins: &mut [InventoryItem]) {
     let off: std::collections::HashSet<String> = conn
         .prepare("SELECT id FROM local_items WHERE kind = 'plugin' AND state = 'off'")
@@ -192,7 +193,10 @@ fn mark_plugins_turned_off(conn: &Connection, plugins: &mut [InventoryItem]) {
                 .collect::<rusqlite::Result<_>>()
         })
         .unwrap_or_default();
-    for p in plugins.iter_mut().filter(|p| off.contains(&p.id)) {
+    for p in plugins
+        .iter_mut()
+        .filter(|p| off.contains(&p.id) && p.enabled != Some(true))
+    {
         p.state = "disabled".to_string();
     }
 }

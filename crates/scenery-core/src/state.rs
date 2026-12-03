@@ -333,6 +333,12 @@ impl AppState {
         self.set_sync_state(AUTO_MANAGE_POLICY_KEY, &raw)
     }
 
+    /// Record this daemon's version under [`META_DAEMON_VERSION`]. The daemon
+    /// calls it at every start; `scenery status` reads it back read-only.
+    pub fn record_daemon_version(&self, version: &str) -> Result<()> {
+        self.meta_set(META_DAEMON_VERSION, version)
+    }
+
     /// Read a value from the generic `meta` key/value table.
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
@@ -1043,6 +1049,10 @@ pub fn ephemeral_schema_connection() -> Result<Connection> {
     Ok(conn)
 }
 
+/// `meta` key holding the version of the daemon that last started on this
+/// state. Daemons older than the free-mode hand-over release never write it.
+pub const META_DAEMON_VERSION: &str = "daemon_version";
+
 /// Open `path` read-only AND immutable (`file:…?immutable=1`): SQLite takes
 /// no file lock and never creates a journal, `-wal` or `-shm` file beside
 /// it. For callers whose contract is to change nothing on disk (`scenery
@@ -1068,6 +1078,68 @@ pub fn open_read_only_immutable(path: &std::path::Path) -> rusqlite::Result<Conn
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
+}
+
+/// Open `state.db` read-only for a reader that must create no file beside
+/// it while a daemon may be writing it (`scenery status`, `scenery scan`'s
+/// presence check):
+///
+/// - a rollback-journal database (Scenery's default): plain read-only with a
+///   100 ms busy timeout. A read-only reader never creates a journal; it
+///   honors the writer's lock, so it never reads a half-written page.
+/// - a WAL database whose `-wal` and `-shm` files exist (a daemon is or was
+///   writing): plain read-only with a 100 ms busy timeout. The WAL files
+///   already exist, so nothing is created, and committed data in the `-wal`
+///   is read.
+/// - otherwise (a WAL database with no `-wal`, or a header that cannot be
+///   read): immutable ([`open_read_only_immutable`]), because a plain open
+///   would create `-wal` and `-shm`.
+///
+/// So the open is immutable only when no `-wal` file exists.
+pub fn open_read_only_no_new_files(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let sibling = |suffix: &str| {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        std::path::PathBuf::from(p)
+    };
+    let plain = match sqlite_header_mode(path) {
+        Some(JournalKind::Rollback) => true,
+        Some(JournalKind::Wal) => sibling("-wal").is_file() && sibling("-shm").is_file(),
+        None => false,
+    };
+    if !plain {
+        return open_read_only_immutable(path);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_millis(100))?;
+    Ok(conn)
+}
+
+enum JournalKind {
+    Rollback,
+    Wal,
+}
+
+/// The journal mode recorded in a SQLite file header (bytes 18 and 19: 1 =
+/// rollback journal, 2 = WAL). `None` when the header cannot be read.
+fn sqlite_header_mode(path: &std::path::Path) -> Option<JournalKind> {
+    use std::io::Read;
+    let mut header = [0u8; 20];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    match (header[18], header[19]) {
+        (1, 1) => Some(JournalKind::Rollback),
+        (2, 2) => Some(JournalKind::Wal),
+        _ => None,
+    }
 }
 
 // ── Schema helpers ────────────────────────────────────────────────────────────

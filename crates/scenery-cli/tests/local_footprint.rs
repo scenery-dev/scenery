@@ -543,6 +543,9 @@ fn restore_with_mixed_data_keeps_foreign_backups_byte_identical() {
         "edited a"
     );
     assert_eq!(snapshot(&foreign), before, "foreign backup changed");
+    // Data was kept: `data_kept` names the masked data folder.
+    let masked = format!("~/{}", data.strip_prefix(&home).unwrap().to_string_lossy());
+    assert_eq!(v["data_kept"], masked.as_str(), "{v}");
     assert_eq!(
         fs::read_to_string(foreign.join("SKILL.md")).unwrap(),
         "the user's y"
@@ -575,4 +578,40 @@ fn bad_inventory_is_a_usage_error() {
     );
     assert_eq!(out.status.code(), Some(2));
     assert!(!has_scenery_dir(&snapshot(&home)));
+}
+
+/// A restore whose final purge fails leaves data behind: `data_kept` names
+/// the masked data folder instead of null. (A file with the macOS user
+/// immutable flag cannot be removed.)
+#[cfg(target_os = "macos")]
+#[test]
+fn restore_with_a_failed_purge_reports_the_kept_folder() {
+    use std::os::unix::ffi::OsStrExt;
+    fn set_flags(p: &Path, flags: libc::c_uint) {
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::chflags(c.as_ptr(), flags) }, 0);
+    }
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(
+        &home.join(".claude/skills/a/SKILL.md"),
+        "---\nname: a\ndescription: d\n---\na\n",
+    );
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let data = data_dir(&home);
+    let stuck = data.join("stuck/file");
+    write(&stuck, "x");
+    set_flags(&stuck, libc::UF_IMMUTABLE);
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    set_flags(&stuck, 0);
+    let v = json(&out);
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/skills/a/SKILL.md")).unwrap(),
+        "---\nname: a\ndescription: d\n---\na\n",
+        "{v}"
+    );
+    assert!(data.exists(), "{v}");
+    let masked = format!("~/{}", data.strip_prefix(&home).unwrap().to_string_lossy());
+    assert_eq!(v["data_kept"], masked.as_str(), "{v}");
 }

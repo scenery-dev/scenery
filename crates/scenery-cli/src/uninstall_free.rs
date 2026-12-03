@@ -340,10 +340,13 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
         if let Err(e) = purge_data_dir_keeping(root, &keep) {
             note_err(e);
         }
+        // Kept: `merges/`, or whatever a failed purge left behind.
         return FreeModeRestore {
             report,
             failed: purge_error.is_some(),
-            kept_at: (!keep.is_empty()).then(|| mask_home(home, &root.display().to_string())),
+            kept_at: root
+                .exists()
+                .then(|| mask_home(home, &root.display().to_string())),
             purge_error,
         };
     }
@@ -413,7 +416,7 @@ fn list_rows(state: &AppState) -> Option<Vec<LocalItem>> {
     local_state::list(&conn).ok()
 }
 
-fn mask_home(home: &Path, text: &str) -> String {
+pub(crate) fn mask_home(home: &Path, text: &str) -> String {
     let h = home.display().to_string();
     if h.is_empty() || h == "/" {
         text.to_string()

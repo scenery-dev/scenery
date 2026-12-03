@@ -153,11 +153,37 @@ async fn auth_reload_runs_setup_once() {
 async fn scenery_login_hook_runs_setup_once() {
     let env = Signin::new().await;
     env.save_tokens();
+    let mut env = env;
+    env.server
+        .mock("GET", "/portal/auth/me")
+        .match_header("authorization", "Bearer tok-1")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"id":"u1","email":"login@example.com","display_name":"L","org_name":"Acme"}"#,
+        )
+        .create_async()
+        .await;
     let hook = SyncControllerHook(Arc::clone(&env.controller));
     hook.on_tokens_saved().await;
     hook.on_tokens_saved().await;
     env.assert_setup_ran_once().await;
     env.assert_wire_kicked().await;
+    // `scenery_login` caches who signed in too.
+    let mut cached = None;
+    for _ in 0..100 {
+        cached = env
+            .state
+            .get_sync_state(scenery_core::auth::ACCOUNT_IDENTITY_KEY)
+            .unwrap();
+        if cached.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(cached
+        .expect("identity cached")
+        .contains("login@example.com"));
 }
 
 #[tokio::test]
@@ -176,6 +202,79 @@ async fn start_retry_runs_setup_once() {
     env.assert_wire_kicked().await;
 }
 
+/// Resets the setup hold even when a test fails.
+struct HoldGuard;
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        managed_paths::SETUP_HOLD_MS.store(0, Ordering::SeqCst);
+    }
+}
+
+/// First sign-in setup (built-in skill, plugin migration copies) runs off the
+/// daemon's runtime thread: while it is held in progress, the daemon still
+/// answers a client request at once.
+#[tokio::test]
+async fn daemon_answers_while_setup_runs() {
+    let env = Signin::new().await;
+    env.save_tokens();
+    let _hold = HoldGuard;
+    managed_paths::SETUP_HOLD_MS.store(1500, Ordering::SeqCst);
+    // A ticker on the daemon's runtime records the longest stall.
+    let max_gap = Arc::new(std::sync::Mutex::new(std::time::Duration::ZERO));
+    let gap = Arc::clone(&max_gap);
+    let ticker = tokio::spawn(async move {
+        let mut last = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let now = std::time::Instant::now();
+            let mut g = gap.lock().unwrap();
+            *g = (*g).max(now - last);
+            last = now;
+        }
+    });
+    let resp = crate::auth_dispatch::handle_reload(
+        Some(serde_json::json!(1)),
+        Arc::clone(&env.controller),
+    )
+    .await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+
+    // Let the spawned setup start, then ask the daemon something.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let started = std::time::Instant::now();
+    let resp = crate::auth_dispatch::handle_get_oauth_listener_port(
+        Some(serde_json::json!(2)),
+        Some(39127),
+    )
+    .await;
+    assert!(resp.error.is_none());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let elapsed = started.elapsed();
+    ticker.abort();
+    let stall = *max_gap.lock().unwrap();
+    assert!(
+        stall < std::time::Duration::from_millis(500),
+        "the daemon's runtime stalled for {stall:?} during first sign-in setup"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1000),
+        "{elapsed:?}"
+    );
+    assert_eq!(
+        SIGNED_IN_SETUP_RUNS.load(Ordering::SeqCst),
+        1,
+        "setup started"
+    );
+    assert!(!env.builtin_written(), "setup should still be in progress");
+    assert!(
+        managed_paths::setup_in_progress(),
+        "discoveries and drift must wait while setup runs"
+    );
+
+    managed_paths::SETUP_HOLD_MS.store(0, Ordering::SeqCst);
+    env.assert_setup_ran_once().await;
+}
+
 #[tokio::test]
 async fn no_setup_without_a_sign_in() {
     let env = Signin::new().await;
@@ -188,4 +287,23 @@ async fn no_setup_without_a_sign_in() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(SIGNED_IN_SETUP_RUNS.load(Ordering::SeqCst), 0);
     assert!(!env.builtin_written());
+}
+
+/// Every daemon start records its version in `state.db` for `scenery status`.
+#[test]
+fn daemon_start_records_its_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    let state = AppState::bootstrap_in(root).unwrap();
+    state
+        .meta_set(scenery_core::state::META_DAEMON_VERSION, "0.0.1")
+        .unwrap();
+    crate::record_daemon_version(&state);
+    assert_eq!(
+        state
+            .meta_get(scenery_core::state::META_DAEMON_VERSION)
+            .unwrap()
+            .as_deref(),
+        Some(scenery_core::http::RUNNER_VERSION)
+    );
 }

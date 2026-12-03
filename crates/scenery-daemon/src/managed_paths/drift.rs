@@ -199,6 +199,8 @@ impl DriftScanner {
         if super::never_paired(&self.state) {
             return Ok(CycleStats::default());
         }
+        // First sign-in setup (built-in skill, migration) finishes first.
+        let _setup_done = super::setup_gate().read().await;
         super::builtin::refresh_if_modified(&self.state);
         let outcomes = self.scan_once()?;
         let mode = read_policy_mode(&self.state);

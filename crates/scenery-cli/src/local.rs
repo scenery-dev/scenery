@@ -490,7 +490,12 @@ fn restore_inner(env: &LocalEnv) -> Done {
             let state = match AppState::bootstrap_in(env.root.clone()) {
                 Ok(s) => s,
                 Err(e) => {
-                    return Done::new("restore", vec![state_failed("*", &format!("{e:#}"))]);
+                    // Nothing was restored; Scenery's data stays where it is.
+                    let mut d = Done::new("restore", vec![state_failed("*", &format!("{e:#}"))]);
+                    if env.root.as_std_path().exists() {
+                        d.data_kept = Some(Some(mask_data_dir(env)));
+                    }
+                    return d;
                 }
             };
             let done = restore_free_mode(&state, &env.home, true);
@@ -514,6 +519,11 @@ fn restore_inner(env: &LocalEnv) -> Done {
             d
         }
     }
+}
+
+/// Scenery's data folder, `~`-masked.
+fn mask_data_dir(env: &LocalEnv) -> String {
+    crate::uninstall::free::mask_home(&env.home, &env.root.as_std_path().display().to_string())
 }
 
 // ── manage ────────────────────────────────────────────────────────────────────

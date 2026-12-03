@@ -55,11 +55,12 @@ pub(crate) fn detect_in(
     )
 }
 
-/// [`detect_in`] for `scenery scan`, whose contract is to create, change or
-/// lock nothing: `state.db` is opened read-only AND immutable, so SQLite takes
-/// no lock and never creates a journal, `-wal` or `-shm` file beside it.
-/// (`state.db` uses a rollback journal; a peek racing a writer may misread,
-/// which answers FullRunner, the safe side.)
+/// [`detect_in`] for `scenery scan` and `scenery status`, whose contract is to
+/// create or change nothing: `state.db` is opened with
+/// [`scenery_core::state::open_read_only_no_new_files`] (plain read-only with
+/// a 100 ms busy timeout, immutable only when no `-wal` file exists), so no
+/// journal, `-wal` or `-shm` file is created and a peek honors a writing
+/// daemon's lock. A peek that fails answers FullRunner, the safe side.
 pub(crate) fn detect_in_immutable(
     root_dir: &Path,
     home: &Path,
@@ -226,7 +227,7 @@ fn has_session_or_unreadable(state_db: &Path, peek: Peek) -> bool {
             state_db,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ),
-        Peek::Immutable => scenery_core::state::open_read_only_immutable(state_db),
+        Peek::Immutable => scenery_core::state::open_read_only_no_new_files(state_db),
     };
     let rows = opened.and_then(|c| {
         c.busy_timeout(std::time::Duration::from_millis(100))?;

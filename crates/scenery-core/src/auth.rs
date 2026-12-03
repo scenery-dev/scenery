@@ -153,6 +153,37 @@ pub fn remember_identity(state: &AppState, registry_url: &str, user: &UserInfo) 
     state.set_sync_state(ACCOUNT_IDENTITY_KEY, &value.to_string())
 }
 
+/// Drop the cached sign-in identity.
+pub fn forget_identity(state: &AppState) -> Result<()> {
+    state.delete_sync_state(ACCOUNT_IDENTITY_KEY)
+}
+
+/// Best effort, right after a sign-in saved `access_token` for
+/// `registry_url` (pairing, Claude Code `/mcp` Authenticate, a
+/// `SCENERY_TOKEN` PAT): clear the cached identity, ask the registry who the
+/// token belongs to (`/portal/auth/me`) and cache that. Blocking (network).
+///
+/// A failed fetch leaves the cache cleared, never a previous user's
+/// identity. Only the registry URL, email and org name are cached, never a
+/// token. If the saved session changed while the fetch ran (another sign-in),
+/// nothing is cached.
+pub fn refresh_identity(
+    state: &AppState,
+    registry_url: &str,
+    access_token: &str,
+) -> Result<UserInfo> {
+    forget_identity(state).context("could not clear the cached identity")?;
+    let user = AuthClient::new(registry_url)
+        .me(access_token)
+        .context("could not fetch who signed in")?;
+    let current = load_tokens(state, registry_url)?.map(|t| t.access_token);
+    if current.as_deref() != Some(access_token) {
+        anyhow::bail!("the session changed while the identity was fetched; not cached");
+    }
+    remember_identity(state, registry_url, &user).context("could not cache the identity")?;
+    Ok(user)
+}
+
 // ── OAuth flow types ─────────────────────────────────────────────────────────
 
 /// The information needed to drive a browser-based OAuth login.
@@ -1479,6 +1510,59 @@ mod tests {
         assert_eq!(v["email"], "a@b.c");
         assert_eq!(v["org_name"], "Acme");
         state.clear_device_session().unwrap();
+        assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// After a sign-in, the identity is fetched and cached; a failed fetch
+    /// leaves the cache cleared (never the previous user's), and no token is
+    /// ever written into the cache.
+    #[test]
+    fn refresh_identity_caches_or_clears() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("identity-refresh");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let mut server = mockito::Server::new();
+        let url = server.url();
+        let ok = server
+            .mock("GET", "/portal/auth/me")
+            .match_header("authorization", "Bearer tok-new")
+            .with_status(200)
+            .with_body(r#"{"id":"u2","email":"new@b.c","display_name":"N","org_name":"Acme"}"#)
+            .create();
+        let old = UserInfo {
+            id: "u1".into(),
+            email: "old@b.c".into(),
+            display_name: "O".into(),
+            org_id: None,
+            org_name: None,
+        };
+        remember_identity(&state, &url, &old).unwrap();
+        save_tokens(&state, &url, "tok-new", "ref-new").unwrap();
+        let user = refresh_identity(&state, &url, "tok-new").unwrap();
+        ok.assert();
+        assert_eq!(user.email, "new@b.c");
+        let raw = state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap().unwrap();
+        assert!(
+            !raw.contains("tok-new") && !raw.contains("ref-new"),
+            "{raw}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["email"], "new@b.c");
+        assert_eq!(v["org_name"], "Acme");
+
+        // A failed fetch for the next sign-in clears the old identity.
+        server
+            .mock("GET", "/portal/auth/me")
+            .match_header("authorization", "Bearer tok-bad")
+            .with_status(500)
+            .create();
+        save_tokens(&state, &url, "tok-bad", "ref-bad").unwrap();
+        assert!(refresh_identity(&state, &url, "tok-bad").is_err());
+        assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
+
+        // A session replaced while the fetch ran is not cached.
+        assert!(refresh_identity(&state, &url, "tok-new").is_err());
         assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
         let _ = std::fs::remove_dir_all(&root);
     }

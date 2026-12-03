@@ -2,15 +2,18 @@
 //! the Scenery Mac app. It creates no file or folder (no `state.db`, no
 //! `-wal`/`-shm`, no log, no lock), makes no network call, never touches the
 //! keychain, starts nothing and works with the data folder missing.
-//! `state.db` is opened read-only and immutable, only if it exists; a read
-//! that fails gives the conservative value (null, false or 0).
+//! `state.db` is opened only if it exists, read-only with a 100 ms busy
+//! timeout (immutable only when no `-wal` file exists), inside one read
+//! transaction. A value that cannot be read is null or 0; `signed_in` is then
+//! taken from presence (true for a full runner), never a confident "signed
+//! out", and the text output says the state could not be read.
 //!
 //! ```json
 //! {"schema": 1, "command": "status", "presence": "none|free_mode|full_runner",
 //!  "signed_in": false, "user": null, "org": null, "registry": null,
 //!  "daemon_running": false, "install_kind": "pkg|brew|user_agent" | null,
 //!  "mdm_managed": false, "managed": {"skills": 0, "plugins": 0, "mcp": 0},
-//!  "last_sync": null, "backup_location": null}
+//!  "last_sync": null, "backup_location": null, "daemon_version": null}
 //! ```
 //!
 //! Exit 0; 2 when run as root (`--json` then prints
@@ -23,6 +26,7 @@ use camino::Utf8PathBuf;
 use clap::Args;
 use rusqlite::Connection;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -68,6 +72,13 @@ pub(crate) struct StatusReport {
     pub managed: Managed,
     pub last_sync: Option<String>,
     pub backup_location: Option<String>,
+    /// The version the daemon recorded in `state.db` at its last start; null
+    /// for a daemon older than this release or one that never started.
+    pub daemon_version: Option<String>,
+    /// `state.db` exists but could not be read (fully or in part). Not in
+    /// the JSON; the text output says so.
+    #[serde(skip)]
+    pub state_unreadable: bool,
 }
 
 pub fn run(args: StatusArgs) -> Result<i32> {
@@ -137,27 +148,25 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         InstallKind::UserAgent => "user_agent",
     });
     let state_db = env.root.as_std_path().join("state.db");
-    let conn = state_db.is_file().then(|| open(&state_db)).flatten();
-    let count = |sql: &str| -> u64 {
-        conn.as_ref()
-            .and_then(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0)).ok())
-            .map_or(0, |n| n.max(0) as u64)
-    };
-    let text = |sql: &str| -> Option<String> {
-        conn.as_ref()
-            .and_then(|c| c.query_row(sql, [], |r| r.get::<_, String>(0)).ok())
-    };
+    let db = Db::open(&state_db);
 
-    let signed_in = count("SELECT COUNT(*) FROM auth_tokens") > 0;
-    let registry = text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1")
-        .or_else(|| text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
+    let signed_in = match db.count("SELECT COUNT(*) FROM auth_tokens") {
+        Some(n) => n > 0,
+        // Unknown: follow presence, which reads an unreadable `state.db` as
+        // a full runner. Never a confident "signed out".
+        None => presence == RunnerPresence::FullRunner,
+    };
+    let registry = db
+        .text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1")
+        .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
     let (mut user, mut org) = (None, None);
     if signed_in {
-        let identity = text(&format!(
-            "SELECT value FROM sync_state WHERE key = '{}'",
-            scenery_core::auth::ACCOUNT_IDENTITY_KEY
-        ))
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let identity = db
+            .text(&format!(
+                "SELECT value FROM sync_state WHERE key = '{}'",
+                scenery_core::auth::ACCOUNT_IDENTITY_KEY
+            ))
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         if let Some(v) = identity.filter(|v| {
             v.get("registry_url").and_then(|r| r.as_str()).is_some()
                 && v.get("registry_url").and_then(|r| r.as_str()) == registry.as_deref()
@@ -169,20 +178,23 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
     }
 
     let managed = Managed {
-        skills: count(
-            "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'skill' \
-             AND origin IN ('local_managed', 'auto_managed')",
-        ) + count(
-            "SELECT COUNT(*) FROM local_items WHERE kind = 'skill' AND state = 'disabled'",
-        ),
-        plugins: count("SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'plugin'")
-            + count("SELECT COUNT(*) FROM local_items WHERE kind = 'plugin' AND state = 'off'"),
-        mcp: count("SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'mcp'"),
+        skills: managed_skills(&db),
+        plugins: db
+            .count("SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'plugin'")
+            .unwrap_or(0)
+            + db.count("SELECT COUNT(*) FROM local_items WHERE kind = 'plugin' AND state = 'off'")
+                .unwrap_or(0),
+        mcp: managed_mcp(&db),
     };
-    let last_sync = text("SELECT value FROM meta WHERE key = 'last_sync_at'")
+    let last_sync = db
+        .text("SELECT value FROM meta WHERE key = 'last_sync_at'")
         .and_then(|v| v.trim().parse::<i64>().ok())
         .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
         .map(scenery_core::timefmt::to_rfc3339);
+    let daemon_version = db.text(&format!(
+        "SELECT value FROM meta WHERE key = '{}'",
+        scenery_core::state::META_DAEMON_VERSION
+    ));
     let backups = env.root.as_std_path().join("restore-backups");
     let backup_location = backups
         .is_dir()
@@ -202,14 +214,117 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         managed,
         last_sync,
         backup_location,
+        daemon_version,
+        state_unreadable: db.failed.get(),
     }
 }
 
-/// Read-only and immutable: no lock, no journal, no `-wal`/`-shm`.
-fn open(path: &Path) -> Option<Connection> {
-    let c = scenery_core::state::open_read_only_immutable(path).ok()?;
-    c.busy_timeout(Duration::from_millis(100)).ok()?;
-    Some(c)
+/// `state.db`, opened with [`scenery_core::state::open_read_only_no_new_files`]
+/// (only if it exists) and read inside one read transaction, so every value
+/// comes from the same committed state. A failed open or read sets `failed`;
+/// a missing row or table (an older runner's database) is not a failure.
+struct Db {
+    conn: Option<Connection>,
+    failed: std::cell::Cell<bool>,
+}
+
+impl Db {
+    fn open(path: &Path) -> Self {
+        if !path.is_file() {
+            return Self {
+                conn: None,
+                failed: std::cell::Cell::new(false),
+            };
+        }
+        let conn = scenery_core::state::open_read_only_no_new_files(path)
+            .ok()
+            .filter(|c| c.execute_batch("BEGIN").is_ok());
+        Self {
+            failed: std::cell::Cell::new(conn.is_none()),
+            conn,
+        }
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+        let c = self.conn.as_ref()?;
+        match f(c) {
+            Ok(v) => Some(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) if e.to_string().contains("no such table") => None,
+            Err(_) => {
+                self.failed.set(true);
+                None
+            }
+        }
+    }
+
+    fn count(&self, sql: &str) -> Option<u64> {
+        self.read(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0)))
+            .map(|n| n.max(0) as u64)
+    }
+
+    fn text(&self, sql: &str) -> Option<String> {
+        self.read(|c| c.query_row(sql, [], |r| r.get::<_, String>(0)))
+    }
+
+    fn strings(&self, sql: &str) -> Vec<String> {
+        self.read(|c| {
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+    }
+}
+
+/// Every skill Scenery manages on this Mac, each once (by folder name):
+/// free-mode skills (managed or turned off), the user's own skills Scenery
+/// took over, and catalog skills installed from the registry (active
+/// `installed_skills` rows, named by their local folder). Scenery's built-in
+/// skill is not counted.
+fn managed_skills(db: &Db) -> u64 {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    names.extend(db.strings(
+        "SELECT slug FROM managed_path_markers WHERE kind = 'skill' \
+         AND (origin IS NULL OR origin <> 'builtin')",
+    ));
+    names.extend(
+        db.strings("SELECT slug FROM local_items WHERE kind = 'skill' AND state = 'disabled'"),
+    );
+    let local_names: BTreeMap<String, String> = db
+        .strings("SELECT registry_id || char(31) || local_slug FROM skill_local_names")
+        .into_iter()
+        .filter_map(|r| {
+            r.split_once('\u{1f}')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        })
+        .collect();
+    for id in db.strings("SELECT skill_id FROM installed_skills WHERE current_status = 'active'") {
+        let name = local_names.get(&id).cloned().unwrap_or_else(|| {
+            id.rsplit_once('~')
+                .map_or_else(|| id.clone(), |(_, slug)| slug.to_string())
+        });
+        names.insert(name);
+    }
+    names.len() as u64
+}
+
+/// Every MCP server Scenery manages or brokers on this Mac, each once (by
+/// name, case-insensitive): servers it took over from a client config (MCP
+/// markers) and servers installed or brokered from the catalog
+/// (`mcp_installations`).
+fn managed_mcp(db: &Db) -> u64 {
+    let mut names: BTreeSet<String> = db
+        .strings("SELECT slug FROM managed_path_markers WHERE kind = 'mcp'")
+        .into_iter()
+        .map(|n| n.to_lowercase())
+        .collect();
+    names.extend(
+        db.strings("SELECT mcp_server_name FROM mcp_installations")
+            .into_iter()
+            .map(|n| n.to_lowercase()),
+    );
+    names.len() as u64
 }
 
 /// True when a connect to the daemon socket succeeds within 500 ms. Nothing
@@ -248,10 +363,10 @@ fn mask_home(home: &Path, text: &str) -> String {
 fn summary(r: &StatusReport) -> String {
     let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".to_string());
     let yn = |b: bool| if b { "yes" } else { "no" };
-    format!(
+    let mut text = format!(
         "presence: {}\nsigned in: {}\nuser: {}\norg: {}\nregistry: {}\ndaemon running: {}\n\
          install kind: {}\nmanaged by IT (MDM): {}\nmanaged skills: {}\nmanaged plugins: {}\n\
-         managed MCP servers: {}\nlast sync: {}\nbackups: {}\n",
+         managed MCP servers: {}\nlast sync: {}\nbackups: {}\ndaemon version: {}\n",
         r.presence,
         yn(r.signed_in),
         opt(&r.user),
@@ -265,7 +380,15 @@ fn summary(r: &StatusReport) -> String {
         r.managed.mcp,
         opt(&r.last_sync),
         opt(&r.backup_location),
-    )
+        opt(&r.daemon_version),
+    );
+    if r.state_unreadable {
+        text.push_str(
+            "note: Scenery's state could not be read just now, so some values above \
+             may be missing. Run `scenery status` again.\n",
+        );
+    }
+    text
 }
 
 #[cfg(test)]

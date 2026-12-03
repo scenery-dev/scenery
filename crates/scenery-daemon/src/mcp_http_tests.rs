@@ -749,6 +749,15 @@ async fn first_run_device_exchange_runs_signed_in_setup_once() {
     ctx.sync_controller = Arc::clone(&env.controller);
     let (base, local_key) = start_test_listener(ctx).await;
 
+    env.server
+        .mock("GET", "/portal/auth/me")
+        .match_header("authorization", "Bearer portal-access-token")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"id":"u1","email":"pat@example.com","display_name":"P","org_name":"Acme"}"#)
+        .create_async()
+        .await;
+
     let token = TokenOpts::valid(&url).encode();
     for _ in 0..2 {
         let resp = post_mcp(&base, &local_key, Some(&token), initialize_request()).await;
@@ -756,6 +765,23 @@ async fn first_run_device_exchange_runs_signed_in_setup_once() {
     }
     env.assert_setup_ran_once().await;
     env.assert_wire_kicked().await;
+
+    // The identity is cached for `scenery status` (best effort, async).
+    let mut cached = None;
+    for _ in 0..100 {
+        cached = env
+            .state
+            .get_sync_state(scenery_core::auth::ACCOUNT_IDENTITY_KEY)
+            .unwrap();
+        if cached.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let v: serde_json::Value = serde_json::from_str(&cached.expect("identity cached")).unwrap();
+    assert_eq!(v["email"], "pat@example.com");
+    assert_eq!(v["org_name"], "Acme");
+    assert_eq!(v["registry_url"], url.as_str());
 }
 
 #[tokio::test]

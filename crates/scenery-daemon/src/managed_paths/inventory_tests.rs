@@ -551,6 +551,22 @@ fn a_plugin_scenery_turned_off_reads_disabled_and_a_users_own_does_not() {
     assert_eq!(get("pb").enabled, Some(false));
 }
 
+/// Turned off by Scenery, then turned back on by hand in Claude Code while
+/// the `off` row remains: the normal state, never `disabled` with
+/// `enabled: true`.
+#[test]
+fn a_plugin_re_enabled_by_hand_reads_its_normal_state() {
+    let fx = Fixture::new();
+    two_plugins(&fx.home, true);
+    let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+    let db = state_db_with_managed(&fx, &dir);
+    plugin_row(&db, "plugin:claude-code:pa@mk");
+    let inv = fx.collect(Some(&db));
+    let pa = inv.items.iter().find(|i| i.name == "pa").unwrap();
+    assert_eq!(pa.enabled, Some(true));
+    assert_eq!(pa.state, "unmanaged");
+}
+
 #[test]
 fn plugin_state_is_unchanged_without_a_state_db_and_nothing_is_created() {
     let fx = Fixture::new();
