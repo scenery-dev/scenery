@@ -24,6 +24,11 @@
 //!    in place) stays;
 //! 6. delete the marker row (only a `local_managed` one), then the row.
 //!
+//! A skill handed over to sync (state `synced`) is restored like a `managed`
+//! one, with free mode's semantics: its current content goes back to its
+//! original paths. Its sidecar and marker row are the `auto_managed` ones
+//! hand-over wrote, and the hand-over version key goes with the row.
+//!
 //! Every step is idempotent and decided from the disk, so a run cut short at
 //! any point is finished by the next one: an original that already holds the
 //! tree counts as done, a tree that is gone was moved by the earlier run.
@@ -61,7 +66,10 @@
 //! the data dir.
 
 use super::super::conversion::{recover_interrupted, remove_tree};
-use super::super::marker::{delete_marker_row, marker_provenance, ORIGIN_LOCAL_MANAGED};
+use super::super::marker::{
+    delete_marker_row, marker_provenance, read_file_marker, ORIGIN_AUTO_MANAGED,
+    ORIGIN_LOCAL_MANAGED,
+};
 use super::compare::{has_our_sidecar, tree_equal};
 use super::fsops::{drop_aside, move_dir, set_aside_dir, sync_dir_modes};
 use super::lock::try_lock_commands;
@@ -72,11 +80,12 @@ use super::paths::{
 };
 use super::record::{validate_info, PendingInfo};
 use super::recover::recover_pending_locked;
+use super::HANDOVER_VERSION_KEY_PREFIX;
 use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
 use rusqlite::Connection;
 use scenery_core::{
-    local_state::{self, LocalItem},
+    local_state::{self, LocalItem, STATE_SYNCED},
     restore_journal::RestoreJournal,
     safe_copy::{copy_tree, unique_token},
     safe_path::validate_single_component,
@@ -399,7 +408,9 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     };
     let mut notes = keep_leftover_asides(ctx, slug, manage_record.as_deref(), set_aside)?;
     let placed = match row.state.as_str() {
-        "managed" | "disabled" => restore_live(ctx, row, slug, &originals, set_aside, &mut notes)?,
+        "managed" | "disabled" | STATE_SYNCED => {
+            restore_live(ctx, row, slug, &originals, set_aside, &mut notes)?
+        }
         "removed" => {
             let backup = rec
                 .and_then(|r| r.removed_backup)
@@ -416,12 +427,39 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     };
     let canonical = canonical_path(ctx.home, slug);
     let key = skey(&canonical);
-    if marker_provenance(ctx.conn, &key).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED) {
+    if marker_is_ours(ctx.conn, &key, row) {
         delete_marker_row(ctx.conn, &key).map_err(|e| ctx.m(e))?;
     }
     ctx.crash(RestoreStage::AfterMarker)?;
+    if row.state == STATE_SYNCED {
+        ctx.conn
+            .execute(
+                "DELETE FROM sync_state WHERE key = ?1",
+                [format!("{HANDOVER_VERSION_KEY_PREFIX}{slug}")],
+            )
+            .map_err(|e| ctx.m(e))?;
+    }
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
     Ok(restored_message(&placed, notes))
+}
+
+/// Is the canonical marker row Scenery's for this row: free mode's, or, for a
+/// skill handed over to sync, the `auto_managed` one hand-over wrote?
+fn marker_is_ours(conn: &Connection, key: &str, row: &LocalItem) -> bool {
+    let origin = marker_provenance(conn, key).origin;
+    origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED)
+        || (row.state == STATE_SYNCED && origin.as_deref() == Some(ORIGIN_AUTO_MANAGED))
+}
+
+/// Does `dir` carry Scenery's sidecar for this row: free mode's, or, for a
+/// skill handed over to sync, the `auto_managed` one? Read-only.
+fn has_row_sidecar(dir: &Path, row: &LocalItem) -> bool {
+    has_our_sidecar(dir)
+        || (row.state == STATE_SYNCED
+            && read_file_marker(dir)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.origin.as_deref() == Some(ORIGIN_AUTO_MANAGED)))
 }
 
 fn restored_message(placed: &[String], notes: Vec<String>) -> String {
@@ -545,7 +583,8 @@ fn restore_live(
     notes: &mut Vec<String>,
 ) -> Step<Vec<String>> {
     let canonical = canonical_path(ctx.home, slug);
-    let managed = row.state == "managed";
+    // A skill handed over to sync is still in the shared folder.
+    let managed = row.state != "disabled";
 
     // 1. The Claude Code link.
     let claude_link = claude_link_path(ctx.home, slug);
@@ -562,11 +601,8 @@ fn restore_live(
     };
     let ours = is_real_dir(&src)
         && (!managed
-            || has_our_sidecar(&src)
-            || marker_provenance(ctx.conn, &skey(&canonical))
-                .origin
-                .as_deref()
-                == Some(ORIGIN_LOCAL_MANAGED));
+            || has_row_sidecar(&src, row)
+            || marker_is_ours(ctx.conn, &skey(&canonical), row));
     if !ours {
         // Moved by an earlier run cut short, or gone: fill what is missing
         // from the backups.
@@ -580,7 +616,7 @@ fn restore_live(
     }
 
     // 2. The sidecar.
-    if has_our_sidecar(&src) {
+    if has_row_sidecar(&src, row) {
         fs::remove_file(src.join(SIDECAR))
             .map_err(|e| format!("could not remove Scenery's marker file: {}.", ctx.m(e)))?;
     }

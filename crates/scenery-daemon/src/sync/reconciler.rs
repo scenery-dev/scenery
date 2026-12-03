@@ -3069,32 +3069,7 @@ pub(crate) async fn install_verified_version(
     registry_url: &str,
     pusher: Option<&ManagedPathsPusher>,
 ) -> Result<()> {
-    // Revoke gate lives here, not only in the callers, so no present or
-    // future caller can install a revoked artifact. Whole-skill revokes block;
-    // a version-scoped one blocks only that version. Fail closed.
-    {
-        let (st, id, ver) = (
-            Arc::clone(state),
-            registry_key_for(state, skill_id),
-            version.to_string(),
-        );
-        let revoked = tokio::task::spawn_blocking(move || {
-            revocation::is_revoked(&st, "skill", &id, Some(&ver))
-        })
-        .await
-        .unwrap_or(Ok(true))
-        .unwrap_or_else(|e| {
-            warn!(error = %e, "reconciler: revocation check failed; refusing install");
-            true
-        });
-        if revoked {
-            warn!(
-                skill_id,
-                version, "reconciler: install blocked — skill is revoked"
-            );
-            anyhow::bail!("install of {skill_id}@{version} blocked: skill is revoked");
-        }
-    }
+    revoke_gate(state, skill_id, version).await?;
 
     // Never overwrite an edit that is not uploaded yet (still settling, offline
     // or held): the live tree differs from the marker baseline. Skip this
@@ -3108,6 +3083,102 @@ pub(crate) async fn install_verified_version(
         return Ok(());
     }
 
+    install_layout(
+        installation_id,
+        skill_id,
+        version,
+        state,
+        registry_url,
+        false,
+    )
+    .await?;
+
+    // F2: Push the skill into ~/.claude/skills/ after the install.
+    forget_local_branch(state, skill_id, version);
+    if crate::managed_paths::local::is_handover_version(state, skill_id, version) {
+        // The registered copy of a free-mode skill handed over to sync: the
+        // user's tree IS this version (the registry's `SKILL.md` is the
+        // compiled one), so nothing is written over it.
+        info!(
+            skill_id,
+            version, "reconciler: handed-over version, the user's copy is kept as it is"
+        );
+        if let Err(e) = crate::managed_paths::projection_outcome::record(
+            state,
+            skill_id,
+            &crate::managed_paths::projection_outcome::ProjectionOutcome::Ok,
+        ) {
+            warn!(skill_id, error = %e, "reconciler: could not record native projection outcome");
+        }
+        return Ok(());
+    }
+    push_skill_to_claude(pusher, skill_id, Some(&installation_id.to_string()), state);
+
+    Ok(())
+}
+
+/// Revoke gate, then flip to or download-and-install `version` into
+/// `<root>/skills/<local_name>/`, record `installed_skills`, report
+/// `installed`. Never touches `~/.agents` or `~/.claude`.
+/// [`install_verified_version`] calls it, then pushes.
+pub(crate) async fn install_layout_only(
+    installation_id: Uuid,
+    local_name: &str,
+    version: &str,
+    state: &Arc<AppState>,
+    registry_url: &str,
+) -> Result<()> {
+    revoke_gate(state, local_name, version).await?;
+    install_layout(
+        installation_id,
+        local_name,
+        version,
+        state,
+        registry_url,
+        true,
+    )
+    .await
+}
+
+/// Revoke gate lives here, not only in the callers, so no present or future
+/// caller can install a revoked artifact. Whole-skill revokes block; a
+/// version-scoped one blocks only that version. Fail closed.
+async fn revoke_gate(state: &Arc<AppState>, skill_id: &str, version: &str) -> Result<()> {
+    let (st, id, ver) = (
+        Arc::clone(state),
+        registry_key_for(state, skill_id),
+        version.to_string(),
+    );
+    let revoked =
+        tokio::task::spawn_blocking(move || revocation::is_revoked(&st, "skill", &id, Some(&ver)))
+            .await
+            .unwrap_or(Ok(true))
+            .unwrap_or_else(|e| {
+                warn!(error = %e, "reconciler: revocation check failed; refusing install");
+                true
+            });
+    if revoked {
+        warn!(
+            skill_id,
+            version, "reconciler: install blocked — skill is revoked"
+        );
+        anyhow::bail!("install of {skill_id}@{version} blocked: skill is revoked");
+    }
+    Ok(())
+}
+
+/// The versioned layout part of an install: flip `active` to a version that
+/// is already local, or download and install it, then report `installed`.
+/// `record_row` also makes sure the `installed_skills` row exists after a
+/// flip (a flip alone only updates an existing row).
+async fn install_layout(
+    installation_id: Uuid,
+    skill_id: &str,
+    version: &str,
+    state: &Arc<AppState>,
+    registry_url: &str,
+    record_row: bool,
+) -> Result<()> {
     let skill_id = skill_id.to_string();
     let version = version.to_string();
     let state_clone = Arc::clone(state);
@@ -3121,13 +3192,16 @@ pub(crate) async fn install_verified_version(
             version, "reconciler: version already local — flipping symlink"
         );
         flip_active_symlink(Arc::clone(&state_clone), skill_id.clone(), version.clone()).await?;
+        if record_row {
+            let (st, id, ver) = (Arc::clone(state), skill_id.clone(), version.clone());
+            tokio::task::spawn_blocking(move || {
+                record_installed_row(&st, &id, &ver, installation_id)
+            })
+            .await
+            .context("record installed_skills task panicked")??;
+        }
         report_installation_status(installation_id, "installed", None, &reg_url, &state_clone)
             .await;
-
-        // F2: Push the skill into ~/.claude/skills/ after symlink flip.
-        forget_local_branch(state, &skill_id, &version);
-        push_skill_to_claude(pusher, &skill_id, Some(&installation_id.to_string()), state);
-
         return Ok(());
     }
 
@@ -3153,11 +3227,34 @@ pub(crate) async fn install_verified_version(
     .context("install_blocking task panicked")??;
 
     report_installation_status(installation_id, "installed", None, &reg_url, state).await;
+    Ok(())
+}
 
-    // F2: Push the skill into ~/.claude/skills/ after successful install.
-    forget_local_branch(state, &skill_id, &version);
-    push_skill_to_claude(pusher, &skill_id, Some(&installation_id.to_string()), state);
-
+/// Make sure `installed_skills` has `skill_id` at `version` with this
+/// installation id (the flip path only updates an existing row).
+fn record_installed_row(
+    state: &AppState,
+    skill_id: &str,
+    version: &str,
+    installation_id: Uuid,
+) -> Result<()> {
+    let install_root = skill_install_root(state, skill_id)?;
+    let conn = rusqlite::Connection::open(&state.db_path)
+        .context("failed to open state DB to record the install")?;
+    conn.execute(
+        "INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status) \
+         VALUES (?1, ?2, ?3, 'stable', 'active') \
+         ON CONFLICT(skill_id) DO UPDATE SET active_version = excluded.active_version, \
+           current_status = 'active'",
+        rusqlite::params![skill_id, version, install_root.as_str()],
+    )
+    .context("failed to record installed_skills")?;
+    conn.execute(
+        "UPDATE installed_skills SET installation_id = ?1, source = 'registry', deactivated = 0 \
+         WHERE skill_id = ?2",
+        rusqlite::params![installation_id.to_string(), skill_id],
+    )
+    .context("failed to record installation_id")?;
     Ok(())
 }
 

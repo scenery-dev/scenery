@@ -73,7 +73,7 @@ use scenery_core::state::AppState;
 use std::{path::PathBuf, sync::Arc};
 use tracing::{info, warn};
 
-pub use conversion::recover_interrupted as recover_interrupted_conversions;
+pub use conversion::recover_daemon_conversions as recover_interrupted_conversions;
 
 // ── Never-paired guard ────────────────────────────────────────────────────────
 

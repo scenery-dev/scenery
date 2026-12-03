@@ -101,3 +101,14 @@ fn schema_applies_to_an_existing_db() {
         .unwrap();
     assert_eq!(rows, 1);
 }
+
+#[test]
+fn synced_state_round_trips() {
+    let conn = ephemeral_schema_connection().unwrap();
+    let it = item("skill:shared:notes", STATE_SYNCED);
+    upsert(&conn, &it).unwrap();
+    assert_eq!(
+        get(&conn, "skill:shared:notes").unwrap().unwrap().state,
+        "synced"
+    );
+}

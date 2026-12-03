@@ -43,13 +43,18 @@ use super::compare::{has_our_sidecar, is_subset};
 use super::fsops::{move_dir, remove_any, SourceChangedDuringCopy};
 use super::ops::{is_empty_dir, is_real_dir, LinkStatus, Op, OpCtx, OpRecord, OpStage};
 use super::paths::{exists_no_follow, skey};
+use super::SYNCED_MSG;
 use super::{LocalOutcome, LocalResult};
 use anyhow::Context;
+use scenery_core::local_state::STATE_SYNCED;
 use scenery_core::{restore_journal::sha256_hex, skill_tree::survey};
 use std::fs;
 
 /// Turn off a `managed` skill. See the module docs.
 pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult {
+    if ctx.row.state == STATE_SYNCED {
+        return ctx.result(LocalOutcome::Refused, SYNCED_MSG);
+    }
     if ctx.row.state != "managed" {
         return ctx.result(
             LocalOutcome::NotFound,

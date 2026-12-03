@@ -278,6 +278,9 @@ pub async fn run_once_with(
         debug!("discoveries: never paired — skipping");
         return Ok(0);
     }
+    // Free-mode skills become the user's own private skills (a no-op with no
+    // free-mode data). Runs even when nothing new is discovered.
+    super::local::run_handover_tick(&state, &registry_url).await;
 
     // The daemon runs on a current-thread Tokio executor (see the
     // spawn_blocking discipline doc at the top of `lib.rs`) — any blocking
@@ -669,7 +672,8 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
 }
 
 /// The `~/.agents/skills/<slug>` path (raw and canonical) of every free-mode
-/// skill: a `local_items` skill row in any state but `removed`. Free mode owns
+/// skill: a `local_items` skill row in any state but `removed` and `synced`
+/// (handed over: its `auto_managed` marker row keeps it out). Free mode owns
 /// these even while no marker row says so (`enable` puts the tree back before
 /// it writes the row). A row whose path is not exactly
 /// `~/.agents/skills/<slug>` is ignored. A missing table or a failed query
@@ -682,7 +686,7 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
     let rows: Vec<(String, Option<String>)> = conn
         .prepare(
             "SELECT slug, canonical_path FROM local_items \
-             WHERE kind = 'skill' AND state != 'removed'",
+             WHERE kind = 'skill' AND state NOT IN ('removed', 'synced')",
         )
         .and_then(|mut st| {
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

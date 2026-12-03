@@ -15,8 +15,8 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_skill, enable_skill, manage_skill, plugin_preflight, remove_skill, set_plugin_enabled,
-    LocalOutcome, LocalResult, SkillSource,
+    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, plugin_preflight,
+    remove_skill, set_plugin_enabled, LocalOutcome, LocalResult, SkillSource,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -378,6 +378,10 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
             }
             IdKind::Skill => match state.get() {
+                // A running daemon owns its conversions in flight: leave them.
+                Ok(s) if on && env.presence == RunnerPresence::FullRunner => {
+                    enable_skill_under_runner(s, &env.home, id)
+                }
                 Ok(s) if on => enable_skill(s, &env.home, id),
                 Ok(s) => disable_skill(s, &env.home, id),
                 Err(e) => state_failed(id, &e),

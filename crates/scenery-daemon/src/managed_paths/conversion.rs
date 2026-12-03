@@ -362,10 +362,41 @@ pub struct RecoveryReport {
     pub failed: Vec<String>,
 }
 
+/// Whose interrupted conversions a recovery acts on. Free mode's conversions
+/// (`scenery local manage`) are the ones with `strong_remove`; every other
+/// conversion is the daemon's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Any,
+    Daemon,
+    FreeMode,
+}
+
 /// Roll back (or finish cleaning up) every conversion that was interrupted by
-/// a crash or power loss. Called once at daemon startup, before anything can
-/// push. Never fails: problems are logged and reported.
+/// a crash or power loss, the daemon's and free mode's. Free-mode commands
+/// run it first, under the command lock. Never fails: problems are logged and
+/// reported.
 pub fn recover_interrupted(state: &AppState) -> RecoveryReport {
+    recover_owned(state, Owner::Any)
+}
+
+/// [`recover_interrupted`] for the daemon's own conversions only. Called once
+/// at daemon startup, before anything can push. A free-mode conversion is
+/// left alone: a `scenery local manage` may be running right now (it holds
+/// the command lock, the daemon start does not), and free mode recovers its
+/// own under that lock.
+pub fn recover_daemon_conversions(state: &AppState) -> RecoveryReport {
+    recover_owned(state, Owner::Daemon)
+}
+
+/// [`recover_interrupted`] for free mode's conversions only. The caller holds
+/// the free-mode command lock, so none of them is in flight; the daemon's
+/// own are left alone (one may be in flight).
+pub fn recover_free_mode_conversions(state: &AppState) -> RecoveryReport {
+    recover_owned(state, Owner::FreeMode)
+}
+
+fn recover_owned(state: &AppState, owner: Owner) -> RecoveryReport {
     let mut report = RecoveryReport::default();
     let root = state.root_dir.as_std_path();
     let Ok(entries) = fs::read_dir(intent_dir(root)) else {
@@ -380,6 +411,13 @@ pub fn recover_interrupted(state: &AppState) -> RecoveryReport {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
+        if owner != Owner::Any {
+            // An unreadable intent is the daemon's to report, as before.
+            let free_mode = read_intent(&path).is_ok_and(|i| i.strong_remove);
+            if free_mode != (owner == Owner::FreeMode) {
+                continue;
+            }
+        }
         match recover_one(root, &path) {
             Ok(Phase::Marked) => report.finished.push(name),
             Ok(_) => report.rolled_back.push(name),
@@ -399,11 +437,15 @@ pub fn recover_interrupted(state: &AppState) -> RecoveryReport {
     report
 }
 
-fn recover_one(root_dir: &Path, intent_file: &Path) -> Result<Phase> {
+fn read_intent(intent_file: &Path) -> Result<Intent> {
     let text = fs::read_to_string(intent_file)
         .with_context(|| format!("conversion: reading {}", intent_file.display()))?;
-    let intent: Intent = serde_json::from_str(&text)
-        .with_context(|| format!("conversion: parsing {}", intent_file.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("conversion: parsing {}", intent_file.display()))
+}
+
+fn recover_one(root_dir: &Path, intent_file: &Path) -> Result<Phase> {
+    let intent = read_intent(intent_file)?;
     validate_intent(root_dir, &intent)?;
     roll_back_intent(root_dir, intent_file, &intent)?;
     Ok(intent.phase)

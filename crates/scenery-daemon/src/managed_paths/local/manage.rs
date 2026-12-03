@@ -349,7 +349,12 @@ fn recover_earlier_attempts(
     }
     // A turned-off skill (or one still mid-operation) owns this slug: its
     // only copy is in Scenery's data folder. Never replace its row.
-    let blocked = match local_state::get(conn, &row_id(slug)) {
+    let row = local_state::get(conn, &row_id(slug));
+    if matches!(&row, Ok(Some(r)) if r.state == local_state::STATE_SYNCED) {
+        fill_unset(out, sources, LocalOutcome::Refused, super::SYNCED_MSG);
+        return false;
+    }
+    let blocked = match row {
         Ok(Some(row)) => {
             row.state == "disabled"
                 || parse_record(row.prev_value.as_deref()).is_some_and(|r| r.op.is_some())

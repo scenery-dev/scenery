@@ -16,6 +16,7 @@ use super::record::{
 };
 use super::{is_local_entry, Hooks, LocalOutcome, LocalResult, SIDECAR};
 use rusqlite::Connection;
+use scenery_core::local_state::STATE_SYNCED;
 use scenery_core::{
     local_state::{self, LocalItem},
     restore_journal::RestoreJournal,
@@ -70,7 +71,9 @@ pub(super) fn recover_pending_locked(
     let mut results = Vec::new();
     for row in rows.into_iter().filter(|r| r.kind == "skill") {
         let pending = row.state == "pending";
-        let leftover = row.state == "managed" && row.prev_value.is_some();
+        // A skill handed over to sync keeps its manage record: same cleanup.
+        let leftover =
+            (row.state == "managed" || row.state == STATE_SYNCED) && row.prev_value.is_some();
         if !pending && !leftover {
             continue;
         }

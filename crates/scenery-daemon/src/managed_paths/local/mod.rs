@@ -57,7 +57,10 @@
 //!
 //! # Layout
 //!
-//! `manage` (plan and execution), `recover` (undo and recovery), `record`
+//! `handover` (a signed-in daemon takes each `managed` skill over as the
+//! user's own private skill, state `synced`; turn off and remove then refuse
+//! it, restore still puts it back), `manage` (plan and execution), `recover`
+//! (undo and recovery), `record`
 //! (the `local_items` row), `fsops` (moves, set-aside, asides), `compare`
 //! (tree comparisons), `paths` (containment and path builders), `lock` (the
 //! command lock). Shared helpers are `pub(super)` and state what they never
@@ -65,6 +68,7 @@
 
 mod compare;
 mod fsops;
+mod handover;
 mod lock;
 mod manage;
 mod ops;
@@ -78,6 +82,9 @@ mod toggle;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
 use anyhow::Result;
+pub use handover::{
+    is_handover_version, run_handover_tick, HandoverSummary, HANDOVER_VERSION_KEY_PREFIX,
+};
 use lock::try_lock_commands;
 use manage::manage_skill_with;
 use paths::mask;
@@ -154,6 +161,9 @@ pub struct SkillSource {
     /// The tree hash the scan saw; a mismatch means the skill changed since.
     pub expected_hash: Option<String>,
 }
+
+/// What turn off and remove answer for a skill handed over to sync.
+const SYNCED_MSG: &str = "This skill syncs with your organization now; manage it in Scenery.";
 
 /// Name of the sidecar Scenery writes into a managed skill.
 const SIDECAR: &str = ".scenery-managed.json";
@@ -254,6 +264,15 @@ pub fn disable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
 /// either path. See `toggle.rs`.
 pub fn enable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command(state, home, id, &ops::OpHooks::real(), toggle::enable)
+}
+
+/// `enable_skill` without `recover_interrupted` (conversion intents belong to
+/// the daemon). For `scenery local enable` while a full runner is present:
+/// the daemon may be converting another skill right now, and rolling that
+/// back would break it. Free mode's own interrupted conversions are still
+/// recovered (none can be in flight: they run under the command lock).
+pub fn enable_skill_under_runner(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    ops::run_command_under_runner(state, home, id, &ops::OpHooks::real(), toggle::enable)
 }
 
 /// Remove a `managed` or `disabled` skill: the current tree is backed up

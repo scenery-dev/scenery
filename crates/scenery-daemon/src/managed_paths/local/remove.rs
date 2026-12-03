@@ -27,13 +27,18 @@ use super::compare::{is_subset, tree_equal};
 use super::fsops::{back_up_local, remove_any, sync_dir_modes};
 use super::ops::{is_real_dir, LinkStatus, Op, OpCtx, OpRecord, OpStage};
 use super::paths::exists_no_follow;
+use super::SYNCED_MSG;
 use super::{LocalOutcome, LocalResult};
+use scenery_core::local_state::STATE_SYNCED;
 use scenery_core::restore_journal::RestoreJournal;
 use std::path::{Path, PathBuf};
 
 /// Remove a `managed` or `disabled` skill. See the module docs.
 pub(super) fn remove(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult {
     let from = ctx.row.state.clone();
+    if from == STATE_SYNCED {
+        return ctx.result(LocalOutcome::Refused, SYNCED_MSG);
+    }
     let tree = match from.as_str() {
         "managed" => ctx.canonical.clone(),
         "disabled" => ctx.disabled.clone(),

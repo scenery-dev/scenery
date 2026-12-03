@@ -331,3 +331,76 @@ fn unreadable_plugin_files_fail_or_refuse_without_state() {
     assert_eq!(d.results[0].result, LocalOutcome::Unsupported);
     assert!(!env.root.as_std_path().exists());
 }
+
+/// `scenery local enable` with a full runner present leaves the daemon's
+/// conversion in flight (its intent and staging dir) alone.
+#[test]
+fn enable_with_full_runner_keeps_conversion_intents() {
+    let _lock = crate::HOME_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FullRunner, tmp.path());
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &env.home);
+    let skill = env.home.join(".claude/skills/a");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: a\n---\nbody\n").unwrap();
+    let state = AppState::bootstrap_in(env.root.clone()).unwrap();
+    let r = manage_skill(
+        &state,
+        &env.home,
+        "a",
+        &[SkillSource {
+            id: "skill:claude:a".into(),
+            path: skill,
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
+    let r = disable_skill(&state, &env.home, "skill:shared:a");
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+
+    // The daemon is converting `b` in place right now.
+    let agents = env.home.join(".agents/skills");
+    std::fs::create_dir_all(agents.join("b")).unwrap();
+    std::fs::write(agents.join("b/SKILL.md"), "b").unwrap();
+    let staging = agents.join(".b.scenery-staging-t1");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("SKILL.md"), "b staged").unwrap();
+    let intents = env.root.as_std_path().join("conversions-in-progress");
+    std::fs::create_dir_all(&intents).unwrap();
+    let intent = intents.join("b.json");
+    std::fs::write(
+        &intent,
+        serde_json::json!({
+            "slug": "b",
+            "target": agents.join("b"),
+            "staging": staging,
+            "old": agents.join(".b.scenery-old-t1"),
+            "phase": "staging",
+            "started": "2026-12-02T00:00:00Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let d = toggle(&["skill:shared:a".to_string()], true, &env);
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Enabled,
+        "{}",
+        d.results[0].message
+    );
+    assert!(
+        intent.exists(),
+        "the daemon's conversion intent was rolled back"
+    );
+    assert!(staging.exists(), "the daemon's staging dir was removed");
+    assert_eq!(std::fs::read(agents.join("b/SKILL.md")).unwrap(), b"b");
+}

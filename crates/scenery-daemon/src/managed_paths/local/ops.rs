@@ -23,7 +23,7 @@
 //! deleted ([`validate_row`]); the turned-off location is always derived
 //! (`<data>/disabled/<slug>`), never read from the row.
 
-use super::super::conversion::recover_interrupted;
+use super::super::conversion::{recover_free_mode_conversions, recover_interrupted};
 use super::super::links::{link_is_intact, LinkMode};
 use super::super::marker::{delete_marker_row, marker_provenance, ORIGIN_LOCAL_MANAGED};
 use super::fsops::remove_any;
@@ -444,6 +444,29 @@ pub(super) fn run_command(
     hooks: &OpHooks,
     act: Act,
 ) -> LocalResult {
+    run_command_with(state, home, id, hooks, act, false)
+}
+
+/// [`run_command`] while a full runner is present: only free mode's own
+/// interrupted conversions are recovered, never the daemon's.
+pub(super) fn run_command_under_runner(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    hooks: &OpHooks,
+    act: Act,
+) -> LocalResult {
+    run_command_with(state, home, id, hooks, act, true)
+}
+
+fn run_command_with(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    hooks: &OpHooks,
+    act: Act,
+    under_runner: bool,
+) -> LocalResult {
     let not_found = || {
         LocalResult::new(
             id,
@@ -467,7 +490,11 @@ pub(super) fn run_command(
             ))
         }
     };
-    recover_interrupted(state);
+    if under_runner {
+        recover_free_mode_conversions(state);
+    } else {
+        recover_interrupted(state);
+    }
     let root = state.root_dir.as_std_path();
     let conn = match Connection::open(&state.db_path) {
         Ok(c) => c,

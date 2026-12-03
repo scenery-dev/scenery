@@ -7,6 +7,12 @@
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
+/// `local_items.state` of a free-mode skill a signed-in daemon has handed
+/// over to sync: it is now the user's own private skill, owned by the paid
+/// paths (marker origin `auto_managed`). The row keeps its original paths and
+/// backups, so restore still puts the user's current content back.
+pub const STATE_SYNCED: &str = "synced"; // a free-mode skill handed over to sync
+
 /// A free-mode record of one item (skill or plugin).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalItem {
@@ -15,7 +21,7 @@ pub struct LocalItem {
     /// `skill` or `plugin`.
     pub kind: String,
     pub slug: String,
-    /// `managed`, `disabled`, `removed` or `off`.
+    /// `managed`, `disabled`, `removed`, [`STATE_SYNCED`] or `off`.
     pub state: String,
     /// Skills: the absolute `~/.agents/skills/<slug>` path.
     pub canonical_path: Option<String>,
