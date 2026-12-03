@@ -192,6 +192,37 @@ struct ProcessExecutorTests {
         #expect(kill(pid, 0) == -1 && errno == ESRCH, "the child still runs")
     }
 
+    /// The helper exits but a child it started still holds the pipes: the
+    /// call must still end at the timeout.
+    @Test func child_holding_the_pipes_times_out() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("pid")
+        let script = "sleep 30 & echo $! > '\(pidFile.path)'; echo done"
+        let start = Date()
+        var timedOut = false
+        do {
+            _ = try await ProcessExecutor().run(sh, ["-c", script], environment: ["PATH": "/usr/bin:/bin"], timeout: 0.5)
+        } catch RunnerError.timedOut {
+            timedOut = true
+        }
+        let pidText = try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pid = pid_t(pidText) { kill(pid, SIGKILL) }
+        #expect(timedOut)
+        #expect(Date().timeIntervalSince(start) < 10)
+    }
+
+    /// Only a process we killed for the timeout counts as timed out; one that
+    /// exited by itself keeps its output even if the timer fired meanwhile.
+    @Test func timeout_applies_only_to_a_process_we_killed() {
+        #expect(ProcessExecutor.wasKilledForTimeout(timedOut: true, bySignal: true, status: SIGTERM))
+        #expect(ProcessExecutor.wasKilledForTimeout(timedOut: true, bySignal: true, status: SIGKILL))
+        #expect(!ProcessExecutor.wasKilledForTimeout(timedOut: true, bySignal: false, status: 0))
+        #expect(!ProcessExecutor.wasKilledForTimeout(timedOut: true, bySignal: true, status: SIGSEGV))
+        #expect(!ProcessExecutor.wasKilledForTimeout(timedOut: false, bySignal: true, status: SIGTERM))
+    }
+
     @Test func missing_executable_is_launch_failed() async throws {
         do {
             _ = try await ProcessExecutor().run(

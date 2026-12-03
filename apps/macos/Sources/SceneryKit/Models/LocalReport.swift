@@ -9,6 +9,14 @@ public struct LocalReport: Codable, Equatable {
     /// `restore` only: `~`-masked folders Scenery's copy went to because the
     /// original path holds something else.
     public let setAside: [String]?
+
+    public init(schema: Int, command: String, presence: Presence, results: [LocalItemResult], setAside: [String]?) {
+        self.schema = schema
+        self.command = command
+        self.presence = presence
+        self.results = results
+        self.setAside = setAside
+    }
 }
 
 public enum Presence: String, Codable {
@@ -26,6 +34,13 @@ public struct LocalItemResult: Codable, Equatable {
     public let message: String
     /// Source ids to choose between, for `conflict`.
     public let candidates: [String]
+
+    public init(id: String, result: LocalOutcome, message: String, candidates: [String]) {
+        self.id = id
+        self.result = result
+        self.message = message
+        self.candidates = candidates
+    }
 }
 
 public enum LocalOutcome: String, Codable {

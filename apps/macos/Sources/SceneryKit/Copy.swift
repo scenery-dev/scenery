@@ -11,7 +11,20 @@ public enum CopyKey: String, CaseIterable {
     // Welcome
     case welcomeTitle
     case welcomeBody
-    case scanButton
+    case scanButton, scanning
+
+    // Results
+    case resultsTitle, scanAgain, scannedAt
+    case countSkillOne, countSkillMany, countPluginOne, countPluginMany, countMcpOne, countMcpMany
+    case basicCheckScope, saveFailedNote
+    case clientShared
+    case kindSkill, kindPlugin, kindMcp, kindUnknown
+    case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore
+    case stateManaged, stateOff, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
+
+    // Errors
+    case tryAgain
+    case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
 }
 
 /// Every user-facing string. Honest wording only: never "safe" or "clean"
@@ -41,11 +54,73 @@ public enum Copy {
             return "Scenery lists your skills, plugins and MCP servers. The scan runs on this Mac and nothing is sent."
         case .scanButton:
             return "Scan this Mac"
+        case .scanning: return "Scanning this Mac…"
+
+        case .resultsTitle: return "Found on this Mac"
+        case .scanAgain: return "Scan again"
+        case .scannedAt: return "scanned %@"
+        case .countSkillOne: return "1 skill"
+        case .countSkillMany: return "%d skills"
+        case .countPluginOne: return "1 plugin"
+        case .countPluginMany: return "%d plugins"
+        case .countMcpOne: return "1 MCP server"
+        case .countMcpMany: return "%d MCP servers"
+        case .basicCheckScope:
+            return "The basic check looks for dangerous commands and data exfiltration only. The full scan is part of Scenery for teams."
+        case .saveFailedNote:
+            return "This scan could not be saved, so it will not be here next time you open Scenery."
+        case .clientShared: return "Shared · ~/.agents/skills"
+        case .kindSkill: return "skill"
+        case .kindPlugin: return "plugin"
+        case .kindMcp: return "MCP server"
+        case .kindUnknown: return "other"
+        case .checkNoIndicators: return "Basic check: no known indicators"
+        case .checkIncomplete: return "Not fully checked"
+        case .checkNotChecked: return "Not checked"
+        case .checkFinding: return "finding"
+        case .checkMore: return " (+%d more)"
+        case .stateManaged: return "managed · all clients"
+        case .stateOff: return "off"
+        case .stateOn: return "on"
+        case .stateProtected: return "built in · left alone"
+        case .stateListedOnly: return "listed only"
+        case .stateTeamsFeature: return "Teams feature"
+
+        case .tryAgain: return "Try again"
+        case .errorHelperMissing:
+            return "The part of Scenery that scans is missing from this app. Download Scenery again."
+        case .errorSchema:
+            return "The scanner in this app answered in a format this version cannot read. Download Scenery again."
+        case .errorUnreadable:
+            return "The scan did not finish properly. Try again."
+        case .errorRoot:
+            return "Scenery scans the account you are signed in to. Open it without administrator rights."
+        case .errorTimedOut:
+            return "The scan took too long and was stopped. Try again."
+        case .errorLaunch:
+            return "Scenery could not start its scanner. Try again, or download Scenery again."
+        case .errorUsage:
+            return "The scanner did not accept the request. Download Scenery again."
         }
     }
 
     /// `text(key)` as a `String(format:)` template.
     public static func format(_ key: CopyKey, _ args: CVarArg...) -> String {
         String(format: text(key), arguments: args)
+    }
+}
+
+extension Copy {
+    /// Plain text for a runner failure.
+    public static func message(for error: RunnerError) -> String {
+        switch error {
+        case .helperMissing: return text(.errorHelperMissing)
+        case .incompatibleSchema: return text(.errorSchema)
+        case .unreadableOutput: return text(.errorUnreadable)
+        case .usage: return text(.errorUsage)
+        case .rootRefused: return text(.errorRoot)
+        case .timedOut: return text(.errorTimedOut)
+        case .launchFailed: return text(.errorLaunch)
+        }
     }
 }

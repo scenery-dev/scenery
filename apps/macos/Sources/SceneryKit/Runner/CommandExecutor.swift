@@ -29,6 +29,8 @@ public protocol CommandExecutor: Sendable {
 public struct ProcessExecutor: CommandExecutor {
     /// How long a timed-out process gets between SIGTERM and SIGKILL.
     static let killGrace: TimeInterval = 2
+    /// How long output may still arrive after the process exited past the timeout.
+    static let pipeGrace: TimeInterval = 1
 
     public init() {}
 
@@ -54,9 +56,10 @@ public struct ProcessExecutor: CommandExecutor {
             drains.enter()
             drains.enter()
             process.terminationHandler = { p in
-                // A killed process may have left children holding the pipes;
+                // Killed by the timeout: a child may still hold the pipes, so
                 // do not wait for them.
-                if run.timedOut {
+                let bySignal = p.terminationReason == .uncaughtSignal
+                if Self.wasKilledForTimeout(timedOut: run.timedOut, bySignal: bySignal, status: p.terminationStatus) {
                     run.finish(.failure(RunnerError.timedOut(command: command)))
                     return
                 }
@@ -64,8 +67,7 @@ public struct ProcessExecutor: CommandExecutor {
                 // inherited them are gone.
                 drains.notify(queue: .global()) {
                     run.finish(.success(CommandOutput(
-                        exitCode: p.terminationStatus,
-                        terminatedBySignal: p.terminationReason == .uncaughtSignal,
+                        exitCode: p.terminationStatus, terminatedBySignal: bySignal,
                         stdout: stdout.data, stderr: stderr.data)))
                 }
             }
@@ -83,14 +85,29 @@ public struct ProcessExecutor: CommandExecutor {
             }
             let pid = process.processIdentifier
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                guard process.isRunning else { return }
-                run.markTimedOut()
-                process.terminate()
-                DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
-                    if process.isRunning { kill(pid, SIGKILL) }
+                if process.isRunning {
+                    run.markTimedOut()
+                    process.terminate()
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
+                        if process.isRunning { kill(pid, SIGKILL) }
+                    }
+                } else {
+                    // The process is gone but something it started still holds
+                    // the pipes. Output that is already complete wins the
+                    // race; otherwise this is a timeout (finish runs once).
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.pipeGrace) {
+                        run.finish(.failure(RunnerError.timedOut(command: command)))
+                    }
                 }
             }
         }
+    }
+
+    /// Whether a finished process is the one the timeout killed. A process
+    /// that exited by itself keeps its output even if the timer fired at the
+    /// same moment.
+    static func wasKilledForTimeout(timedOut: Bool, bySignal: Bool, status: Int32) -> Bool {
+        timedOut && bySignal && (status == SIGTERM || status == SIGKILL)
     }
 }
 

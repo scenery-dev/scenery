@@ -10,6 +10,13 @@ public struct Inventory: Codable, Equatable {
     /// `scannedAt` as a date: ISO 8601 with fractional seconds (any number of
     /// digits), or without them. Nil when it does not parse.
     public var scannedDate: Date? { RunnerJSON.parseDate(scannedAt) }
+
+    public init(schema: Int, runnerVersion: String, scannedAt: String, items: [InventoryItem]) {
+        self.schema = schema
+        self.runnerVersion = runnerVersion
+        self.scannedAt = scannedAt
+        self.items = items
+    }
 }
 
 public struct InventoryItem: Codable, Equatable, Identifiable {
@@ -27,6 +34,23 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     public let `protected`: Bool
     public let paidOnly: Bool
     public let check: CheckResult
+
+    public init(id: String, kind: ItemKind, client: String, name: String, path: String,
+                contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
+                protected: Bool, paidOnly: Bool, check: CheckResult) {
+        self.id = id
+        self.kind = kind
+        self.client = client
+        self.name = name
+        self.path = path
+        self.contentHash = contentHash
+        self.state = state
+        self.enabled = enabled
+        self.marketplace = marketplace
+        self.protected = protected
+        self.paidOnly = paidOnly
+        self.check = check
+    }
 }
 
 public enum ItemKind: String, Codable {
@@ -48,6 +72,16 @@ public struct CheckResult: Codable, Equatable {
     public let findings: [Finding]
     public let filesChecked: Int
     public let filesSkipped: Int
+
+    public init(rulesetVersion: String, status: CheckStatus, worst: Severity?, findings: [Finding],
+                filesChecked: Int, filesSkipped: Int) {
+        self.rulesetVersion = rulesetVersion
+        self.status = status
+        self.worst = worst
+        self.findings = findings
+        self.filesChecked = filesChecked
+        self.filesSkipped = filesSkipped
+    }
 }
 
 public enum CheckStatus: String, Codable {
@@ -71,6 +105,13 @@ public struct Finding: Codable, Equatable {
     public let severity: Severity
     public let message: String
     public let location: String
+
+    public init(ruleId: String, severity: Severity, message: String, location: String) {
+        self.ruleId = ruleId
+        self.severity = severity
+        self.message = message
+        self.location = location
+    }
 }
 
 /// Decodes a string enum, mapping a value this app does not know to

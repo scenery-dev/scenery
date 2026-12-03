@@ -20,6 +20,7 @@ enum SceneryApp {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
+    private var model: AppModel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -32,7 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(Theme.background)
-        window.contentView = NSHostingView(rootView: RootView().preferredColorScheme(.dark))
+        let folder = AppFolder.standard()
+        let runner = LiveRunner.make(
+            bundleURL: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
+            registry: URL(string: "https://app.scenery.dev")!)
+        let model = AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
+        model.start()
+        self.model = model
+        window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))
         window.center()
         window.makeKeyAndOrderFront(nil)
         self.window = window

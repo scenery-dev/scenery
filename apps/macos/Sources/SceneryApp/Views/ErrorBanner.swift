@@ -1,0 +1,25 @@
+import SceneryKit
+import SwiftUI
+
+/// A plain message for a failed runner command, with a retry button.
+struct ErrorBanner: View {
+    let error: RunnerError
+    let onRetry: () -> Void
+    let retryDisabled: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(Copy.message(for: error))
+                .font(Theme.small)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            Button(Copy.text(.tryAgain), action: onRetry)
+                .disabled(retryDisabled)
+        }
+        .padding(12)
+        .background(Theme.card)
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard).stroke(Theme.divider))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+    }
+}

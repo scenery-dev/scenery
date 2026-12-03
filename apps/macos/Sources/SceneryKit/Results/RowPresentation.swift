@@ -1,0 +1,97 @@
+import Foundation
+
+public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature }
+
+public enum CheckTone: Equatable { case neutral, warning, critical, muted }
+
+/// One row of the results list, as text and the actions that may be offered.
+public struct RowPresentation: Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let kindLabel: String
+    public let path: String
+    public let checkText: String
+    public let checkTone: CheckTone
+    public let stateText: String
+    public let actions: [RowAction]
+}
+
+public enum RowPresenter {
+    public static func make(_ item: InventoryItem, managementAllowed: Bool) -> RowPresentation {
+        let (checkText, tone) = check(item.check)
+        return RowPresentation(
+            id: item.id, name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
+            checkText: checkText, checkTone: tone, stateText: stateText(item),
+            actions: actions(item, managementAllowed: managementAllowed))
+    }
+
+    private static func kindLabel(_ kind: ItemKind) -> String {
+        switch kind {
+        case .skill: return Copy.text(.kindSkill)
+        case .plugin: return Copy.text(.kindPlugin)
+        case .mcp: return Copy.text(.kindMcp)
+        case .unknown: return Copy.text(.kindUnknown)
+        }
+    }
+
+    private static func check(_ check: CheckResult) -> (String, CheckTone) {
+        switch check.status {
+        case .noKnownIndicators:
+            return (Copy.text(.checkNoIndicators), .neutral)
+        case .findings:
+            let worst = check.worst ?? check.findings.first?.severity ?? .unknown
+            let label = worst == .unknown ? Copy.text(.checkFinding) : worst.rawValue
+            var text = "⚑ " + label
+            if let first = check.findings.first { text += ": " + first.message }
+            if check.findings.count > 1 { text += Copy.format(.checkMore, check.findings.count - 1) }
+            return (text, worst == .critical ? .critical : .warning)
+        case .incomplete:
+            return (Copy.text(.checkIncomplete), .muted)
+        case .notChecked, .unknown:
+            return (Copy.text(.checkNotChecked), .muted)
+        }
+    }
+
+    private static func isTeamsFeature(_ item: InventoryItem) -> Bool {
+        item.kind == .mcp || item.paidOnly
+    }
+
+    private static func stateText(_ item: InventoryItem) -> String {
+        if isTeamsFeature(item) { return Copy.text(.stateTeamsFeature) }
+        if item.protected { return Copy.text(.stateProtected) }
+        switch item.kind {
+        case .skill:
+            switch item.state {
+            case .managed: return Copy.text(.stateManaged)
+            case .disabled: return Copy.text(.stateOff)
+            case .unmanaged, .unknown: return ""
+            }
+        case .plugin:
+            var parts: [String] = []
+            if let enabled = item.enabled { parts.append(Copy.text(enabled ? .stateOn : .stateOff)) }
+            if item.client != "claude-code" { parts.append(Copy.text(.stateListedOnly)) }
+            return parts.joined(separator: " · ")
+        case .mcp, .unknown:
+            return ""
+        }
+    }
+
+    private static func actions(_ item: InventoryItem, managementAllowed: Bool) -> [RowAction] {
+        if isTeamsFeature(item) { return [.teamsFeature] }
+        guard managementAllowed, !item.protected else { return [] }
+        switch item.kind {
+        case .skill:
+            switch item.state {
+            case .unmanaged: return [.manage]
+            case .managed: return [.turnOff, .remove, .shareWithTeam]
+            case .disabled: return [.turnOn, .remove]
+            case .unknown: return []
+            }
+        case .plugin:
+            guard item.client == "claude-code" else { return [] }
+            return item.enabled == false ? [.turnOn] : [.turnOff]
+        case .mcp, .unknown:
+            return []
+        }
+    }
+}

@@ -2,6 +2,7 @@ import SceneryKit
 import SwiftUI
 
 struct WelcomeView: View {
+    let isBusy: Bool
     let onScan: () -> Void
 
     var body: some View {
@@ -13,10 +14,19 @@ struct WelcomeView: View {
                 .font(Theme.bodyLarge)
                 .foregroundColor(Theme.textSupporting)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(Copy.text(.scanButton), action: onScan)
-                .controlSize(.large)
-                .keyboardShortcut(.defaultAction)
-                .padding(.top, 8)
+            HStack(spacing: 12) {
+                Button(Copy.text(.scanButton), action: onScan)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isBusy)
+                if isBusy {
+                    ProgressView().controlSize(.small)
+                    Text(Copy.text(.scanning))
+                        .font(Theme.mono)
+                        .foregroundColor(Theme.textCaption)
+                }
+            }
+            .padding(.top, 8)
         }
         .frame(maxWidth: 520, alignment: .leading)
         .padding(48)
