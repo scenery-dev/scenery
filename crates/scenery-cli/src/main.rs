@@ -51,6 +51,7 @@ mod scan;
 #[cfg(test)]
 pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod skill_edits;
+mod status;
 mod token_input;
 mod uninstall;
 
@@ -74,6 +75,8 @@ pub enum Command {
     Scan(scan::ScanArgs),
     /// List this machine's skills, plugins and MCP servers with a local basic check (read-only).
     Inventory(inventory::InventoryArgs),
+    /// Print a read-only snapshot of Scenery on this machine (for the Mac app).
+    Status(status::StatusArgs),
     /// Free local mode: manage, turn off and on, remove and restore skills and plugins (no runner needed).
     Local(local::LocalArgs),
     /// Print health status: daemon reachability, state directory, versions.
@@ -832,6 +835,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Inventory(args) => {
             let code = inventory::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Status(args) => {
+            let code = status::run(args)?;
             if code != 0 {
                 std::process::exit(code);
             }
@@ -4951,6 +4961,9 @@ async fn cmd_auth_login(registry_url: &str) -> Result<()> {
 
     match client.me(&tokens.access_token) {
         Ok(user) => {
+            if let Err(e) = scenery_core::auth::remember_identity(&state, registry_url, &user) {
+                eprintln!("warning: could not cache your identity: {e:#}");
+            }
             println!("Logged in as {} ({}).", user.display_name, user.email);
         }
         Err(e) => {
@@ -5233,6 +5246,9 @@ async fn cmd_auth_token(registry_url: &str) -> Result<()> {
     save_tokens(&state, registry_url, token, token)
         .context("failed to save token to local state")?;
     note_pairing(&state, registry_url, None);
+    if let Err(e) = scenery_core::auth::remember_identity(&state, registry_url, &user) {
+        eprintln!("warning: could not cache your identity: {e:#}");
+    }
 
     println!("Authenticated as {} ({}).", user.display_name, user.email);
     println!("Token saved for {}.", registry_url);
@@ -5348,6 +5364,9 @@ async fn cmd_auth_pair(code: Option<&str>, registry_url: &str) -> Result<()> {
     )
     .context("failed to save auth token")?;
     note_pairing(&state, registry_url, pair.org_id.as_deref());
+    // Pairing does not learn the user's email; drop any earlier sign-in's
+    // cached identity so `scenery status` never names the wrong person.
+    let _ = state.delete_sync_state(scenery_core::auth::ACCOUNT_IDENTITY_KEY);
 
     // Persist device_uuid and device_id so the daemon uses this registration.
     state

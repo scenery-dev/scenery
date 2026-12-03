@@ -519,3 +519,35 @@ fn toggle_with_agent_but_no_state_db_creates_nothing() {
         "state.db was created"
     );
 }
+
+fn restore_json(env: &LocalEnv) -> serde_json::Value {
+    let args = LocalArgs {
+        command: LocalCommand::Restore(JsonArgs { json: true }),
+    };
+    let mut out = Vec::new();
+    run_to(args, env, &mut out).unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+
+#[test]
+fn restore_json_always_has_data_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Nothing to restore: null.
+    let v = restore_json(&env_with(RunnerPresence::None, tmp.path()));
+    assert!(v.get("data_kept").is_some_and(|k| k.is_null()), "{v}");
+    // Refused under a full runner: null.
+    let v = restore_json(&env_with(RunnerPresence::FullRunner, tmp.path()));
+    assert!(v.get("data_kept").is_some_and(|k| k.is_null()), "{v}");
+    // Other commands do not carry it.
+    let mut d = Done::new("disable", Vec::new());
+    let mut out = Vec::new();
+    emit(&d, RunnerPresence::FreeMode, true, &mut out).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert!(v.get("data_kept").is_none(), "{v}");
+    // Something kept: the masked path.
+    d.data_kept = Some(Some("~/Library/Application Support/Scenery".into()));
+    let mut out = Vec::new();
+    emit(&d, RunnerPresence::FreeMode, true, &mut out).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["data_kept"], "~/Library/Application Support/Scenery");
+}

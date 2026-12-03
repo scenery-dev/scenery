@@ -170,6 +170,30 @@ pub(crate) fn foreign_agent_installed(
     }
 }
 
+/// Which kind of agent installed Scenery here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallKind {
+    Pkg,
+    Brew,
+    UserAgent,
+}
+
+/// First match: the pkg's system plist, then a brew service, then the
+/// per-user agent `scenery daemon install` writes. Files only.
+pub(crate) fn install_kind(
+    home: &Path,
+    system_plist: &Path,
+    xdg_config_home: Option<&Path>,
+) -> Option<InstallKind> {
+    if system_plist.exists() {
+        return Some(InstallKind::Pkg);
+    }
+    if foreign_agent_installed(home, system_plist, xdg_config_home) {
+        return Some(InstallKind::Brew);
+    }
+    own_agent_installed(home, xdg_config_home).then_some(InstallKind::UserAgent)
+}
+
 /// Every file whose presence means a Linux agent is installed: the systemd
 /// user units and the XDG autostart entry, under `home/.config` and, when set
 /// and absolute, `$XDG_CONFIG_HOME` (which `dirs::config_dir()` honors at

@@ -1,6 +1,6 @@
 use crate::secret_file;
 use anyhow::{Context, Result};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use rusqlite::Connection;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -235,19 +235,25 @@ impl AppState {
     /// macOS: `~/Library/Application Support/Scenery/agent.sock`
     /// Linux: `$XDG_RUNTIME_DIR/scenery/agent.sock` (falls back to root_dir)
     pub fn socket_path(&self) -> Utf8PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-                let base =
-                    Utf8PathBuf::from_path_buf(std::path::PathBuf::from(runtime).join("scenery"));
-                if let Ok(base) = base {
-                    return base.join("agent.sock");
-                }
+        socket_path_in(&self.root_dir)
+    }
+}
+
+/// Where the daemon socket is for a data dir `root` (see
+/// [`AppState::socket_path`]). Pure: reads only `$XDG_RUNTIME_DIR` on Linux.
+pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let base =
+                Utf8PathBuf::from_path_buf(std::path::PathBuf::from(runtime).join("scenery"));
+            if let Ok(base) = base {
+                return base.join("agent.sock");
             }
         }
-        // macOS and fallback: socket lives in the data dir alongside state.db
-        self.root_dir.join("agent.sock")
     }
+    // macOS and fallback: socket lives in the data dir alongside state.db
+    root.join("agent.sock")
 }
 
 // ── Sync state helpers (RUN2) ─────────────────────────────────────────────────
@@ -453,7 +459,7 @@ impl AppState {
     }
 
     /// Clear this daemon's device/user session identity: `device_id`,
-    /// `device_uuid`, and [`MCP_USER_ID_SYNC_STATE_KEY`] (the local MCP HTTP
+    /// `device_uuid`, the cached sign-in identity and [`MCP_USER_ID_SYNC_STATE_KEY`] (the local MCP HTTP
     /// resource server's cached bound-user-id).
     ///
     /// M6: called by both `scenery auth logout` and
@@ -467,6 +473,7 @@ impl AppState {
         self.delete_sync_state("device_id")?;
         self.delete_sync_state("device_uuid")?;
         self.delete_sync_state(MCP_USER_ID_SYNC_STATE_KEY)?;
+        self.delete_sync_state(crate::auth::ACCOUNT_IDENTITY_KEY)?;
         Ok(())
     }
 

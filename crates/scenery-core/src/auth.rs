@@ -131,6 +131,26 @@ pub struct UserInfo {
     pub id: String,
     pub email: String,
     pub display_name: String,
+    #[serde(default)]
+    pub org_id: Option<String>,
+    #[serde(default)]
+    pub org_name: Option<String>,
+}
+
+/// `sync_state` key holding the cached sign-in identity (JSON), so
+/// `scenery status` can name the user and org without a network call.
+/// Cleared with the rest of the session by `AppState::clear_device_session`.
+pub const ACCOUNT_IDENTITY_KEY: &str = "account_identity";
+
+/// Cache who just signed in to `registry_url`. Call it where
+/// [`AuthClient::me`] succeeds right after [`save_tokens`].
+pub fn remember_identity(state: &AppState, registry_url: &str, user: &UserInfo) -> Result<()> {
+    let value = serde_json::json!({
+        "registry_url": registry_url,
+        "email": user.email,
+        "org_name": user.org_name,
+    });
+    state.set_sync_state(ACCOUNT_IDENTITY_KEY, &value.to_string())
 }
 
 // ── OAuth flow types ─────────────────────────────────────────────────────────
@@ -1423,6 +1443,43 @@ mod tests {
         assert_eq!(loaded.access_token, "acc");
         assert_eq!(loaded.refresh_token, "ref");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn user_info_parses_org_fields() {
+        let u: UserInfo = serde_json::from_str(
+            r#"{"id":"u1","email":"a@b.c","display_name":"A","org_id":"o1","org_name":"Acme"}"#,
+        )
+        .unwrap();
+        assert_eq!(u.org_name.as_deref(), Some("Acme"));
+        // Older backends omit the org fields.
+        let u: UserInfo =
+            serde_json::from_str(r#"{"id":"u1","email":"a@b.c","display_name":"A"}"#).unwrap();
+        assert!(u.org_id.is_none() && u.org_name.is_none());
+    }
+
+    #[test]
+    fn remember_identity_round_trips_and_logout_clears_it() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("identity-cache");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let user = UserInfo {
+            id: "u1".into(),
+            email: "a@b.c".into(),
+            display_name: "A".into(),
+            org_id: Some("o1".into()),
+            org_name: Some("Acme".into()),
+        };
+        remember_identity(&state, "https://r.example", &user).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(v["registry_url"], "https://r.example");
+        assert_eq!(v["email"], "a@b.c");
+        assert_eq!(v["org_name"], "Acme");
+        state.clear_device_session().unwrap();
+        assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

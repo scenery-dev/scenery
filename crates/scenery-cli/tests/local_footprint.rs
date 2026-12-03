@@ -174,6 +174,9 @@ fn end_to_end() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // The data folder was removed: `data_kept` is present and null.
+    let v = json(&out);
+    assert!(v.get("data_kept").is_some_and(|k| k.is_null()), "{v}");
     let after = snapshot(&home);
     assert!(!has_scenery_dir(&after), "data dir left behind");
     assert_eq!(after, before, "HOME is not what it was before manage");
@@ -263,7 +266,9 @@ fn restore_with_nothing_managed_creates_nothing() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to restore"));
     let out = scenery(&home, &["local", "restore", "--json"]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(json(&out)["presence"], "none");
+    let v = json(&out);
+    assert_eq!(v["presence"], "none");
+    assert!(v.get("data_kept").is_some_and(|k| k.is_null()), "{v}");
     assert_eq!(snapshot(&home), before);
 }
 

@@ -155,6 +155,10 @@ struct Report<'a> {
     results: &'a [LocalResult],
     #[serde(skip_serializing_if = "Option::is_none")]
     set_aside: Option<&'a [String]>,
+    /// `restore` only: `null` when Scenery's data folder was removed, else the
+    /// `~`-masked path where anything was kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_kept: Option<Option<&'a str>>,
 }
 
 fn presence_name(p: RunnerPresence) -> &'static str {
@@ -176,6 +180,8 @@ struct Done {
     command: &'static str,
     results: Vec<LocalResult>,
     set_aside: Option<Vec<String>>,
+    /// `restore` only; see [`Report::data_kept`].
+    data_kept: Option<Option<String>>,
     /// Extra plain-text lines (not in the JSON).
     notes: Vec<String>,
     /// Exit 2: the command did not run (a refusal).
@@ -188,6 +194,7 @@ impl Done {
             command,
             results,
             set_aside: None,
+            data_kept: None,
             notes: Vec::new(),
             refused: false,
         }
@@ -224,6 +231,7 @@ fn emit(
             presence: presence_name(presence),
             results: &done.results,
             set_aside: done.set_aside.as_deref(),
+            data_kept: done.data_kept.as_ref().map(|k| k.as_deref()),
         };
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
     } else {
@@ -459,6 +467,12 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
 /// leftovers), every free-mode item is still restored and only the backups
 /// that restore used are deleted; the rest is left as it is.
 fn restore(env: &LocalEnv) -> Done {
+    let mut d = restore_inner(env);
+    d.data_kept.get_or_insert(None);
+    d
+}
+
+fn restore_inner(env: &LocalEnv) -> Done {
     use crate::uninstall::free::restore_free_mode;
     match env.presence {
         RunnerPresence::None => {
@@ -492,6 +506,7 @@ fn restore(env: &LocalEnv) -> Done {
             }
             let mut d = Done::new("restore", results);
             d.set_aside = Some(done.report.set_aside);
+            d.data_kept = Some(done.kept_at.clone());
             if let Some(at) = done.kept_at {
                 d.notes
                     .push(format!("Scenery's data and your backups are kept at {at}."));

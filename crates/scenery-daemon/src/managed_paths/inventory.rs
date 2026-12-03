@@ -45,8 +45,9 @@ pub struct InventoryItem {
     pub path: String,
     /// Whole-tree hash for skills; `None` for MCP servers.
     pub content_hash: Option<String>,
-    /// `"unmanaged"` | `"managed"` | `"disabled"` (a skill turned off in free
-    /// mode; its files live in Scenery's data folder).
+    /// `"unmanaged"` | `"managed"` | `"disabled"` (a skill or plugin that
+    /// Scenery turned off in free mode; a skill's files live in Scenery's
+    /// data folder).
     pub state: String,
     /// Plugins only.
     pub enabled: Option<bool>,
@@ -67,7 +68,9 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
         items.extend(collect_disabled(&conn, root, home));
     }
     items.extend(collect_mcp(&conn, home));
-    items.extend(inventory_plugins::collect(home));
+    let mut plugins = inventory_plugins::collect(home);
+    mark_plugins_turned_off(&conn, &mut plugins);
+    items.extend(plugins);
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))
@@ -175,6 +178,23 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
         }
     }
     out
+}
+
+/// A plugin Scenery turned off (a `local_items` plugin row in state `off`)
+/// reads `"disabled"`. A plugin the user disabled themselves keeps its state
+/// and shows `enabled: false`. Read-only; a missing table or failed query
+/// changes nothing.
+fn mark_plugins_turned_off(conn: &Connection, plugins: &mut [InventoryItem]) {
+    let off: std::collections::HashSet<String> = conn
+        .prepare("SELECT id FROM local_items WHERE kind = 'plugin' AND state = 'off'")
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap_or_default();
+    for p in plugins.iter_mut().filter(|p| off.contains(&p.id)) {
+        p.state = "disabled".to_string();
+    }
 }
 
 /// Skills turned off in free mode: one item per `local_items` skill row in

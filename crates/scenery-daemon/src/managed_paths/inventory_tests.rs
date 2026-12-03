@@ -509,3 +509,58 @@ fn governed_shim_entry_is_listed_protected() {
     let item = inv.items.iter().find(|i| i.name == "other-name").unwrap();
     assert!(item.protected);
 }
+
+fn two_plugins(home: &Path, a_enabled: bool) {
+    fs::create_dir_all(home.join(".claude/plugins")).unwrap();
+    fs::write(
+        home.join(".claude/plugins/installed_plugins.json"),
+        r#"{"version":2,"plugins":{"pa@mk":[{"scope":"user","installPath":"/nonexistent/pa"}],"pb@mk":[{"scope":"user","installPath":"/nonexistent/pb"}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude/settings.json"),
+        format!(r#"{{"enabledPlugins":{{"pa@mk":{a_enabled},"pb@mk":false}}}}"#),
+    )
+    .unwrap();
+}
+
+fn plugin_row(db: &Path, id: &str) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO local_items \
+         (id, kind, slug, state, canonical_path, original_paths, prev_value, changed_at) \
+         VALUES (?1, 'plugin', 'pa', 'off', NULL, '[]', 'true', '2026-01-01T00:00:00Z')",
+        rusqlite::params![id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_plugin_scenery_turned_off_reads_disabled_and_a_users_own_does_not() {
+    let fx = Fixture::new();
+    two_plugins(&fx.home, false);
+    let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+    let db = state_db_with_managed(&fx, &dir);
+    plugin_row(&db, "plugin:claude-code:pa@mk");
+    let inv = fx.collect(Some(&db));
+    let get = |n: &str| inv.items.iter().find(|i| i.name == n).unwrap().clone();
+    assert_eq!(get("pa").state, "disabled");
+    assert_eq!(get("pa").enabled, Some(false));
+    // Disabled in settings.json by the user, no row: unchanged.
+    assert_eq!(get("pb").state, "unmanaged");
+    assert_eq!(get("pb").enabled, Some(false));
+}
+
+#[test]
+fn plugin_state_is_unchanged_without_a_state_db_and_nothing_is_created() {
+    let fx = Fixture::new();
+    two_plugins(&fx.home, false);
+    let inv = fx.collect(None);
+    assert!(inv
+        .items
+        .iter()
+        .filter(|i| i.kind == "plugin")
+        .all(|i| i.state == "unmanaged"));
+    let root = scenery_core::state::AppState::resolve_root_dir().unwrap();
+    assert!(!root.as_std_path().exists(), "{root} was created");
+}
