@@ -11,16 +11,18 @@ use super::super::marker::{
     ORIGIN_LOCAL_MANAGED,
 };
 use super::compare::{fp, tree_equal};
-use super::fsops::{drop_aside, move_dir, remove_any, sync_dir_modes, SourceChangedDuringCopy};
+use super::fsops::{
+    back_up_local, drop_aside, move_dir, remove_any, sync_dir_modes, SourceChangedDuringCopy,
+};
 use super::lock::try_lock_commands;
 use super::ops::{parse_record, recover_ops, OpHooks};
 use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, in_managed_folder, mask, missing_ancestors,
     same_path, skey, tilde,
 };
-use super::record::{persist, prior_item, row_id, PendingInfo};
+use super::record::{managed_record, persist, prior_item, row_id, PendingInfo};
 use super::recover::{recover_pending_locked, undo, Rollback};
-use super::{Hooks, LocalOutcome, LocalResult, SkillSource, Stage, SIDECAR};
+use super::{Hooks, LocalOutcome, LocalResult, SkillSource, Stage, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use scenery_core::{
@@ -240,6 +242,34 @@ fn run(
         .map(|&i| fp(&sources[i].path) != reference || fp(&sources[i].path).is_none())
         .collect();
 
+    // A removed skill of this name keeps its record (and so its backup)
+    // under its own row: restore still brings it back.
+    if let Err(e) = stash_removed_row(&conn, slug) {
+        fill_idx(
+            out,
+            &todo,
+            sources,
+            LocalOutcome::Failed,
+            &format!(
+                "Could not keep the record of the removed {slug}: {}. Nothing was changed.",
+                mask(home, &format!("{e:#}"))
+            ),
+            vec![],
+        );
+        return;
+    }
+    if (hooks.crash)(Stage::AfterStash) {
+        fill_idx(
+            out,
+            &todo,
+            sources,
+            LocalOutcome::Failed,
+            "simulated crash",
+            vec![],
+        );
+        return;
+    }
+
     let Some(backups) = back_up_sources(state, home, slug, sources, &todo, out) else {
         return;
     };
@@ -337,6 +367,29 @@ fn recover_earlier_attempts(
         return false;
     }
     true
+}
+
+/// If the row of `slug` is `removed`, move it to a row of its own (kind
+/// [`REMOVED_STASH_KIND`], id `removed:<slug>:<token>`) in one transaction,
+/// so managing the name again never drops the removed skill's record or its
+/// backup. Touches only `local_items`.
+fn stash_removed_row(conn: &Connection, slug: &str) -> Result<()> {
+    let Some(row) = local_state::get(conn, &row_id(slug))? else {
+        return Ok(());
+    };
+    if row.state != "removed" {
+        return Ok(());
+    }
+    let stash = LocalItem {
+        id: format!("removed:{slug}:{}", unique_token()),
+        kind: REMOVED_STASH_KIND.to_string(),
+        ..row.clone()
+    };
+    let tx = conn.unchecked_transaction()?;
+    local_state::upsert(&tx, &stash)?;
+    local_state::delete(&tx, &row.id)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Classify each source; returns the ones that can be managed. A symlink is
@@ -632,7 +685,7 @@ fn back_up_sources(
     let journal = RestoreJournal::for_state(state);
     let mut backups: Vec<(PathBuf, camino::Utf8PathBuf)> = Vec::new();
     for &i in todo {
-        let res = super::super::takeover::back_up_before_delete(&journal, slug, &sources[i].path);
+        let res = back_up_local(&journal, slug, &sources[i].path);
         match res {
             Ok(dest) => {
                 // The backup records directory modes too.
@@ -761,7 +814,10 @@ fn backup_locations(home: &Path, backups: &[(PathBuf, camino::Utf8PathBuf)]) -> 
         .join(", ")
 }
 
-/// The user-facing sentence for how an undo ended.
+/// The user-facing sentence for how an undo ended. A complete undo deletes
+/// the backups it no longer needs (each checked against the original put
+/// back); `kept` names every backup of the attempt, for the case it did not
+/// complete.
 pub(super) fn finish_undo(rb: Rollback, kept: &str) -> String {
     let notes = if rb.notes.is_empty() {
         String::new()
@@ -769,7 +825,12 @@ pub(super) fn finish_undo(rb: Rollback, kept: &str) -> String {
         format!(" {}", rb.notes.join(" "))
     };
     if rb.errs.is_empty() {
-        format!("Everything was put back as it was (checked against the backup). Your backup is at {kept}.{notes}")
+        let tail = if rb.kept_backups.is_empty() {
+            String::new()
+        } else {
+            format!(" A backup is kept at {}.", rb.kept_backups.join(", "))
+        };
+        format!("Everything was put back as it was (checked against the backup).{tail}{notes}")
     } else {
         format!(
             "Putting things back did not fully work ({}). Your originals are safe in the backup at {kept}; the next Scenery command will try again.{notes}",
@@ -1193,12 +1254,31 @@ fn finish_managed(
         prev_value: prev,
         changed_at: now.to_string(),
     };
-    let record = if info.asides.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&*info).context("encode aside record")?)
+    // The row names every backup of this skill's originals (the earlier
+    // ones of a row managed before, then this run's) and any aside copies.
+    let prior = info
+        .prior
+        .as_ref()
+        .and_then(|p| p.prev_value.as_deref())
+        .and_then(|v| serde_json::from_str::<PendingInfo>(v).ok());
+    let mut backups = prior
+        .as_ref()
+        .map(|p| p.backups.clone())
+        .unwrap_or_default();
+    let mut asides = prior.map(|p| p.asides).unwrap_or_default();
+    for (k, v) in &info.backups {
+        // A path backed up again keeps its older (pre-Scenery) backup named;
+        // the newer one equals the shared copy and is never purged unnamed.
+        backups.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    asides.extend(info.asides.clone());
+    let record = |asides: BTreeMap<String, String>| -> Result<String, Fail> {
+        Ok(
+            serde_json::to_string(&managed_record(backups.clone(), asides))
+                .context("encode the managed record")?,
+        )
     };
-    local_state::upsert(conn, &managed(record))?;
+    local_state::upsert(conn, &managed(Some(record(asides.clone())?)))?;
     crash(ctx, Stage::AfterManaged)?;
 
     // The aside copies are backed up and replaced; drop them, then the record.
@@ -1218,7 +1298,9 @@ fn finish_managed(
     }
     if !left && !info.asides.is_empty() {
         info.asides.clear();
-        local_state::upsert(conn, &managed(None))?;
+        let mut rest = asides;
+        rest.retain(|_, a| exists_no_follow(Path::new(a)));
+        local_state::upsert(conn, &managed(Some(record(rest)?)))?;
     }
     Ok(())
 }

@@ -525,3 +525,91 @@ fn a_cross_device_restore_copies_and_verifies() {
     }
     assert_clean(&env);
 }
+
+// ── Final review C1: a removed skill survives managing its name again ─────────
+
+static C1_CRASH_AT: std::sync::Mutex<Option<Stage>> = std::sync::Mutex::new(None);
+
+fn c1_hooks() -> Hooks {
+    Hooks {
+        crash: |st| *C1_CRASH_AT.lock().unwrap() == Some(st),
+        ..Hooks::real()
+    }
+}
+
+/// `x` from `~/.claude/skills` managed, edited and removed; then a new `x`
+/// in `~/.agents/skills`. Returns (old content, new content).
+fn removed_then_new(env: &Env) -> (Tree, Tree) {
+    let old = managed_and_edited(env, "x");
+    let r = remove_skill(&env.state, &env.home, &id("x"));
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+    skill(&env.agents("x"), "the new x");
+    (old, plain(&env.agents("x")))
+}
+
+/// Folders under HOME (outside the data dir) holding exactly `tree`.
+fn copies(env: &Env, tree: &Tree) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for c in [env.claude("x"), env.agents("x")] {
+        if is_real_dir(&c) && &plain(&c) == tree {
+            out.push(c);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(env.home.join("Scenery-restored")) {
+        for e in rd.flatten() {
+            if &plain(&e.path()) == tree {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn managing_a_removed_name_keeps_the_removed_skill_restorable() {
+    let env = Env::new();
+    let (old, new) = removed_then_new(&env);
+    manage(&env, "x", &[env.agents("x")]);
+    let stashed: Vec<_> = rows(&env).into_iter().filter(|r| r.id != id("x")).collect();
+    assert_eq!(stashed.len(), 1, "{stashed:?}");
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(copies(&env, &old), vec![env.claude("x")]);
+    assert_eq!(copies(&env, &new), vec![env.agents("x")]);
+    assert_clean(&env);
+}
+
+/// A crash at any point between stashing the removed record and the end of
+/// the manage, then restore: nothing is lost.
+#[test]
+fn a_crash_after_stashing_the_removed_record_loses_nothing() {
+    for stage in [
+        Stage::AfterStash,
+        Stage::AfterBackups,
+        Stage::AfterPendingRow,
+        Stage::AfterSwap,
+        Stage::AfterCommit,
+        Stage::AfterMarkerRow,
+        Stage::AfterLink,
+        Stage::AfterManaged,
+    ] {
+        let env = Env::new();
+        let (old, new) = removed_then_new(&env);
+        *C1_CRASH_AT.lock().unwrap() = Some(stage);
+        let r = manage::manage_skill_with(
+            &env.state,
+            &env.home,
+            "x",
+            &[env.src("skill:shared:x", &env.agents("x"))],
+            None,
+            &c1_hooks(),
+        );
+        *C1_CRASH_AT.lock().unwrap() = None;
+        assert_eq!(only(r).result, LocalOutcome::Failed, "{stage:?}");
+        let rep = restore(&env);
+        assert_all_restored(&rep);
+        assert_eq!(copies(&env, &old).len(), 1, "{stage:?}: old lost");
+        assert_eq!(copies(&env, &new), vec![env.agents("x")], "{stage:?}");
+        assert_clean(&env);
+    }
+}

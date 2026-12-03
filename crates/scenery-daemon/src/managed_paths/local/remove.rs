@@ -23,9 +23,8 @@
 //! deletion cut short; everything left is in the backup) -> the deletion is
 //! finished; anything else (edited since the backup) -> kept, undone.
 
-use super::super::takeover::back_up_before_delete;
 use super::compare::{is_subset, tree_equal};
-use super::fsops::{remove_any, sync_dir_modes};
+use super::fsops::{back_up_local, remove_any, sync_dir_modes};
 use super::ops::{is_real_dir, LinkStatus, Op, OpCtx, OpRecord, OpStage};
 use super::paths::exists_no_follow;
 use super::{LocalOutcome, LocalResult};
@@ -66,7 +65,7 @@ pub(super) fn remove(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult 
 
     // 1. Backup, checked against the tree.
     let journal = RestoreJournal::for_state(ctx.state);
-    let backup = match back_up_before_delete(&journal, &ctx.slug, &tree) {
+    let backup = match back_up_local(&journal, &ctx.slug, &tree) {
         Ok(b) => b.into_std_path_buf(),
         Err(e) => {
             return ctx.result(

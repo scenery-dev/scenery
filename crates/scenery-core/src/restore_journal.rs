@@ -450,6 +450,34 @@ impl RestoreJournal {
         result.map(|()| removed)
     }
 
+    /// Change entries in place: `f` returns `true` when it changed the entry.
+    /// Same locking as [`remove_where`](Self::remove_where); the file is
+    /// rewritten only if something changed. Returns how many changed.
+    pub fn update_where<F>(&self, f: F) -> Result<usize>
+    where
+        F: Fn(&mut JournalEntry) -> bool,
+    {
+        if !self.journal_path().as_std_path().exists() {
+            return Ok(0);
+        }
+        let lock_file = self.open_lock_file()?;
+        fs2::FileExt::lock_exclusive(&lock_file).with_context(|| {
+            format!(
+                "restore_journal: failed to acquire exclusive lock: {}",
+                self.lock_path()
+            )
+        })?;
+        let mut entries = self.read_entries_unlocked();
+        let changed = entries.iter_mut().map(&f).filter(|c| *c).count();
+        let result = if changed == 0 {
+            Ok(())
+        } else {
+            self.write_entries_unlocked(&entries)
+        };
+        drop(lock_file);
+        result.map(|()| changed)
+    }
+
     // ── internals ────────────────────────────────────────────────────────────
 
     fn open_lock_file(&self) -> Result<fs::File> {

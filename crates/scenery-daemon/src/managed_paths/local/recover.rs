@@ -8,17 +8,21 @@ use super::super::conversion::remove_tree;
 use super::super::links::link_is_intact;
 use super::super::marker::{delete_marker_row, marker_provenance, ORIGIN_LOCAL_MANAGED};
 use super::compare::{entry_names, fp, has_our_sidecar, is_subset, tree_equal};
-use super::fsops::{drop_aside, move_dir, restore_from_backup, set_aside_dir};
+use super::fsops::{drop_aside, drop_backup, move_dir, restore_from_backup, set_aside_dir};
 use super::manage::Ctx;
 use super::paths::{canonical_path, claude_link_path, exists_no_follow, mask, skey, tilde};
-use super::record::{restore_prior_row, validate_info, PendingInfo};
-use super::{Hooks, LocalOutcome, LocalResult, SIDECAR};
+use super::record::{
+    backups_named_by, managed_record, restore_prior_row, validate_info, PendingInfo,
+};
+use super::{is_local_entry, Hooks, LocalOutcome, LocalResult, SIDECAR};
 use rusqlite::Connection;
 use scenery_core::{
     local_state::{self, LocalItem},
+    restore_journal::RestoreJournal,
     safe_path::validate_single_component,
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -30,6 +34,9 @@ pub(super) struct Rollback {
     pub(super) errs: Vec<String>,
     /// Things worth telling the user (content kept beside, left as it is).
     pub(super) notes: Vec<String>,
+    /// `~`-masked backups of this attempt that were kept (not shown
+    /// redundant); the others were deleted with their journal entries.
+    pub(super) kept_backups: Vec<String>,
 }
 
 /// In-process undo after a failure: the same code recovery runs. Same safety
@@ -68,7 +75,12 @@ pub(super) fn recover_pending_locked(
             continue;
         }
         let fail = |msg: String| LocalResult::new(&row.id, LocalOutcome::Failed, msg);
-        let info: PendingInfo = match row.prev_value.as_deref().map(serde_json::from_str) {
+        let info: PendingInfo = match row
+            .prev_value
+            .as_deref()
+            .map(serde_json::from_str::<PendingInfo>)
+        {
+            Some(Ok(i)) if leftover && i.asides.is_empty() => continue, // nothing left aside
             Some(Ok(i)) => i,
             None if pending => PendingInfo::default(),
             _ if leftover => continue, // not an aside record
@@ -120,7 +132,85 @@ pub(super) fn recover_pending_locked(
             )));
         }
     }
+    sweep_orphan_backups(root, conn);
     results
+}
+
+/// The restore journal of the data dir `root`.
+fn journal_at(root: &Path) -> Option<RestoreJournal> {
+    camino::Utf8PathBuf::from_path_buf(root.to_path_buf())
+        .ok()
+        .map(RestoreJournal::new)
+}
+
+/// Same full-fidelity content (names, types, bytes, link targets)? Both
+/// must be readable. Read-only.
+fn same_content(a: &Path, b: &Path) -> bool {
+    fp(a).is_some_and(|x| fp(b).is_some_and(|y| x == y))
+}
+
+/// Free-mode backups no row names (a manage cut short between its backups
+/// and its record, or between undoing itself and deleting them): each is
+/// deleted only while its original path holds exactly its content, so
+/// nothing is lost. Anything else is kept. Does nothing when a row's record
+/// cannot be read.
+fn sweep_orphan_backups(root: &Path, conn: &Connection) {
+    let Ok(rows) = local_state::list(conn) else {
+        return;
+    };
+    let mut named: HashSet<String> = HashSet::new();
+    for r in &rows {
+        match backups_named_by(r) {
+            Some(v) => named.extend(v),
+            None => return,
+        }
+    }
+    let Some(journal) = journal_at(root) else {
+        return;
+    };
+    let Ok(entries) = journal.read_all() else {
+        return;
+    };
+    for e in entries.iter().filter(|e| is_local_entry(e)) {
+        let Some(b) = e.backup_path.as_deref() else {
+            continue;
+        };
+        if named.contains(b) {
+            continue;
+        }
+        if same_content(Path::new(&e.target_path), Path::new(b)) {
+            let _ = drop_backup(&journal, Path::new(b));
+        }
+    }
+}
+
+/// After a successful undo: this attempt's backups go, each only while its
+/// original path holds exactly what it backed up (rule R10). A backup that
+/// cannot be shown redundant is kept and its entry marked `rolled_back`,
+/// still tagged as free mode's. Returns the backups kept.
+fn drop_attempt_backups(root: &Path, info: &PendingInfo) -> Vec<String> {
+    let Some(journal) = journal_at(root) else {
+        return info.backups.values().cloned().collect();
+    };
+    let mut kept = Vec::new();
+    for (orig, backup) in &info.backups {
+        let b = Path::new(backup);
+        let dropped = same_content(Path::new(orig), b) && drop_backup(&journal, b).is_ok();
+        if !dropped {
+            kept.push(backup.clone());
+            let _ = journal.update_where(|e| {
+                let ours = is_local_entry(e) && e.backup_path.as_deref() == Some(backup.as_str());
+                if !ours || e.detail.get("rolled_back").is_some() {
+                    return false;
+                }
+                if let Some(obj) = e.detail.as_object_mut() {
+                    obj.insert("rolled_back".into(), serde_json::Value::Bool(true));
+                }
+                true
+            });
+        }
+    }
+    kept
 }
 
 /// Aside copies of a finished manage (a validated `managed` row): delete
@@ -149,8 +239,10 @@ pub(super) fn clean_leftover_asides(
         }
     }
     if kept.is_empty() {
+        let record =
+            serde_json::to_string(&managed_record(info.backups.clone(), Default::default())).ok();
         let mut cleared = LocalItem {
-            prev_value: None,
+            prev_value: record,
             ..row.clone()
         };
         cleared.changed_at = scenery_core::timefmt::now_rfc3339();
@@ -285,6 +377,11 @@ pub(super) fn rollback_info(
                 "the free-mode record: {}",
                 mask(home, &format!("{e:#}"))
             ));
+        } else {
+            rb.kept_backups = drop_attempt_backups(root, info)
+                .iter()
+                .map(|b| tilde(home, Path::new(b)))
+                .collect();
         }
     }
     rb

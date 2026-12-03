@@ -103,7 +103,10 @@ async fn uninstall_in_free_mode_restores_and_purges() {
     let config_path = home.join(".claude.json");
     let config = r#"{"mcpServers":{"scenery":{"command":"scenery"}}}"#;
     fs::write(&config_path, config).unwrap();
-    assert!(route(&no_system_plist(&home)).is_some());
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeOnly(..)
+    ));
 
     let result = uninstall(&home, false).await;
 
@@ -142,7 +145,7 @@ async fn failed_restore_keeps_backups() {
     // for `~/.claude/skills/b` no longer belongs to the row: the data dir is
     // no longer free mode's alone and the full path would run. Call the
     // free-mode restore directly to check what it keeps.
-    let done = restore_free_mode(&state, &home);
+    let done = restore_free_mode(&state, &home, true);
 
     let backups = fs::read_dir(root.join("restore-backups"))
         .map(|rd| rd.count())
@@ -170,7 +173,10 @@ async fn a_failed_free_mode_uninstall_exits_non_zero_and_keeps_everything() {
     // A turned-off copy with no row: restore fails and keeps the data dir.
     fs::create_dir_all(root.join("disabled/z")).unwrap();
     fs::write(root.join("disabled/z/SKILL.md"), "only copy").unwrap();
-    assert!(route(&no_system_plist(&home)).is_some());
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeOnly(..)
+    ));
 
     let result = uninstall(&home, false).await;
 
@@ -210,7 +216,7 @@ async fn a_partly_failed_full_uninstall_is_retried_on_the_full_path() {
             .is_empty()
     );
     assert!(!only_free_mode_data(&root));
-    assert!(route(&no_system_plist(&home)).is_none());
+    assert!(matches!(route(&no_system_plist(&home)), Route::Full));
 
     let result = uninstall(&home, true).await;
 
@@ -229,34 +235,169 @@ async fn a_partly_failed_full_uninstall_is_retried_on_the_full_path() {
     assert!(backup_left, "no --purge: the backup stays");
 }
 
-/// C1: free-mode rows plus a journal entry no row owns: the full path runs
-/// and nothing is free-mode purged.
+/// The plugin `demo@acme`, turned on, in a fixture HOME.
+fn plugin_setup(home: &Path) {
+    let claude = home.join(".claude");
+    fs::create_dir_all(claude.join("plugins")).unwrap();
+    fs::write(
+        claude.join("plugins/installed_plugins.json"),
+        r#"{"version":2,"plugins":{"demo@acme":[{"scope":"user"}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        "{\n  \"enabledPlugins\": {\n    \"demo@acme\": true\n  }\n}\n",
+    )
+    .unwrap();
+}
+
+/// Every `notes.md` under `home` holding `text`, outside Scenery's data dir.
+fn copies_of(home: &Path, root: &Path, text: &str) -> Vec<PathBuf> {
+    fn walk(dir: &Path, root: &Path, text: &str, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.starts_with(root) {
+                continue;
+            }
+            let m = fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                walk(&p, root, text, out);
+            } else if m.is_file() && fs::read_to_string(&p).is_ok_and(|t| t == text) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(home, root, text, &mut out);
+    out
+}
+
+/// Final review C2 (c): free-mode items plus full-runner leftovers. The
+/// free-mode restore runs first (managed + edited, turned off, plugin off),
+/// then the full path; the user's edited content exists exactly once, at its
+/// original path, and the full path never deletes it.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
-async fn mixed_free_mode_and_foreign_journal_takes_the_full_path() {
+async fn mixed_uninstall_restores_free_items_first_then_runs_the_full_path() {
+    use scenery_daemon::managed_paths::local::{disable_skill, set_plugin_enabled};
     let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let (home, state, _home_guard) = fake_home("free-mode-mixed");
+    let (home, state, _home_guard) = fake_home("free-first");
     manage_b(&home, &state);
     let root = state.root_dir.as_std_path().to_path_buf();
-    foreign_backup(&state, "y", &home.join(".claude/skills/y"), "y");
-    assert!(!only_free_mode_data(&root));
 
-    let _ = uninstall(&home, true).await;
+    let d = home.join(".claude/skills/d");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("SKILL.md"), "dee").unwrap();
+    let r = manage_skill(
+        &state,
+        &home,
+        "d",
+        &[SkillSource {
+            id: "skill:claude-code:d".into(),
+            path: d.clone(),
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
+    let r = disable_skill(&state, &home, "skill:shared:d");
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    plugin_setup(&home);
+    let r = set_plugin_enabled(&state, &home, "plugin:claude-code:demo@acme", false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
 
-    let db_kept = root.join("state.db").exists();
-    let backups_kept = root.join("restore-backups").exists();
-    let row_kept = local_state::get(
-        &Connection::open(root.join("state.db")).unwrap(),
-        "skill:shared:b",
+    // Full-runner leftovers: a kept backup with its journal entry, and a
+    // full-runner table row.
+    let y = home.join(".claude/skills/y");
+    let foreign = foreign_backup(&state, "y", &y, "the user's y");
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    conn.execute(
+        "INSERT INTO tracked_skills (path, slug, reason) VALUES ('/nowhere/t', 't', 'dev')",
+        [],
     )
-    .ok()
-    .flatten()
-    .is_some();
+    .unwrap();
+    drop(conn);
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeFirst(..)
+    ));
+
+    let result = uninstall(&home, true).await;
+
+    let b = home.join(".claude/skills/b");
+    let b_real = fs::symlink_metadata(&b).is_ok_and(|m| m.file_type().is_dir());
+    let edited = copies_of(&home, &root, "edited");
+    let sidecar = b.join(".scenery-managed.json").exists();
+    let shared_b = fs::symlink_metadata(home.join(".agents/skills/b")).is_ok();
+    let d_body = fs::read_to_string(d.join("SKILL.md")).ok();
+    let d_real = fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_dir());
+    let disabled_left = root.join("disabled/d").exists();
+    let settings = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    let y_body = fs::read_to_string(y.join("SKILL.md")).ok();
+    let foreign_left = foreign.exists();
     let _ = fs::remove_dir_all(&home);
 
-    assert!(db_kept, "nothing free-mode purged");
-    assert!(backups_kept);
-    assert!(row_kept, "the free-mode restore did not run");
+    result.expect("the uninstall succeeds");
+    assert!(b_real, "b is a real folder at its original path again");
+    assert_eq!(
+        edited,
+        vec![b.join("notes.md")],
+        "edited content exactly once"
+    );
+    assert!(!sidecar);
+    assert!(!shared_b);
+    assert!(
+        d_real && d_body.as_deref() == Some("dee"),
+        "the turned-off skill is back"
+    );
+    assert!(!disabled_left);
+    assert!(
+        settings.contains("\"demo@acme\": true"),
+        "the plugin is on again: {settings}"
+    );
+    assert_eq!(
+        y_body.as_deref(),
+        Some("the user's y"),
+        "the full path ran and restored the full-runner backup"
+    );
+    assert!(foreign_left, "no --purge: the full-runner backup stays");
+}
+
+/// (c): a free-mode item that cannot be restored stops the uninstall before
+/// the full path: nothing else is changed and everything is kept.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_failed_free_restore_stops_before_the_full_path() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("free-first-failed");
+    manage_b(&home, &state);
+    let root = state.root_dir.as_std_path().to_path_buf();
+    fs::create_dir_all(root.join("disabled/z")).unwrap();
+    fs::write(root.join("disabled/z/SKILL.md"), "only copy").unwrap();
+    let y = home.join(".claude/skills/y");
+    foreign_backup(&state, "y", &y, "the user's y");
+    let config_path = home.join(".claude.json");
+    let config = r#"{"mcpServers":{"scenery":{"command":"scenery"}}}"#;
+    fs::write(&config_path, config).unwrap();
+    assert!(matches!(
+        route(&no_system_plist(&home)),
+        Route::FreeFirst(..)
+    ));
+
+    let result = uninstall(&home, true).await;
+
+    let stray = fs::read(root.join("disabled/z/SKILL.md")).ok();
+    let y_restored = y.exists();
+    let config_after = fs::read_to_string(&config_path).unwrap();
+    let journal_left = root.join("restore-journal.json").exists();
+    let _ = fs::remove_dir_all(&home);
+
+    assert!(result.is_err(), "a failed free-mode restore exits non-zero");
+    assert_eq!(stray.as_deref(), Some(&b"only copy"[..]));
+    assert!(!y_restored, "the full path did not run");
+    assert_eq!(config_after, config, "the full path did not run");
+    assert!(journal_left);
 }
 
 #[test]
@@ -306,7 +447,7 @@ fn free_mode_purge_keeps_backups_it_did_not_consume_and_merges() {
     fs::create_dir_all(root.join("merges/b")).unwrap();
     fs::write(root.join("merges/b/SKILL.md"), "merge").unwrap();
 
-    let done = restore_free_mode(&state, &home);
+    let done = restore_free_mode(&state, &home, true);
 
     let foreign_left = foreign.exists();
     let journal_left = root.join("restore-journal.json").exists();
@@ -324,7 +465,7 @@ fn free_mode_purge_keeps_backups_it_did_not_consume_and_merges() {
 }
 
 #[test]
-fn a_system_agent_means_the_full_path() {
+fn a_system_agent_with_free_rows_restores_them_first() {
     let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let (home, state, _home_guard) = fake_home("free-mode-system-agent");
     manage_b(&home, &state);
@@ -333,8 +474,9 @@ fn a_system_agent_means_the_full_path() {
     let routed = route(&plist);
     let free = route(&no_system_plist(&home));
     let _ = fs::remove_dir_all(&home);
-    assert!(routed.is_none());
-    assert!(free.is_some());
+    // Free-mode rows are restored first in every presence state.
+    assert!(matches!(routed, Route::FreeFirst(..)));
+    assert!(matches!(free, Route::FreeOnly(..)));
 }
 
 #[test]

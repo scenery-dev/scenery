@@ -296,6 +296,263 @@ fn manage_with_stale_inventory_exits_3() {
     );
 }
 
+// ── Final review C1 / C2 ──────────────────────────────────────────────────────
+
+/// A home with no skills; the platform data folder's parent exists.
+fn bare_home() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(data_dir(&home).parent().unwrap()).unwrap();
+    (tmp, home)
+}
+
+fn data_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Scenery")
+    } else {
+        home.join(".local/share/Scenery")
+    }
+}
+
+fn skill_md(body: &str) -> String {
+    format!("---\nname: x\ndescription: d\n---\n{body}\n")
+}
+
+/// `local manage --all` from a fresh inventory; returns the JSON.
+fn manage_all(home: &Path, inv_file: &Path) -> (Option<i32>, serde_json::Value) {
+    inventory_to(home, inv_file);
+    let out = scenery(
+        home,
+        &[
+            "local",
+            "manage",
+            "--from",
+            inv_file.to_str().unwrap(),
+            "--all",
+            "--json",
+        ],
+    );
+    (out.status.code(), json(&out))
+}
+
+/// Every `SKILL.md` content under `home` outside Scenery's data folder, with
+/// the folder holding it (relative to `home`).
+fn skill_copies(home: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (p, (kind, ..)) in snapshot(home) {
+        if kind != 'f' || !p.file_name().is_some_and(|n| n == "SKILL.md") {
+            continue;
+        }
+        if has_scenery_dir(&BTreeMap::from([(p.clone(), ('f', 0, 0, None))])) {
+            continue;
+        }
+        let dir = p.parent().unwrap().to_string_lossy().to_string();
+        out.push((dir, fs::read_to_string(home.join(&p)).unwrap()));
+    }
+    out.sort();
+    out
+}
+
+fn journal_entries(home: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(data_dir(home).join("restore-journal.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .unwrap_or_default()
+}
+
+/// C1: remove x, create and manage a new x, restore: both the old and the
+/// new content exist, the old one at its original path or in
+/// ~/Scenery-restored, and nothing is copied to a path it never lived at.
+#[test]
+fn removed_skill_survives_managing_the_same_name_again() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(&home.join(".claude/skills/x/SKILL.md"), &skill_md("OLD X"));
+    let (code, v) = manage_all(&home, &inv_file);
+    assert_eq!(code, Some(0), "{v}");
+    let out = scenery(&home, &["local", "remove", "skill:shared:x", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+
+    write(&home.join(".agents/skills/x/SKILL.md"), &skill_md("NEW X"));
+    let (code, v) = manage_all(&home, &inv_file);
+    assert_eq!(code, Some(0), "{v}");
+    // The stashed removed record is not an inventory item.
+    let inv = inventory_to(&home, &inv_file);
+    let xs: Vec<_> = inv["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "skill" && i["name"] == "x")
+        .collect();
+    assert_eq!(xs.len(), 1, "{inv}");
+    assert_eq!(xs[0]["state"], "managed");
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+
+    let copies = skill_copies(&home);
+    let new_at: Vec<_> = copies.iter().filter(|(_, c)| c.contains("NEW X")).collect();
+    let old_at: Vec<_> = copies.iter().filter(|(_, c)| c.contains("OLD X")).collect();
+    assert_eq!(new_at.len(), 1, "{copies:?}");
+    assert_eq!(new_at[0].0, ".agents/skills/x", "{copies:?}");
+    assert_eq!(old_at.len(), 1, "the removed skill is lost: {copies:?}");
+    assert!(
+        old_at[0].0 == ".claude/skills/x" || old_at[0].0.starts_with("Scenery-restored/x"),
+        "{copies:?}"
+    );
+    assert!(!data_dir(&home).exists(), "every backup was used");
+}
+
+/// C1: remove -> manage -> remove -> manage -> restore keeps all three.
+#[test]
+fn repeated_remove_and_manage_keeps_every_removed_copy() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(&home.join(".claude/skills/x/SKILL.md"), &skill_md("ONE"));
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let out = scenery(&home, &["local", "remove", "skill:shared:x"]);
+    assert_eq!(out.status.code(), Some(0));
+    write(&home.join(".agents/skills/x/SKILL.md"), &skill_md("TWO"));
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let out = scenery(&home, &["local", "remove", "skill:shared:x"]);
+    assert_eq!(out.status.code(), Some(0));
+    write(&home.join(".agents/skills/x/SKILL.md"), &skill_md("THREE"));
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let copies = skill_copies(&home);
+    for body in ["ONE", "TWO", "THREE"] {
+        let n = copies.iter().filter(|(_, c)| c.contains(body)).count();
+        assert_eq!(n, 1, "{body}: {copies:?}");
+    }
+    let three = copies.iter().find(|(_, c)| c.contains("THREE")).unwrap();
+    assert_eq!(three.0, ".agents/skills/x");
+}
+
+/// C2: a skill holding a FIFO fails to manage; afterwards the journal and
+/// the backups hold nothing from that attempt, and `local restore` works.
+#[test]
+fn a_failed_manage_leaves_no_backup_and_restore_still_works() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(
+        &home.join(".claude/skills/a/SKILL.md"),
+        "---\nname: a\ndescription: d\n---\na\n",
+    );
+    write(
+        &home.join(".claude/skills/b/SKILL.md"),
+        "---\nname: b\ndescription: d\n---\nb\n",
+    );
+    let fifo = home.join(".claude/skills/b/pipe");
+    let mk = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(mk.success());
+
+    let (code, v) = manage_all(&home, &inv_file);
+    assert_eq!(code, Some(1), "{v}");
+    let res = v["results"].as_array().unwrap();
+    let of = |name: &str| {
+        res.iter()
+            .find(|r| r["id"].as_str().unwrap().ends_with(&format!(":{name}")))
+            .unwrap()["result"]
+            .clone()
+    };
+    assert_eq!(of("a"), "managed", "{v}");
+    assert_eq!(of("b"), "failed", "{v}");
+    let entries = journal_entries(&home);
+    assert!(
+        entries
+            .iter()
+            .all(|e| !e["target_path"].as_str().unwrap().ends_with("/b")),
+        "{entries:?}"
+    );
+    let backups: Vec<String> = snapshot(&data_dir(&home).join("restore-backups"))
+        .keys()
+        .map(|p| p.to_string_lossy().to_string())
+        .filter(|p| p.ends_with("/b"))
+        .collect();
+    assert!(backups.is_empty(), "{backups:?}");
+    assert!(fs::symlink_metadata(&fifo).is_ok(), "b is untouched");
+
+    write(&home.join(".agents/skills/a/notes.md"), "edited a");
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/skills/a/notes.md")).unwrap(),
+        "edited a"
+    );
+    assert!(!data_dir(&home).exists());
+}
+
+/// C2: with data free mode did not make, `local restore` restores the free
+/// items, exits 0 and leaves the foreign backup and its journal entry exactly
+/// as they were.
+#[test]
+fn restore_with_mixed_data_keeps_foreign_backups_byte_identical() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(
+        &home.join(".claude/skills/a/SKILL.md"),
+        "---\nname: a\ndescription: d\n---\na\n",
+    );
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    write(&home.join(".agents/skills/a/notes.md"), "edited a");
+
+    // A full-runner backup and journal entry left behind by an earlier
+    // uninstall.
+    let data = data_dir(&home);
+    let foreign = data.join("restore-backups/2026-11-01T000000Z-zz/adopted/y");
+    write(&foreign.join("SKILL.md"), "the user's y");
+    write(&foreign.join("sub/file"), "more");
+    let mut entries = journal_entries(&home);
+    let entry = serde_json::json!({
+        "op": "file_delete",
+        "ts": "2026-11-01T00:00:00Z",
+        "source": "adopted",
+        "slug": "y",
+        "target_path": home.join(".claude/skills/y").to_string_lossy(),
+        "backup_path": foreign.to_string_lossy(),
+        "detail": {"reason": "adopt_takeover"}
+    });
+    entries.push(entry.clone());
+    fs::write(
+        data.join("restore-journal.json"),
+        serde_json::to_vec_pretty(&entries).unwrap(),
+    )
+    .unwrap();
+    let before = snapshot(&foreign);
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let v = json(&out);
+    assert!(
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["result"] == "restored"),
+        "{v}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/skills/a/notes.md")).unwrap(),
+        "edited a"
+    );
+    assert_eq!(snapshot(&foreign), before, "foreign backup changed");
+    assert_eq!(
+        fs::read_to_string(foreign.join("SKILL.md")).unwrap(),
+        "the user's y"
+    );
+    assert_eq!(
+        journal_entries(&home),
+        vec![entry],
+        "only the foreign entry is left"
+    );
+    assert!(
+        !home.join(".claude/skills/y").exists(),
+        "foreign entry not replayed"
+    );
+}
+
 #[test]
 fn bad_inventory_is_a_usage_error() {
     let (tmp, home) = fixture();

@@ -33,10 +33,17 @@
 //! after each step, and before the aside moves and the link, so it may lag the
 //! disk by one step. Both the in-process undo and [`recover_pending`] run the
 //! same [`recover::rollback_info`], which decides what to undo by looking at the disk,
-//! and never deletes a directory it cannot show this run created. Backups are
-//! always left in place and the `Failed` message names where they are. A
-//! rollback is only reported as complete when every original path again holds
-//! a tree identical to its backup.
+//! and never deletes a directory it cannot show this run created. A rollback
+//! is only reported as complete when every original path again holds a tree
+//! identical to its backup; only then are this attempt's backups and journal
+//! entries deleted, each after checking its original again. A backup that
+//! cannot be shown redundant is kept (entry marked `rolled_back`) and the
+//! `Failed` message names it. Every backup free mode takes is tagged
+//! `detail.origin = "local_managed"` in the journal, and a `managed` row's
+//! `prev_value` names the backups of its originals.
+//!
+//! A `removed` row is never overwritten: managing its name again first moves
+//! it to a row of its own ([`REMOVED_STASH_KIND`]), which restore handles.
 //!
 //! # Locking
 //!
@@ -150,6 +157,36 @@ pub struct SkillSource {
 
 /// Name of the sidecar Scenery writes into a managed skill.
 const SIDECAR: &str = ".scenery-managed.json";
+
+/// `local_items.kind` of a removed skill's record kept aside when the same
+/// name is managed again (id `removed:<slug>:<token>`). Restore puts it back;
+/// the inventory never lists it.
+pub const REMOVED_STASH_KIND: &str = "removed_skill";
+
+/// Was this restore-journal entry written by free mode? Free mode tags every
+/// backup it takes (`detail.origin = "local_managed"`); anything else in the
+/// journal belongs to the full runner. Pure.
+pub fn is_local_entry(e: &scenery_core::restore_journal::JournalEntry) -> bool {
+    e.detail.get("origin").and_then(|v| v.as_str()) == Some(super::marker::ORIGIN_LOCAL_MANAGED)
+}
+
+/// The backup folders a `local_items` row names (its manage backups and, for
+/// a removed skill, the backup of the removed tree): the backups restoring
+/// this row uses. `None` when the row's record cannot be read, so nothing may
+/// be assumed about it. Pure.
+pub fn backups_named_by(row: &scenery_core::local_state::LocalItem) -> Option<Vec<String>> {
+    record::backups_named_by(row)
+}
+
+/// Delete one free-mode backup a restore has used, with its free-mode
+/// journal entries (never another entry). Refuses anything outside
+/// `restore-backups/`.
+pub fn drop_used_backup(state: &AppState, backup: &Path) -> Result<()> {
+    fsops::drop_backup(
+        &scenery_core::restore_journal::RestoreJournal::for_state(state),
+        backup,
+    )
+}
 
 /// Manage the copies of skill `slug` in `sources`. See the module docs.
 ///
@@ -275,6 +312,8 @@ type CrashFn = fn(Stage) -> bool;
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    /// A `removed` row of the same name was kept aside under its own id.
+    AfterStash,
     AfterBackups,
     AfterPendingRow,
     AfterSwap,

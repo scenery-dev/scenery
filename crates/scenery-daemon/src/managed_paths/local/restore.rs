@@ -39,6 +39,14 @@
 //! original path, with the same handling of taken paths; the backup itself
 //! is never touched.
 //!
+//! A removed skill whose name was managed again keeps its record under a row
+//! of its own (kind [`REMOVED_STASH_KIND`], see `manage.rs`). Those rows are
+//! restored after the live rows of their name, the same way: back at each of
+//! their own original paths that is free, otherwise one copy under
+//! `~/Scenery-restored`. Their content never goes to a path it did not live
+//! at, and nothing else of the name (its marker row, its shared folder) is
+//! touched.
+//!
 //! # Plugins
 //!
 //! Every `off` plugin row is turned on with [`super::set_plugin_enabled`]
@@ -59,11 +67,12 @@ use super::fsops::{drop_aside, move_dir, set_aside_dir, sync_dir_modes};
 use super::lock::try_lock_commands;
 use super::ops::{is_real_dir, parse_record, points_at, recover_ops, validate_row, OpHooks};
 use super::paths::{
-    canonical_path, claude_link_path, exists_no_follow, inside, mask, same_path, skey, tilde,
+    canonical_path, claude_link_path, exists_no_follow, inside, mask, recorded_original_ok,
+    same_path, skey, tilde,
 };
 use super::record::{validate_info, PendingInfo};
 use super::recover::recover_pending_locked;
-use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, SIDECAR};
+use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
 use rusqlite::Connection;
 use scenery_core::{
@@ -236,10 +245,14 @@ pub(super) fn restore_all_with(
             hooks,
         };
         let (skills, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.kind == "skill");
+        let (stashed, rest): (Vec<_>, Vec<_>) =
+            rest.into_iter().partition(|r| r.kind == REMOVED_STASH_KIND);
         let (plugin_rows, unknown): (Vec<_>, Vec<_>) =
             rest.into_iter().partition(|r| r.kind == "plugin");
         plugins = plugin_rows;
-        for row in &skills {
+        // Live rows first: a removed copy of the same name then finds its
+        // original paths free again (the shared copy's link is gone).
+        for row in skills.iter().chain(&stashed) {
             if let Some(why) = earlier.get(&row.id) {
                 report.results.push(LocalResult::new(
                     &row.id,
@@ -248,7 +261,12 @@ pub(super) fn restore_all_with(
                 ));
                 continue;
             }
-            match restore_skill(&ctx, row, &mut report.set_aside) {
+            let restored = if row.kind == REMOVED_STASH_KIND {
+                restore_stashed(&ctx, row, &mut report.set_aside)
+            } else {
+                restore_skill(&ctx, row, &mut report.set_aside)
+            };
+            match restored {
                 Ok(msg) => {
                     report
                         .results
@@ -403,6 +421,10 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     }
     ctx.crash(RestoreStage::AfterMarker)?;
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+    Ok(restored_message(&placed, notes))
+}
+
+fn restored_message(placed: &[String], notes: Vec<String>) -> String {
     let mut msg = if placed.is_empty() {
         "Restored.".to_string()
     } else {
@@ -412,7 +434,61 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
         msg.push(' ');
         msg.push_str(&n);
     }
-    Ok(msg)
+    msg
+}
+
+/// Restore a removed skill kept aside under its own row (see the module
+/// docs): its removed tree's backup goes to each of its own free original
+/// paths, one copy under `~/Scenery-restored` if any is taken. Never touches
+/// the backup, the name's marker row or its shared folder. `Ok` carries the
+/// message of a `Restored` result.
+fn restore_stashed(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Step<String> {
+    let slug = row.slug.as_str();
+    validate_single_component("skill name", slug).map_err(|e| ctx.m(e))?;
+    let unusable = |why: &str| {
+        Stop::Fail(format!(
+            "the saved record of this removed skill is not usable ({why})."
+        ))
+    };
+    if !row.id.starts_with(&format!("removed:{slug}:")) {
+        return Err(unusable("the record does not match this skill"));
+    }
+    if fs::symlink_metadata(ctx.root.join("restore-backups")).is_ok_and(|m| !m.file_type().is_dir())
+    {
+        return Err(unusable(
+            "a Scenery data folder is a symlink or not a folder",
+        ));
+    }
+    let originals: Vec<PathBuf> = row.original_paths.iter().map(PathBuf::from).collect();
+    if originals.is_empty() {
+        return Err(unusable("no original location is recorded"));
+    }
+    if originals
+        .iter()
+        .any(|o| !recorded_original_ok(ctx.home, slug, o))
+    {
+        return Err(unusable(
+            "an original path is not a skill folder Scenery manages",
+        ));
+    }
+    let rec = parse_record(row.prev_value.as_deref())
+        .filter(|r| r.op.is_none() && row.state == "removed")
+        .ok_or_else(|| unusable("it is not a settled removed record"))?;
+    let backup = rec
+        .removed_backup
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|b| inside(&ctx.root.join("restore-backups"), b))
+        .ok_or_else(|| unusable("its backup is not inside the backup folder"))?;
+    if !is_real_dir(&backup) {
+        return Err(Stop::Fail(
+            "the backup of the removed skill is missing.".to_string(),
+        ));
+    }
+    let mut notes = keep_leftover_asides(ctx, slug, rec.manage_record.as_deref(), set_aside)?;
+    let placed = restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?;
+    local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+    Ok(restored_message(&placed, notes))
 }
 
 /// Copies a manage moved aside and could not delete (they differ from their

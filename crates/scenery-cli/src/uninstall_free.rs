@@ -1,12 +1,22 @@
-//! `scenery uninstall` in free mode: put back the original setup, then purge
-//! the data dir. Stops no daemon, signs nothing out, leaves the keychain and
-//! the AI-client configs alone.
+//! `scenery uninstall` and `scenery local restore` in free mode: put back the
+//! original setup, then remove what free mode made. Stops no daemon, signs
+//! nothing out, leaves the keychain and the AI-client configs alone.
 //!
-//! The free-mode route is taken only when the machine is in free mode (a
-//! `state.db`, no agent, no session) AND the data dir holds nothing free mode
-//! did not create ([`only_free_mode_data`]). A data dir left by a full runner
-//! (for example after a full uninstall that partly failed and kept its
-//! backups) always goes through the full uninstall, exactly as before.
+//! Routing ([`route`]):
+//!
+//! - free mode (a `state.db`, no agent, no session) and a data dir holding
+//!   nothing free mode did not create ([`only_free_mode_data`]): the
+//!   free-mode route alone, which purges the data dir;
+//! - any free-mode item present otherwise (a `local_items` row, or a tree in
+//!   `disabled/` or `asides/`), whatever the presence: the free-mode restore
+//!   runs first and, only if every item came back, the full uninstall runs
+//!   after it;
+//! - nothing of free mode's: the full uninstall, exactly as before.
+//!
+//! The free-mode restore deletes only what it used: a backup goes only when a
+//! row this run restored named that exact backup. Full-runner data (journal
+//! entries free mode did not write, their backups, `merges/`, full-runner
+//! tables) is never touched by it.
 
 use super::{confirm, dirs_home, purge_data_dir_keeping, RESTORE_DATA};
 use anyhow::Result;
@@ -14,10 +24,13 @@ use camino::Utf8PathBuf;
 use rusqlite::{Connection, OpenFlags};
 use scenery_core::{
     local_state::{self, LocalItem},
-    restore_journal::{JournalEntry, JournalSource, RestoreJournal},
+    restore_journal::{JournalEntry, RestoreJournal},
     state::AppState,
 };
-use scenery_daemon::managed_paths::local::{restore_all, LocalOutcome, RestoreReport};
+use scenery_daemon::managed_paths::local::{
+    backups_named_by, drop_used_backup, is_local_entry, restore_all, LocalOutcome, RestoreReport,
+};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// What free mode keeps when a restore failed: the backups and journal, the
@@ -52,11 +65,21 @@ const FULL_RUNNER_TABLES: [&str; 10] = [
     "auto_manage_attempts",
 ];
 
-/// The data dir and home when `scenery uninstall` takes the free-mode route
-/// (see the module docs); `None` means the full uninstall runs. Read-only.
-pub(super) fn route(system_plist: &Path) -> Option<(Utf8PathBuf, PathBuf)> {
-    let home = dirs_home()?;
-    let root = AppState::resolve_root_dir().ok()?;
+/// How `scenery uninstall` proceeds (see the module docs).
+pub(super) enum Route {
+    /// Free mode only: restore and purge, nothing else.
+    FreeOnly(Utf8PathBuf, PathBuf),
+    /// Restore the free-mode items first, then the full uninstall.
+    FreeFirst(Utf8PathBuf, PathBuf),
+    /// The full uninstall alone.
+    Full,
+}
+
+/// Decide the route. Read-only.
+pub(super) fn route(system_plist: &Path) -> Route {
+    let (Some(home), Ok(root)) = (dirs_home(), AppState::resolve_root_dir()) else {
+        return Route::Full;
+    };
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let presence = crate::install::presence::detect_in(
         root.as_std_path(),
@@ -64,15 +87,40 @@ pub(super) fn route(system_plist: &Path) -> Option<(Utf8PathBuf, PathBuf)> {
         system_plist,
         xdg.as_deref(),
     );
-    (presence == crate::install::RunnerPresence::FreeMode
-        && only_free_mode_data(root.as_std_path()))
-    .then_some((root, home))
+    if presence == crate::install::RunnerPresence::FreeMode
+        && only_free_mode_data(root.as_std_path())
+    {
+        Route::FreeOnly(root, home)
+    } else if has_free_items(root.as_std_path()) {
+        Route::FreeFirst(root, home)
+    } else {
+        Route::Full
+    }
+}
+
+/// Does the data dir at `root` hold any free-mode item: a `local_items` row
+/// or a tree under `disabled/` or `asides/`? Read-only.
+pub(crate) fn has_free_items(root: &Path) -> bool {
+    let rows = Connection::open_with_flags(
+        root.join("state.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()
+    .and_then(|c| {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM local_items)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .ok()
+    })
+    .is_some_and(|n| n != 0);
+    rows || !is_empty_or_missing(&root.join("disabled"))
+        || !is_empty_or_missing(&root.join("asides"))
 }
 
 /// Does the data dir at `root` hold only what free mode creates? No row in a
 /// full-runner table, no marker row of another origin, every restore-journal
-/// entry owned by a `local_items` row, every backup tree named by a journal
-/// entry, nothing in `merges/` or `skills/`. Anything unreadable is `false`.
+/// entry written by free mode, every backup tree named by a journal entry,
+/// nothing in `merges/` or `skills/`. Anything unreadable is `false`.
 /// Read-only.
 pub(crate) fn only_free_mode_data(root: &Path) -> bool {
     let Ok(conn) = Connection::open_with_flags(
@@ -81,57 +129,37 @@ pub(crate) fn only_free_mode_data(root: &Path) -> bool {
     ) else {
         return false;
     };
-    let has_rows = |sql: &str| -> bool {
-        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
-            .map(|n| n != 0)
-            .unwrap_or(true)
-    };
-    if FULL_RUNNER_TABLES
-        .iter()
-        .any(|t| has_rows(&format!("SELECT EXISTS(SELECT 1 FROM {t})")))
-    {
+    if !db_is_free_modes(&conn) || local_state::list(&conn).is_err() {
         return false;
     }
-    if has_rows(
-        "SELECT EXISTS(SELECT 1 FROM managed_path_markers \
-         WHERE origin IS NULL OR origin != 'local_managed')",
-    ) {
-        return false;
-    }
-    let Ok(rows) = local_state::list(&conn) else {
-        return false;
-    };
     let Some(entries) = journal_entries(root) else {
         return false;
     };
-    entries.iter().all(|e| owner(e, &rows, root).is_some())
+    entries.iter().all(is_local_entry)
         && backups_named(root, &entries)
         && is_empty_or_missing(&root.join(MERGES))
         && is_empty_or_missing(&root.join("skills"))
 }
 
+/// No row in a full-runner table and no marker row of another origin.
+fn db_is_free_modes(conn: &Connection) -> bool {
+    let has_rows = |sql: &str| -> bool {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .map(|n| n != 0)
+            .unwrap_or(true)
+    };
+    !FULL_RUNNER_TABLES
+        .iter()
+        .any(|t| has_rows(&format!("SELECT EXISTS(SELECT 1 FROM {t})")))
+        && !has_rows(
+            "SELECT EXISTS(SELECT 1 FROM managed_path_markers \
+             WHERE origin IS NULL OR origin != 'local_managed')",
+        )
+}
+
 fn journal_entries(root: &Path) -> Option<Vec<JournalEntry>> {
     let r = Utf8PathBuf::from_path_buf(root.to_path_buf()).ok()?;
     RestoreJournal::new(r).read_all().ok()
-}
-
-/// The `local_items` row a free-mode journal entry belongs to: an `Adopted`
-/// backup of one of the row's original paths, its shared folder or its
-/// turned-off copy. Pure.
-fn owner<'a>(e: &JournalEntry, rows: &'a [LocalItem], root: &Path) -> Option<&'a str> {
-    if e.source != JournalSource::Adopted {
-        return None;
-    }
-    let slug = e.slug.as_deref()?;
-    rows.iter()
-        .find(|r| {
-            r.kind == "skill"
-                && r.slug == slug
-                && (r.original_paths.contains(&e.target_path)
-                    || r.canonical_path.as_deref() == Some(e.target_path.as_str())
-                    || root.join("disabled").join(slug).to_string_lossy() == e.target_path)
-        })
-        .map(|r| r.id.as_str())
 }
 
 /// Every folder directly under `restore-backups/` holds the backup of at
@@ -173,10 +201,33 @@ pub(super) fn run_free_mode(
         return Ok(());
     }
     let state = AppState::bootstrap_in(root)?;
-    let done = restore_free_mode(&state, home);
-    print_result(&done);
+    let done = restore_free_mode(&state, home, true);
+    print_items(&done);
+    print_outcome(&done);
     if done.failed {
         anyhow::bail!("some items could not be restored; Scenery's data was kept so you can retry");
+    }
+    Ok(())
+}
+
+/// The first step of `scenery uninstall` when free-mode items sit beside
+/// other data ([`Route::FreeFirst`]): restore them, delete only the backups
+/// that restore used, and leave the rest of the data dir to the full
+/// uninstall. `Err` (nothing else may run) if any item was not restored.
+pub(super) fn restore_before_full(root: Utf8PathBuf, home: &Path) -> Result<()> {
+    println!("Putting back what Scenery's free mode changed first.");
+    let state = AppState::bootstrap_in(root)?;
+    let done = restore_free_mode(&state, home, false);
+    print_items(&done);
+    if done.failed {
+        if let Some(e) = &done.purge_error {
+            println!("  Could not remove Scenery's data: {e}");
+        }
+        anyhow::bail!(
+            "some free-mode items could not be restored, so the uninstall stopped here and \
+             nothing else was changed; Scenery's data, with your backups, is kept. Run \
+             `scenery uninstall` again to retry"
+        );
     }
     Ok(())
 }
@@ -193,56 +244,146 @@ pub(crate) struct FreeModeRestore {
 }
 
 /// Restore every free-mode item (`restore_all`, which first finishes or
-/// undoes anything interrupted), then purge the data dir.
+/// undoes anything interrupted), then delete what it used.
 ///
-/// - Every item restored and every journal entry and backup tree consumed by
-///   this run (owned by a row this run restored): all of it goes, except
-///   `merges/`, which this route never deletes.
-/// - Any item failed: the backups, the journal, the records and the trees
-///   that may hold the only copy of the user's content are kept.
-/// - Otherwise (a journal entry or backup tree this run did not consume):
-///   the backups and the journal are kept.
-pub(crate) fn restore_free_mode(state: &AppState, home: &Path) -> FreeModeRestore {
+/// - Any item failed: nothing is deleted, except that on a data dir holding
+///   only free mode's data (`purge_all`) everything but the records, the
+///   backups and the trees that may hold the user's content goes.
+/// - Every item restored: each backup named by a row this run restored is
+///   deleted with its journal entries. When `purge_all` and the data dir
+///   holds only free mode's data, the rest of the data dir goes too (all of
+///   it once every journal entry and backup was used; otherwise the backups
+///   and the journal it did not use are kept). Without `purge_all`, or with
+///   data free mode did not make, nothing else is touched.
+///
+/// `merges/` is never deleted. `purge_all` is false when the full uninstall
+/// runs next.
+pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) -> FreeModeRestore {
     let root = state.root_dir.as_std_path();
+    let free_only = purge_all && only_free_mode_data(root);
     let rows_before = list_rows(state);
-    let entries = journal_entries(root);
 
     let report = restore_all(state, home);
     let failed = report
         .results
         .iter()
         .any(|r| r.result == LocalOutcome::Failed);
-    let rows_after: Option<Vec<String>> =
-        list_rows(state).map(|v| v.into_iter().map(|r| r.id).collect());
-    let consumed = match (&rows_before, &entries, &rows_after) {
-        (Some(before), Some(entries), Some(after)) => {
-            entries
-                .iter()
-                .all(|e| owner(e, before, root).is_some_and(|id| !after.iter().any(|a| a == id)))
-                && backups_named(root, entries)
-        }
-        _ => false,
+    let mut purge_error: Option<String> = None;
+    let mut note_err = |e: anyhow::Error| {
+        purge_error.get_or_insert_with(|| mask_home(home, &format!("{e:#}")));
     };
 
-    let mut keep: Vec<&str> = if failed {
-        FREE_MODE_RESTORE_DATA.to_vec()
-    } else if !consumed {
-        RESTORE_DATA.to_vec()
-    } else {
-        Vec::new()
-    };
-    if root.join(MERGES).exists() {
-        keep.push(MERGES);
+    if failed {
+        if free_only {
+            let mut keep = FREE_MODE_RESTORE_DATA.to_vec();
+            if root.join(MERGES).exists() {
+                keep.push(MERGES);
+            }
+            if let Err(e) = purge_data_dir_keeping(root, &keep) {
+                note_err(e);
+            }
+        }
+        return FreeModeRestore {
+            report,
+            failed: true,
+            kept_at: Some(mask_home(home, &root.display().to_string())),
+            purge_error,
+        };
     }
-    let purge_error = purge_data_dir_keeping(root, &keep)
-        .err()
-        .map(|e| mask_home(home, &format!("{e:#}")));
+
+    // The exact backups the rows this run restored named.
+    let after: HashSet<String> = list_rows(state)
+        .map(|v| v.into_iter().map(|r| r.id).collect())
+        .unwrap_or_default();
+    let used: HashSet<String> = rows_before
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| !after.contains(&r.id))
+        .filter_map(backups_named_by)
+        .flatten()
+        .collect();
+    let entries = journal_entries(root);
+    let all_used = entries.as_ref().is_some_and(|es| {
+        es.iter()
+            .all(|e| e.backup_path.as_ref().is_some_and(|b| used.contains(b)))
+            && backups_named(root, es)
+    }) && after.is_empty();
+
+    if free_only && all_used {
+        let keep: Vec<&str> = if root.join(MERGES).exists() {
+            vec![MERGES]
+        } else {
+            Vec::new()
+        };
+        if let Err(e) = purge_data_dir_keeping(root, &keep) {
+            note_err(e);
+        }
+        return FreeModeRestore {
+            report,
+            failed: purge_error.is_some(),
+            kept_at: (!keep.is_empty()).then(|| mask_home(home, &root.display().to_string())),
+            purge_error,
+        };
+    }
+
+    let mut used: Vec<&String> = used.iter().collect();
+    used.sort();
+    for b in used {
+        let p = Path::new(b);
+        if std::fs::symlink_metadata(p).is_ok() {
+            if let Err(e) = drop_used_backup(state, p) {
+                note_err(e);
+            }
+        }
+    }
+    for d in ["disabled", "asides", "restore-staging"] {
+        let _ = std::fs::remove_dir(root.join(d)); // only if empty
+    }
+    if purge_all && !free_only && db_is_empty_free_mode(state) {
+        // Free mode's own (now empty) state; the full runner's data stays.
+        for f in ["state.db", "state.db-wal", "state.db-shm"] {
+            match std::fs::remove_file(root.join(f)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => note_err(e.into()),
+            }
+        }
+    }
+    if free_only {
+        let mut keep = RESTORE_DATA.to_vec();
+        if root.join(MERGES).exists() {
+            keep.push(MERGES);
+        }
+        if let Err(e) = purge_data_dir_keeping(root, &keep) {
+            note_err(e);
+        }
+    }
     FreeModeRestore {
         report,
-        failed: failed || purge_error.is_some(),
-        kept_at: (!keep.is_empty()).then(|| mask_home(home, &root.display().to_string())),
+        failed: purge_error.is_some(),
+        kept_at: root
+            .exists()
+            .then(|| mask_home(home, &root.display().to_string())),
         purge_error,
     }
+}
+
+/// `state.db` holds nothing at all of the full runner's and no free-mode
+/// row or marker row is left. Read-only.
+fn db_is_empty_free_mode(state: &AppState) -> bool {
+    let Ok(conn) = Connection::open_with_flags(
+        state.db_path.as_std_path(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return false;
+    };
+    let empty = |t: &str| {
+        conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {t})"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .is_ok_and(|n| n == 0)
+    };
+    db_is_free_modes(&conn) && empty("local_items") && empty("managed_path_markers")
 }
 
 fn list_rows(state: &AppState) -> Option<Vec<LocalItem>> {
@@ -259,7 +400,8 @@ fn mask_home(home: &Path, text: &str) -> String {
     }
 }
 
-fn print_plan(root: &Path) {
+/// The free-mode items a restore would act on. Read-only.
+pub(super) fn print_plan(root: &Path) {
     let rows = Connection::open_with_flags(
         root.join("state.db"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -267,13 +409,13 @@ fn print_plan(root: &Path) {
     .ok()
     .and_then(|c| local_state::list(&c).ok())
     .unwrap_or_default();
-    println!("Would restore {} item(s):", rows.len());
+    println!("Would restore {} free-mode item(s):", rows.len());
     for r in rows {
         println!("  • {} ({})", r.id, r.state);
     }
 }
 
-fn print_result(done: &FreeModeRestore) {
+fn print_items(done: &FreeModeRestore) {
     if done.report.results.is_empty() {
         println!("Nothing to restore.");
     }
@@ -288,6 +430,9 @@ fn print_result(done: &FreeModeRestore) {
     for p in &done.report.set_aside {
         println!("  Kept Scenery's copy at {p} (the original path holds something else).");
     }
+}
+
+fn print_outcome(done: &FreeModeRestore) {
     if let Some(e) = &done.purge_error {
         println!("  Could not remove Scenery's data: {e}");
     }

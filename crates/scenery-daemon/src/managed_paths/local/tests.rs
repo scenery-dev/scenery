@@ -368,13 +368,28 @@ fn symlinked_source_is_unsupported_and_untouched() {
     assert_eq!(snapshot(&env.home), before);
 }
 
+/// Journal entries seen by the `before_swap` hook (the data dir sits beside
+/// the fixture HOME).
+static SEEN_AT_SWAP: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 #[test]
 fn backup_exists_before_original_changes() {
     let env = Env::new();
     skill(&env.agents("i"), "orig");
     let before = snapshot(&env.home);
     let hooks = Hooks {
-        before_swap: || Err(anyhow::anyhow!("injected swap failure")),
+        before_swap: || {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let root =
+                camino::Utf8PathBuf::from_path_buf(home.parent().unwrap().join("data")).unwrap();
+            let entries = RestoreJournal::new(root).read_all().unwrap();
+            let ok = entries.len() == 1
+                && entries[0].backup_path.as_deref().is_some_and(|b| {
+                    fs::read(Path::new(b).join("SKILL.md")).ok().as_deref() == Some(&b"orig"[..])
+                });
+            SEEN_AT_SWAP.store(usize::from(ok), Ordering::SeqCst);
+            Err(anyhow::anyhow!("injected swap failure"))
+        },
         ..Hooks::real()
     };
     let r = only(manage_skill_with(
@@ -389,10 +404,17 @@ fn backup_exists_before_original_changes() {
     assert!(r.message.contains("injected swap failure"));
     assert!(r.message.contains("backup"), "{}", r.message);
     assert_eq!(snapshot(&env.home), before, "original and tree untouched");
-    let entries = env.journal().read_all().unwrap();
-    assert_eq!(entries.len(), 1);
-    let backup = PathBuf::from(entries[0].backup_path.clone().unwrap());
-    assert_eq!(fs::read(backup.join("SKILL.md")).unwrap(), b"orig");
+    assert_eq!(
+        SEEN_AT_SWAP.load(Ordering::SeqCst),
+        1,
+        "a full backup and its entry existed before the swap"
+    );
+    // The undo verified the original and dropped its own backup (C2).
+    assert!(env.journal().read_all().unwrap().is_empty());
+    let left = fs::read_dir(env.root().join("restore-backups"))
+        .map(|rd| rd.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0);
     assert!(row_origin(&env, &env.agents("i")).is_none());
     assert!(local_state::list(&env.conn()).unwrap().is_empty());
 }
@@ -509,7 +531,11 @@ fn copy_link_mode_rolls_back() {
     assert!(!env.agents("n").exists());
     assert!(row_origin(&env, &env.agents("n")).is_none());
     assert!(local_state::list(&env.conn()).unwrap().is_empty());
-    assert_eq!(adopted_entries(&env), 1, "backup left in place");
+    assert_eq!(
+        adopted_entries(&env),
+        0,
+        "the original was verified, so its backup went with the undo"
+    );
     assert!(hidden_leftovers(&env.home.join(".claude/skills")).is_empty());
     assert!(hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
 }
@@ -1283,7 +1309,9 @@ fn leftover_aside_of_a_finished_manage_is_removed_by_the_next_command() {
     let item = local_state::get(&env.conn(), "skill:shared:b")
         .unwrap()
         .unwrap();
-    assert!(item.prev_value.is_none());
+    let info: PendingInfo = serde_json::from_str(item.prev_value.as_deref().unwrap()).unwrap();
+    assert!(info.asides.is_empty(), "the aside record is cleared");
+    assert_eq!(info.backups.len(), 1, "the backups stay named");
     assert_eq!(item.state, "managed");
 }
 

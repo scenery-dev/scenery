@@ -68,7 +68,15 @@ fn assert_on(env: &Env, slug: &str, tree: &BTreeMap<String, String>) {
     assert!(!disabled_dir(env, slug).exists());
     let r = row(env, slug);
     assert_eq!(r.state, "managed");
-    assert_eq!(r.prev_value, None);
+    assert_no_asides(r.prev_value.as_deref());
+}
+
+/// A settled `managed` row's record: it names the backups and holds no
+/// aside copies.
+fn assert_no_asides(prev: Option<&str>) {
+    let info: record::PendingInfo = serde_json::from_str(prev.expect("a managed record")).unwrap();
+    assert!(info.asides.is_empty(), "{prev:?}");
+    assert!(!info.backups.is_empty(), "{prev:?}");
 }
 
 /// The skill is fully turned off with `tree` as its content.
@@ -299,7 +307,7 @@ fn disable_fails_when_the_turned_off_path_is_taken() {
     assert_eq!(snapshot(&env.agents("a")), tree);
     assert!(is_link_to(&env.claude("a"), &env.agents("a")));
     assert_eq!(row(&env, "a").state, "managed");
-    assert_eq!(row(&env, "a").prev_value, None);
+    assert_no_asides(row(&env, "a").prev_value.as_deref());
     assert_eq!(fs::read(disabled_dir(&env, "a").join("x")).unwrap(), b"x");
 }
 

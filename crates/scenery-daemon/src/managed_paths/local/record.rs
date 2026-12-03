@@ -169,3 +169,51 @@ pub(super) fn validate_info(
     }
     Ok(())
 }
+
+/// See [`super::backups_named_by`]. Pure.
+pub(super) fn backups_named_by(row: &LocalItem) -> Option<Vec<String>> {
+    if row.kind != "skill" && row.kind != super::REMOVED_STASH_KIND {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    if let Some(prev) = row.prev_value.as_deref() {
+        named_in(prev, &mut out, 0)?;
+    }
+    Some(out)
+}
+
+/// The backups a row's `prev_value` names: an operation record (its removed
+/// tree's backup, then the manage record it carries) or a manage record (its
+/// backups, and those of the row it replaces while pending).
+fn named_in(prev: &str, out: &mut Vec<String>, depth: usize) -> Option<()> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(rec) = super::ops::parse_record(Some(prev)) {
+        out.extend(rec.removed_backup);
+        if let Some(m) = rec.manage_record.as_deref() {
+            named_in(m, out, depth + 1)?;
+        }
+        return Some(());
+    }
+    let info: PendingInfo = serde_json::from_str(prev).ok()?;
+    out.extend(info.backups.into_values());
+    if let Some(p) = info.prior.and_then(|p| p.prev_value) {
+        named_in(&p, out, depth + 1)?;
+    }
+    Some(())
+}
+
+/// The record a `managed` row keeps: the backups of every original (so
+/// restore and the purge know exactly which backups are this skill's) and
+/// any aside copies not yet deleted. Pure.
+pub(super) fn managed_record(
+    backups: BTreeMap<String, String>,
+    asides: BTreeMap<String, String>,
+) -> PendingInfo {
+    PendingInfo {
+        backups,
+        asides,
+        ..Default::default()
+    }
+}

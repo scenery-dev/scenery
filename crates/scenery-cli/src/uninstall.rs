@@ -175,16 +175,20 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
         anyhow::bail!(PKG_MANAGED_UNINSTALL_MSG);
     }
     // Free mode with nothing but free mode's own data: restore the original
-    // setup and nothing else. Anything else goes on below, exactly as before.
-    if let Some((root, home)) = free::route(system_plist) {
-        return free::run_free_mode(&opts, root, &home);
-    }
+    // setup and nothing else. Free-mode items beside other data are restored
+    // first (below, after the confirmation); anything else goes on below,
+    // exactly as before.
+    let free_first = match free::route(system_plist) {
+        free::Route::FreeOnly(root, home) => return free::run_free_mode(&opts, root, &home),
+        free::Route::FreeFirst(root, home) => Some((root, home)),
+        free::Route::Full => None,
+    };
     let mut report = RestoreReport::default();
 
     // The restore journal is the source of truth for what to restore and for
     // which client-config key a brokered install touched. A corrupt or missing
     // one degrades to an empty list (never blocks uninstall).
-    let journal_entries = load_journal_entries(&mut report);
+    let mut journal_entries = load_journal_entries(&mut report);
 
     // ── 1. Plan (read-only): classify everything before mutating anything. ──
     let plan =
@@ -193,6 +197,9 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
     // Show the plan and, unless --yes, confirm. A user demoing Scenery needs
     // to see *exactly* what will and won't survive before committing.
     print_plan(&plan, &report);
+    if let Some((root, _)) = &free_first {
+        free::print_plan(root.as_std_path());
+    }
     if opts.dry_run {
         println!("\n(dry run — no changes made)");
         write_report(&report, &opts)?;
@@ -201,6 +208,16 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
     if !opts.yes && !confirm("Proceed with uninstall?")? {
         println!("Aborted. Nothing changed.");
         return Ok(());
+    }
+
+    // ── 1b. Free-mode items first. Their own restore puts the user's
+    //        current content back; the steps below must never meet a
+    //        free-mode copy. Any item not restored stops the uninstall here,
+    //        with everything kept. ──
+    if let Some((root, home)) = free_first {
+        free::restore_before_full(root, &home)?;
+        // The free-mode restore removed the journal entries it used.
+        journal_entries = load_journal_entries(&mut report);
     }
 
     // ── 2. Stop every daemon first. ──
@@ -336,6 +353,12 @@ fn remove_lock_files(report: &mut RestoreReport) {
 
 /// Stop and deregister our own service unit and the `brew services` one.
 async fn stop_daemons(report: &mut RestoreReport) -> Result<()> {
+    // Test seam: unit tests run this path with a fixture HOME, and the
+    // service checks below ask the real launchd/systemd about the real user,
+    // so they would stop a daemon running on the developer's machine.
+    if cfg!(test) {
+        return Ok(());
+    }
     if let Err(e) = tokio::task::spawn_blocking(crate::install::uninstall)
         .await
         .context("uninstall task panicked")?
@@ -544,6 +567,9 @@ fn remove_managed_artifacts(_plan: &Plan, report: &mut RestoreReport) {
         return;
     };
 
+    // Folders free mode manages are the user's own skills: never swept.
+    let free_mode = free_mode_paths();
+
     // Order matters. `~/.claude/skills/<slug>` is now a *symlink* into the
     // canonical `~/.agents/skills/<slug>`, and the marker is only readable
     // through that link while its target still exists. Sweeping the link root
@@ -555,6 +581,7 @@ fn remove_managed_artifacts(_plan: &Plan, report: &mut RestoreReport) {
         RemovedKind::ManagedSkill,
         "~/.claude/skills",
         &["~/.claude/skills"],
+        &free_mode,
         report,
     );
     // Antigravity alias root (`~/.gemini/config/skills`); same rule as above.
@@ -563,6 +590,7 @@ fn remove_managed_artifacts(_plan: &Plan, report: &mut RestoreReport) {
         RemovedKind::ManagedSkill,
         "~/.gemini/config/skills",
         &["~/.gemini/config/skills"],
+        &free_mode,
         report,
     );
     remove_marked_dirs(
@@ -576,6 +604,7 @@ fn remove_managed_artifacts(_plan: &Plan, report: &mut RestoreReport) {
             "~/.claude/skills",
             "~/.gemini/config/skills",
         ],
+        &free_mode,
         report,
     );
     remove_marked_dirs(
@@ -583,6 +612,7 @@ fn remove_managed_artifacts(_plan: &Plan, report: &mut RestoreReport) {
         RemovedKind::ManagedPlugin,
         "~/.claude/plugins",
         &["~/.claude/plugins"],
+        &free_mode,
         report,
     );
 
@@ -633,9 +663,10 @@ fn remove_marked_dirs(
     kind: RemovedKind,
     location: &'static str,
     stripped_from: &[&str],
+    free_mode: &std::collections::HashSet<PathBuf>,
     report: &mut RestoreReport,
 ) {
-    use scenery_daemon::managed_paths::marker::read_file_marker;
+    use scenery_daemon::managed_paths::marker::{read_file_marker, ORIGIN_LOCAL_MANAGED};
 
     let Ok(entries) = std::fs::read_dir(base) else {
         return; // directory doesn't exist — nothing to sweep.
@@ -656,7 +687,19 @@ fn remove_marked_dirs(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        match read_file_marker(&path) {
+        let marker = read_file_marker(&path);
+        // A free-mode (`local_managed`) folder, or a link to one, is the
+        // user's own skill: left exactly as it is.
+        let free_mode_owned = free_mode.contains(&path)
+            || (is_link && std::fs::read_link(&path).is_ok_and(|t| free_mode.contains(&t)))
+            || matches!(&marker, Ok(Some(m)) if m.origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED));
+        if free_mode_owned {
+            report.warnings.push(format!(
+                "left {location}/{name} as it is: it is a skill of your own that Scenery's free mode manages"
+            ));
+            continue;
+        }
+        match marker {
             Ok(Some(_marker)) if is_link => {
                 // Drop the alias only. The canonical sweep removes the content
                 // and files the report entry.
@@ -699,6 +742,29 @@ fn remove_marked_dirs(
             )),
         }
     }
+}
+
+/// Paths whose marker row says free mode (`local_managed`) manages them.
+/// Read-only; empty when there is no readable `state.db`.
+fn free_mode_paths() -> std::collections::HashSet<PathBuf> {
+    use rusqlite::{Connection, OpenFlags};
+    let Ok(root) = scenery_core::state::AppState::resolve_root_dir() else {
+        return Default::default();
+    };
+    let Ok(conn) = Connection::open_with_flags(
+        root.as_std_path().join("state.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Default::default();
+    };
+    let Ok(mut st) =
+        conn.prepare("SELECT path FROM managed_path_markers WHERE origin = 'local_managed'")
+    else {
+        return Default::default();
+    };
+    st.query_map([], |r| r.get::<_, String>(0))
+        .map(|rows| rows.flatten().map(PathBuf::from).collect())
+        .unwrap_or_default()
 }
 
 /// Read the restore journal, tolerating any failure (missing/corrupt file,
@@ -765,6 +831,15 @@ fn restore_from_journal_in(
 ) {
     use std::collections::HashSet;
 
+    // Free mode's own backups are restored by free mode only (its rows say
+    // where each goes); replaying one here could overwrite the user's
+    // current content with an older copy.
+    let entries: Vec<JournalEntry> = entries
+        .iter()
+        .filter(|e| !scenery_daemon::managed_paths::local::is_local_entry(e))
+        .cloned()
+        .collect();
+    let entries = entries.as_slice();
     let mut handled: HashSet<&str> = HashSet::new();
 
     for newest in entries.iter().rev() {
@@ -2747,6 +2822,71 @@ mod tests {
                 .any(|r| r.name == "marked-skill" && matches!(r.kind, RemovedKind::ManagedSkill)));
         });
         let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    /// Final review C2: the full path's sweep deletes every folder carrying a
+    /// parseable `.scenery-managed.json`. A free-mode (`local_managed`) copy
+    /// is the user's own skill and must survive it, with its Claude link.
+    #[test]
+    fn the_sweep_never_deletes_a_free_mode_skill() {
+        use scenery_daemon::managed_paths::marker::{
+            write_file_marker_with, Provenance, ORIGIN_LOCAL_MANAGED,
+        };
+        let fake_home = temp_dir("local-managed-sweep");
+        with_fake_home(&fake_home, || {
+            let canonical = fake_home.join(".agents/skills/mine");
+            fs::create_dir_all(&canonical).unwrap();
+            fs::write(canonical.join("SKILL.md"), b"my edited skill").unwrap();
+            write_file_marker_with(
+                &canonical,
+                None,
+                "abc",
+                "2026-12-01T00:00:00Z",
+                &Provenance {
+                    origin: Some(ORIGIN_LOCAL_MANAGED.to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let claude = fake_home.join(".claude/skills");
+            fs::create_dir_all(&claude).unwrap();
+            std::os::unix::fs::symlink(&canonical, claude.join("mine")).unwrap();
+
+            let plan = Plan {
+                brokered: vec![],
+                clients: vec![],
+            };
+            let mut report = RestoreReport::default();
+            remove_managed_artifacts(&plan, &mut report);
+
+            assert_eq!(
+                fs::read(canonical.join("SKILL.md")).unwrap(),
+                b"my edited skill"
+            );
+            assert!(fs::symlink_metadata(claude.join("mine")).is_ok());
+            assert!(report.removed.iter().all(|r| r.name != "mine"));
+        });
+        let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    /// Final review C2: a free-mode journal entry is free mode's to replay;
+    /// the full path's journal restore leaves it (and its target) alone.
+    #[test]
+    fn the_journal_restore_skips_free_mode_entries() {
+        let dir = temp_dir("local-entry-skip");
+        let target = dir.join("skills/x");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("SKILL.md"), b"current").unwrap();
+        let backup = backup_with(&dir, "x", "old");
+        let entry = adopted_entry(&target, &backup).with_detail(
+            serde_json::json!({"reason": "adopt_takeover", "origin": "local_managed"}),
+        );
+        let mut report = RestoreReport::default();
+        restore_from_journal(&[entry], &mut report);
+        assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), b"current");
+        assert!(report.restored.is_empty() && report.failed.is_empty());
+        assert_eq!(fs::read_dir(dir.join("skills")).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

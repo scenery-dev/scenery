@@ -3,9 +3,12 @@
 //! its source is removed, and only trees Scenery created are removed.
 
 use super::super::conversion::remove_tree;
+use super::super::marker::ORIGIN_LOCAL_MANAGED;
 use super::compare::{has_our_sidecar, tree_equal};
-use super::{Hooks, SIDECAR};
+use super::paths::inside;
+use super::{is_local_entry, Hooks, SIDECAR};
 use anyhow::{Context, Result};
+use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
 use scenery_core::safe_copy::{copy_tree, unique_token};
 use std::{
     fs, io,
@@ -196,3 +199,76 @@ pub(super) fn sync_dir_modes(src: &Path, dst: &Path) {
 
 #[cfg(not(unix))]
 pub(super) fn sync_dir_modes(_src: &Path, _dst: &Path) {}
+
+/// Back `path` up before free mode changes it: a brand-new
+/// `restore-backups/<unique ts>/adopted/<slug>` copy and a restore-journal
+/// entry tagged `detail.origin = "local_managed"`, so the backup is always
+/// known to be free mode's (never a full-runner leftover). If the entry
+/// cannot be written the fresh copy is removed again and `Err` returned;
+/// `path` is never touched.
+pub(super) fn back_up_local(
+    journal: &RestoreJournal,
+    slug: &str,
+    path: &Path,
+) -> Result<camino::Utf8PathBuf> {
+    let src = camino::Utf8Path::from_path(path)
+        .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", path.display()))?;
+    let dest = journal.new_backup_dest("adopted", slug);
+    journal
+        .backup_tree_to(src, &dest)
+        .with_context(|| format!("failed to back up {}", path.display()))?;
+    let entry = JournalEntry::new(
+        JournalOp::FileDelete,
+        JournalSource::Adopted,
+        path.to_string_lossy().to_string(),
+    )
+    .with_slug(slug)
+    .with_backup_path(dest.to_string())
+    .with_detail(serde_json::json!({
+        "reason": "adopt_takeover",
+        "origin": ORIGIN_LOCAL_MANAGED,
+    }));
+    if let Err(e) = journal.append(entry) {
+        let _ = drop_backup_tree(journal, dest.as_std_path());
+        return Err(e).context("failed to record the backup in the restore journal");
+    }
+    Ok(dest)
+}
+
+/// Delete one free-mode backup that is no longer needed: first its
+/// journal entries (free mode's only), then the tree and the emptied
+/// `restore-backups/<ts>/...` folders above it. The caller has shown that
+/// nothing is lost (the content is in place elsewhere, or a restore used
+/// it). Refuses anything outside `restore-backups/`.
+pub(super) fn drop_backup(journal: &RestoreJournal, backup: &Path) -> Result<()> {
+    let key = backup.to_string_lossy().to_string();
+    let root = journal.backups_root();
+    anyhow::ensure!(
+        inside(root.as_std_path(), backup),
+        "the backup is not inside the backup folder"
+    );
+    journal
+        .remove_where(|e| is_local_entry(e) && e.backup_path.as_deref() == Some(key.as_str()))
+        .context("could not update the restore journal")?;
+    drop_backup_tree(journal, backup)
+}
+
+/// The tree half of [`drop_backup`] (no journal change).
+fn drop_backup_tree(journal: &RestoreJournal, backup: &Path) -> Result<()> {
+    let root = journal.backups_root();
+    let root = root.as_std_path();
+    if !inside(root, backup) {
+        anyhow::bail!("the backup is not inside the backup folder");
+    }
+    if fs::symlink_metadata(backup).is_ok() {
+        remove_tree(backup).context("could not delete the backup")?;
+    }
+    let mut dir = backup.parent();
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) || fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    Ok(())
+}

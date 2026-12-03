@@ -6,8 +6,8 @@
 //!
 //! Exit codes, in order of precedence: 1 at least one `failed`; 3 at least one
 //! `changed` or `conflict` (rescan or ask); 2 usage error, run as root, or
-//! refused (a full runner is present, or the data folder holds more than free
-//! mode made); 0 every result is a success or a no-op.
+//! refused (a full runner is present); 0 every result is a success or a
+//! no-op.
 
 use crate::install::RunnerPresence;
 use anyhow::{Context, Result};
@@ -437,8 +437,11 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
 }
 
 /// Exactly what `scenery uninstall` does in free mode, minus the prompt.
+/// With data free mode did not make in the data folder (full-runner
+/// leftovers), every free-mode item is still restored and only the backups
+/// that restore used are deleted; the rest is left as it is.
 fn restore(env: &LocalEnv) -> Done {
-    use crate::uninstall::free::{only_free_mode_data, restore_free_mode};
+    use crate::uninstall::free::restore_free_mode;
     match env.presence {
         RunnerPresence::None => {
             let mut d = Done::new("restore", Vec::new());
@@ -452,26 +455,13 @@ fn restore(env: &LocalEnv) -> Done {
             d
         }
         RunnerPresence::FreeMode => {
-            if !only_free_mode_data(env.root.as_std_path()) {
-                let mut d = Done::new(
-                    "restore",
-                    vec![LocalResult::new(
-                        "*",
-                        LocalOutcome::Refused,
-                        "The Scenery data folder holds more than free mode made. \
-                         Run `scenery uninstall` instead; nothing was changed.",
-                    )],
-                );
-                d.refused = true;
-                return d;
-            }
             let state = match AppState::bootstrap_in(env.root.clone()) {
                 Ok(s) => s,
                 Err(e) => {
                     return Done::new("restore", vec![state_failed("*", &format!("{e:#}"))]);
                 }
             };
-            let done = restore_free_mode(&state, &env.home);
+            let done = restore_free_mode(&state, &env.home, true);
             let mut results = done.report.results;
             if done.failed && !results.iter().any(|r| r.result == LocalOutcome::Failed) {
                 results.push(LocalResult::new(
