@@ -28,11 +28,7 @@ struct EnableSyncView: View {
                     .font(Theme.small)
                     .foregroundColor(Theme.textSupporting)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(Copy.text(.requestDemo)) {
-                    model.closeEnable()
-                    // Results owns the form sheet: open it once Results is back.
-                    DispatchQueue.main.async { model.openLeadForm(demo: true) }
-                }
+                Button(Copy.text(.requestDemo)) { model.requestDemoFromEnable() }
                 .buttonStyle(.link)
                 .disabled(enable.isRunning)
             }

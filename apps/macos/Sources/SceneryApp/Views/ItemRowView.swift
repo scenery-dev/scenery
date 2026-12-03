@@ -22,6 +22,7 @@ struct ItemRowView: View {
                         .buttonStyle(.borderless)
                         .font(Theme.mono)
                         .foregroundColor(Theme.accent)
+                        .disabled(isBusy)
                 } else if !row.stateText.isEmpty {
                     Text(row.stateText)
                         .font(Theme.mono)
@@ -39,6 +40,7 @@ struct ItemRowView: View {
                 if row.actions.contains(.shareWithTeam) {
                     Button(Copy.text(.shareWithTeam)) { onAction(.shareWithTeam) }
                         .buttonStyle(.borderless)
+                        .disabled(isBusy)
                 }
                 if row.actions.contains(.remove) {
                     Button(Copy.text(.remove)) { onAction(.remove) }.disabled(isBusy)

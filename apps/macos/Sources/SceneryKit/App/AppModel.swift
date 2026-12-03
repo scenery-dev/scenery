@@ -33,21 +33,12 @@ public final class AppModel: ObservableObject {
     /// The user has answered the post-scan question (any answer); saved in app-state.json.
     @Published public private(set) var questionAnswered = false
     @Published public private(set) var lastSummary: ActionSummary?
-    @Published public var pendingConflict: ConflictGroup?
-    /// Manageable items the basic check flagged, shown before "Manage all" runs.
-    @Published public var confirmFlagged: [RowPresentation]?
-    /// The open picker, if any.
-    @Published public var picker: PickerModel?
+    /// The one sheet or alert on screen, and what waits to be shown next.
+    public let presentations: PresentationCoordinator
     /// A message for a failed action that is not a runner error.
     @Published public private(set) var actionMessage: String?
-    /// The "part of Scenery for teams" sheet, when one is open.
-    @Published public var upgradePrompt: UpgradeReason?
-    /// Ids waiting for the user's yes to a Remove.
-    @Published public private(set) var pendingRemove: [String]?
     /// The report of the last restore, shown on the restore screen.
     @Published public private(set) var restoreReport: RestoreReportModel?
-    /// Waiting for the user's yes to "Restore original setup".
-    @Published public private(set) var pendingRestore = false
     /// The last restore threw (it may be partly done): the banner says so and retries Restore.
     @Published public private(set) var restoreInterrupted = false
     /// Presence from the last `scenery local` report (or status, later).
@@ -85,15 +76,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isStarting = true
     /// The Enable screen, while it is open.
     @Published public private(set) var enable: EnableModel?
-    /// Waiting for the user's yes to Restore on the Status screen.
-    @Published public private(set) var pendingStatusRestore = false
     /// The output of the last `scenery uninstall --yes`.
     @Published public private(set) var uninstallOutcome: UninstallOutcome?
 
-    /// The lead form, when it is open.
-    @Published public var leadFlow: LeadFlow?
-    /// What the user sees after submitting the form.
-    @Published public private(set) var leadOutcome: LeadOutcome?
     @Published public private(set) var isSubmittingLead = false
 
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
@@ -104,7 +89,8 @@ public final class AppModel: ObservableObject {
                 bundleURL: URL = Bundle.main.bundleURL,
                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
                 enableRecords: EnableRecordStore? = nil, fallbackHandover: HandoverClient? = nil,
-                statusTimeout: UInt64 = 5_000_000_000) {
+                statusTimeout: UInt64 = 5_000_000_000,
+                presentations: PresentationCoordinator? = nil) {
         self.runner = runner
         self.scans = scans
         self.appState = appState
@@ -120,7 +106,56 @@ public final class AppModel: ObservableObject {
         self.enableRecords = enableRecords ?? EnableRecordStore(folder: nil)
         self.fallbackHandover = fallbackHandover
         self.statusTimeout = statusTimeout
+        self.presentations = presentations ?? PresentationCoordinator()
+        self.presentations.onChange = { [weak self] in self?.objectWillChange.send() }
     }
+
+    // MARK: What is on screen (read from the coordinator)
+
+    private var shown: Presentation? { presentations.current?.presentation }
+
+    /// The flagged-items confirm before "Manage all".
+    public var confirmFlagged: [RowPresentation]? {
+        if case .flaggedConfirm(let rows) = shown { return rows } else { return nil }
+    }
+
+    public var picker: PickerModel? {
+        if case .picker(let p) = shown { return p } else { return nil }
+    }
+
+    /// The "part of Scenery for teams" sheet.
+    public var upgradePrompt: UpgradeReason? {
+        if case .upgrade(let r) = shown { return r } else { return nil }
+    }
+
+    /// The lead form; setting it edits the form on screen, nil closes it.
+    public var leadFlow: LeadFlow? {
+        get { if case .leadForm(let f) = shown { return f } else { return nil } }
+        set {
+            guard let newValue else { return closeLeadForm() }
+            presentations.updateCurrent { p in if case .leadForm = p { p = .leadForm(newValue) } }
+        }
+    }
+
+    /// What the user sees after submitting the form.
+    public var leadOutcome: LeadOutcome? {
+        if case .leadOutcome(let o) = shown { return o } else { return nil }
+    }
+
+    public var pendingConflict: ConflictGroup? {
+        if case .conflict(let g) = shown { return g } else { return nil }
+    }
+
+    /// Ids waiting for the user's yes to a Remove.
+    public var pendingRemove: [String]? {
+        if case .removeConfirm(let ids) = shown { return ids } else { return nil }
+    }
+
+    /// Waiting for the user's yes to "Restore original setup".
+    public var pendingRestore: Bool { shown == .restoreConfirm }
+
+    /// Waiting for the user's yes to Restore on the Status screen.
+    public var pendingStatusRestore: Bool { shown == .statusRestoreConfirm }
 
     /// Names the registry when it is not production (Enable screen, lead form).
     public var registryNotice: String? {
@@ -243,17 +278,18 @@ public final class AppModel: ObservableObject {
     /// "Get the report" opens the form with the box unchecked and saves the
     /// report on submit; "Request a demo" opens it checked and saves none.
     public func openLeadForm(demo: Bool) {
-        leadFlow = LeadFlow(form: LeadForm(demoRequested: demo), savesReport: !demo)
+        guard !isBusy else { return }
+        presentations.present(.leadForm(LeadFlow(form: LeadForm(demoRequested: demo), savesReport: !demo)))
     }
 
-    public func closeLeadForm() { leadFlow = nil }
+    public func closeLeadForm() { presentations.dismiss(.leadForm) }
 
     public func submitLeadFlow() async {
         guard let flow = leadFlow else { return }
         await submitLead(flow.form, thenSaveReport: flow.savesReport)
     }
 
-    public func closeLeadOutcome() { leadOutcome = nil }
+    public func closeLeadOutcome() { presentations.dismiss(.leadOutcome) }
 
     /// Starts the lead POST without waiting for it, then (for the report)
     /// asks where to save and writes the file. A lead that cannot be sent
@@ -283,8 +319,8 @@ public final class AppModel: ObservableObject {
                 }
             }
         }
-        leadFlow = nil
-        leadOutcome = outcome
+        presentations.dismiss(.leadForm)
+        presentations.present(.leadOutcome(outcome))
         switch await sending.value {
         case .sent, .rejected: try? pendingLeads?.remove(payload)
         case .retryLater: break
@@ -339,8 +375,16 @@ public final class AppModel: ObservableObject {
 
     public func openPicker(_ mode: PickerMode) {
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        picker = picker(mode, inventory)
+        presentations.present(.picker(picker(mode, inventory)))
     }
+
+    /// "Choose..." on the flagged confirm: the picker opens once the confirm has closed.
+    public func chooseFromFlagged() {
+        presentations.dismiss(.flaggedConfirm)
+        openPicker(.manage)
+    }
+
+    public func cancelFlagged() { presentations.dismiss(.flaggedConfirm) }
 
     /// "Manage all" as the button does it: asks first when any manageable
     /// item was flagged, otherwise runs.
@@ -351,7 +395,7 @@ public final class AppModel: ObservableObject {
         if flaggedRows.isEmpty {
             await manageAll()
         } else {
-            confirmFlagged = flaggedRows
+            presentations.present(.flaggedConfirm(flaggedRows))
         }
     }
 
@@ -359,7 +403,7 @@ public final class AppModel: ObservableObject {
 
     /// `scenery local manage --from <saved scan> --all`.
     public func manageAll() async {
-        confirmFlagged = nil
+        presentations.dismiss(.flaggedConfirm)
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         // The ids the app shows as manageable, so what the user saw is what is managed.
         let ids = picker(.manage, inventory).rows.map(\.id)
@@ -369,7 +413,7 @@ public final class AppModel: ObservableObject {
     /// `scenery local manage --from <saved scan> --id ...`.
     public func manage(ids: [String]) async {
         guard !ids.isEmpty, managementAllowed else { return }
-        picker = nil
+        presentations.dismiss(.picker)
         await run(markAnswered: true, needsFile: true) { runner, file in
             try await runner.manage(from: file!, selection: .ids(ids), keep: [])
         }
@@ -378,7 +422,7 @@ public final class AppModel: ObservableObject {
     /// Manages every candidate and keeps the chosen copy.
     public func resolveConflict(_ g: ConflictGroup, keep: String) async {
         guard !isBusy, managementAllowed else { return }
-        pendingConflict = nil
+        presentations.dismiss(.conflict)
         conflictQueue.removeAll { $0 == g }
         await run(markAnswered: true, needsFile: true) { runner, file in
             try await runner.manage(from: file!, selection: .ids(g.candidates), keep: [keep])
@@ -387,19 +431,15 @@ public final class AppModel: ObservableObject {
 
     /// The user pressed Cancel on the conflict sheet: forget the queue.
     public func cancelConflicts() {
-        pendingConflict = nil
+        presentations.dismiss(.conflict)
+        presentations.removeQueued(.conflict)
         conflictQueue.removeAll()
-    }
-
-    /// The sheet went away (also from SwiftUI's binding). Keeps the queue.
-    public func hideConflict() {
-        pendingConflict = nil
     }
 
     public var pendingConflictCount: Int { conflictQueue.count }
 
     public func cancelPicker() {
-        picker = nil
+        presentations.dismiss(.picker)
     }
 
     // MARK: Turn off, turn on, remove, and the teams prompts
@@ -408,13 +448,13 @@ public final class AppModel: ObservableObject {
     /// action does not apply to are dropped, so nothing the app does not
     /// offer ever reaches the runner (an `mcp:` id never does).
     public func perform(_ action: RowAction, on ids: [String]) async {
-        guard let inventory = saved?.snapshot.inventory else { return }
+        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed).flatMap(\.rows)
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         switch action {
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
-                upgradePrompt = .shareWithTeam(name: row.name)
+                presentations.present(.upgrade(.shareWithTeam(name: row.name)))
             }
         case .teamsFeature:
             promptForMcp(ids.compactMap { byId[$0] })
@@ -442,11 +482,17 @@ public final class AppModel: ObservableObject {
     /// (a built-in or protected row, an unknown id) does nothing.
     private func promptForMcp(_ rows: [RowPresentation]) {
         if let row = rows.first(where: { $0.actions.contains(.teamsFeature) }) {
-            upgradePrompt = .mcp(name: row.name)
+            presentations.present(.upgrade(.mcp(name: row.name)))
         }
     }
 
-    public func dismissUpgrade() { upgradePrompt = nil }
+    public func dismissUpgrade() { presentations.dismiss(.upgrade) }
+
+    /// The teams prompt's "Request a demo": the form opens once the prompt has closed.
+    public func requestDemoFromUpgrade() {
+        presentations.dismiss(.upgrade)
+        openLeadForm(demo: true)
+    }
 
     /// The text of the confirmation shown before a Remove.
     public func confirmRemove(_ ids: [String]) -> String {
@@ -461,13 +507,15 @@ public final class AppModel: ObservableObject {
     /// Remove always asks first: this only records what is waiting.
     public func requestRemove(_ ids: [String]) {
         guard !isBusy, !ids.isEmpty else { return }
-        picker = nil
-        pendingRemove = ids
+        presentations.dismiss(.picker)
+        presentations.present(.removeConfirm(ids))
     }
 
-    public func confirmPendingRemove() async {
-        guard let ids = pendingRemove else { return }
-        pendingRemove = nil
+    /// Yes to the Remove alert. The view passes the ids it showed, since
+    /// SwiftUI may clear the alert before its button runs.
+    public func confirmPendingRemove(_ shownIds: [String]? = nil) async {
+        guard let ids = shownIds ?? pendingRemove else { return }
+        presentations.dismiss(.removeConfirm)
         await perform(.remove, on: ids)
     }
 
@@ -477,10 +525,7 @@ public final class AppModel: ObservableObject {
         return !picker(mode, inventory).rows.isEmpty
     }
 
-    /// The alert went away by any route.
-    public func dismissRemoveAlert() { pendingRemove = nil }
-
-    public func cancelRemove() { pendingRemove = nil }
+    public func cancelRemove() { presentations.dismiss(.removeConfirm) }
 
     // MARK: Restore original setup
 
@@ -490,13 +535,13 @@ public final class AppModel: ObservableObject {
     /// Restore always asks first: this only records that it is waiting.
     public func requestRestore() {
         guard !isBusy else { return }
-        pendingRestore = true
+        presentations.present(.restoreConfirm)
     }
 
-    public func cancelRestore() { pendingRestore = false }
+    public func cancelRestore() { presentations.dismiss(.restoreConfirm) }
 
     public func confirmPendingRestore() async {
-        pendingRestore = false
+        presentations.dismiss(.restoreConfirm)
         await restore()
     }
 
@@ -582,8 +627,15 @@ public final class AppModel: ObservableObject {
 
     /// The teams prompt's "Enable sync with Scenery".
     public func enableFromUpgrade() {
-        upgradePrompt = nil
-        openEnable()
+        presentations.dismiss(.upgrade)
+        // The screen changes once the prompt has closed.
+        presentations.whenIdle { [weak self] in self?.openEnable() }
+    }
+
+    /// The Enable screen's "Request a demo": back to the scan, then the form.
+    public func requestDemoFromEnable() {
+        closeEnable()
+        openLeadForm(demo: true)
     }
 
     /// Install the agent and sign in. Success shows Status; any failure
@@ -609,17 +661,29 @@ public final class AppModel: ObservableObject {
     public func cancelEnable() { enable?.cancel() }
 
     /// Quit or window close: stops a running sign-in and waits (bounded)
-    /// for its undo. Returns whether nothing is left running; if it is
-    /// not, the launch-time rule cleans up next time.
-    public func prepareToQuit(timeout: TimeInterval) async -> Bool {
-        guard let enable, enable.isRunning else { return true }
-        enable.cancel()
-        let deadline = Date().addingTimeInterval(timeout)
-        while enable.isRunning && Date() < deadline {
+    /// for its undo, then waits (bounded) for a running runner command.
+    /// Returns whether nothing is left running; if it is not, the
+    /// launch-time rule cleans up next time.
+    public func prepareToQuit(enableTimeout: TimeInterval, commandTimeout: TimeInterval) async -> Bool {
+        if let enable, enable.isRunning {
+            enable.cancel()
+            let deadline = Date().addingTimeInterval(enableTimeout)
+            while enable.isRunning && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        // A `local` command (manage, restore...) is left to finish, with
+        // the app's own steps after it: killing it mid-way leaves work for
+        // the runner to recover.
+        let deadline = Date().addingTimeInterval(commandTimeout)
+        while isBusy && Date() < deadline {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        return !enable.isRunning
+        return !isBusy && enable?.isRunning != true
     }
+
+    /// Whether quitting now would cut a sign-in or a runner command short.
+    public var hasWorkRunning: Bool { isBusy || enable?.isRunning == true }
 
     /// Back from the Enable screen (not while it runs).
     public func closeEnable() {
@@ -632,16 +696,16 @@ public final class AppModel: ObservableObject {
 
     public func requestStatusRestore() {
         guard !isBusy, restoreOnStatusVisible else { return }
-        pendingStatusRestore = true
+        presentations.present(.statusRestoreConfirm)
     }
 
-    public func cancelStatusRestore() { pendingStatusRestore = false }
+    public func cancelStatusRestore() { presentations.dismiss(.statusRestoreConfirm) }
 
     /// `scenery uninstall --yes` (never `local restore`, which refuses here).
     /// Its plain output and exit code are shown; exit 0 deletes the saved
     /// scan and the app state.
     public func runStatusRestore() async {
-        pendingStatusRestore = false
+        presentations.dismiss(.statusRestoreConfirm)
         guard let handover, !isBusy, restoreOnStatusVisible else { return }
         isBusy = true
         defer { isBusy = false }
@@ -726,7 +790,9 @@ public final class AppModel: ObservableObject {
         if !summary.conflicts.isEmpty {
             conflictQueue = summary.conflicts
         }
-        pendingConflict = conflictQueue.first
+        // Shown after whatever is up now (a form opened before the run).
+        presentations.removeQueued(.conflict)
+        if let next = conflictQueue.first { presentations.present(.conflict(next)) }
     }
 
     /// The file to hand to `manage --from`. When the last save failed the

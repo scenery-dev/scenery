@@ -70,11 +70,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quit (or the last window closing) during a sign-in: stop `auth
     /// login` and remove the agent the app installed, for up to a few
-    /// seconds. Whatever is left is cleaned up at the next launch.
+    /// seconds. During a runner command (manage, restore...): let it and
+    /// the app's steps after it finish, for up to 30 seconds. Whatever is
+    /// left is cleaned up at the next launch.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.enable?.isRunning == true else { return .terminateNow }
+        guard let model, model.hasWorkRunning else { return .terminateNow }
         Task { @MainActor in
-            _ = await model.prepareToQuit(timeout: 5)
+            _ = await model.prepareToQuit(enableTimeout: 5, commandTimeout: 30)
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

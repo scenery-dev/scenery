@@ -250,7 +250,7 @@ struct EnableLaunchRecoveryTests {
         m.openEnable()
         let running = Task { await m.signInForSync() }
         #expect(await eventually { m.enable?.phase == .waitingForBrowser })
-        let finished = await m.prepareToQuit(timeout: 3)
+        let finished = await m.prepareToQuit(enableTimeout: 3, commandTimeout: 3)
         #expect(finished)
         await running.value
         #expect(e.calls == [installArgv, loginArgv, removeArgv])
@@ -262,7 +262,7 @@ struct EnableLaunchRecoveryTests {
         defer { cleanUp(folder) }
         let m = model(FakeHandoverClient(status: .success(makeStatus())), folder)
         await m.start()
-        #expect(await m.prepareToQuit(timeout: 3))
+        #expect(await m.prepareToQuit(enableTimeout: 3, commandTimeout: 3))
     }
 }
 

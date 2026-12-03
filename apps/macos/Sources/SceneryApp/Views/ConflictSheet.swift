@@ -4,7 +4,7 @@ import SwiftUI
 /// Two copies of one skill differ: pick the one to keep.
 struct ConflictSheet: View {
     let group: ConflictGroup
-    let inventory: Inventory
+    let inventory: Inventory?
     let onKeep: (String) -> Void
     let onCancel: () -> Void
     @State private var choice: String?
@@ -16,7 +16,7 @@ struct ConflictSheet: View {
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(group.candidates, id: \.self) { id in
-                let item = inventory.items.first { $0.id == id }
+                let item = inventory?.items.first { $0.id == id }
                 Button(action: { choice = id }) {
                     HStack(alignment: .top, spacing: 8) {
                         Text(choice == id ? "✓" : "→")

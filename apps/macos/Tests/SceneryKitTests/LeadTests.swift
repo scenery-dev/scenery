@@ -299,7 +299,7 @@ struct LeadModelTests {
         let fake = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = AppModel(runner: fake, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          leads: leads, pendingLeads: store, reportDestination: dest,
-                         appVersion: "1.0", machineName: { "Test Mac" })
+                         appVersion: "1.0", machineName: { "Test Mac" }, presentations: steadyCoordinator())
         await m.start()
         if saved { await m.scan() }
         return (m, store)
@@ -442,6 +442,8 @@ struct LeadModelTests {
         let (m, _) = try await make(FakeLeads(), dest: nil, folder: folder)
         m.openLeadForm(demo: false)
         #expect(m.leadFlow?.form.demoRequested == false && m.leadFlow?.savesReport == true)
+        m.closeLeadForm()
+        viewReportsDismissed(m.presentations)
         m.openLeadForm(demo: true)
         #expect(m.leadFlow?.form.demoRequested == true && m.leadFlow?.savesReport == false)
         m.closeLeadForm()

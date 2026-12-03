@@ -47,14 +47,6 @@ struct StatusView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.clear.alert(isPresented: confirmBinding) {
-            Alert(title: Text(Copy.text(.restoreConfirmTitle)),
-                  message: Text(Copy.text(.statusRestoreConfirmBody)),
-                  primaryButton: .destructive(Text(Copy.text(.restoreConfirmButton))) {
-                      Task { await model.runStatusRestore() }
-                  },
-                  secondaryButton: .cancel(Text(Copy.text(.cancel))) { model.cancelStatusRestore() })
-        })
     }
 
     private func details(_ p: StatusPresentation) -> some View {
@@ -89,9 +81,5 @@ struct StatusView: View {
             .background(Theme.card)
             .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
         }
-    }
-
-    private var confirmBinding: Binding<Bool> {
-        Binding(get: { model.pendingStatusRestore }, set: { if !$0 { model.cancelStatusRestore() } })
     }
 }

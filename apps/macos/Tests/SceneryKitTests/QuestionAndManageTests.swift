@@ -40,7 +40,8 @@ final class SuspendingRunner: RunnerClient, @unchecked Sendable {
 @MainActor
 struct QuestionAndManageTests {
     private func model(_ runner: RunnerClient, _ folder: AppFolder) -> AppModel {
-        AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
+        AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                 presentations: steadyCoordinator())
     }
 
     private func files(_ folder: AppFolder) -> [String] {
@@ -310,8 +311,8 @@ struct QuestionAndManageTests {
         fake.localResult = .success(LocalCommandResult(
             report: try Fixtures.report("local-manage-keep.json"), exitCode: 0))
         await m.resolveConflict(first, keep: "skill:shared:a")
+        viewReportsDismissed(m.presentations)
         #expect(m.pendingConflict?.candidates.first == "skill:claude-code:b")
-        m.hideConflict()  // a late setter call from the sheet must not drop the queue
         await m.resolveConflict(ConflictGroup(candidates: ["skill:claude-code:b", "skill:shared:b"]), keep: "skill:shared:b")
         #expect(m.pendingConflict == nil)
     }

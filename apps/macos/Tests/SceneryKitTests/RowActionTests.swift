@@ -5,7 +5,8 @@ import Testing
 @MainActor
 struct RowActionTests {
     private func model(_ runner: RunnerClient, _ folder: AppFolder) -> AppModel {
-        AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
+        AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                 presentations: steadyCoordinator())
     }
 
     private func scanned(_ fake: FakeRunnerClient, _ folder: AppFolder) async -> AppModel {
@@ -83,7 +84,8 @@ struct RowActionTests {
         defer { cleanUp(folder) }
         let m = await scanned(try fake(local: "local-remove.json"), folder)
         m.requestRemove(["skill:shared:fetcher"])
-        m.dismissRemoveAlert()
+        // The alert's binding went false (SwiftUI closed it).
+        m.presentations.didDismiss(try #require(m.presentations.current?.id))
         #expect(m.pendingRemove == nil)
     }
 
@@ -151,11 +153,13 @@ struct RowActionTests {
         await m.perform(.teamsFeature, on: [mcp])
         #expect(m.upgradePrompt == .mcp(name: "github"))
         m.dismissUpgrade()
+        viewReportsDismissed(m.presentations)
         #expect(m.upgradePrompt == nil)
         for action in [RowAction.turnOff, .turnOn, .remove, .manage] {
             await m.perform(action, on: [mcp])
             #expect(m.upgradePrompt == .mcp(name: "github"))
             m.dismissUpgrade()
+            viewReportsDismissed(m.presentations)
         }
         #expect(f.calls == [.inventory])
     }

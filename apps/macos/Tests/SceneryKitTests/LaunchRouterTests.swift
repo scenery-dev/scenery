@@ -82,7 +82,8 @@ struct HandoverAppModelTests {
     private func model(_ runner: FakeRunnerClient, _ handover: FakeHandoverClient?, _ folder: AppFolder,
                        bundle: URL = URL(fileURLWithPath: "/Applications/Scenery.app")) -> AppModel {
         AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
-                 handover: handover, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"))
+                 handover: handover, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"),
+                 presentations: steadyCoordinator())
     }
 
     private func saveScan(_ folder: AppFolder, _ file: String = "inventory-unmanaged.json") throws {
@@ -189,9 +190,10 @@ struct HandoverAppModelTests {
         try saveScan(folder)
         let m = model(try FakeRunnerClient(), FakeHandoverClient(status: .success(makeStatus())), folder)
         await m.start()
-        m.upgradePrompt = .mcp(name: "github")
+        m.presentations.present(.upgrade(.mcp(name: "github")))
         m.enableFromUpgrade()
         #expect(m.upgradePrompt == nil)
+        viewReportsDismissed(m.presentations)
         #expect(m.route == .enableSync)
     }
 
