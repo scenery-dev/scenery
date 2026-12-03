@@ -14,6 +14,8 @@ public struct RowPresentation: Equatable, Identifiable {
     public let checkTone: CheckTone
     public let stateText: String
     public let actions: [RowAction]
+    /// The row is shown with findings (also when the check was incomplete).
+    public var flagged: Bool { checkTone == .warning || checkTone == .critical }
 }
 
 public enum RowPresenter {

@@ -67,7 +67,7 @@ struct ResultsView: View {
             if let picker = model.picker {
                 PickerSheet(picker: picker, isBusy: isBusy,
                             onConfirm: { ids in Task { await model.manage(ids: ids) } },
-                            onCancel: { model.picker = nil })
+                            onCancel: { model.cancelPicker() })
             }
         }
         .background(Color.clear.sheet(isPresented: confirmBinding) {
@@ -81,7 +81,7 @@ struct ResultsView: View {
             ConflictSheet(
                 group: group, inventory: inventory,
                 onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
-                onCancel: { model.dismissConflict() })
+                onCancel: { model.cancelConflicts() })
         })
     }
 
@@ -94,7 +94,7 @@ struct ResultsView: View {
     }
 
     private var conflictBinding: Binding<ConflictGroup?> {
-        Binding(get: { model.pendingConflict }, set: { if $0 == nil { model.dismissConflict() } })
+        Binding(get: { model.pendingConflict }, set: { if $0 == nil { model.hideConflict() } })
     }
 }
 

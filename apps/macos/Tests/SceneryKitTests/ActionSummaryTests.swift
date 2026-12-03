@@ -101,4 +101,19 @@ struct ActionSummaryTests {
         #expect(lines.contains("Not managed yet: copies of notes differ"))
         #expect(ActionSummarizer.displayName("plugin:claude-code:acme-toolkit@acme") == "acme-toolkit@acme")
     }
+
+    @Test func refused_with_full_runner_presence_is_the_sync_message() {
+        var r = result(.refused, exit: 2)
+        r = LocalCommandResult(report: LocalReport(schema: 1, command: "manage", presence: .fullRunner,
+            results: r.report.results, setAside: nil), exitCode: 2)
+        let s = ActionSummarizer.summarize(r)
+        #expect(s.fullRunnerRefused)
+        #expect(s.notices.isEmpty)
+    }
+
+    @Test func item_level_refused_shows_the_runner_message() {
+        let s = ActionSummarizer.summarize(result(.refused, exit: 0))
+        #expect(!s.fullRunnerRefused)
+        #expect(s.notices == [ItemNotice(id: "skill:claude-code:x", text: "m")])
+    }
 }

@@ -102,8 +102,7 @@ public final class AppModel: ObservableObject {
     public func requestManageAll() async {
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         let rows = PickerModel.make(.manage, inventory: inventory).rows
-        let flagged = Set(inventory.items.filter { $0.check.status == .findings }.map(\.id))
-        let flaggedRows = rows.filter { flagged.contains($0.id) }
+        let flaggedRows = rows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
         } else {
@@ -116,9 +115,10 @@ public final class AppModel: ObservableObject {
     /// `scenery local manage --from <saved scan> --all`.
     public func manageAll() async {
         confirmFlagged = nil
-        await perform(markAnswered: true) { runner, file in
-            try await runner.manage(from: file, selection: .all, keep: [])
-        }
+        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
+        // The ids the app shows as manageable, so what the user saw is what is managed.
+        let ids = PickerModel.make(.manage, inventory: inventory).rows.map(\.id)
+        await manage(ids: ids)
     }
 
     /// `scenery local manage --from <saved scan> --id ...`.
@@ -140,10 +140,21 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// The conflict sheet was dismissed without a choice.
-    public func dismissConflict() {
+    /// The user pressed Cancel on the conflict sheet: forget the queue.
+    public func cancelConflicts() {
         pendingConflict = nil
         conflictQueue.removeAll()
+    }
+
+    /// The sheet went away (also from SwiftUI's binding). Keeps the queue.
+    public func hideConflict() {
+        pendingConflict = nil
+    }
+
+    public var pendingConflictCount: Int { conflictQueue.count }
+
+    public func cancelPicker() {
+        picker = nil
     }
 
     public func dismissSummary() {
@@ -165,11 +176,12 @@ public final class AppModel: ObservableObject {
         let result: LocalCommandResult
         do {
             result = try await command(runner, file)
-        } catch let e as RunnerError {
-            error = e
-            return
         } catch {
-            self.error = .launchFailed(error.localizedDescription)
+            // The runner may have changed things before it failed: show the
+            // error, then rescan.
+            let failure = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
+            if let fresh = try? await runner.inventory() { adopt(fresh) }
+            self.error = failure
             return
         }
         let summary = ActionSummarizer.summarize(result)

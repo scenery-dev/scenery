@@ -66,7 +66,13 @@ public enum ActionSummarizer {
             case .changed:
                 changed.append(item.id)
             case .refused:
-                refused = true
+                // Only a full runner means "managed through sync"; an
+                // item-level refusal (e.g. already managed) keeps its message.
+                if r.report.presence == .fullRunner {
+                    refused = true
+                } else {
+                    notices.append(ItemNotice(id: item.id, text: item.message))
+                }
             case .protected:
                 notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeProtected)))
             case .paidOnly:

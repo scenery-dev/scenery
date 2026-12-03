@@ -100,14 +100,15 @@ struct QuestionAndManageTests {
         #expect(relaunched.question == .collapsed)
     }
 
-    @Test func manage_all_passes_saved_file_and_all() async throws {
+    @Test func manage_all_passes_saved_file_and_the_shown_ids() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
         let m = await scanned(fake, folder)
         let file = ScanStore(folder: folder).fileURL
+        let shown = PickerModel.make(.manage, inventory: try #require(m.saved?.snapshot.inventory)).rows.map(\.id)
         await m.manageAll()
-        #expect(fake.calls == [.inventory, .manage(file, .all, []), .inventory])
+        #expect(fake.calls == [.inventory, .manage(file, .ids(shown), []), .inventory])
         #expect(m.questionAnswered)
         #expect(m.question == .collapsed)
     }
@@ -201,7 +202,7 @@ struct QuestionAndManageTests {
         #expect(fake.calls.last == .inventory)
     }
 
-    @Test func runner_error_keeps_saved_scan_and_shows_error() async throws {
+    @Test func runner_error_shows_error_and_rescans() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
@@ -210,8 +211,8 @@ struct QuestionAndManageTests {
         fake.localResult = .failure(.timedOut(command: "manage"))
         await m.manageAll()
         #expect(m.error == .timedOut(command: "manage"))
-        #expect(m.saved == before)
-        #expect(fake.calls.filter { $0 == .inventory }.count == 1)  // no rescan
+        #expect(m.saved == before)  // the rescan returned the same scan
+        #expect(fake.calls.filter { $0 == .inventory }.count == 2)  // rescans: the runner may have changed things
         #expect(!m.isBusy)
     }
 
@@ -268,7 +269,101 @@ struct QuestionAndManageTests {
         await m.manageAll()
         let file = ScanStore(folder: folder).fileURL
         #expect(FileManager.default.fileExists(atPath: file.path))
-        #expect(fake.calls.contains(.manage(file, .all, [])))
+        #expect(fake.calls.contains { if case .manage(let f, .ids, _) = $0 { return f == file } else { return false } })
         #expect(!m.saveFailed)
+    }
+
+    @Test func incomplete_with_findings_is_confirmed_before_manage_all() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let item = makeItem(name: "half", status: .incomplete, worst: .high, findings: [makeFinding("bad", severity: .high)])
+        let inv = Inventory(schema: 1, runnerVersion: "2", scannedAt: "2026-12-02T10:00:00Z", items: [item])
+        let fake = try FakeRunnerClient()
+        fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
+        let m = await scanned(fake, folder)
+        await m.requestManageAll()
+        #expect(m.confirmFlagged?.map(\.id) == [item.id])
+        #expect(RowPresenter.make(item, managementAllowed: true).flagged)
+        #expect(!RowPresenter.make(makeItem(name: "ok"), managementAllowed: true).flagged)
+    }
+
+    private func twoGroups() -> LocalCommandResult {
+        func r(_ id: String, _ c: [String]) -> LocalItemResult {
+            LocalItemResult(id: id, result: .conflict, message: "differ", candidates: c)
+        }
+        let a = ["skill:claude-code:a", "skill:shared:a"], b = ["skill:claude-code:b", "skill:shared:b"]
+        return LocalCommandResult(
+            report: LocalReport(schema: 1, command: "manage", presence: .freeMode,
+                                results: [r(a[0], a), r(a[1], a), r(b[0], b), r(b[1], b)], setAside: nil),
+            exitCode: 3)
+    }
+
+    @Test func resolving_a_conflict_presents_the_next_group() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        fake.localResult = .success(twoGroups())
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        let first = try #require(m.pendingConflict)
+        #expect(first.candidates.first == "skill:claude-code:a")
+        fake.localResult = .success(LocalCommandResult(
+            report: try Fixtures.report("local-manage-keep.json"), exitCode: 0))
+        await m.resolveConflict(first, keep: "skill:shared:a")
+        #expect(m.pendingConflict?.candidates.first == "skill:claude-code:b")
+        m.hideConflict()  // a late setter call from the sheet must not drop the queue
+        await m.resolveConflict(ConflictGroup(candidates: ["skill:claude-code:b", "skill:shared:b"]), keep: "skill:shared:b")
+        #expect(m.pendingConflict == nil)
+    }
+
+    @Test func cancelling_conflicts_clears_the_queue_and_sends_nothing() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        fake.localResult = .success(twoGroups())
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        let before = fake.calls.count
+        m.cancelConflicts()
+        #expect(m.pendingConflict == nil)
+        #expect(fake.calls.count == before)
+        #expect(m.pendingConflictCount == 0)
+    }
+
+    @Test func mixed_run_maps_and_opens_the_conflict() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        func r(_ id: String, _ o: LocalOutcome, _ c: [String] = []) -> LocalItemResult {
+            LocalItemResult(id: id, result: o, message: "msg-\(id)", candidates: c)
+        }
+        let report = LocalReport(schema: 1, command: "manage", presence: .freeMode, results: [
+            r("skill:claude-code:ok", .managed), r("skill:claude-code:moved", .changed),
+            r("skill:claude-code:n", .conflict, ["skill:claude-code:n", "skill:shared:n"]),
+            r("skill:claude-code:bad", .failed)], setAside: nil)
+        let fake = try FakeRunnerClient()
+        fake.localResult = .success(LocalCommandResult(report: report, exitCode: 1))
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        let s = try #require(m.lastSummary)
+        #expect(s.succeeded == ["skill:claude-code:ok"])
+        #expect(s.changed == ["skill:claude-code:moved"])
+        #expect(s.conflicts.count == 1)
+        #expect(s.failures == [ItemNotice(id: "skill:claude-code:bad", text: "msg-skill:claude-code:bad")])
+        #expect(m.pendingConflict == s.conflicts.first)
+        #expect(fake.calls.last == .inventory)
+    }
+
+    @Test func cancelling_the_picker_leaves_the_question_unanswered() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        let m = await scanned(fake, folder)
+        m.openPicker(.manage)
+        #expect(m.picker != nil)
+        m.cancelPicker()
+        #expect(m.picker == nil)
+        #expect(!m.questionAnswered)
+        #expect(m.question == .asking)
+        #expect(fake.calls == [.inventory])
     }
 }
