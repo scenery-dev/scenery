@@ -201,7 +201,7 @@ fn rows(env: &Env) -> BTreeMap<String, Vec<String>> {
 /// One mock per method on every path, each expecting no call.
 async fn no_calls(server: &mut mockito::Server) -> Vec<mockito::Mock> {
     let mut mocks = Vec::new();
-    for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+    for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
         mocks.push(
             server
                 .mock(method, mockito::Matcher::Any)
@@ -298,6 +298,10 @@ async fn unpaired_daemon_touches_nothing() {
     let mocks = no_calls(&mut server).await;
     let url = server.url();
     assert!(never_paired(&env.state));
+    // Cursor installed, without the Scenery entry: a wire pass that writes
+    // would add it.
+    fs::create_dir_all(env.home.join(".cursor")).unwrap();
+    fs::write(env.home.join(".cursor/mcp.json"), "{}").unwrap();
 
     let home_before = tree(&env.home);
     let rows_before = rows(&env);
@@ -313,6 +317,18 @@ async fn unpaired_daemon_touches_nothing() {
         .run_cycle()
         .await
         .unwrap();
+    // The wire loop of a brew/curl install: the baseline pass, then a
+    // regular pass.
+    for _ in 0..2 {
+        let wired = crate::wire_tick(
+            &env.home,
+            &env.home,
+            scenery_mcp::wire::WirePolicy::FirstTimeOnly,
+            &env.state,
+            None,
+        );
+        assert!(wired.is_empty(), "wired {wired:?}");
+    }
 
     assert_eq!(uploaded, 0);
     assert_eq!(stats.scanned, 0);
@@ -349,4 +365,119 @@ async fn signed_in_setup_runs_once() {
     for m in mocks {
         m.assert_async().await;
     }
+}
+
+// ── The AI-client wire loop ───────────────────────────────────────────────────
+
+fn cursor(env: &Env) -> PathBuf {
+    let dir = env.home.join(".cursor");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mcp.json"), "{}").unwrap();
+    dir.join("mcp.json")
+}
+
+fn has_scenery(path: &Path) -> bool {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    v.get("mcpServers").and_then(|m| m.get("scenery")).is_some()
+}
+
+fn wire(env: &Env, policy: scenery_mcp::wire::WirePolicy) -> Vec<String> {
+    crate::wire_tick(&env.home, &env.home, policy, &env.state, None)
+}
+
+#[test]
+fn wire_never_paired_brew_writes_no_client_config() {
+    use scenery_mcp::wire::WirePolicy;
+    let env = Env::new();
+    let config = cursor(&env);
+    let before = tree(&env.home);
+    // Baseline pass, then two regular passes.
+    for _ in 0..3 {
+        assert!(wire(&env, WirePolicy::FirstTimeOnly).is_empty());
+    }
+    assert_eq!(tree(&env.home), before);
+
+    // A client installed while unpaired is left alone until the daemon is
+    // paired, then wired exactly as a paired daemon wires it.
+    let _ = config;
+    fs::create_dir_all(env.home.join(".gemini")).unwrap();
+    let later = env.home.join(".gemini/settings.json");
+    fs::write(&later, "{}").unwrap();
+    assert!(wire(&env, WirePolicy::FirstTimeOnly).is_empty());
+    assert_eq!(fs::read_to_string(&later).unwrap(), "{}");
+    env.sign_in("http://127.0.0.1:9");
+    assert!(!wire(&env, WirePolicy::FirstTimeOnly).is_empty());
+    assert!(has_scenery(&later));
+}
+
+#[test]
+fn wire_never_paired_pkg_wires_as_today() {
+    use scenery_mcp::wire::WirePolicy;
+    let env = Env::new();
+    let config = cursor(&env);
+    assert!(never_paired(&env.state));
+    assert_eq!(wire(&env, WirePolicy::Enforce), ["Cursor"]);
+    assert!(has_scenery(&config));
+}
+
+#[test]
+fn wire_paired_brew_wires_as_today() {
+    use scenery_mcp::wire::WirePolicy;
+    let env = Env::new();
+    env.sign_in("http://127.0.0.1:9");
+    // The baseline pass records the client that is already there ...
+    let _ = cursor(&env);
+    assert!(wire(&env, WirePolicy::FirstTimeOnly).is_empty());
+    // ... and a client installed later is wired on the next pass.
+    fs::create_dir_all(env.home.join(".gemini")).unwrap();
+    let later = env.home.join(".gemini/settings.json");
+    fs::write(&later, "{}").unwrap();
+    let wired = wire(&env, WirePolicy::FirstTimeOnly);
+    assert!(!wired.is_empty(), "nothing wired after the baseline");
+    assert!(has_scenery(&later));
+}
+
+// ── Crash reports ─────────────────────────────────────────────────────────────
+
+#[test]
+fn never_paired_daemon_keeps_crash_reports_queued() {
+    let env = Env::new();
+    let root = env.state.root_dir.clone();
+    scenery_core::crash::mark_run_started(&root, "2.8.3").unwrap();
+    scenery_core::crash::mark_run_started(&root, "2.8.4").unwrap();
+    assert_eq!(scenery_core::crash::list_pending(&root).len(), 1);
+
+    let mut server = mockito::Server::new();
+    let none: Vec<mockito::Mock> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+        .into_iter()
+        .map(|m| {
+            server
+                .mock(m, mockito::Matcher::Any)
+                .with_status(500)
+                .expect(0)
+                .create()
+        })
+        .collect();
+    let registry = scenery_core::registry::RegistryClient::new(server.url());
+    let flag = env.state.block_third_party_handle();
+    crate::crash_upload::upload_queued_crash_reports(&registry, &env.state.db_path, &root, &flag);
+    for m in none {
+        m.assert();
+    }
+    assert_eq!(scenery_core::crash::list_pending(&root).len(), 1);
+
+    // After the first sign-in they go out as today.
+    let mut server = mockito::Server::new();
+    let upload = server
+        .mock("POST", "/api/sync/crash-reports")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("{}")
+        .expect(1)
+        .create();
+    env.sign_in(&server.url());
+    let registry = scenery_core::registry::RegistryClient::new(server.url());
+    crate::crash_upload::upload_queued_crash_reports(&registry, &env.state.db_path, &root, &flag);
+    upload.assert();
+    assert!(scenery_core::crash::list_pending(&root).is_empty());
 }

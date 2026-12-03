@@ -557,6 +557,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         Arc::clone(&vh_registry),
         f2_pusher,
     ));
+    // A sign-in on any path runs the deferred start-up file work and wakes
+    // the wire loop (which writes nothing while the daemon is never paired).
+    let wire_kick = Arc::new(Notify::new());
+    sync_controller.set_signed_in_hook(Arc::clone(&pending_alert), Arc::clone(&wire_kick));
     // Fire-and-forget: do NOT await this at boot. `ensure_started` now waits
     // (bounded, up to `SSE_CONNECT_CONFIRM_TIMEOUT` — 8s) for the SSE
     // connection to actually come up, so it can no longer be assumed to
@@ -835,16 +839,20 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             } else {
                 scenery_mcp::wire::WirePolicy::FirstTimeOnly
             };
+            let wire_kick = Arc::clone(&wire_kick);
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(WIRE_POLL);
                 loop {
-                    interval.tick().await;
+                    tokio::select! {
+                        _ = interval.tick() => {}
+                        _ = wire_kick.notified() => {}
+                    }
                     let state = wire_state.clone();
                     let home = home.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         let claude_http = mcp_http_port
                             .and_then(|port| state.local_mcp_key().ok().map(|key| (port, key)));
-                        scenery_mcp::wire::wire_clients_in(
+                        wire_tick(
                             &home,
                             std::path::Path::new("/"),
                             policy,
@@ -1149,6 +1157,30 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// One pass of the AI-client wire loop. A never-paired daemon writes no
+/// client config: under `FirstTimeOnly` (brew/curl) only the one-time
+/// baseline pass runs, which records what is there in `state.db` and writes
+/// no config; the passes that write wait for sign-in. `Enforce` (pkg/MDM)
+/// wires as always, because the wired entry is how those users sign in
+/// (Claude Code `/mcp` Authenticate). Once paired, every pass is as before.
+pub(crate) fn wire_tick(
+    home: &std::path::Path,
+    system_root: &std::path::Path,
+    policy: scenery_mcp::wire::WirePolicy,
+    state: &AppState,
+    claude_http: Option<(u16, String)>,
+) -> Vec<String> {
+    use scenery_mcp::wire::{WireMemory, WirePolicy};
+    if policy == WirePolicy::FirstTimeOnly
+        && state.baseline_done()
+        && managed_paths::never_paired(state)
+    {
+        debug!("wire: never paired — client configs are wired after sign-in");
+        return Vec::new();
+    }
+    scenery_mcp::wire::wire_clients_in(home, system_root, policy, state, claude_http)
 }
 
 /// Upload queued crash reports on the blocking pool (best-effort, never fails).
@@ -1747,6 +1779,17 @@ pub struct SyncController {
     /// keychain item the user has not approved can raise an ACL prompt.
     /// Cleared when the session is revoked or a refresh fails.
     token_hint: std::sync::Mutex<Option<String>>,
+    /// What to do when a sign-in starts sync: set once by `run_daemon` (see
+    /// [`SyncController::set_signed_in_hook`]). Unset in most tests, so a
+    /// test controller never writes into HOME.
+    signed_in_hook: std::sync::OnceLock<SignedInHook>,
+}
+
+/// The adoption alert `run_daemon` owns, and the kick that wakes the
+/// AI-client wire loop.
+struct SignedInHook {
+    alert: managed_paths::PendingAlert,
+    wire_kick: Arc<Notify>,
 }
 
 impl SyncController {
@@ -1765,7 +1808,35 @@ impl SyncController {
             pusher,
             handle: tokio::sync::Mutex::new(None),
             token_hint: std::sync::Mutex::new(None),
+            signed_in_hook: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Run [`managed_paths::signed_in_setup`] (with `alert`) and wake the
+    /// wire loop (`wire_kick`) every time a sign-in starts sync. Set once.
+    pub(crate) fn set_signed_in_hook(
+        &self,
+        alert: managed_paths::PendingAlert,
+        wire_kick: Arc<Notify>,
+    ) {
+        let _ = self.signed_in_hook.set(SignedInHook { alert, wire_kick });
+    }
+
+    /// Called whenever device registration succeeded and sync was spawned:
+    /// the one point every sign-in path passes through (`auth/reload`, Claude
+    /// Code `/mcp` Authenticate, the `scenery_login` hook, the background
+    /// start retry). A daemon that started never paired did no start-up file
+    /// work, so it runs now; `signed_in_setup` runs at most once per process.
+    fn on_signed_in(&self) {
+        let Some(hook) = self.signed_in_hook.get() else {
+            return;
+        };
+        tokio::spawn(managed_paths::signed_in_setup(
+            Arc::clone(&self.state),
+            self.registry_url.clone(),
+            Arc::clone(&hook.alert),
+        ));
+        hook.wire_kick.notify_one();
     }
 
     /// (Re)start the sync subsystem if it isn't already running with the
@@ -1863,8 +1934,12 @@ impl SyncController {
         )
         .await;
         let mut connected_rx = started.as_ref().map(|r| r.connected_rx.clone());
+        let signed_in = started.is_some();
         *guard = started;
         drop(guard);
+        if signed_in {
+            self.on_signed_in();
+        }
 
         match connected_rx.as_mut() {
             Some(rx) => wait_for_connected(rx).await,
@@ -3219,6 +3294,10 @@ mod unmanaged_audit;
 #[cfg(test)]
 #[path = "sync_controller_hook_tests.rs"]
 mod sync_controller_hook_tests;
+
+#[cfg(test)]
+#[path = "signed_in_setup_tests.rs"]
+mod signed_in_setup_tests;
 
 #[cfg(test)]
 #[path = "acquire_socket_tests.rs"]

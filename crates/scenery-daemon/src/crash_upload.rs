@@ -24,6 +24,12 @@ pub(crate) fn upload_queued_crash_reports(
         db_path: db_path.clone(),
         block_third_party_inference: Arc::clone(block_third_party),
     };
+    // A daemon that was never signed in uploads nothing; the reports stay
+    // queued and go out after the first sign-in.
+    if crate::managed_paths::never_paired(&state_view) {
+        debug!("crash reports queued; never paired, upload waits for sign-in");
+        return;
+    }
     // Same guard as the sync tick: never send the device token to a registry
     // other than the one this device was paired against.
     let origin = scenery_core::registry_url::validate_origin(&registry.base_url)

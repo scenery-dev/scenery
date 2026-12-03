@@ -327,14 +327,7 @@ pub(crate) async fn dispatch(ctx: &DaemonContext, request: JsonRpcRequest) -> Js
             handle_wait_for_callback(id, request.params, Arc::clone(&ctx.oauth_state)).await
         }
 
-        "auth/reload" => {
-            handle_reload(
-                id,
-                Arc::clone(&ctx.sync_controller),
-                Arc::clone(&ctx.pending_alert),
-            )
-            .await
-        }
+        "auth/reload" => handle_reload(id, Arc::clone(&ctx.sync_controller)).await,
 
         "auth/get_portal_session" => {
             handle_get_portal_session(id, &ctx.state, &ctx.registry_url).await

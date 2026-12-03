@@ -26,7 +26,6 @@ use scenery_mcp::protocol::{JsonRpcError, JsonRpcResponse, INTERNAL_ERROR, INVAL
 use serde::Deserialize;
 use tracing::debug;
 
-use crate::managed_paths::{self, PendingAlert};
 use crate::oauth_state::OAuthState;
 use crate::SyncController;
 
@@ -159,25 +158,12 @@ pub async fn handle_wait_for_callback(
 /// SSE sync subsystem so freshly-authenticated daemons begin syncing without a
 /// restart.  Returns `{"sync_active": bool}` — `false` means credentials are
 /// still missing/invalid or device registration failed.
-///
-/// Once sync is active, spawns [`managed_paths::signed_in_setup`] (built-in
-/// skill + plugin/MCP migration, at most once per process): a daemon that
-/// started never paired did none of it at start. `alert` is the adoption
-/// alert `run_daemon` owns.
 pub async fn handle_reload(
     id: Option<serde_json::Value>,
     sync_controller: Arc<SyncController>,
-    alert: PendingAlert,
 ) -> JsonRpcResponse {
     let active = sync_controller.ensure_started().await;
     debug!(sync_active = active, "auth/reload processed");
-    if active {
-        tokio::spawn(managed_paths::signed_in_setup(
-            Arc::clone(&sync_controller.state),
-            sync_controller.registry_url.clone(),
-            alert,
-        ));
-    }
     JsonRpcResponse::success(id, serde_json::json!({ "sync_active": active }))
 }
 

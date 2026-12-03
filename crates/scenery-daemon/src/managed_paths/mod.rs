@@ -112,9 +112,15 @@ pub fn never_paired(state: &AppState) -> bool {
 static SIGNED_IN_SETUP_DONE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// How many times [`signed_in_setup`] actually ran (tests only).
+#[cfg(test)]
+pub(crate) static SIGNED_IN_SETUP_RUNS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 #[cfg(test)]
 pub(crate) fn reset_signed_in_setup() {
     SIGNED_IN_SETUP_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
+    SIGNED_IN_SETUP_RUNS.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn filesystem_reconciler_disabled() -> bool {
@@ -126,9 +132,11 @@ fn filesystem_reconciler_disabled() -> bool {
 /// most once per process (process-wide `AtomicBool`); returns whether it ran.
 /// Honors `SCENERY_DISABLE_FILESYSTEM_RECONCILER` as today.
 ///
-/// `run_daemon` calls it at start on a daemon that was paired before;
-/// `auth/reload` calls it once sync is active, so a fresh install gets the
-/// built-in skill and its plugin/MCP migration at sign-in. A never-paired
+/// `run_daemon` calls it at start on a daemon that was paired before; the
+/// sync controller calls it whenever a sign-in starts sync (`auth/reload`,
+/// Claude Code `/mcp` Authenticate, `scenery_login`, the background start
+/// retry), so a fresh install gets the built-in skill and its plugin/MCP
+/// migration at sign-in. A never-paired
 /// state is refused here too (nothing runs, the flag stays unset).
 pub async fn signed_in_setup(
     state: Arc<AppState>,
@@ -145,6 +153,8 @@ pub async fn signed_in_setup(
     if SIGNED_IN_SETUP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
+    #[cfg(test)]
+    SIGNED_IN_SETUP_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     // The built-in skill that teaches the AI client to use Scenery's
     // authoring tools is written (or refreshed after an upgrade) before

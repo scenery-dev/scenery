@@ -715,6 +715,49 @@ async fn first_run_device_exchange_succeeds_and_starts_session() {
     );
 }
 
+/// Claude Code `/mcp` Authenticate on a never-paired daemon: once the
+/// device exchange saves the session and sync starts, the deferred start-up
+/// file work runs exactly once and the wire loop is woken.
+#[tokio::test]
+async fn first_run_device_exchange_runs_signed_in_setup_once() {
+    let mut env = crate::signed_in_setup_tests::Signin::new().await;
+    env.server
+        .mock("GET", "/oauth/jwks")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(jwks_body().to_string())
+        .create_async()
+        .await;
+    env.server
+        .mock("POST", "/oauth/device-exchange")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            serde_json::json!({
+                "device_id": "device-abc",
+                "access_token": "portal-access-token",
+                "refresh_token": "portal-refresh-token",
+            })
+            .to_string(),
+        )
+        .expect(1)
+        .create_async()
+        .await;
+
+    let url = env.server.url();
+    let mut ctx = make_ctx(&url, (*env.state).clone());
+    ctx.sync_controller = Arc::clone(&env.controller);
+    let (base, local_key) = start_test_listener(ctx).await;
+
+    let token = TokenOpts::valid(&url).encode();
+    for _ in 0..2 {
+        let resp = post_mcp(&base, &local_key, Some(&token), initialize_request()).await;
+        assert_eq!(resp.status(), 200);
+    }
+    env.assert_setup_ran_once().await;
+    env.assert_wire_kicked().await;
+}
+
 #[tokio::test]
 async fn device_exchange_conflict_without_local_session_fails_closed() {
     let mut server = mockito::Server::new_async().await;
