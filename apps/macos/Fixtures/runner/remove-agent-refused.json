@@ -1,0 +1,7 @@
+{
+  "command": "remove_agent",
+  "message": "The Scenery agent on this Mac was installed by your IT department's package or by Homebrew, so this command does not remove it.",
+  "presence": "full_runner",
+  "removed": false,
+  "schema": 1
+}

@@ -1,0 +1,7 @@
+{
+  "command": "remove_agent",
+  "message": "No Scenery background agent was installed, so nothing was removed.",
+  "presence": "free_mode",
+  "removed": false,
+  "schema": 1
+}

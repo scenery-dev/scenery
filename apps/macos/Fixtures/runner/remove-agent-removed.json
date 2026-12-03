@@ -1,0 +1,7 @@
+{
+  "command": "remove_agent",
+  "message": "Scenery's background agent was removed; your skills and Scenery's data were kept.",
+  "presence": "free_mode",
+  "removed": true,
+  "schema": 1
+}

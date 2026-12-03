@@ -65,6 +65,27 @@
     },
     {
       "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "enabled": false,
+      "id": "plugin:claude-code:user-off@acme",
+      "kind": "plugin",
+      "marketplace": "acme",
+      "name": "user-off",
+      "paid_only": false,
+      "path": "~/.claude/plugins/cache/acme/user-off/1.0.0",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
         "files_checked": 1,
         "files_skipped": 0,
         "findings": [

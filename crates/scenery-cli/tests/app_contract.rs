@@ -5,8 +5,10 @@
 //! rewrites the fixtures instead.
 //!
 //! Each run uses its own temporary home with a cleared environment; nothing
-//! here touches the real home or data dir. macOS only: the fixtures describe
-//! the Mac layout (data dir, LaunchAgents).
+//! here touches the real home or data dir. `PATH` starts with a fake
+//! `launchctl` that only records its arguments and answers "not loaded", so
+//! `daemon uninstall` never reaches the real launchd. macOS only: the
+//! fixtures describe the Mac layout (data dir, LaunchAgents).
 #![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used)]
 
@@ -66,7 +68,8 @@ fn plugins(home: &Path, ids: &[&str]) {
 }
 
 /// The main scenario's home: three Claude Code skills, a differing shared
-/// copy of one, a third-party and an official plugin, and an MCP server.
+/// copy of one, two third-party plugins (one the user turned off) and an
+/// official one, and an MCP server.
 fn scenario_home(tmp: &Path) -> PathBuf {
     let home = new_home(tmp, "home");
     skill(
@@ -99,17 +102,74 @@ fn scenario_home(tmp: &Path) -> PathBuf {
     );
     plugins(
         &home,
-        &["acme-toolkit@acme", "github@claude-plugins-official"],
+        &[
+            "acme-toolkit@acme",
+            "user-off@acme",
+            "github@claude-plugins-official",
+        ],
     );
     write(
         &home.join(".claude/settings.json"),
-        r#"{"enabledPlugins":{"acme-toolkit@acme":true}}"#,
+        r#"{"enabledPlugins":{"acme-toolkit@acme":true,"user-off@acme":false}}"#,
     );
     write(
         &home.join(".claude.json"),
         r#"{"mcpServers":{"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/"}}}"#,
     );
     home
+}
+
+/// The data folder `scenery` resolves for `home` on macOS.
+fn data_dir(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Scenery")
+}
+
+/// A runner `state.db` with the real schema, as a daemon that never signed
+/// in leaves it.
+fn runner_state(home: &Path) -> scenery_core::state::AppState {
+    let root = camino::Utf8PathBuf::from_path_buf(data_dir(home)).unwrap();
+    scenery_core::state::AppState::bootstrap_in(root).unwrap()
+}
+
+/// Signs `state` in to `registry` (a session row, no secret) and caches the
+/// identity the way every sign-in does.
+fn sign_in(state: &scenery_core::state::AppState, registry: &str, identity: bool) {
+    let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+        [registry],
+    )
+    .unwrap();
+    if identity {
+        let user = scenery_core::auth::UserInfo {
+            id: "u-1".into(),
+            email: "ada@example.com".into(),
+            display_name: "Ada".into(),
+            org_id: None,
+            org_name: Some("Example Co".into()),
+        };
+        scenery_core::auth::remember_identity(state, registry, &user).unwrap();
+    }
+}
+
+/// A fake `launchctl`: records its arguments to `launchctl.log` beside it
+/// and exits 113 (what `launchctl print` answers for a job that is not
+/// loaded), so nothing is ever booted out.
+fn fake_launchctl(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let script = dir.join("launchctl");
+    let log = dir.join("launchctl.log");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 113\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    log
 }
 
 /// Replaces every `restore-backups/<dir>/` with `restore-backups/TS/`.
@@ -152,6 +212,8 @@ fn normalize(v: &mut Value) {
 /// Runs the binary with a cleared environment and records the output.
 struct Recorder {
     tmp: PathBuf,
+    /// `PATH` for every run: the fake `launchctl` first.
+    path: String,
     inventory_file: PathBuf,
     entries: Vec<Value>,
     outputs: Vec<(String, Value)>,
@@ -163,7 +225,7 @@ impl Recorder {
             .args(argv)
             .env_clear()
             .env("HOME", home)
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &self.path)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
             .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9")
             .output()
@@ -237,8 +299,17 @@ fn pretty(v: &Value) -> String {
 fn app_fixtures_match_the_runner() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();
+    // `status` and `daemon uninstall` look at the real pkg plist path; the
+    // fixtures describe a Mac without one.
+    assert!(
+        !Path::new("/Library/LaunchAgents/dev.scenery.agent.plist").exists(),
+        "this Mac has a pkg-installed Scenery agent; the status fixtures cannot be produced here"
+    );
+    let fake_bin = tmp_path.join("fake-bin");
+    let launchctl_log = fake_launchctl(&fake_bin);
     let mut rec = Recorder {
         tmp: tmp_path.clone(),
+        path: format!("{}:/usr/bin:/bin", fake_bin.display()),
         inventory_file: tmp_path.join("inventory.json"),
         entries: Vec::new(),
         outputs: Vec::new(),
@@ -285,6 +356,14 @@ fn app_fixtures_match_the_runner() {
     assert_eq!(result_of(&v, "skill:claude-code:notes"), "managed");
     let v = rec.capture(&home, "inventory-managed.json", &["inventory", "--json"], 0);
     assert_eq!(item(&v, "skill:shared:notes")["state"], "managed");
+    let v = rec.capture(&home, "status-free-mode.json", &["status", "--json"], 0);
+    assert_eq!(v["presence"], "free_mode");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["managed"]["skills"], 3, "pdf-tools, fetcher, notes: {v}");
+    assert_eq!(
+        v["backup_location"],
+        "~/Library/Application Support/Scenery/restore-backups"
+    );
 
     let toggled = [
         "skill:shared:pdf-tools",
@@ -311,9 +390,13 @@ fn app_fixtures_match_the_runner() {
     let pdf = item(&v, "skill:shared:pdf-tools");
     assert_eq!(pdf["state"], "disabled");
     assert_eq!(pdf["path"], "~/.agents/skills/pdf-tools");
+    // Turned off by Scenery: `disabled`. Turned off by the user: as it was.
     let acme = item(&v, "plugin:claude-code:acme-toolkit@acme");
-    assert_eq!(acme["state"], "unmanaged");
+    assert_eq!(acme["state"], "disabled");
     assert_eq!(acme["enabled"], false);
+    let user_off = item(&v, "plugin:claude-code:user-off@acme");
+    assert_eq!(user_off["state"], "unmanaged");
+    assert_eq!(user_off["enabled"], false);
 
     let v = rec.capture(
         &home,
@@ -396,6 +479,112 @@ fn app_fixtures_match_the_runner() {
         0,
     );
     assert_eq!(v["presence"], "none");
+    assert!(!data_dir(&home).exists(), "restore removed the data folder");
+    let v = rec.capture(&home, "status-none.json", &["status", "--json"], 0);
+    assert_eq!(v["presence"], "none");
+    assert_eq!(v["install_kind"], Value::Null);
+    assert!(!data_dir(&home).exists(), "status created nothing");
+
+    // The per-user agent the app's Enable installs, on a daemon that never
+    // signed in: full runner, not signed in. Then the app removes it.
+    let fresh = new_home(&tmp_path, "fresh");
+    let agent = fresh.join("Library/LaunchAgents/com.scenery.agent.plist");
+    write(&agent, "<plist/>\n");
+    drop(runner_state(&fresh));
+    let v = rec.capture(
+        &fresh,
+        "status-user-agent-not-signed-in.json",
+        &["status", "--json"],
+        0,
+    );
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["install_kind"], "user_agent");
+    let v = rec.capture(
+        &fresh,
+        "remove-agent-removed.json",
+        &["daemon", "uninstall", "--json"],
+        0,
+    );
+    assert_eq!(v["removed"], true);
+    assert_eq!(v["presence"], "free_mode", "state.db stays: {v}");
+    assert!(!agent.exists());
+    assert!(data_dir(&fresh).join("state.db").exists(), "state is kept");
+    let v = rec.capture(
+        &fresh,
+        "remove-agent-nothing.json",
+        &["daemon", "uninstall", "--json"],
+        0,
+    );
+    assert_eq!(v["removed"], false);
+    let calls = fs::read_to_string(&launchctl_log).unwrap_or_default();
+    assert!(calls.contains("print gui/"), "the fake launchctl answered");
+    assert!(
+        calls.lines().all(|l| l.starts_with("print ")),
+        "only `launchctl print` was asked: {calls}"
+    );
+
+    // Signed in through the per-user agent, with the identity cached, on a
+    // daemon that recorded its version, a sync and backups.
+    let signed = new_home(&tmp_path, "signed");
+    write(
+        &signed.join("Library/LaunchAgents/com.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    let state = runner_state(&signed);
+    sign_in(&state, "https://dev.scenery.dev", true);
+    {
+        let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+        c.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('daemon_version', '2.9.0');
+             INSERT INTO meta (key, value) VALUES ('last_sync_at', '1796220120');
+             INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin)
+               VALUES ('/x/.agents/skills/notes', 'skill', 'notes', 'x', 'now', 'auto_managed');
+             INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin)
+               VALUES ('/x/.claude.json#github', 'mcp', 'github', 'x', 'now', NULL);",
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(data_dir(&signed).join("restore-backups")).unwrap();
+    let v = rec.capture(
+        &signed,
+        "status-user-agent-signed-in.json",
+        &["status", "--json"],
+        0,
+    );
+    assert_eq!(v["signed_in"], true);
+    assert_eq!(v["user"], "ada@example.com");
+    assert_eq!(v["org"], "Example Co");
+    assert_eq!(v["daemon_version"], "2.9.0");
+    assert_eq!(v["last_sync"], "2026-12-02T14:02:00+00:00");
+
+    // A brew agent from before `daemon_version`, signed in before the
+    // identity was cached: user, org and daemon_version are null. The app
+    // does not remove an agent it does not own.
+    let brew = new_home(&tmp_path, "brew");
+    write(
+        &brew.join("Library/LaunchAgents/homebrew.mxcl.scenery.plist"),
+        "<plist/>\n",
+    );
+    sign_in(&runner_state(&brew), "https://app.scenery.dev", false);
+    let v = rec.capture(
+        &brew,
+        "status-brew-old-daemon.json",
+        &["status", "--json"],
+        0,
+    );
+    assert_eq!(v["install_kind"], "brew");
+    assert_eq!(v["signed_in"], true);
+    assert_eq!(v["user"], Value::Null);
+    assert_eq!(v["daemon_version"], Value::Null);
+    let v = rec.capture(
+        &brew,
+        "remove-agent-refused.json",
+        &["daemon", "uninstall", "--json"],
+        2,
+    );
+    assert_eq!(v["removed"], false);
+    assert_eq!(v["presence"], "full_runner");
 
     // A full runner is installed: manage and restore refuse.
     let full = new_home(&tmp_path, "full");

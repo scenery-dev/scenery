@@ -46,6 +46,14 @@
   },
   {
     "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-free-mode.json"
+  },
+  {
+    "argv": [
       "local",
       "disable",
       "skill:shared:pdf-tools",
@@ -116,6 +124,65 @@
     ],
     "exit": 0,
     "file": "local-restore-nothing.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-none.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-user-agent-not-signed-in.json"
+  },
+  {
+    "argv": [
+      "daemon",
+      "uninstall",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "remove-agent-removed.json"
+  },
+  {
+    "argv": [
+      "daemon",
+      "uninstall",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "remove-agent-nothing.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-user-agent-signed-in.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-brew-old-daemon.json"
+  },
+  {
+    "argv": [
+      "daemon",
+      "uninstall",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "remove-agent-refused.json"
   },
   {
     "argv": [

@@ -1,0 +1,20 @@
+{
+  "backup_location": "~/Library/Application Support/Scenery/restore-backups",
+  "command": "status",
+  "daemon_running": false,
+  "daemon_version": null,
+  "install_kind": null,
+  "last_sync": null,
+  "managed": {
+    "mcp": 0,
+    "plugins": 0,
+    "skills": 3
+  },
+  "mdm_managed": false,
+  "org": null,
+  "presence": "free_mode",
+  "registry": null,
+  "schema": 1,
+  "signed_in": false,
+  "user": null
+}

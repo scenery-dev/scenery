@@ -1,5 +1,6 @@
 {
   "command": "restore",
+  "data_kept": null,
   "presence": "free_mode",
   "results": [
     {

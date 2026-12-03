@@ -1,0 +1,20 @@
+{
+  "backup_location": "~/Library/Application Support/Scenery/restore-backups",
+  "command": "status",
+  "daemon_running": false,
+  "daemon_version": "2.9.0",
+  "install_kind": "user_agent",
+  "last_sync": "2026-12-02T14:02:00+00:00",
+  "managed": {
+    "mcp": 1,
+    "plugins": 0,
+    "skills": 1
+  },
+  "mdm_managed": false,
+  "org": "Example Co",
+  "presence": "full_runner",
+  "registry": "https://dev.scenery.dev",
+  "schema": 1,
+  "signed_in": true,
+  "user": "ada@example.com"
+}
