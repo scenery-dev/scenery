@@ -300,7 +300,7 @@ struct LeadModelTests {
         let m = AppModel(runner: fake, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          leads: leads, pendingLeads: store, reportDestination: dest,
                          appVersion: "1.0", machineName: { "Test Mac" })
-        m.start()
+        await m.start()
         if saved { await m.scan() }
         return (m, store)
     }

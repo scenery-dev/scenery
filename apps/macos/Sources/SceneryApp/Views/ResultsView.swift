@@ -39,6 +39,13 @@ struct ResultsView: View {
                 .disabled(isBusy)
                 Button(Copy.text(.scanAgain), action: onScanAgain)
                     .disabled(isBusy)
+                if model.enableVisible {
+                    Button(Copy.text(.enableSync)) { model.openEnable() }
+                        .disabled(isBusy)
+                } else if !model.managementAllowed {
+                    Button(Copy.text(.statusButton)) { model.showStatus() }
+                        .disabled(isBusy)
+                }
             }
             Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
                 .font(Theme.mono)
@@ -55,7 +62,7 @@ struct ResultsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             List {
-                ForEach(ResultsSections.make(inventory, managementAllowed: true)) { section in
+                ForEach(ResultsSections.make(inventory, managementAllowed: model.managementAllowed)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in
                             ItemRowView(row: row, isBusy: isBusy) { action in
@@ -121,7 +128,11 @@ struct ResultsView: View {
                              // Let this sheet finish closing before the next one opens.
                              DispatchQueue.main.async { model.openLeadForm(demo: true) }
                          },
-                         onEnableSync: { model.dismissUpgrade() },
+                         onEnableSync: {
+                             model.dismissUpgrade()
+                             // Let this sheet finish closing before the screen changes.
+                             DispatchQueue.main.async { model.enableFromUpgrade() }
+                         },
                          onClose: { model.dismissUpgrade() })
         })
         .background(Color.clear.sheet(isPresented: leadFormBinding) { LeadFormView(model: model) })

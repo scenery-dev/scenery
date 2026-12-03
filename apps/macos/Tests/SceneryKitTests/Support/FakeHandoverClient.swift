@@ -1,0 +1,74 @@
+import Foundation
+@testable import SceneryKit
+
+/// A `HandoverClient` with canned answers that records each call.
+final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
+    enum Call: Equatable { case status, installAgent, signIn, removeAgent, fullUninstall }
+
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+    var statusResult: Result<RunnerStatus, RunnerError>
+    /// Answers after a successful sign-in, when set.
+    var statusAfterSignIn: RunnerStatus?
+    var installOutput = output(0)
+    var signInExit: Int32 = 0
+    var uninstallResult: Result<CommandOutput, RunnerError> = .success(output(0, stdout: "Scenery uninstalled."))
+    private var signedIn = false
+
+    init(status: Result<RunnerStatus, RunnerError>) {
+        statusResult = status
+    }
+
+    var calls: [Call] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    private func record(_ c: Call) {
+        lock.lock()
+        recorded.append(c)
+        lock.unlock()
+    }
+
+    func status() async throws -> RunnerStatus {
+        record(.status)
+        if signedIn, let after = statusAfterSignIn { return after }
+        return try statusResult.get()
+    }
+
+    func installAgent() async throws -> CommandOutput {
+        record(.installAgent)
+        return installOutput
+    }
+
+    func signIn() throws -> SignInHandle {
+        record(.signIn)
+        let code = signInExit
+        if code == 0 { signedIn = true }
+        return FixedSignIn(code: code)
+    }
+
+    func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
+        record(.removeAgent)
+        return AgentRemoval(schema: 1, removed: true, presence: .none, message: "")
+    }
+
+    func fullUninstall() async throws -> CommandOutput {
+        record(.fullUninstall)
+        return try uninstallResult.get()
+    }
+}
+
+struct FixedSignIn: SignInHandle {
+    let code: Int32
+    func wait() async -> Int32 { code }
+    func cancel() {}
+}
+
+func makeStatus(presence: Presence = .none, installKind: InstallKind? = nil, mdm: Bool = false,
+                signedIn: Bool = false, user: String? = nil, org: String? = nil) -> RunnerStatus {
+    RunnerStatus(schema: 1, presence: presence, signedIn: signedIn, user: user, org: org, registry: nil,
+                 daemonRunning: false, installKind: installKind, mdmManaged: mdm,
+                 managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil, backupLocation: nil)
+}

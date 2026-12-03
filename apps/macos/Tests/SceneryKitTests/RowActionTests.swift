@@ -10,7 +10,7 @@ struct RowActionTests {
 
     private func scanned(_ fake: FakeRunnerClient, _ folder: AppFolder) async -> AppModel {
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         await m.scan()
         return m
     }
@@ -221,7 +221,7 @@ struct RowActionTests {
         let f = try fake(local: "local-disable.json")
         let slow = SlowDisable(f)
         let busy = model(slow, folder)
-        busy.start()
+        await busy.start()
         await busy.scan()
         let first = Task { await busy.perform(.turnOff, on: ["skill:shared:notes"]) }
         while !slow.started { await Task.yield() }

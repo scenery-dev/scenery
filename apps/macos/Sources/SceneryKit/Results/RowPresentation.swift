@@ -100,9 +100,11 @@ public enum RowPresenter {
     private static func actions(_ item: InventoryItem, managementAllowed: Bool) -> [RowAction] {
         if item.protected { return [] }
         if isTeamsFeature(item) { return [.teamsFeature] }
-        guard managementAllowed else { return [] }
         switch item.kind {
         case .skill:
+            // Under a full runner only Turn on (the runner's `enable`) is
+            // left: Manage, Turn off, Remove and Share belong to sync.
+            guard managementAllowed else { return item.state == .disabled ? [.turnOn] : [] }
             switch item.state {
             case .unmanaged: return [.manage]
             case .managed: return [.turnOff, .remove, .shareWithTeam]

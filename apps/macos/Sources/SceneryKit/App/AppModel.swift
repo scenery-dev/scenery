@@ -15,6 +15,12 @@ public struct LeadOutcome: Equatable {
 
 public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
 
+/// What `scenery uninstall --yes` printed (it has no `--json`).
+public struct UninstallOutcome: Equatable {
+    public let exitCode: Int32
+    public let text: String
+}
+
 /// What the window shows and the one runner command that may run at a time.
 @MainActor
 public final class AppModel: ObservableObject {
@@ -57,6 +63,22 @@ public final class AppModel: ObservableObject {
     private let appVersion: String
     private let machineName: () -> String?
     private var retriedPendingLeads = false
+    private let handover: HandoverClient?
+    private let bundleURL: URL
+    private let home: URL
+
+    /// The runner's status, read at launch (nil: free mode, or it could not be read).
+    @Published public private(set) var status: RunnerStatus?
+    /// Sync was turned on in this session (management is then the runner's).
+    @Published public private(set) var handedOver = false
+    /// Nothing is shown until the launch status check is done.
+    @Published public private(set) var isStarting = true
+    /// The Enable screen, while it is open.
+    @Published public private(set) var enable: EnableModel?
+    /// Waiting for the user's yes to Restore on the Status screen.
+    @Published public private(set) var pendingStatusRestore = false
+    /// The output of the last `scenery uninstall --yes`.
+    @Published public private(set) var uninstallOutcome: UninstallOutcome?
 
     /// The lead form, when it is open.
     @Published public var leadFlow: LeadFlow?
@@ -67,7 +89,9 @@ public final class AppModel: ObservableObject {
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
                 reportDestination: ReportDestination? = nil, appVersion: String = "dev",
-                machineName: @escaping () -> String? = { nil }) {
+                machineName: @escaping () -> String? = { nil }, handover: HandoverClient? = nil,
+                bundleURL: URL = Bundle.main.bundleURL,
+                home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.runner = runner
         self.scans = scans
         self.appState = appState
@@ -76,14 +100,48 @@ public final class AppModel: ObservableObject {
         self.reportDestination = reportDestination
         self.appVersion = appVersion
         self.machineName = machineName
+        self.handover = handover
+        self.bundleURL = bundleURL
+        self.home = home
     }
 
-    /// Loads the saved scan without running the helper.
-    public func start() {
+    /// Asks the runner's status (an error counts as free mode), loads the
+    /// saved scan without running the scan, and picks the first screen.
+    public func start() async {
         saved = scans.load()
         questionAnswered = appState.load().questionAnswered
-        route = saved == nil ? .welcome : .results
+        status = await readStatus()
+        route = LaunchRouter.route(status: status, saved: saved)
+        isStarting = false
         Task { await retryPendingLeads() }
+    }
+
+    private func readStatus() async -> RunnerStatus? {
+        guard let handover else { return nil }
+        return try? await handover.status()
+    }
+
+    private func refreshStatus() async {
+        status = await readStatus()
+    }
+
+    // MARK: Existing installs
+
+    /// Free-mode Manage, skill Turn off and Remove, and the post-scan
+    /// question. Off under a full runner (from status or the last report).
+    public var managementAllowed: Bool {
+        LaunchRouter.managementAllowed(status) && !handedOver && lastPresence != .fullRunner
+    }
+
+    /// "Enable sync with Scenery" (otherwise the Status button).
+    public var enableVisible: Bool { handover != nil && managementAllowed }
+
+    public var restoreOnStatusVisible: Bool { LaunchRouter.restoreOnStatusVisible(status) }
+
+    public func showStatus() {
+        guard !isBusy else { return }
+        route = .status
+        Task { await refreshStatus() }
     }
 
     /// Scans, saves, and shows the results. A failure leaves the previous
@@ -189,13 +247,17 @@ public final class AppModel: ObservableObject {
     /// The question shows only with a saved scan, while unanswered, and
     /// when something can be managed. Otherwise it is the "Manage..." button.
     public var question: QuestionState {
-        saved != nil && !questionAnswered && hasManageableRows ? .asking : .collapsed
+        saved != nil && !questionAnswered && managementAllowed && hasManageableRows ? .asking : .collapsed
     }
 
     /// Whether the "Manage..." button has anything to open.
     public var hasManageableRows: Bool {
         guard let inventory = saved?.snapshot.inventory else { return false }
-        return !PickerModel.make(.manage, inventory: inventory).rows.isEmpty
+        return !picker(.manage, inventory).rows.isEmpty
+    }
+
+    private func picker(_ mode: PickerMode, _ inventory: Inventory) -> PickerModel {
+        PickerModel.make(mode, inventory: inventory, managementAllowed: managementAllowed)
     }
 
     /// "Not now": remembers the answer and changes nothing else.
@@ -211,14 +273,14 @@ public final class AppModel: ObservableObject {
 
     public func openPicker(_ mode: PickerMode) {
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        picker = PickerModel.make(mode, inventory: inventory)
+        picker = picker(mode, inventory)
     }
 
     /// "Manage all" as the button does it: asks first when any manageable
     /// item was flagged, otherwise runs.
     public func requestManageAll() async {
-        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        let rows = PickerModel.make(.manage, inventory: inventory).rows
+        guard !isBusy, managementAllowed, let inventory = saved?.snapshot.inventory else { return }
+        let rows = picker(.manage, inventory).rows
         let flaggedRows = rows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
@@ -234,13 +296,13 @@ public final class AppModel: ObservableObject {
         confirmFlagged = nil
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         // The ids the app shows as manageable, so what the user saw is what is managed.
-        let ids = PickerModel.make(.manage, inventory: inventory).rows.map(\.id)
+        let ids = picker(.manage, inventory).rows.map(\.id)
         await manage(ids: ids)
     }
 
     /// `scenery local manage --from <saved scan> --id ...`.
     public func manage(ids: [String]) async {
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, managementAllowed else { return }
         picker = nil
         await run(markAnswered: true, needsFile: true) { runner, file in
             try await runner.manage(from: file!, selection: .ids(ids), keep: [])
@@ -249,7 +311,7 @@ public final class AppModel: ObservableObject {
 
     /// Manages every candidate and keeps the chosen copy.
     public func resolveConflict(_ g: ConflictGroup, keep: String) async {
-        guard !isBusy else { return }
+        guard !isBusy, managementAllowed else { return }
         pendingConflict = nil
         conflictQueue.removeAll { $0 == g }
         await run(markAnswered: true, needsFile: true) { runner, file in
@@ -281,7 +343,7 @@ public final class AppModel: ObservableObject {
     /// offer ever reaches the runner (an `mcp:` id never does).
     public func perform(_ action: RowAction, on ids: [String]) async {
         guard let inventory = saved?.snapshot.inventory else { return }
-        let rows = ResultsSections.make(inventory, managementAllowed: true).flatMap(\.rows)
+        let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed).flatMap(\.rows)
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         switch action {
         case .shareWithTeam:
@@ -346,7 +408,7 @@ public final class AppModel: ObservableObject {
     /// Whether a picker in this mode would have any rows.
     public func hasRows(for mode: PickerMode) -> Bool {
         guard let inventory = saved?.snapshot.inventory else { return false }
-        return !PickerModel.make(mode, inventory: inventory).rows.isEmpty
+        return !picker(mode, inventory).rows.isEmpty
     }
 
     /// The alert went away by any route.
@@ -357,7 +419,7 @@ public final class AppModel: ObservableObject {
     // MARK: Restore original setup
 
     /// Shown unless the last known presence is a full runner (which refuses).
-    public var restoreAvailable: Bool { lastPresence != .fullRunner }
+    public var restoreAvailable: Bool { managementAllowed }
 
     /// Restore always asks first: this only records that it is waiting.
     public func requestRestore() {
@@ -400,6 +462,7 @@ public final class AppModel: ObservableObject {
         if RestoreReportBuilder.isRefused(result) {
             actionMessage = Copy.text(.restoreRefused)
             route = .status
+            await refreshStatus()
             return
         }
         let report = RestoreReportBuilder.make(result)
@@ -435,9 +498,98 @@ public final class AppModel: ObservableObject {
         if saved != nil { await scan() }
     }
 
-    /// Leaves the status screen (the refusal) for where the user was.
+    /// Leaves the status screen for the scan: Results, or Welcome with no saved scan.
     public func closeStatus() {
+        guard !isBusy else { return }
+        actionMessage = nil
         route = saved == nil ? .welcome : .results
+    }
+
+    // MARK: Enable sync
+
+    /// Opens the Enable screen (from Results or the teams prompt).
+    public func openEnable() {
+        guard let handover, !isBusy, enableVisible else { return }
+        enable = EnableModel(client: handover, bundleURL: bundleURL, home: home)
+        route = .enableSync
+    }
+
+    /// The teams prompt's "Enable sync with Scenery".
+    public func enableFromUpgrade() {
+        upgradePrompt = nil
+        openEnable()
+    }
+
+    /// Install the agent and sign in. Success shows Status; any failure
+    /// stays on the Enable screen with free mode unchanged.
+    public func signInForSync() async {
+        guard let enable, !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        await enable.signIn()
+        if enable.phase == .done {
+            handedOver = true
+            status = enable.finalStatus ?? status
+            route = .status
+        } else {
+            await refreshStatus()
+        }
+    }
+
+    public func cancelEnable() { enable?.cancel() }
+
+    /// Back from the Enable screen (not while it runs).
+    public func closeEnable() {
+        guard enable?.isRunning != true else { return }
+        enable = nil
+        route = handedOver ? .status : (saved == nil ? .welcome : .results)
+    }
+
+    // MARK: Restore on the Status screen
+
+    public func requestStatusRestore() {
+        guard !isBusy, restoreOnStatusVisible else { return }
+        pendingStatusRestore = true
+    }
+
+    public func cancelStatusRestore() { pendingStatusRestore = false }
+
+    /// `scenery uninstall --yes` (never `local restore`, which refuses here).
+    /// Its plain output and exit code are shown; exit 0 deletes the saved
+    /// scan and the app state.
+    public func runStatusRestore() async {
+        pendingStatusRestore = false
+        guard let handover, !isBusy, restoreOnStatusVisible else { return }
+        isBusy = true
+        defer { isBusy = false }
+        error = nil
+        do {
+            let out = try await handover.fullUninstall()
+            let parts = [out.stdout, out.stderr]
+                .map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let code = out.terminatedBySignal ? 128 + out.exitCode : out.exitCode
+            uninstallOutcome = UninstallOutcome(exitCode: code, text: parts.joined(separator: "\n\n"))
+            if code == 0 {
+                try? scans.delete()
+                try? appState.delete()
+                saved = nil
+                saveFailed = false
+                questionAnswered = false
+                lastSummary = nil
+                lastPresence = nil
+                handedOver = false
+            }
+        } catch {
+            self.error = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
+        }
+        await refreshStatus()
+    }
+
+    /// Closes the uninstall output and goes where the launch rule says.
+    public func closeUninstallOutcome() {
+        uninstallOutcome = nil
+        route = handedOver ? .status : LaunchRouter.route(status: status, saved: saved)
     }
 
     public func dismissSummary() {

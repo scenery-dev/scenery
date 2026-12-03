@@ -34,16 +34,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(Theme.background)
         let folder = AppFolder.standard()
+        // Read once, here; every client gets the same registry.
         let registry = AppConfig.registry()
-        let runner = LiveRunner.make(
-            bundleURL: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
-            registry: registry)
+        let environment = ProcessInfo.processInfo.environment
+        let bundleURL = Bundle.main.bundleURL
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let runner = LiveRunner.make(bundleURL: bundleURL, environment: environment, registry: registry)
+        // FREE 3: switch to ProcessHandoverClient
+        let handover: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
+            StubHandoverClient(home: home, helper: $0, registry: registry, baseEnvironment: environment)
+        }
         let model = AppModel(
             runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
-            leads: LeadClient(registry: registry), pendingLeads: PendingLeadStore(folder: folder),
+            leads: LeadClient(registry: registry, appVersion: AppConfig.appVersion),
+            pendingLeads: PendingLeadStore(folder: folder),
             reportDestination: SavePanel(), appVersion: AppConfig.appVersion,
-            machineName: { Host.current().localizedName })
-        model.start()
+            machineName: { Host.current().localizedName }, handover: handover,
+            bundleURL: bundleURL, home: home)
+        Task { @MainActor in await model.start() }
         self.model = model
         window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))
         window.center()

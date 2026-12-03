@@ -70,17 +70,17 @@ struct AppModelTests {
         AppModel(runner: fake, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
     }
 
-    @Test func start_without_saved_scan_is_welcome() throws {
+    @Test func start_without_saved_scan_is_welcome() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let m = model(try FakeRunnerClient(), folder)
-        m.start()
+        await m.start()
         #expect(m.route == .welcome)
         #expect(m.saved == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.url.path))
     }
 
-    @Test func start_with_saved_scan_is_results() throws {
+    @Test func start_with_saved_scan_is_results() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
@@ -88,7 +88,7 @@ struct AppModelTests {
             InventorySnapshot(inventory: try Fixtures.inventory("inventory-managed.json"),
                               raw: try Fixtures.data("inventory-managed.json")))
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         #expect(m.route == .results)
         #expect(m.saved?.snapshot.inventory == (try Fixtures.inventory("inventory-managed.json")))
         #expect(fake.calls.isEmpty)
@@ -99,7 +99,7 @@ struct AppModelTests {
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         await m.scan()
         #expect(fake.calls == [.inventory])
         #expect(m.route == .results)
@@ -115,7 +115,7 @@ struct AppModelTests {
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         await m.scan()
         let before = try #require(m.saved)
         fake.inventoryResult = .failure(.timedOut(command: "scenery inventory --json"))
@@ -133,7 +133,7 @@ struct AppModelTests {
         let fake = try FakeRunnerClient()
         fake.inventoryResult = .failure(.rootRefused)
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         await m.scan()
         #expect(m.route == .welcome)
         #expect(m.error == .rootRefused)
@@ -150,7 +150,7 @@ struct AppModelTests {
         defer { cleanUp(folder) }
         let m = AppModel(runner: MissingHelperRunner(), scans: ScanStore(folder: folder),
                          appState: AppStateStore(folder: folder))
-        m.start()
+        await m.start()
         await m.scan()
         #expect(m.error == .helperMissing)
         #expect(m.route == .welcome)
@@ -177,7 +177,7 @@ struct AppModelTests {
         // a file where the folder should be makes the save fail
         try Data().write(to: folder.url)
         let m = model(try FakeRunnerClient(), folder)
-        m.start()
+        await m.start()
         await m.scan()
         #expect(m.route == .results)
         #expect(m.saved != nil)
@@ -190,7 +190,7 @@ struct AppModelTests {
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         async let first: Void = m.scan()
         await m.scan()
         await first

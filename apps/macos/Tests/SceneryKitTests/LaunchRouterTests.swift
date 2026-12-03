@@ -1,0 +1,327 @@
+import Foundation
+import Testing
+@testable import SceneryKit
+
+private func savedScan() throws -> SavedScan {
+    SavedScan(snapshot: InventorySnapshot(inventory: try Fixtures.inventory("inventory-managed.json"),
+                                          raw: try Fixtures.data("inventory-managed.json")),
+              fileURL: URL(fileURLWithPath: "/tmp/x.json"))
+}
+
+struct LaunchRouterTests {
+    @Test func no_install_no_scan_is_welcome() throws {
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-none.json"), saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: nil) == .welcome)
+        #expect(LaunchRouter.enableVisible(try Fixtures.status("status-none.json")))
+        #expect(LaunchRouter.managementAllowed(try Fixtures.status("status-free-mode.json")))
+    }
+
+    @Test func no_install_with_scan_is_results() throws {
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: try savedScan()) == .results)
+    }
+
+    @Test func user_agent_install_is_status_and_hides_enable() throws {
+        let s = try Fixtures.status("status-user-agent-signed-in.json")
+        #expect(LaunchRouter.route(status: s, saved: nil) == .status)
+        #expect(LaunchRouter.route(status: s, saved: try savedScan()) == .status)
+        #expect(!LaunchRouter.enableVisible(s))
+        #expect(!LaunchRouter.managementAllowed(s))
+        #expect(LaunchRouter.restoreOnStatusVisible(s))
+        // An agent with no state.db yet (fresh install) still counts.
+        let fresh = makeStatus(presence: .none, installKind: .userAgent)
+        #expect(LaunchRouter.route(status: fresh, saved: nil) == .status)
+        #expect(!LaunchRouter.managementAllowed(fresh))
+    }
+
+    @Test func pkg_mdm_hides_restore() throws {
+        let s = try Fixtures.status("status-pkg-mdm.json")
+        #expect(LaunchRouter.route(status: s, saved: nil) == .status)
+        #expect(!LaunchRouter.restoreOnStatusVisible(s))
+        #expect(!LaunchRouter.enableVisible(s))
+    }
+
+    @Test func brew_install_disables_free_mode_actions() {
+        let s = makeStatus(presence: .fullRunner, installKind: .brew)
+        #expect(!LaunchRouter.managementAllowed(s))
+        #expect(!LaunchRouter.enableVisible(s))
+        #expect(LaunchRouter.restoreOnStatusVisible(s))
+        // Presence alone (an unknown install kind) also counts.
+        #expect(!LaunchRouter.managementAllowed(makeStatus(presence: .fullRunner)))
+    }
+
+    @Test func status_error_falls_back_to_free_mode() throws {
+        #expect(LaunchRouter.route(status: nil, saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: nil, saved: try savedScan()) == .results)
+        #expect(LaunchRouter.managementAllowed(nil))
+        #expect(LaunchRouter.enableVisible(nil))
+    }
+}
+
+/// Rows under a full runner: no skill management, plugins and skill
+/// Turn on still offered (the runner allows them).
+struct FullRunnerRowTests {
+    @Test func skill_management_hidden_plugin_toggle_kept() {
+        let unmanaged = RowPresenter.make(makeItem(state: .unmanaged), managementAllowed: false)
+        #expect(unmanaged.actions.isEmpty)
+        let managed = RowPresenter.make(makeItem(state: .managed), managementAllowed: false)
+        #expect(managed.actions.isEmpty)
+        let off = RowPresenter.make(makeItem(state: .disabled), managementAllowed: false)
+        #expect(off.actions == [.turnOn])
+        let plugin = RowPresenter.make(makeItem(kind: .plugin, name: "p@m", enabled: true), managementAllowed: false)
+        #expect(plugin.actions == [.turnOff])
+        let pluginOff = RowPresenter.make(
+            makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: false)
+        #expect(pluginOff.actions == [.turnOn])
+        let mcp = RowPresenter.make(makeItem(kind: .mcp, name: "github", paidOnly: true), managementAllowed: false)
+        #expect(mcp.actions == [.teamsFeature])
+    }
+}
+
+@MainActor
+struct HandoverAppModelTests {
+    private func model(_ runner: FakeRunnerClient, _ handover: FakeHandoverClient?, _ folder: AppFolder,
+                       bundle: URL = URL(fileURLWithPath: "/Applications/Scenery.app")) -> AppModel {
+        AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                 handover: handover, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"))
+    }
+
+    private func saveScan(_ folder: AppFolder, _ file: String = "inventory-unmanaged.json") throws {
+        _ = try ScanStore(folder: folder).save(
+            InventorySnapshot(inventory: try Fixtures.inventory(file), raw: try Fixtures.data(file)))
+    }
+
+    @Test func start_asks_status_first_and_routes_to_status() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let runner = try FakeRunnerClient()
+        let m = model(runner, h, folder)
+        await m.start()
+        #expect(h.calls == [.status])
+        #expect(runner.calls.isEmpty)
+        #expect(m.route == .status)
+        #expect(m.status?.user == "ada@example.com")
+        #expect(!m.managementAllowed)
+        #expect(!m.enableVisible)
+        #expect(m.question == .collapsed)
+        #expect(!m.hasManageableRows)
+        #expect(!m.restoreAvailable)
+    }
+
+    @Test func status_error_is_free_mode() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let m = model(try FakeRunnerClient(), FakeHandoverClient(status: .failure(.helperMissing)), folder)
+        await m.start()
+        #expect(m.route == .results)
+        #expect(m.status == nil)
+        #expect(m.managementAllowed && m.enableVisible)
+        #expect(m.question == .asking)
+    }
+
+    @Test func full_runner_blocks_skill_actions() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let runner = try FakeRunnerClient()
+        let m = model(runner, FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .brew))),
+                      folder)
+        await m.start()
+        let skills = try #require(m.saved).snapshot.inventory.items.filter { $0.kind == .skill }.map(\.id)
+        #expect(!skills.isEmpty)
+        await m.perform(.manage, on: skills)
+        await m.perform(.remove, on: skills)
+        await m.manage(ids: skills)
+        await m.requestManageAll()
+        m.openPicker(.manage)
+        #expect(m.picker?.rows.isEmpty ?? true)
+        #expect(!runner.calls.contains { if case .manage = $0 { return true } else { return false } })
+        #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
+    }
+
+    @Test func success_routes_to_status() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(makeStatus(presence: .freeMode)))
+        h.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        #expect(m.route == .results)
+        m.openEnable()
+        #expect(m.route == .enableSync)
+        await m.signInForSync()
+        #expect(m.enable?.phase == .done)
+        #expect(m.route == .status)
+        #expect(m.status?.signedIn == true)
+        #expect(!m.managementAllowed)
+        #expect(h.calls == [.status, .status, .installAgent, .signIn, .status])
+        // The saved scan is kept.
+        #expect(ScanStore(folder: folder).load() != nil)
+    }
+
+    @Test func failed_sign_in_keeps_free_mode() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(makeStatus(presence: .freeMode)))
+        h.signInExit = 1
+        let runner = try FakeRunnerClient()
+        let m = model(runner, h, folder)
+        await m.start()
+        m.openEnable()
+        await m.signInForSync()
+        #expect(m.enable?.phase == .failed(Copy.text(.enableSignInFailed)))
+        #expect(m.route == .enableSync)
+        #expect(!h.calls.contains(.fullUninstall))
+        #expect(runner.calls.isEmpty, "no local restore")
+        #expect(ScanStore(folder: folder).load() != nil)
+        m.closeEnable()
+        #expect(m.route == .results)
+        #expect(m.managementAllowed)
+    }
+
+    @Test func upgrade_sheet_enable_opens_the_enable_screen() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let m = model(try FakeRunnerClient(), FakeHandoverClient(status: .success(makeStatus())), folder)
+        await m.start()
+        m.upgradePrompt = .mcp(name: "github")
+        m.enableFromUpgrade()
+        #expect(m.upgradePrompt == nil)
+        #expect(m.route == .enableSync)
+    }
+
+    @Test func status_restore_runs_full_uninstall_and_clears_on_exit_0() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        try AppStateStore(folder: folder).save(AppState(questionAnswered: true))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let runner = try FakeRunnerClient()
+        let m = model(runner, h, folder)
+        await m.start()
+        #expect(m.restoreOnStatusVisible)
+        await m.runStatusRestore()
+        #expect(h.calls.contains(.fullUninstall))
+        #expect(runner.calls.isEmpty, "never local restore")
+        #expect(m.uninstallOutcome?.exitCode == 0)
+        #expect(m.uninstallOutcome?.text.contains("Scenery uninstalled.") == true)
+        #expect(ScanStore(folder: folder).load() == nil)
+        #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
+    }
+
+    @Test func status_restore_failure_keeps_scan() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        h.uninstallResult = .success(output(1, stdout: "partial", stderr: "boom"))
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        await m.runStatusRestore()
+        #expect(m.uninstallOutcome?.exitCode == 1)
+        #expect(m.uninstallOutcome?.text.contains("boom") == true)
+        #expect(ScanStore(folder: folder).load() != nil)
+    }
+
+    @Test func mdm_hides_status_restore_and_refuses_it() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-pkg-mdm.json")))
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        #expect(!m.restoreOnStatusVisible)
+        await m.runStatusRestore()
+        #expect(!h.calls.contains(.fullUninstall))
+    }
+}
+
+struct StatusPresentationTests {
+    private let now = RunnerJSON.parseDate("2026-12-02T16:02:00Z")!
+
+    @Test func signed_in_lines() throws {
+        let p = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"), now: now)
+        #expect(p.account == "Signed in as ada@example.com · Example Co")
+        #expect(p.sync == "Sync running")
+        #expect(p.managed == "Managing 12 skills · 2 plugins · 4 MCP servers")
+        #expect(p.lastSync?.hasPrefix("Last sync ") == true)
+        #expect(p.lastSync?.contains("2 hours ago") == true)
+        #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/backups")
+        #expect(p.registry == "Registry: https://app.scenery.dev")
+    }
+
+    @Test func signed_in_without_a_name() throws {
+        let p = StatusPresentation.make(try Fixtures.status("status-pkg-mdm.json"), now: now)
+        #expect(p.account == "Signed in")
+        #expect(p.backups == nil)
+        let userOnly = StatusPresentation.make(makeStatus(presence: .fullRunner, signedIn: true, user: "a@b.co"), now: now)
+        #expect(userOnly.account == "Signed in as a@b.co")
+    }
+
+    @Test func not_synced_and_not_running() {
+        let p = StatusPresentation.make(makeStatus(presence: .fullRunner, installKind: .userAgent, signedIn: true), now: now)
+        #expect(p.sync == "Sync not running")
+        #expect(p.lastSync == "Not synced yet")
+        #expect(p.registry == nil)
+    }
+
+    /// The stub only knows that a runner is installed: the screen says so
+    /// and claims nothing about sign-in or sync.
+    @Test func stub_status_claims_nothing_it_does_not_know() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("scenery-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let plist = home.appendingPathComponent("Library/LaunchAgents/sh.brew.scenery.plist")
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: plist)
+        let s = try await StubHandoverClient(
+            home: home, systemPlist: home.appendingPathComponent("none.plist"),
+            helper: URL(fileURLWithPath: "/x/scenery"), registry: URL(string: "https://app.scenery.dev")!,
+            executor: FakeExecutor()).status()
+        #expect(!s.detailsKnown)
+        let p = StatusPresentation.make(s, now: now)
+        #expect(p.account == "Scenery is set up on this Mac (installed with Homebrew).")
+        #expect(p.sync == nil && p.managed == nil && p.lastSync == nil && p.backups == nil)
+    }
+}
+
+struct ProcessExecutorCancelTests {
+    @Test func cancel_terminates_the_child() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("pid")
+        let script = "echo $$ > '\(pidFile.path)'; exec sleep 30"
+        let start = Date()
+        let task = Task {
+            try await ProcessExecutor().run(URL(fileURLWithPath: "/bin/sh"), ["-c", script],
+                                            environment: ["PATH": "/usr/bin:/bin"], timeout: 60)
+        }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: pidFile.path) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+        let out = try await task.value
+        #expect(out.terminatedBySignal)
+        #expect(Date().timeIntervalSince(start) < 10)
+        let text = try String(contentsOf: pidFile, encoding: .utf8)
+        let pid = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(kill(pid, 0) == -1 && errno == ESRCH, "the child still runs")
+    }
+}
+
+struct HandoverCopyTests {
+    @Test func enable_screen_copy() {
+        #expect(Copy.text(.enableLine1) == "Scenery signs you in, then manages the AI tools listed above.")
+        #expect(Copy.text(.enableLine2) == "Before managing anything it backs up the originals on this Mac.")
+        #expect(Copy.text(.enableLine3) == "Restore original setup in this app puts everything back and stops Scenery.")
+        #expect(Copy.text(.enableLine4) == "Enable is for people whose company already uses Scenery. Not yet? Request a demo.")
+        #expect(Copy.text(.enableSignIn) == "Sign in")
+        #expect(Copy.text(.enableWaiting) == "Finish signing in in your browser.")
+        #expect(Copy.text(.enableMoveToApplications) == "Move Scenery to Applications first, then open it again.")
+    }
+}

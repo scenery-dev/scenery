@@ -50,7 +50,7 @@ struct QuestionAndManageTests {
     /// A fresh model that has scanned once.
     private func scanned(_ fake: FakeRunnerClient, _ folder: AppFolder) async -> AppModel {
         let m = model(fake, folder)
-        m.start()
+        await m.start()
         await m.scan()
         return m
     }
@@ -59,7 +59,7 @@ struct QuestionAndManageTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let m = model(try FakeRunnerClient(), folder)
-        m.start()
+        await m.start()
         #expect(m.question == .collapsed)  // nothing saved yet
         await m.scan()
         #expect(m.question == .asking)
@@ -95,7 +95,7 @@ struct QuestionAndManageTests {
         await m.scan()
         #expect(m.question == .collapsed)
         let relaunched = model(try FakeRunnerClient(), folder)
-        relaunched.start()
+        await relaunched.start()
         #expect(relaunched.saved != nil)
         #expect(relaunched.question == .collapsed)
     }
@@ -222,7 +222,7 @@ struct QuestionAndManageTests {
         let fake = try FakeRunnerClient()
         let runner = SuspendingRunner(fake)
         let m = model(runner, folder)
-        m.start()
+        await m.start()
         await m.scan()
         let first = Task { @MainActor in await m.manageAll() }
         for _ in 0..<2000 where !runner.manageStarted { await Task.yield(); try await Task.sleep(nanoseconds: 1_000_000) }

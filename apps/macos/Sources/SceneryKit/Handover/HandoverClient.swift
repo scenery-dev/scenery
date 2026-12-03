@@ -1,0 +1,103 @@
+import Foundation
+
+/// A running `scenery auth login`.
+public protocol SignInHandle: Sendable {
+    /// The exit code: 0 signed in; anything else (including a signal,
+    /// a timeout or a launch failure) did not.
+    func wait() async -> Int32
+    /// Stops the command (SIGTERM to the child).
+    func cancel()
+}
+
+/// Everything the app asks of the runner to turn sync on, show its status,
+/// and take it off again.
+public protocol HandoverClient: Sendable {
+    func status() async throws -> RunnerStatus
+    func installAgent() async throws -> CommandOutput
+    /// Starts the browser sign-in. It is stopped after 600 s.
+    func signIn() throws -> SignInHandle
+    /// Removes only the per-user agent this app installed.
+    func removeAgentAfterFailedSignIn() async throws -> AgentRemoval
+    func fullUninstall() async throws -> CommandOutput
+}
+
+enum HandoverTimeouts {
+    static let status: TimeInterval = 30
+    static let installAgent: TimeInterval = 120
+    static let signIn: TimeInterval = 600
+    static let removeAgent: TimeInterval = 60
+    static let fullUninstall: TimeInterval = 300
+}
+
+/// A sign-in run through a `CommandExecutor`. Cancelling the task cancels
+/// the executor call, which stops the process.
+final class CommandSignIn: SignInHandle {
+    private let task: Task<Int32, Never>
+
+    init(_ run: @escaping @Sendable () async throws -> CommandOutput) {
+        task = Task {
+            do {
+                let out = try await run()
+                return out.terminatedBySignal ? 128 + out.exitCode : out.exitCode
+            } catch {
+                return -1
+            }
+        }
+    }
+
+    func wait() async -> Int32 { await task.value }
+
+    func cancel() { task.cancel() }
+}
+
+private struct SchemaProbe: Decodable { let schema: Int? }
+
+/// Shared by the hand-over clients: the environment and the helper call.
+struct HandoverRunner: Sendable {
+    let helper: URL
+    let registry: URL
+    let executor: CommandExecutor
+    let baseEnvironment: [String: String]
+
+    var environment: [String: String] {
+        var env = baseEnvironment
+        env["SCENERY_REGISTRY_URL"] = registry.absoluteString
+        return env
+    }
+
+    func run(_ args: [String], timeout: TimeInterval) async throws -> CommandOutput {
+        try await executor.run(helper, args, environment: environment, timeout: timeout)
+    }
+
+    func installAgent() async throws -> CommandOutput {
+        try await run(HandoverCommands.installAgent, timeout: HandoverTimeouts.installAgent)
+    }
+
+    func signIn() -> SignInHandle {
+        let me = self
+        return CommandSignIn {
+            try await me.run(HandoverCommands.signIn(registry: me.registry), timeout: HandoverTimeouts.signIn)
+        }
+    }
+
+    func fullUninstall() async throws -> CommandOutput {
+        try await run(HandoverCommands.fullUninstall, timeout: HandoverTimeouts.fullUninstall)
+    }
+
+    /// Reads runner JSON with `"schema": 1`, like `ProcessRunnerClient`.
+    static func decode<T: Decodable>(_ type: T.Type, _ out: CommandOutput) throws -> T {
+        let decoder = RunnerJSON.decoder()
+        guard let probe = try? decoder.decode(SchemaProbe.self, from: out.stdout) else { throw unreadable(out) }
+        guard probe.schema == 1 else { throw RunnerError.incompatibleSchema(probe.schema) }
+        guard let value = try? decoder.decode(T.self, from: out.stdout) else { throw unreadable(out) }
+        return value
+    }
+
+    static func unreadable(_ out: CommandOutput) -> RunnerError {
+        .unreadableOutput(exitCode: out.exitCode, stderr: text(out.stderr))
+    }
+
+    static func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

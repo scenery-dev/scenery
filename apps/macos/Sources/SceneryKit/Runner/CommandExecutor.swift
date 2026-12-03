@@ -37,74 +37,82 @@ public struct ProcessExecutor: CommandExecutor {
     public func run(_ executable: URL, _ arguments: [String], environment: [String: String],
                     timeout: TimeInterval) async throws -> CommandOutput {
         let command = ([executable.lastPathComponent] + arguments).joined(separator: " ")
-        return try await withCheckedThrowingContinuation { continuation in
-            let run = ProcessRun(continuation: continuation)
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.environment = environment
-            process.standardInput = FileHandle.nullDevice
-            let out = Pipe()
-            let err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
+        let process = Process()
+        let stopper = ProcessStopper(process)
+        // Cancelling the calling task stops the process (SIGTERM, then
+        // SIGKILL after the grace period); its output is still returned.
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let run = ProcessRun(continuation: continuation)
+                process.executableURL = executable
+                process.arguments = arguments
+                process.environment = environment
+                process.standardInput = FileHandle.nullDevice
+                let out = Pipe()
+                let err = Pipe()
+                process.standardOutput = out
+                process.standardError = err
 
-            let drains = DispatchGroup()
-            let stdout = DataBox()
-            let stderr = DataBox()
-            // Entered before launch so a quick exit cannot outrun the reads.
-            drains.enter()
-            drains.enter()
-            process.terminationHandler = { p in
-                // Killed by the timeout: a child may still hold the pipes, so
-                // do not wait for them.
-                let bySignal = p.terminationReason == .uncaughtSignal
-                if Self.wasKilledForTimeout(timedOut: run.timedOut, bySignal: bySignal, status: p.terminationStatus) {
-                    run.finish(.failure(RunnerError.timedOut(command: command)))
+                let drains = DispatchGroup()
+                let stdout = DataBox()
+                let stderr = DataBox()
+                // Entered before launch so a quick exit cannot outrun the reads.
+                drains.enter()
+                drains.enter()
+                process.terminationHandler = { p in
+                    // Killed by the timeout: a child may still hold the pipes, so
+                    // do not wait for them.
+                    let bySignal = p.terminationReason == .uncaughtSignal
+                    if Self.wasKilledForTimeout(timedOut: run.timedOut, bySignal: bySignal, status: p.terminationStatus) {
+                        run.finish(.failure(RunnerError.timedOut(command: command)))
+                        return
+                    }
+                    // The pipes reach EOF once the process and anything that
+                    // inherited them are gone.
+                    drains.notify(queue: .global()) {
+                        run.finish(.success(CommandOutput(
+                            exitCode: p.terminationStatus, terminatedBySignal: bySignal,
+                            stdout: stdout.data, stderr: stderr.data)))
+                    }
+                }
+                do {
+                    try process.run()
+                } catch {
+                    run.finish(.failure(RunnerError.launchFailed(error.localizedDescription)))
                     return
                 }
-                // The pipes reach EOF once the process and anything that
-                // inherited them are gone.
-                drains.notify(queue: .global()) {
-                    run.finish(.success(CommandOutput(
-                        exitCode: p.terminationStatus, terminatedBySignal: bySignal,
-                        stdout: stdout.data, stderr: stderr.data)))
-                }
-            }
-            do {
-                try process.run()
-            } catch {
-                run.finish(.failure(RunnerError.launchFailed(error.localizedDescription)))
-                return
-            }
-            for (pipe, box) in [(out, stdout), (err, stderr)] {
-                DispatchQueue.global().async {
-                    box.data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    drains.leave()
-                }
-            }
-            let pid = process.processIdentifier
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                if process.isRunning {
-                    run.markTimedOut()
-                    process.terminate()
-                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
-                        if process.isRunning { kill(pid, SIGKILL) }
+                for (pipe, box) in [(out, stdout), (err, stderr)] {
+                    DispatchQueue.global().async {
+                        box.data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        drains.leave()
                     }
-                    // It may exit normally on SIGTERM while a child keeps the
-                    // pipes open; then nothing else would end the call.
-                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace + Self.pipeGrace) {
-                        run.finish(.failure(RunnerError.timedOut(command: command)))
-                    }
-                } else {
-                    // The process is gone but something it started still holds
-                    // the pipes. Output that is already complete wins the
-                    // race; otherwise this is a timeout (finish runs once).
-                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.pipeGrace) {
-                        run.finish(.failure(RunnerError.timedOut(command: command)))
+                }
+                let pid = process.processIdentifier
+                stopper.launched()
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                    if process.isRunning {
+                        run.markTimedOut()
+                        process.terminate()
+                        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) {
+                            if process.isRunning { kill(pid, SIGKILL) }
+                        }
+                        // It may exit normally on SIGTERM while a child keeps the
+                        // pipes open; then nothing else would end the call.
+                        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace + Self.pipeGrace) {
+                            run.finish(.failure(RunnerError.timedOut(command: command)))
+                        }
+                    } else {
+                        // The process is gone but something it started still holds
+                        // the pipes. Output that is already complete wins the
+                        // race; otherwise this is a timeout (finish runs once).
+                        DispatchQueue.global().asyncAfter(deadline: .now() + Self.pipeGrace) {
+                            run.finish(.failure(RunnerError.timedOut(command: command)))
+                        }
                     }
                 }
             }
+        } onCancel: {
+            stopper.stop()
         }
     }
 
@@ -113,6 +121,45 @@ public struct ProcessExecutor: CommandExecutor {
     /// same moment.
     static func wasKilledForTimeout(timedOut: Bool, bySignal: Bool, status: Int32) -> Bool {
         timedOut && bySignal && (status == SIGTERM || status == SIGKILL)
+    }
+}
+
+/// Stops a process when the task that runs it is cancelled, also when the
+/// cancel comes before the launch.
+private final class ProcessStopper: @unchecked Sendable {
+    private let lock = NSLock()
+    private let process: Process
+    private var isLaunched = false
+    private var stopRequested = false
+
+    init(_ process: Process) {
+        self.process = process
+    }
+
+    func launched() {
+        lock.lock()
+        isLaunched = true
+        let stop = stopRequested
+        lock.unlock()
+        if stop { terminate() }
+    }
+
+    func stop() {
+        lock.lock()
+        stopRequested = true
+        let running = isLaunched
+        lock.unlock()
+        if running { terminate() }
+    }
+
+    private func terminate() {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        let p = process
+        DispatchQueue.global().asyncAfter(deadline: .now() + ProcessExecutor.killGrace) {
+            if p.isRunning { kill(pid, SIGKILL) }
+        }
     }
 }
 

@@ -11,7 +11,7 @@ struct RestoreTests {
     private func scanned(_ fake: FakeRunnerClient, _ folder: AppFolder) async -> AppModel {
         let (s, a) = parts(folder)
         let m = AppModel(runner: fake, scans: s, appState: a)
-        m.start()
+        await m.start()
         await m.scan()
         return m
     }
@@ -104,7 +104,7 @@ struct RestoreTests {
         // A fresh launch starts at Welcome.
         let (s, a) = parts(folder)
         let again = AppModel(runner: f, scans: s, appState: a)
-        again.start()
+        await again.start()
         #expect(again.route == .welcome)
     }
 

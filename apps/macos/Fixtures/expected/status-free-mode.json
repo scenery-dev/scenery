@@ -1,0 +1,1 @@
+{"schema":1,"command":"status","presence":"free_mode","signed_in":false,"user":null,"org":null,"registry":null,"daemon_running":false,"install_kind":null,"mdm_managed":false,"managed":{"skills":3,"plugins":1,"mcp":0},"last_sync":null,"backup_location":"~/Library/Application Support/Scenery/backups"}

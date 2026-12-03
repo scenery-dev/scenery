@@ -110,15 +110,18 @@ struct RowPresentationTests {
         #expect(r.stateText == "Teams feature")
     }
 
-    @Test func no_actions_when_management_not_allowed() throws {
+    /// Under a full runner: no skill Manage, Turn off or Remove; Turn on
+    /// (the runner's `enable`) and plugin on/off stay.
+    @Test func skill_management_hidden_when_not_allowed() throws {
         for (file, id) in [
             ("inventory-unmanaged.json", "skill:claude-code:notes"),
             ("inventory-managed.json", "skill:shared:notes"),
-            ("inventory-disabled.json", "skill:shared:pdf-tools"),
-            ("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme"),
         ] {
             #expect(try row(file, id, allowed: false).actions.isEmpty, "\(id)")
         }
+        #expect(try row("inventory-disabled.json", "skill:shared:pdf-tools", allowed: false).actions == [.turnOn])
+        #expect(try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme", allowed: false).actions
+            == (try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme", allowed: true).actions))
         #expect(try row("inventory-unmanaged.json", "mcp:claude-code:github", allowed: false).actions == [.teamsFeature])
     }
 

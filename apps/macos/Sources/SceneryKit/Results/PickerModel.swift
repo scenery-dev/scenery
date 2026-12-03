@@ -17,7 +17,7 @@ public struct PickerModel: Equatable {
     }
 
     /// Rows whose actions contain the mode's action, in the results order.
-    public static func make(_ mode: PickerMode, inventory: Inventory) -> PickerModel {
+    public static func make(_ mode: PickerMode, inventory: Inventory, managementAllowed: Bool = true) -> PickerModel {
         let wanted: RowAction
         switch mode {
         case .manage: wanted = .manage
@@ -25,7 +25,7 @@ public struct PickerModel: Equatable {
         case .turnOn: wanted = .turnOn
         case .remove: wanted = .remove
         }
-        let rows = ResultsSections.make(inventory, managementAllowed: true)
+        let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed)
             .flatMap(\.rows).filter { $0.actions.contains(wanted) }
         return PickerModel(mode: mode, rows: rows)
     }

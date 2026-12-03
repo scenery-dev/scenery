@@ -21,6 +21,14 @@ struct RootView: View {
     }
 
     @ViewBuilder private var screen: some View {
+        if model.isStarting {
+            Spacer()
+        } else {
+            routed
+        }
+    }
+
+    @ViewBuilder private var routed: some View {
         switch model.route {
         case .results:
             if let scan = model.saved {
@@ -35,16 +43,14 @@ struct RootView: View {
                 WelcomeView(isBusy: model.isBusy, onScan: startScan)
             }
         case .status:
-            // The full Status screen is a later task; for now it shows the refusal.
-            VStack(alignment: .leading, spacing: 16) {
-                Text(Copy.text(.restoreStatusTitle)).font(Theme.heading(28)).foregroundColor(Theme.text)
-                Text(model.actionMessage ?? "").font(Theme.body).foregroundColor(Theme.textSupporting)
-                Button(Copy.text(.restoreBackToResults)) { model.closeStatus() }
-                Spacer()
+            StatusView(model: model)
+        case .enableSync:
+            if let enable = model.enable {
+                EnableSyncView(model: model, enable: enable)
+            } else {
+                WelcomeView(isBusy: model.isBusy, onScan: startScan)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        default:
+        case .welcome:
             WelcomeView(isBusy: model.isBusy, onScan: startScan)
         }
     }

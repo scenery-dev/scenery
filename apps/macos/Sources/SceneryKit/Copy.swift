@@ -53,6 +53,15 @@ public enum CopyKey: String, CaseIterable {
     case reportTitle, reportCreated, reportMachine, reportMeaning, reportSiteLink, reportFileName
     case reportColName, reportColKind, reportColPath, reportColCheck, reportColState
 
+    // Enable sync and Status
+    case enableLine1, enableLine2, enableLine3, enableLine4, enableSignIn, enableWaiting, enableBack
+    case enableMoveToApplications, enableStatusFailed, enableInstallFailed
+    case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
+    case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
+    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusNotSynced
+    case statusBackups, statusRegistry, statusInstalled, statusInstalledBrew, statusInstalledPkg
+    case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -236,6 +245,45 @@ public enum Copy {
         case .restoreBackToResults: return "Back to results"
         case .restoreDone: return "Done"
         case .restoreStatusTitle: return "Managed through sync"
+
+        case .enableLine1: return "Scenery signs you in, then manages the AI tools listed above."
+        case .enableLine2: return "Before managing anything it backs up the originals on this Mac."
+        case .enableLine3: return "Restore original setup in this app puts everything back and stops Scenery."
+        case .enableLine4: return "Enable is for people whose company already uses Scenery. Not yet? Request a demo."
+        case .enableSignIn: return "Sign in"
+        case .enableWaiting: return "Finish signing in in your browser."
+        case .enableBack: return "Back"
+        case .enableMoveToApplications: return "Move Scenery to Applications first, then open it again."
+        case .enableStatusFailed:
+            return "Scenery could not check how this Mac is set up, so nothing was changed. Try again."
+        case .enableInstallFailed: return "Scenery could not set up its background agent."
+        case .enableSignInFailed:
+            return "Sign-in didn't finish. Scenery removed what it had set up; free mode carries on as before."
+        case .enableSignInFailedKept:
+            return "Sign-in didn't finish. Scenery was already set up on this Mac before you started, so nothing was removed."
+        case .enableRemoveFailed:
+            return "Sign-in didn't finish, and Scenery could not remove the background agent it set up. Your skills and saved scan are as they were."
+        case .statusTitle: return "Scenery on this Mac"
+        case .statusButton: return "Status"
+        case .statusSeeResults: return "See what's on this Mac"
+        case .statusNotSignedIn: return "Not signed in"
+        case .statusSignedIn: return "Signed in"
+        case .statusSignedInAs: return "Signed in as %@"
+        case .statusSignedInAsOrg: return "Signed in as %@ · %@"
+        case .statusSyncRunning: return "Sync running"
+        case .statusSyncNotRunning: return "Sync not running"
+        case .statusManaging: return "Managing %d skills · %d plugins · %d MCP servers"
+        case .statusLastSync: return "Last sync %@"
+        case .statusNotSynced: return "Not synced yet"
+        case .statusBackups: return "Backups: %@"
+        case .statusRegistry: return "Registry: %@"
+        case .statusInstalled: return "Scenery is set up on this Mac."
+        case .statusInstalledBrew: return "Scenery is set up on this Mac (installed with Homebrew)."
+        case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."
+        case .statusRestoreConfirmBody:
+            return "Scenery stops syncing on this Mac and puts back the AI tools it manages. What the runner reports is shown when it finishes."
+        case .statusUninstallTitle: return "What the runner reported"
+        case .statusExitCode: return "Exit code %d"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:
