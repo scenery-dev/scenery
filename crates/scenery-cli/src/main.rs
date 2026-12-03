@@ -1113,7 +1113,7 @@ fn auto_manage_status_lines(state: &scenery_core::state::AppState) -> Vec<String
     if let Some(home) = dirs::home_dir() {
         for slug in scenery_daemon::managed_paths::local::synced_folders_missing(state, &home) {
             out.push(format!(
-                "  folder missing: {slug} (handed over from free mode; ~/.agents/skills/{slug} was deleted, so Scenery does not put the registry copy there; `scenery uninstall` puts your original back)"
+                "  deleted on this Mac: {slug} (your own skill, synced from free mode; reinstall it from the portal, or `scenery uninstall` brings the original back)"
             ));
         }
     }

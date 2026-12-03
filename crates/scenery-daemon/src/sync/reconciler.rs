@@ -3114,8 +3114,25 @@ pub(crate) async fn install_verified_version(
     use crate::managed_paths::projection_outcome::{record, ProjectionOutcome};
     let outcome = match synced {
         SyncedInstall::NotSynced => {
-            push_skill_to_claude(pusher, skill_id, Some(&installation_id.to_string()), state);
-            return Ok(());
+            // Off the runtime thread: for a slug free mode may own, the push
+            // waits (bounded) for the free-mode command lock.
+            let (p, id, iid, st) = (
+                pusher.cloned(),
+                skill_id.to_string(),
+                installation_id.to_string(),
+                Arc::clone(state),
+            );
+            return tokio::task::spawn_blocking(move || {
+                push_skill_to_claude(p.as_ref(), &id, Some(&iid), &st)
+            })
+            .await
+            .context("push task panicked")?;
+        }
+        SyncedInstall::Retry(path) => {
+            // Busy, not refused: fail so the install is retried.
+            return Err(anyhow::Error::new(
+                crate::managed_paths::pusher::FreeModeBusy { path },
+            ));
         }
         SyncedInstall::InPlace | SyncedInstall::Written => {
             info!(
@@ -3316,12 +3333,14 @@ fn forget_local_branch(state: &AppState, skill_id: &str, version: &str) {
 ///
 /// Non-fatal: all failures are logged at WARN.  The install itself already
 /// succeeded; the push is a best-effort Claude Code native-UI integration.
+/// `Err` only when free mode's record of the slug was busy
+/// (`FreeModeBusy`): nothing was written and the install is retried.
 fn push_skill_to_claude(
     pusher: Option<&ManagedPathsPusher>,
     skill_id: &str,
     installation_id: Option<&str>,
     state: &Arc<AppState>,
-) {
+) -> Result<()> {
     use crate::managed_paths::projection_outcome::{record, ProjectionOutcome};
     let record_outcome = |outcome: ProjectionOutcome| {
         if let Err(e) = record(state, skill_id, &outcome) {
@@ -3334,7 +3353,7 @@ fn push_skill_to_claude(
             // No pusher (filesystem reconciler disabled in the DAEMON's
             // environment): nothing is projected, so nothing to wait for.
             record_outcome(ProjectionOutcome::Ok);
-            return;
+            return Ok(());
         }
     };
 
@@ -3352,7 +3371,7 @@ fn push_skill_to_claude(
             record_outcome(ProjectionOutcome::PushFailed {
                 detail: format!("cannot read {skill_md_path}: {e}"),
             });
-            return;
+            return Ok(());
         }
     };
 
@@ -3386,6 +3405,13 @@ fn push_skill_to_claude(
             Some(path) => ProjectionOutcome::LinkRefused { path },
             None => ProjectionOutcome::Ok,
         }),
+        Err(e)
+            if e.downcast_ref::<crate::managed_paths::pusher::FreeModeBusy>()
+                .is_some() =>
+        {
+            warn!(skill_id, error = %e, "reconciler: free-mode record busy; the install is retried");
+            return Err(e);
+        }
         Err(e) => {
             warn!(
                 skill_id,
@@ -3419,7 +3445,7 @@ fn push_skill_to_claude(
                     }
                 },
             );
-            return;
+            return Ok(());
         }
     }
 
@@ -3435,6 +3461,7 @@ fn push_skill_to_claude(
             "reconciler: adopt takeover check failed (non-fatal)"
         );
     }
+    Ok(())
 }
 
 /// Return true if `managed_path_markers` has a `kind='skill'` row for this slug

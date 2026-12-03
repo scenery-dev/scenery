@@ -121,6 +121,57 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
     Ok(())
 }
 
+/// Drift confirmed (under the skill-removal lock) that the tree of `slug` at
+/// `path` is deleted. If it is a skill handed over to sync whose folder is
+/// truly absent (not unreadable, and the row settled), its row becomes
+/// `removed`, keeping every backup and journal entry (restore rebuilds the
+/// original from its manage backups), and the hand-over is forgotten, so a
+/// reinstall writes into the empty folder like for any own skill. Anything
+/// else: nothing.
+pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, path: &Path) {
+    let Some(row) = synced_row(conn, slug) else {
+        return;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let absent = matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    if !absent
+        || canonical_path(&home, slug) != path
+        || validate_row(&row, slug, root, &home).is_err()
+        || super::ops::parse_record(row.prev_value.as_deref()).is_some_and(|r| r.op.is_some())
+    {
+        return;
+    }
+    let rec = OpRecord {
+        schema: 1,
+        manage_record: row.prev_value.clone(),
+        ..Default::default()
+    };
+    let Ok(prev) = serde_json::to_string(&rec) else {
+        return;
+    };
+    let removed = LocalItem {
+        state: "removed".into(),
+        prev_value: Some(prev),
+        changed_at: scenery_core::timefmt::now_rfc3339(),
+        ..row
+    };
+    match local_state::upsert(conn, &removed) {
+        Ok(()) => {
+            forget_handover(conn, root, slug);
+            info!(
+                slug,
+                "free mode: a handed-over skill was deleted; its record is kept as removed"
+            );
+        }
+        Err(e) => warn!(slug, error = %e, "free mode: could not record the deleted skill"),
+    }
+}
+
 /// What [`project_synced_version`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyncedInstall {
@@ -134,6 +185,9 @@ pub(crate) enum SyncedInstall {
     /// No user-content copy of this version is known: the tree is left as it
     /// is.
     Refused(PathBuf),
+    /// Free mode's record or lock was busy: nothing written; the install is
+    /// retried.
+    Retry(PathBuf),
 }
 
 /// See the module docs. Blocking. `local` is the local folder name.
@@ -205,6 +259,13 @@ pub(crate) fn project_synced_version(
                     warn!(local, error = %e, "free mode: could not record the restored version");
                 }
                 return SyncedInstall::Written;
+            }
+            Err(e)
+                if e.downcast_ref::<super::super::pusher::FreeModeBusy>()
+                    .is_some() =>
+            {
+                warn!(local, version, error = %e, "free mode: busy; the install is retried");
+                return SyncedInstall::Retry(canonical);
             }
             Err(e) => {
                 warn!(local, version, error = %e, "free mode: could not put the handed-over source back");

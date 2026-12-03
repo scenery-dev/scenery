@@ -1284,7 +1284,19 @@ fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bool {
             |_| Ok(true),
         )
         .unwrap_or(false);
-    row_present && !Path::new(&outcome.path).join("SKILL.md").exists()
+    let confirmed = row_present && !Path::new(&outcome.path).join("SKILL.md").exists();
+    if confirmed && outcome.kind == "skill" {
+        // A free-mode skill handed over to sync that the user deleted: its
+        // free-mode record becomes `removed` (backups kept), still under the
+        // lock, so the name behaves like any deleted own skill.
+        super::local::note_deleted_synced(
+            &conn,
+            state.root_dir.as_std_path(),
+            &outcome.slug,
+            Path::new(&outcome.path),
+        );
+    }
+    confirmed
 }
 
 fn drop_marker(state: &AppState, path: &str) -> Result<()> {

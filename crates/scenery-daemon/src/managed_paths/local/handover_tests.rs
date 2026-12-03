@@ -1398,3 +1398,211 @@ async fn register_task_panic_records_a_failed_attempt() {
     assert!(a.next_try_at > scenery_core::timefmt::now_unix());
     assert_eq!(env.row("a").state, "managed");
 }
+
+// ── Fix round 3 ──────────────────────────────────────────────────────────────
+
+/// Hand `a` over, edit it and let drift upload the edit as own 1.0.1, which
+/// is then installed (nothing written). Leaves a rollback to 1.0.0 to do.
+async fn handed_over_then_edited(env: &mut Env) -> (PathBuf, Vec<u8>) {
+    std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", "0");
+    let canonical = handed_over(env).await;
+    let original = fs::read(canonical.join("SKILL.md")).unwrap();
+    fs::write(
+        canonical.join("SKILL.md"),
+        "---\nname: a\ndescription: \"Use when testing\"\n---\n\nUSER edit v2\n",
+    )
+    .unwrap();
+    let _up = env
+        .server
+        .mock("POST", "/runner/skills/ns~a/versions/local")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"outcome":"stored","skill_id":"ns~a","authorship":"own","branch_state":"own","version":"1.0.1","version_id":"vid-1","head_version":"1.0.1","conflict":false,"update_available":false,"scan":{"verdict":"clean"}}"#)
+        .create();
+    let _patch = env
+        .server
+        .mock("PATCH", mockito::Matcher::Any)
+        .with_status(200)
+        .with_body("{}")
+        .create();
+    crate::managed_paths::drift::DriftScanner::new(Arc::clone(&env.state), env.url())
+        .unwrap()
+        .run_cycle()
+        .await
+        .unwrap();
+    std::env::remove_var("SCENERY_LOCAL_EDIT_SETTLE_SECS");
+    let v = env.root().join("skills/a/versions/1.0.1");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("SKILL.md"), "---\nname: a\n---\n\nCOMPILED 1.0.1\n").unwrap();
+    install(env, "1.0.1").await.unwrap();
+    (canonical, original)
+}
+
+async fn install(env: &Env, version: &str) -> anyhow::Result<()> {
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    crate::sync::reconciler::install_verified_version(
+        uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+        "a",
+        version,
+        &env.state,
+        &env.url(),
+        Some(&pusher),
+    )
+    .await
+}
+
+fn hold_lock(env: &Env) -> fs::File {
+    crate::managed_paths::marker::try_lock_skill_removal(env.state.db_path.as_std_path())
+        .unwrap()
+        .unwrap()
+}
+
+/// A slug free mode only has a `removed` record of installs while the
+/// command lock is held elsewhere (no lock is taken for it).
+#[tokio::test]
+async fn removed_row_slug_installs_while_the_lock_is_held() {
+    let env = Env::new().await;
+    env.login();
+    env.free_mode("a", plain);
+    let r = remove_skill(&env.state, &env.home, "skill:shared:a");
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+    env.seed_registry_version("a", "1.0.0");
+    let held = hold_lock(&env);
+    install(&env, "1.0.0").await.unwrap();
+    drop(held);
+    assert!(fs::read_to_string(env.agents("a").join("SKILL.md"))
+        .unwrap()
+        .contains("COMPILED body"));
+}
+
+/// A slug with a `synced` row waits for the lock; still busy, the install
+/// fails in the retried way (an error, not a refusal), and the next attempt,
+/// with the lock free, puts the user's source back.
+#[tokio::test]
+async fn busy_lock_is_a_retryable_failure() {
+    let mut env = Env::new().await;
+    let (canonical, original) = handed_over_then_edited(&mut env).await;
+    let edited = content(&canonical);
+    let held = hold_lock(&env);
+    let err = install(&env, "1.0.0").await.unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::FreeModeBusy>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(content(&canonical), edited);
+    drop(held);
+    install(&env, "1.0.0").await.unwrap();
+    assert_eq!(fs::read(canonical.join("SKILL.md")).unwrap(), original);
+}
+
+static GATE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The lock the gate decides under is still held while the tree is written.
+#[tokio::test]
+async fn gate_holds_the_lock_across_the_write() {
+    let mut env = Env::new().await;
+    let (canonical, original) = handed_over_then_edited(&mut env).await;
+    GATE_HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::managed_paths::pusher::set_before_write_hook(Some(|db: &Path| {
+        let busy = crate::managed_paths::marker::try_lock_skill_removal(db)
+            .unwrap()
+            .is_none();
+        GATE_HELD.store(busy, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let r = install(&env, "1.0.0").await;
+    crate::managed_paths::pusher::set_before_write_hook(None);
+    r.unwrap();
+    assert_eq!(fs::read(canonical.join("SKILL.md")).unwrap(), original);
+    assert!(
+        GATE_HELD.load(std::sync::atomic::Ordering::SeqCst),
+        "the lock was released before the write"
+    );
+}
+
+/// A read the gate cannot complete (the database is locked) refuses in the
+/// retried way and writes nothing.
+#[tokio::test]
+async fn locked_database_is_a_retryable_failure() {
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    let before = snapshot(&canonical);
+    let blocker = env.conn();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    let err = pusher
+        .push_skill_files("a", None, b"---\nname: a\n---\nCOMPILED\n", &[], false)
+        .unwrap_err();
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::pusher::FreeModeBusy>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(snapshot(&canonical), before);
+}
+
+/// The user deletes a handed-over skill: drift confirms it, the row becomes
+/// `removed` with every backup kept, a later push installs the skill, and
+/// restore gives the original back exactly once.
+#[tokio::test]
+async fn deleted_handed_over_skill_becomes_removed() {
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    let backups = env.backups();
+    let journal = env.journal_len();
+    let manage_backup = RestoreJournal::for_state(&env.state)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.target_path == env.claude("a").to_string_lossy())
+        .and_then(|e| e.backup_path)
+        .unwrap();
+    let original_tree = content(Path::new(&manage_backup));
+    fs::remove_dir_all(&canonical).unwrap();
+    fs::remove_file(env.claude("a")).unwrap();
+    let _any = env
+        .server
+        .mock("POST", mockito::Matcher::Any)
+        .with_status(200)
+        .with_body("{}")
+        .create();
+    crate::managed_paths::drift::DriftScanner::new(Arc::clone(&env.state), env.url())
+        .unwrap()
+        .run_cycle()
+        .await
+        .unwrap();
+    assert_eq!(env.row("a").state, "removed");
+    assert_eq!(env.backups(), backups);
+    assert_eq!(env.journal_len(), journal);
+    assert!(!env.root().join("handover-sources/a").exists());
+
+    install(&env, "1.0.0").await.unwrap();
+    assert!(fs::read_to_string(canonical.join("SKILL.md"))
+        .unwrap()
+        .contains("COMPILED body"));
+
+    let report = restore_all(&env.state, &env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result == LocalOutcome::Restored),
+        "{:?}",
+        report.results
+    );
+    let mut copies = 0;
+    let claude = env.claude("a");
+    if fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir()) && content(&claude) == original_tree
+    {
+        copies += 1;
+    }
+    if let Ok(rd) = fs::read_dir(env.home.join("Scenery-restored")) {
+        for e in rd.flatten() {
+            if content(&e.path()) == original_tree {
+                copies += 1;
+            }
+        }
+    }
+    assert_eq!(copies, 1, "{:?}", report);
+}

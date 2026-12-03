@@ -37,6 +37,7 @@ use super::marker::{
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use scenery_core::atomic_file;
 use scenery_core::pack::TreeFile;
 use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
@@ -143,6 +144,35 @@ impl std::fmt::Display for HandedOverSkill {
 }
 
 impl std::error::Error for HandedOverSkill {}
+
+/// The free-mode record of a slug could not be read, or its command lock
+/// stayed busy: nothing was written, and the install is retried.
+#[derive(Debug, Clone)]
+pub struct FreeModeBusy {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for FreeModeBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scenery's free-mode record of this skill is busy; nothing was written, the install is retried")
+    }
+}
+
+impl std::error::Error for FreeModeBusy {}
+
+#[cfg(test)]
+static BEFORE_WRITE_HOOK: std::sync::Mutex<Option<fn(&Path)>> = std::sync::Mutex::new(None);
+
+/// Tests only: run `hook` with the state DB path right before a push writes
+/// into the tree.
+#[cfg(test)]
+pub(crate) fn set_before_write_hook(hook: Option<fn(&Path)>) {
+    *BEFORE_WRITE_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+}
+
+/// How long a push waits for the free-mode command lock before it fails in
+/// the retried way.
+const GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 // ── ManagedPathsPusher ────────────────────────────────────────────────────────
 
@@ -320,51 +350,122 @@ impl ManagedPathsPusher {
         Ok(())
     }
 
-    /// The last line of defence for a slug free mode has a record of: with
-    /// no `local_items` row for `slug` (a Mac with no free-mode data) nothing
-    /// changes and no lock is taken. Otherwise the free-mode command lock is
-    /// taken (without waiting; busy refuses, and the next snapshot retries)
-    /// and the record is read again under it: free mode's own skill
-    /// (`FreeModeSkill`), or one handed over to sync (`HandedOverSkill`,
-    /// unless this is the put-back of the user's own registered source),
-    /// refuses. A check that cannot be completed refuses. The returned lock
-    /// is held by the caller until the write is done, so a hand-over commit
-    /// cannot land between this decision and the write.
+    /// The last line of defence for a slug free mode may still own, or has
+    /// handed over to sync.
+    ///
+    /// A slug with no `local_items` skill row, or only a `removed` one (and
+    /// a Mac with no free-mode data: no `state.db` or no `local_items`
+    /// table) takes no lock and pushes exactly as before. For a row that is
+    /// `managed`, `synced`, `disabled` or `pending` (an operation in flight
+    /// keeps one of these states), the free-mode command lock is taken,
+    /// waiting up to [`GATE_WAIT`], and the record is read again under it:
+    /// free mode's own skill refuses (`FreeModeSkill`), one handed over to
+    /// sync refuses (`HandedOverSkill`) unless this is the put-back of the
+    /// user's own registered source. A lock still busy, or a read that
+    /// cannot be completed, is `FreeModeBusy`: nothing written, retried by
+    /// the reconciler. The returned lock is held by the caller until the
+    /// write is done, so a hand-over commit cannot land in between.
+    ///
+    /// Lock order: the reconciler's per-skill lock, then this file lock;
+    /// nothing is awaited or locked while it is held. The hand-over tick,
+    /// `retire_synced` (inside `remove_skill_inner`), drift's deletion check
+    /// and the free-mode commands take only this file lock and never push
+    /// while holding it, so the bounded wait here cannot deadlock. It waits
+    /// on the calling (blocking) thread; the reconciler pushes from
+    /// `spawn_blocking`.
     fn free_mode_gate(&self, slug: &str, dir: &Path, put_back: bool) -> Result<Option<fs::File>> {
-        let has_row = Connection::open(&self.db_path)
-            .and_then(|c| {
-                c.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM local_items WHERE kind = 'skill' AND slug = ?1)",
-                    [slug],
-                    |r| r.get::<_, bool>(0),
-                )
+        let busy = || {
+            anyhow::Error::new(FreeModeBusy {
+                path: dir.to_path_buf(),
             })
-            .unwrap_or(true);
-        if !has_row {
+        };
+        if !self.free_mode_may_own(slug).map_err(|e| {
+            warn!(slug, error = %e, "pusher: could not read the free-mode record; retrying later");
+            busy()
+        })? {
+            if put_back {
+                return Err(anyhow::Error::new(HandedOverSkill {
+                    path: dir.to_path_buf(),
+                }));
+            }
             return Ok(None);
         }
+        let deadline = std::time::Instant::now() + GATE_WAIT;
+        let lock = loop {
+            match super::marker::try_lock_skill_removal(self.db_path.as_std_path()) {
+                Ok(Some(f)) => break f,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                _ => return Err(busy()),
+            }
+        };
+        let conn = self.gate_conn().map_err(|_| busy())?;
+        let row = scenery_core::local_state::get(&conn, &format!("skill:shared:{slug}"))
+            .map_err(|_| busy())?;
+        let origin: Option<String> = conn
+            .query_row(
+                "SELECT origin FROM managed_path_markers WHERE path = ?1",
+                [dir.to_string_lossy().to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| busy())?
+            .flatten();
         let refuse_free = || {
             anyhow::Error::new(FreeModeSkill {
                 path: dir.to_path_buf(),
             })
         };
-        let lock = super::marker::try_lock_skill_removal(self.db_path.as_std_path())
-            .ok()
-            .flatten()
-            .ok_or_else(refuse_free)?;
-        let conn = Connection::open(&self.db_path).map_err(|_| refuse_free())?;
-        if super::marker::is_local_managed_path(&conn, dir)
-            || super::marker::free_mode_owns_slug(&conn, slug)
-        {
+        if origin.as_deref() == Some(super::marker::ORIGIN_LOCAL_MANAGED) {
             return Err(refuse_free());
         }
-        if super::local::is_synced(&conn, slug) && !put_back {
+        let synced = match row.as_ref().filter(|r| r.kind == "skill") {
+            Some(r) if r.state == scenery_core::local_state::STATE_SYNCED => true,
+            Some(r) if r.state == "removed" => false,
+            Some(_) => return Err(refuse_free()),
+            None => false,
+        };
+        if synced != put_back {
+            // A handed-over skill gets no registry content; the put-back is
+            // only for one that is still handed over.
             warn!(path = %dir.display(), "pusher: the user's own handed-over skill; registry content not written");
             return Err(anyhow::Error::new(HandedOverSkill {
                 path: dir.to_path_buf(),
             }));
         }
         Ok(Some(lock))
+    }
+
+    /// Does free mode hold, or hand over, a skill named `slug` (a skill row
+    /// in a state other than `removed`)? `Ok(false)` when `state.db` or the
+    /// `local_items` table does not exist (no free-mode data); any other read
+    /// failure is an `Err`.
+    fn free_mode_may_own(&self, slug: &str) -> Result<bool> {
+        if !self.db_path.as_std_path().exists() {
+            return Ok(false);
+        }
+        let conn = self.gate_conn()?;
+        match conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM local_items WHERE kind = 'skill' AND slug = ?1 \
+             AND state IN ('managed', 'synced', 'disabled', 'pending'))",
+            [slug],
+            |r| r.get::<_, bool>(0),
+        ) {
+            Ok(b) => Ok(b),
+            Err(e) if e.to_string().contains("no such table") => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A state DB connection that waits a moment for another writer.
+    fn gate_conn(&self) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(1))?;
+        Ok(conn)
     }
 
     /// Put the user's own registered source of a skill handed over to sync
@@ -592,6 +693,10 @@ impl ManagedPathsPusher {
         // auto-managed skill stays auto-managed.
         let mut prov = self.provenance_for(slug, &skill_dir.to_string_lossy());
 
+        #[cfg(test)]
+        if let Some(hook) = *BEFORE_WRITE_HOOK.lock().unwrap_or_else(|e| e.into_inner()) {
+            hook(self.db_path.as_std_path());
+        }
         let written = (|| -> Result<()> {
             // Write SKILL.md atomically.
             atomic_write(&write_root.join("SKILL.md"), skill_md_bytes)

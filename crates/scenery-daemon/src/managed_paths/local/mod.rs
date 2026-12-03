@@ -97,7 +97,9 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-pub(crate) use synced::{is_synced, project_synced_version, retire_synced, SyncedInstall};
+pub(crate) use synced::{
+    is_synced, note_deleted_synced, project_synced_version, retire_synced, SyncedInstall,
+};
 
 // Names the tests reach through `use super::*`.
 #[cfg(test)]

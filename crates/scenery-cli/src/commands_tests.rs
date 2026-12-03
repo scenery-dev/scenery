@@ -1113,6 +1113,6 @@ fn doctor_lists_handed_over_skills_whose_folder_is_gone() {
         Some(v) => std::env::set_var("HOME", v),
         None => std::env::remove_var("HOME"),
     }
-    assert!(text.contains("folder missing: gone"), "{text}");
-    assert!(!text.contains("folder missing: here"), "{text}");
+    assert!(text.contains("deleted on this Mac: gone"), "{text}");
+    assert!(!text.contains("deleted on this Mac: here"), "{text}");
 }

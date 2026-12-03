@@ -1439,7 +1439,7 @@ fn adopted_skill_with_bundled_files_round_trips_byte_for_byte() {
             .record_pending_adopt_takeover(slug, &dir.to_string_lossy())
             .unwrap();
         let pusher = crate::managed_paths::ManagedPathsPusher::new(&state);
-        super::push_skill_to_claude(Some(&pusher), slug, Some("inst-1"), &state);
+        super::push_skill_to_claude(Some(&pusher), slug, Some("inst-1"), &state).unwrap();
 
         let after = snapshot_tree(&dir);
         assert_eq!(

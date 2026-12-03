@@ -410,14 +410,25 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
         "managed" | "disabled" | STATE_SYNCED => {
             restore_live(ctx, row, slug, &originals, set_aside, &mut notes)?
         }
-        "removed" => {
-            let backup = rec
-                .and_then(|r| r.removed_backup)
-                .map(PathBuf::from)
-                .filter(|b| is_real_dir(b))
-                .ok_or_else(|| "the backup of the removed skill is missing.".to_string())?;
-            restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?
-        }
+        "removed" => match rec.and_then(|r| r.removed_backup) {
+            Some(b) => {
+                let backup = Some(PathBuf::from(b))
+                    .filter(|b| is_real_dir(b))
+                    .ok_or_else(|| "the backup of the removed skill is missing.".to_string())?;
+                restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?
+            }
+            // A handed-over skill the user deleted: no tree was backed up at
+            // removal (there was none), so each original comes back from its
+            // own manage backup.
+            None => restore_from_manage_backups(
+                ctx,
+                slug,
+                manage_record.as_deref(),
+                &originals,
+                set_aside,
+                &mut notes,
+            )?,
+        },
         other => {
             return Err(Stop::Fail(format!(
                 "its record is in an unknown state ({other})."
@@ -667,6 +678,41 @@ fn restore_live(
             "{} now holds something else, so it was left as it is; Scenery's copy is at {kept}.",
             names.join(" and ")
         ));
+    }
+    Ok(placed)
+}
+
+/// A removed skill with no backup of its removed tree: every original from
+/// the manage backup its record names (never one outside the backup
+/// folder).
+fn restore_from_manage_backups(
+    ctx: &Ctx,
+    slug: &str,
+    record: Option<&str>,
+    originals: &[PathBuf],
+    set_aside: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let info = record
+        .and_then(|s| serde_json::from_str::<PendingInfo>(s).ok())
+        .ok_or_else(|| "no backup of it is recorded.".to_string())?;
+    let backups_root = ctx.root.join("restore-backups");
+    let mut placed = Vec::new();
+    for o in originals {
+        let backup = info
+            .backups
+            .get(&skey(o))
+            .map(PathBuf::from)
+            .filter(|b| inside(&backups_root, b) && is_real_dir(b))
+            .ok_or_else(|| format!("the backup of {} is missing.", ctx.t(o)))?;
+        placed.extend(restore_from(
+            ctx,
+            slug,
+            &backup,
+            std::slice::from_ref(o),
+            set_aside,
+            notes,
+        )?);
     }
     Ok(placed)
 }
