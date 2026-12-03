@@ -34,6 +34,8 @@ use serde::Serialize;
 
 #[path = "uninstall_clients.rs"]
 mod clients;
+#[path = "uninstall_free.rs"]
+mod free;
 use clients::strip_client_configs;
 use std::path::{Path, PathBuf};
 
@@ -160,24 +162,22 @@ pub(crate) fn refuse_uninstall(pkg_managed: bool, local_only: bool) -> bool {
 
 /// Entry point wired from `main.rs`.
 pub async fn run(opts: UninstallOpts) -> Result<()> {
+    run_with_system_plist(opts, Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH)).await
+}
+
+/// [`run`] with the pkg agent's plist path injected (tests point it at a
+/// path of their own, so the free-mode route never depends on the host).
+async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Result<()> {
     // Unit tests must not depend on whether the host Mac has the pkg installed;
     // the decision itself is covered by `refuse_uninstall`'s own tests.
     let pkg_managed = !cfg!(test) && scenery_core::pkg_mode::is_pkg_managed();
     if refuse_uninstall(pkg_managed, opts.local_only) {
         anyhow::bail!(PKG_MANAGED_UNINSTALL_MSG);
     }
-    // Free mode (a `state.db`, no agent, no session): restore the original
-    // setup and nothing else. A full runner or no Scenery state at all goes
-    // on below, exactly as before.
-    if let (Some(home), Ok(root)) = (
-        dirs_home(),
-        scenery_core::state::AppState::resolve_root_dir(),
-    ) {
-        if crate::install::detect_runner_presence(root.as_std_path(), &home)
-            == crate::install::RunnerPresence::FreeMode
-        {
-            return run_free_mode(&opts, root, &home);
-        }
+    // Free mode with nothing but free mode's own data: restore the original
+    // setup and nothing else. Anything else goes on below, exactly as before.
+    if let Some((root, home)) = free::route(system_plist) {
+        return free::run_free_mode(&opts, root, &home);
     }
     let mut report = RestoreReport::default();
 
@@ -255,119 +255,6 @@ pub async fn run(opts: UninstallOpts) -> Result<()> {
     print_summary(&report, &paths);
     println!("\nRestart your AI client(s) to apply the change.");
     failure_result(&report)
-}
-
-/// `scenery uninstall` in free mode: restore the original setup, then purge
-/// the data dir. Stops no daemon, signs nothing out, leaves the keychain and
-/// the AI-client configs alone. Exits non-zero if anything was not restored.
-fn run_free_mode(opts: &UninstallOpts, root: camino::Utf8PathBuf, home: &Path) -> Result<()> {
-    println!("Scenery runs in free mode here: uninstall puts back your original setup.");
-    if opts.dry_run {
-        print_free_mode_plan(root.as_std_path());
-        println!("\n(dry run — no changes made)");
-        return Ok(());
-    }
-    if !opts.yes && !confirm("Restore your original setup and remove Scenery's data?")? {
-        println!("Aborted. Nothing changed.");
-        return Ok(());
-    }
-    let state = scenery_core::state::AppState::bootstrap_in(root)?;
-    let done = restore_free_mode(&state, home);
-    print_free_mode_result(&done);
-    if done.failed {
-        anyhow::bail!("some items could not be restored; Scenery's data was kept so you can retry");
-    }
-    Ok(())
-}
-
-/// What [`restore_free_mode`] did.
-pub(crate) struct FreeModeRestore {
-    pub report: scenery_daemon::managed_paths::local::RestoreReport,
-    /// Any item failed: the data needed to retry was kept.
-    pub failed: bool,
-    /// `~`-masked data dir, when it was kept (in part) because of a failure.
-    pub kept_at: Option<String>,
-    /// The purge itself failed.
-    pub purge_error: Option<String>,
-}
-
-/// Restore every free-mode item (`restore_all`, which first finishes or
-/// undoes anything interrupted), then purge the data dir: all of it after a
-/// full success; otherwise everything but the backups, the journal, the
-/// records and the trees that may hold the only copy of the user's content.
-pub(crate) fn restore_free_mode(
-    state: &scenery_core::state::AppState,
-    home: &Path,
-) -> FreeModeRestore {
-    use scenery_daemon::managed_paths::local::{restore_all, LocalOutcome};
-    let report = restore_all(state, home);
-    let failed = report
-        .results
-        .iter()
-        .any(|r| r.result == LocalOutcome::Failed);
-    let root = state.root_dir.as_std_path();
-    let keep: &[&str] = if failed { &FREE_MODE_RESTORE_DATA } else { &[] };
-    let purge_error = purge_data_dir_keeping(root, keep)
-        .err()
-        .map(|e| mask_home(home, &format!("{e:#}")));
-    FreeModeRestore {
-        report,
-        failed: failed || purge_error.is_some(),
-        kept_at: failed.then(|| mask_home(home, &root.display().to_string())),
-        purge_error,
-    }
-}
-
-fn mask_home(home: &Path, text: &str) -> String {
-    let h = home.display().to_string();
-    if h.is_empty() || h == "/" {
-        text.to_string()
-    } else {
-        text.replace(&h, "~")
-    }
-}
-
-fn print_free_mode_plan(root: &Path) {
-    use rusqlite::{Connection, OpenFlags};
-    let rows = Connection::open_with_flags(
-        root.join("state.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()
-    .and_then(|c| scenery_core::local_state::list(&c).ok())
-    .unwrap_or_default();
-    println!("Would restore {} item(s):", rows.len());
-    for r in rows {
-        println!("  • {} ({})", r.id, r.state);
-    }
-}
-
-fn print_free_mode_result(done: &FreeModeRestore) {
-    use scenery_daemon::managed_paths::local::LocalOutcome;
-    if done.report.results.is_empty() {
-        println!("Nothing to restore.");
-    }
-    for r in &done.report.results {
-        let tag = match r.result {
-            LocalOutcome::Restored => "restored",
-            LocalOutcome::Failed => "FAILED",
-            _ => "done",
-        };
-        println!("  {tag:<9} {}  {}", r.id, r.message);
-    }
-    for p in &done.report.set_aside {
-        println!("  Kept Scenery's copy at {p} (the original path holds something else).");
-    }
-    if let Some(e) = &done.purge_error {
-        println!("  Could not remove Scenery's data: {e}");
-    }
-    match &done.kept_at {
-        Some(at) => println!(
-            "Some items were not restored. Scenery's data, with your backups, is kept at {at}; run `scenery uninstall` again to retry."
-        ),
-        None if done.purge_error.is_none() => println!("Done. Scenery's data was removed."),
-        None => {}
-    }
 }
 
 /// Catalog skills the user edited (a branch) and never uploaded: copy the edits
@@ -1370,20 +1257,6 @@ const RESTORE_DATA: [&str; 3] = [
     "restore-backups",
     "restore-journal.json",
     "restore-journal.json.lock",
-];
-
-/// What free mode keeps when a restore failed: the backups and journal, the
-/// records a re-run acts from, and the trees that may hold the only copy of
-/// the user's content (turned-off skills, aside copies).
-const FREE_MODE_RESTORE_DATA: [&str; 8] = [
-    "restore-backups",
-    "restore-journal.json",
-    "restore-journal.json.lock",
-    "state.db",
-    "state.db-wal",
-    "state.db-shm",
-    "disabled",
-    "asides",
 ];
 
 /// Remove `root`; or, with `keep_restore_data`, everything in it except
@@ -3257,161 +3130,6 @@ mod tests {
 
         let _ = fs::remove_dir_all(&fake_home);
         let _ = fs::remove_dir_all(&report_dir);
-    }
-
-    // ── free mode ─────────────────────────────────────────────────────────────
-
-    /// A fake HOME in free mode (a `state.db` with no session and no agent)
-    /// with skill `b` managed from `~/.claude/skills/b` and then edited.
-    fn free_mode_home(label: &str) -> (PathBuf, AppState) {
-        let home = temp_dir(label);
-        std::env::set_var("HOME", &home);
-        let state = AppState::bootstrap().unwrap();
-        assert!(state.root_dir.as_std_path().starts_with(&home));
-        let claude = home.join(".claude/skills/b");
-        fs::create_dir_all(&claude).unwrap();
-        fs::write(claude.join("SKILL.md"), "bee").unwrap();
-        let r = scenery_daemon::managed_paths::local::manage_skill(
-            &state,
-            &home,
-            "b",
-            &[scenery_daemon::managed_paths::local::SkillSource {
-                id: "skill:claude-code:b".into(),
-                path: claude.clone(),
-                expected_hash: None,
-            }],
-            None,
-        );
-        assert_eq!(
-            r[0].result,
-            scenery_daemon::managed_paths::local::LocalOutcome::Managed,
-            "{}",
-            r[0].message
-        );
-        fs::write(home.join(".agents/skills/b/notes.md"), "edited").unwrap();
-        (home, state)
-    }
-
-    fn system_agent_present() -> bool {
-        Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH).exists()
-    }
-
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn uninstall_in_free_mode_restores_and_purges() {
-        if system_agent_present() {
-            return; // this machine has the pkg agent: never free mode
-        }
-        let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let original_home = std::env::var_os("HOME");
-        let (home, state) = free_mode_home("free-mode-restore");
-        let root = state.root_dir.as_std_path().to_path_buf();
-        let config_path = home.join(".claude.json");
-        let config = r#"{"mcpServers":{"scenery":{"command":"scenery"}}}"#;
-        fs::write(&config_path, config).unwrap();
-
-        let result = run(UninstallOpts {
-            yes: true,
-            registry_url: "https://app.scenery.invalid".into(),
-            ..Default::default()
-        })
-        .await;
-
-        let skill = home.join(".claude/skills/b");
-        let is_dir = fs::symlink_metadata(&skill).is_ok_and(|m| m.file_type().is_dir());
-        let notes = fs::read_to_string(skill.join("notes.md")).ok();
-        let sidecar = skill.join(".scenery-managed.json").exists();
-        let shared = fs::symlink_metadata(home.join(".agents/skills/b")).is_ok();
-        let root_left = root.exists();
-        let config_after = fs::read_to_string(&config_path).unwrap();
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-        let _ = fs::remove_dir_all(&home);
-
-        result.expect("free-mode uninstall should succeed");
-        assert!(is_dir, "the skill is a real folder again");
-        assert_eq!(notes.as_deref(), Some("edited"));
-        assert!(!sidecar);
-        assert!(!shared);
-        assert!(!root_left, "the data dir is purged, backups included");
-        assert_eq!(config_after, config, "client configs are not touched");
-    }
-
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn failed_restore_keeps_backups() {
-        if system_agent_present() {
-            return;
-        }
-        let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let original_home = std::env::var_os("HOME");
-        let (home, state) = free_mode_home("free-mode-failed");
-        let root = state.root_dir.as_std_path().to_path_buf();
-        // An unusable record: restore must fail and keep everything needed.
-        let conn = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
-        let mut item = scenery_core::local_state::get(&conn, "skill:shared:b")
-            .unwrap()
-            .unwrap();
-        item.original_paths = vec![home.join("code/b").to_string_lossy().to_string()];
-        scenery_core::local_state::upsert(&conn, &item).unwrap();
-        drop(conn);
-
-        let result = run(UninstallOpts {
-            yes: true,
-            registry_url: "https://app.scenery.invalid".into(),
-            ..Default::default()
-        })
-        .await;
-
-        let backups = fs::read_dir(root.join("restore-backups"))
-            .map(|rd| rd.count())
-            .unwrap_or(0);
-        let db_kept = root.join("state.db").exists();
-        let journal_kept = root.join("restore-journal.json").exists();
-        let shared_kept = home.join(".agents/skills/b/notes.md").exists();
-        match original_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-        let _ = fs::remove_dir_all(&home);
-
-        assert!(result.is_err(), "a failed restore exits non-zero");
-        assert!(backups > 0, "restore backups are kept");
-        assert!(db_kept, "the records are kept so a re-run can finish");
-        assert!(journal_kept);
-        assert!(shared_kept, "the skill is left as it is");
-    }
-
-    #[test]
-    fn free_mode_purge_keeps_trees_holding_user_content() {
-        let root = temp_dir("free-purge");
-        for d in [
-            "restore-backups/x",
-            "disabled/a",
-            "asides/t/a",
-            "skills",
-            "cache",
-        ] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        fs::write(root.join("state.db"), "db").unwrap();
-        fs::write(root.join("restore-journal.json"), "[]").unwrap();
-        purge_data_dir_keeping(&root, &FREE_MODE_RESTORE_DATA).unwrap();
-        for k in [
-            "restore-backups/x",
-            "disabled/a",
-            "asides/t/a",
-            "state.db",
-            "restore-journal.json",
-        ] {
-            assert!(root.join(k).exists(), "{k} kept");
-        }
-        assert!(!root.join("skills").exists());
-        assert!(!root.join("cache").exists());
-        purge_data_dir_keeping(&root, &[]).unwrap();
-        assert!(!root.exists());
     }
 }
 

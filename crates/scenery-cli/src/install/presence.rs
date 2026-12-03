@@ -26,6 +26,9 @@ pub enum RunnerPresence {
 ///
 /// A `state.db` that cannot be read counts as FullRunner, the safe answer
 /// (free-mode writes refuse).
+// The `scenery local` commands (Task 7) call this; uninstall injects the
+// system plist path through `detect_in`.
+#[allow(dead_code)]
 pub fn detect(root_dir: &Path, home: &Path) -> RunnerPresence {
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
     detect_in(
@@ -36,7 +39,7 @@ pub fn detect(root_dir: &Path, home: &Path) -> RunnerPresence {
     )
 }
 
-fn detect_in(
+pub(crate) fn detect_in(
     root_dir: &Path,
     home: &Path,
     system_plist: &Path,

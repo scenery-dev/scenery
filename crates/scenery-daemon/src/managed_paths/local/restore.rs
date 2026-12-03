@@ -28,6 +28,11 @@
 //! any point is finished by the next one: an original that already holds the
 //! tree counts as done, a tree that is gone was moved by the earlier run.
 //!
+//! A user's own `.scenery-managed.json` that manage replaced with Scenery's
+//! is put back: every copy placed at (or kept for) an original path gets
+//! that path's own sidecar from its manage backup, inside the copy before it
+//! is moved into place.
+//!
 //! # A `removed` skill
 //!
 //! The backup of the removed tree (`removed_backup`) is copied to every free
@@ -520,23 +525,29 @@ fn restore_live(
     }
     let tree_stays = in_place || move_to.is_some();
     if !taken.is_empty() && tree_stays {
-        if let Some(dest) = keep_copy(ctx, slug, &src, true)? {
+        if let Some(dest) = keep_copy(ctx, slug, &src, true, &taken[0])? {
             set_aside.push(ctx.t(&dest));
         }
         ctx.crash(RestoreStage::AfterAsideCopy)?;
     }
-    if !in_place {
+    if in_place {
+        // The user's own sidecar of the original the tree already sits at.
+        if let Some(o) = originals.iter().find(|o| same_path(o, &src)) {
+            put_user_sidecar(ctx, &src, o)?;
+        }
+    } else {
         match &move_to {
             Some(o) => {
                 if let Some(parent) = o.parent() {
                     fs::create_dir_all(parent).map_err(|e| ctx.m(e))?;
                 }
+                put_user_sidecar(ctx, &src, o)?;
                 move_dir(&ctx.hooks.base, &src, o)
                     .map_err(|e| format!("could not move it to {}: {}.", ctx.t(o), ctx.m(e)))?;
                 placed.push(ctx.t(o));
             }
             None => {
-                if let Some(dest) = keep_copy(ctx, slug, &src, false)? {
+                if let Some(dest) = keep_copy(ctx, slug, &src, false, &taken[0])? {
                     set_aside.push(ctx.t(&dest));
                 }
             }
@@ -572,7 +583,7 @@ fn restore_from(
         ctx.crash(RestoreStage::AfterCopy)?;
     }
     if !taken.is_empty() {
-        let kept = keep_copy(ctx, slug, backup, true)?;
+        let kept = keep_copy(ctx, slug, backup, true, &taken[0])?;
         if let Some(dest) = &kept {
             set_aside.push(ctx.t(dest));
         }
@@ -663,9 +674,9 @@ fn stage_copy(ctx: &Ctx, slug: &str, from: &Path) -> Step<PathBuf> {
 }
 
 /// Copy `from` to the free path `to` (claimed exclusively: nothing that
-/// appears there meanwhile is replaced).
+/// appears there meanwhile is replaced), with `to`'s own sidecar.
 fn place_copy(ctx: &Ctx, slug: &str, from: &Path, to: &Path) -> Step {
-    let staged = stage_copy(ctx, slug, from)?;
+    let staged = stage_for(ctx, slug, from, to)?;
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| ctx.m(e))?;
     }
@@ -677,11 +688,18 @@ fn place_copy(ctx: &Ctx, slug: &str, from: &Path, to: &Path) -> Step {
     Ok(())
 }
 
-/// Keep `tree` under `~/Scenery-restored`: a copy (`copy`) or the tree
-/// itself. When an identical copy is already there (an earlier run cut
+/// Keep `tree` under `~/Scenery-restored`, standing in for the original
+/// `stand_in`: a copy (`copy`) or the tree itself, with `stand_in`'s own
+/// sidecar. When an identical copy is already there (an earlier run cut
 /// short), nothing new is made and a moved tree, being Scenery's and present
-/// there, is deleted. Returns the new folder, if one was made.
-fn keep_copy(ctx: &Ctx, slug: &str, tree: &Path, copy: bool) -> Step<Option<PathBuf>> {
+/// there, is deleted. Returns the kept folder.
+fn keep_copy(
+    ctx: &Ctx,
+    slug: &str,
+    tree: &Path,
+    copy: bool,
+    stand_in: &Path,
+) -> Step<Option<PathBuf>> {
     if let Some(existing) = already_kept(ctx.home, slug, tree) {
         if !copy {
             remove_tree(tree).map_err(|e| ctx.m(e))?;
@@ -689,12 +707,79 @@ fn keep_copy(ctx: &Ctx, slug: &str, tree: &Path, copy: bool) -> Step<Option<Path
         return Ok(Some(existing));
     }
     let from = if copy {
-        stage_copy(ctx, slug, tree)?
+        stage_for(ctx, slug, tree, stand_in)?
     } else {
+        put_user_sidecar(ctx, tree, stand_in)?;
         tree.to_path_buf()
     };
     let dest = set_aside_dir(ctx.home, slug, &from).map_err(|e| ctx.m(e))?;
     Ok(Some(dest))
+}
+
+/// [`stage_copy`] of `from` that will stand for the original `orig`: any
+/// sidecar `from` carries is dropped from the copy (it belongs to another
+/// path) and `orig`'s own sidecar, if its backup has one, is put in.
+fn stage_for(ctx: &Ctx, slug: &str, from: &Path, orig: &Path) -> Step<PathBuf> {
+    let staged = stage_copy(ctx, slug, from)?;
+    if exists_no_follow(&staged.join(SIDECAR)) {
+        remove_tree(&staged.join(SIDECAR)).map_err(|e| ctx.m(e))?;
+    }
+    put_user_sidecar(ctx, &staged, orig)?;
+    Ok(staged)
+}
+
+/// The user's own `.scenery-managed.json` of the original `orig`, as manage
+/// backed it up: in the newest backup of `orig` that is not a backup of a
+/// Scenery tree (one carrying Scenery's own sidecar). `None` when that
+/// backup has none. Read-only.
+fn user_sidecar(ctx: &Ctx, orig: &Path) -> Step<Option<PathBuf>> {
+    let entries = RestoreJournal::for_state(ctx.state)
+        .read_all()
+        .map_err(|e| format!("could not read the backup journal: {}.", ctx.m(e)))?;
+    let backups_root = ctx.root.join("restore-backups");
+    let key = skey(orig);
+    let backup = entries
+        .iter()
+        .rev()
+        .filter(|e| e.target_path == key)
+        .filter_map(|e| e.backup_path.as_deref().map(PathBuf::from))
+        .find(|b| inside(&backups_root, b) && is_real_dir(b) && !has_our_sidecar(b));
+    Ok(backup
+        .map(|b| b.join(SIDECAR))
+        .filter(|f| exists_no_follow(f)))
+}
+
+/// Put the user's own sidecar of `orig` (see [`user_sidecar`]) into `dir`,
+/// unless `dir` already has one. A failure fails the item (its backup is
+/// then kept).
+fn put_user_sidecar(ctx: &Ctx, dir: &Path, orig: &Path) -> Step {
+    let dest = dir.join(SIDECAR);
+    if exists_no_follow(&dest) {
+        return Ok(());
+    }
+    let Some(theirs) = user_sidecar(ctx, orig)? else {
+        return Ok(());
+    };
+    let fail = |e: std::io::Error| {
+        Stop::Fail(format!(
+            "could not put back your own {SIDECAR} of {}: {}.",
+            ctx.t(orig),
+            ctx.m(e)
+        ))
+    };
+    let meta = fs::symlink_metadata(&theirs).map_err(fail)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fs::read_link(&theirs).map_err(fail)?, &dest).map_err(fail)?;
+    } else if meta.is_file() {
+        fs::copy(&theirs, &dest).map_err(fail)?;
+    } else {
+        return Err(Stop::Fail(format!(
+            "your own {SIDECAR} of {} is not a file, so it could not be put back.",
+            ctx.t(orig)
+        )));
+    }
+    Ok(())
 }
 
 /// A folder `~/Scenery-restored/<slug>[-N]` that already equals `tree`

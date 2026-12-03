@@ -79,7 +79,7 @@ fn local_markers(env: &Env) -> i64 {
         .unwrap()
 }
 
-/// Every file named like the sidecar under `dir`.
+/// Every Scenery sidecar (origin `local_managed`) under `dir`.
 fn sidecars(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {
@@ -92,7 +92,9 @@ fn sidecars(dir: &Path) -> Vec<PathBuf> {
         }
         if p.is_dir() {
             out.extend(sidecars(&p));
-        } else if e.file_name() == SIDECAR {
+        } else if e.file_name() == SIDECAR
+            && fs::read_to_string(&p).is_ok_and(|t| t.contains("local_managed"))
+        {
             out.push(p);
         }
     }
@@ -117,6 +119,27 @@ fn assert_clean(env: &Env) {
         let n = fs::read_dir(&p).map(|rd| rd.count()).unwrap_or(0);
         assert_eq!(n, 0, "{d} is not empty");
     }
+}
+
+/// A Claude-only skill that ships its own `.scenery-managed.json`, managed
+/// (Scenery's sidecar replaces it), then edited. Returns what restore must
+/// put back: the edited tree plus the user's own sidecar.
+fn own_sidecar_managed_and_edited(env: &Env, slug: &str) -> Tree {
+    skill(&env.claude(slug), &format!("body of {slug}"));
+    fs::write(
+        env.claude(slug).join(SIDECAR),
+        format!("{slug}'s own sidecar"),
+    )
+    .unwrap();
+    let theirs = snapshot(&env.claude(slug))[SIDECAR].clone();
+    manage(env, slug, &[env.claude(slug)]);
+    assert!(fs::read_to_string(env.agents(slug).join(SIDECAR))
+        .unwrap()
+        .contains("local_managed"));
+    fs::write(env.agents(slug).join("notes.md"), format!("edited {slug}")).unwrap();
+    let mut t = plain(&env.agents(slug));
+    t.insert(SIDECAR.to_string(), theirs);
+    t
 }
 
 // ── Behavior ────────────────────────────────────────────────────────────────
@@ -260,6 +283,43 @@ fn restore_never_overwrites_a_recreated_original() {
 }
 
 #[test]
+fn restore_puts_back_the_users_own_sidecar() {
+    let env = Env::new();
+    let expected = own_sidecar_managed_and_edited(&env, "q");
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("q")), expected);
+    assert_eq!(
+        fs::read(env.claude("q").join(SIDECAR)).unwrap(),
+        b"q's own sidecar"
+    );
+    assert_clean(&env);
+}
+
+#[test]
+fn a_removed_or_set_aside_skill_gets_the_users_own_sidecar_back() {
+    // Removed, then restored from the removal backup.
+    let env = Env::new();
+    let expected = own_sidecar_managed_and_edited(&env, "q");
+    remove_skill(&env.state, &env.home, &id("q"));
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("q")), expected);
+    assert_clean(&env);
+    drop(env);
+
+    // The original path is taken: the kept copy stands in for it.
+    let env = Env::new();
+    let expected = own_sidecar_managed_and_edited(&env, "q");
+    fs::remove_file(env.claude("q")).unwrap();
+    skill(&env.claude("q"), "someone else's q");
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.home.join("Scenery-restored/q")), expected);
+    assert_clean(&env);
+}
+
+#[test]
 fn restore_leaves_unrelated_marker_dirs_alone() {
     let env = Env::new();
     // A skill that ships its own sidecar, never managed.
@@ -366,7 +426,8 @@ fn crash_hooks() -> RestoreHooks {
 /// path must hold afterwards, and the trees that must be kept exactly once
 /// under `~/Scenery-restored`.
 fn scenario(env: &Env) -> (Vec<(PathBuf, Tree)>, Vec<Tree>) {
-    let a = managed_and_edited(env, "a");
+    // `a` ships its own sidecar, which manage replaces with Scenery's.
+    let a = own_sidecar_managed_and_edited(env, "a");
 
     // Collapsed from two folders; the second one recreated by the user.
     skill(&env.claude("b"), "bee");
@@ -385,8 +446,11 @@ fn scenario(env: &Env) -> (Vec<(PathBuf, Tree)>, Vec<Tree>) {
 
     skill(&env.agents("e"), "e");
     skill(&env.claude("e"), "e");
+    for p in [env.agents("e"), env.claude("e")] {
+        fs::write(p.join(SIDECAR), "e's own").unwrap();
+    }
+    let e = snapshot(&env.agents("e"));
     manage(env, "e", &[env.agents("e"), env.claude("e")]);
-    let e = plain(&env.agents("e"));
 
     let expect = vec![
         (env.claude("a"), a),

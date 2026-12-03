@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 pub mod macos;
 
 pub mod presence;
-pub use presence::{detect as detect_runner_presence, RunnerPresence};
+pub use presence::RunnerPresence;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
