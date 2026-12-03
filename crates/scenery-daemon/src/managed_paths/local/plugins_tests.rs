@@ -204,3 +204,150 @@ fn a_file_that_never_settles_fails_with_nothing_written() {
     assert_eq!(read(&env)["enabledPlugins"][KEY], json!(true));
     assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
 }
+
+fn put(env: &Env, text: &str) {
+    fs::write(settings(env), text).unwrap();
+}
+
+fn raw(env: &Env) -> String {
+    fs::read_to_string(settings(env)).unwrap()
+}
+
+const AWKWARD: &str = "{\n    \"zeta\": 1.50,\n    \"quo\\\"te\": {\"enabledPlugins\": {\"demo@acme\": true}},\n    \"enabledPlugins\": {\n        \"b@m\": true,\n        \"demo@acme\":   true ,\n        \"a@m\": false\n    },\n    \"alpha\": [1, 2.0e3, {\"x\": null}]\n}";
+
+#[test]
+fn edit_is_byte_exact_and_round_trips() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    put(&env, AWKWARD);
+    assert_eq!(set(&env, ID, false).result, LocalOutcome::Off);
+    let after = raw(&env);
+    let expected = AWKWARD.replacen("\"demo@acme\":   true ,", "\"demo@acme\":   false ,", 1);
+    assert_eq!(after, expected);
+    assert_eq!(set(&env, ID, true).result, LocalOutcome::On);
+    assert_eq!(raw(&env), AWKWARD);
+}
+
+#[test]
+fn absent_key_insert_and_remove_are_byte_exact() {
+    for original in [
+        "{\"enabledPlugins\": {}}",
+        "{\"enabledPlugins\": { }}",
+        "{\n  \"enabledPlugins\": {\n    \"a@m\": true\n  }\n}\n",
+    ] {
+        let env = Env::new();
+        setup(&env, json!({}));
+        put(&env, original);
+        assert_eq!(set(&env, ID, false).result, LocalOutcome::Off);
+        assert_eq!(read(&env)["enabledPlugins"][KEY], json!(false));
+        assert_eq!(set(&env, ID, true).result, LocalOutcome::On);
+        assert_eq!(raw(&env), original);
+    }
+}
+
+#[test]
+fn duplicate_key_fails_and_leaves_the_file() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    for text in [
+        "{\"enabledPlugins\": {\"demo@acme\": true, \"demo@acme\": false}}",
+        "{\"enabledPlugins\": {\"demo@acme\": true}, \"enabledPlugins\": {}}",
+    ] {
+        put(&env, text);
+        assert_eq!(set(&env, ID, false).result, LocalOutcome::Failed);
+        assert_eq!(raw(&env), text);
+        assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
+    }
+}
+
+#[test]
+fn on_works_after_the_plugin_vanished() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    set(&env, ID, false);
+    fs::write(
+        env.home.join(".claude/plugins/installed_plugins.json"),
+        r#"{"plugins": {}}"#,
+    )
+    .unwrap();
+    assert_eq!(set(&env, ID, true).result, LocalOutcome::On);
+    assert_eq!(read(&env)["enabledPlugins"][KEY], json!(true));
+    assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
+}
+
+#[test]
+fn on_when_the_entry_was_deleted_clears_the_row() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    set(&env, ID, false);
+    put(&env, "{\"enabledPlugins\": {}}");
+    let r = set(&env, ID, true);
+    assert_eq!(r.result, LocalOutcome::On);
+    assert!(r.message.contains("no longer in"), "{}", r.message);
+    assert_eq!(raw(&env), "{\"enabledPlugins\": {}}");
+    assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
+}
+
+fn stale_row(env: &Env, prev: &str) {
+    let item = local_state::LocalItem {
+        id: ID.into(),
+        kind: "plugin".into(),
+        slug: "demo".into(),
+        state: "off".into(),
+        canonical_path: None,
+        original_paths: vec![],
+        prev_value: Some(prev.into()),
+        changed_at: "t".into(),
+    };
+    local_state::upsert(&env.conn(), &item).unwrap();
+}
+
+#[test]
+fn stale_row_cases_are_idempotent() {
+    // Off: row says off, file still on -> edit, keep first prev.
+    {
+        let env = Env::new();
+        setup(&env, json!({KEY: true}));
+        stale_row(&env, "\"orig\"");
+        assert_eq!(set(&env, ID, false).result, LocalOutcome::Off);
+        assert_eq!(read(&env)["enabledPlugins"][KEY], json!(false));
+        assert_eq!(prev(&env).as_deref(), Some("\"orig\""));
+        // Off again: file already false -> no write.
+        let before = raw(&env);
+        assert_eq!(set(&env, ID, false).result, LocalOutcome::Off);
+        assert_eq!(raw(&env), before);
+    }
+    // On: file already shows prev -> row deleted, no write.
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    stale_row(&env, "true");
+    let before = raw(&env);
+    assert_eq!(set(&env, ID, true).result, LocalOutcome::On);
+    assert_eq!(raw(&env), before);
+    assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
+}
+
+#[test]
+fn symlinked_settings_on_on_is_unsupported() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    set(&env, ID, false);
+    let real = env.home.join("real.json");
+    fs::rename(settings(&env), &real).unwrap();
+    std::os::unix::fs::symlink(&real, settings(&env)).unwrap();
+    let before = fs::read(&real).unwrap();
+    assert_eq!(set(&env, ID, true).result, LocalOutcome::Unsupported);
+    assert_eq!(fs::read(&real).unwrap(), before);
+}
+
+#[test]
+fn corrupt_prev_value_fails_and_keeps_file_and_row() {
+    let env = Env::new();
+    setup(&env, json!({KEY: true}));
+    stale_row(&env, "{not json");
+    put(&env, "{\"enabledPlugins\": {\"demo@acme\": false}}");
+    let r = set(&env, ID, true);
+    assert_eq!(r.result, LocalOutcome::Failed);
+    assert_eq!(raw(&env), "{\"enabledPlugins\": {\"demo@acme\": false}}");
+    assert_eq!(prev(&env).as_deref(), Some("{not json"));
+}
