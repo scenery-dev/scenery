@@ -80,7 +80,6 @@ use super::paths::{
 };
 use super::record::{validate_info, PendingInfo};
 use super::recover::recover_pending_locked;
-use super::HANDOVER_VERSION_KEY_PREFIX;
 use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
 use rusqlite::Connection;
@@ -432,12 +431,7 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     }
     ctx.crash(RestoreStage::AfterMarker)?;
     if row.state == STATE_SYNCED {
-        ctx.conn
-            .execute(
-                "DELETE FROM sync_state WHERE key = ?1",
-                [format!("{HANDOVER_VERSION_KEY_PREFIX}{slug}")],
-            )
-            .map_err(|e| ctx.m(e))?;
+        super::handover::forget_handover(ctx.conn, ctx.root, slug);
     }
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
     Ok(restored_message(&placed, notes))

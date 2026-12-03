@@ -1,0 +1,269 @@
+//! What the paid paths do to a skill handed over to sync (a `synced`
+//! `local_items` row): its tree is the user's own, never the registry's
+//! compiled copy, and it holds files no upload carries (`.git`,
+//! `node_modules`, secret-named and noise files).
+//!
+//! - [`retire_synced`]: before any teardown (revoke, purge, archive,
+//!   `scenery skill uninstall`) removes the tree, a full backup of the whole
+//!   tree (every file, links kept as links) through the restore journal, and
+//!   the row becomes `removed`, naming that backup, so free restore (and
+//!   `scenery uninstall`) brings back exactly what was removed.
+//! - [`project_synced_version`]: what an install of a registry version does to
+//!   the user's tree. A version the tree already is (the handed-over one
+//!   while the tree is still in place, or an edit this device uploaded) is not
+//!   written. A rollback to the handed-over version puts back the source
+//!   hand-over registered (not the compiled copy), after a backup of the tree
+//!   it replaces. Any other version is not written over the user's tree.
+
+use super::super::marker::{marker_provenance, ORIGIN_AUTO_MANAGED};
+use super::super::pusher::ManagedPathsPusher;
+use super::compare::tree_equal;
+use super::fsops::{back_up_local, drop_backup, sync_dir_modes};
+use super::handover::{forget_handover, handover_value, is_handover_version, source_path};
+use super::ops::{is_real_dir, validate_row, OpRecord};
+use super::paths::{canonical_path, skey};
+use super::record::row_id;
+use super::HANDOVER_VERSION_KEY_PREFIX;
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+use scenery_core::{
+    local_state::{self, LocalItem, STATE_SYNCED},
+    pack::TreeFile,
+    restore_journal::RestoreJournal,
+    state::AppState,
+};
+use std::{
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+use tracing::{info, warn};
+
+/// The `synced` row of `slug`, if any. A missing table or a failed query is
+/// `None`.
+fn synced_row(conn: &Connection, slug: &str) -> Option<LocalItem> {
+    local_state::get(conn, &row_id(slug))
+        .ok()
+        .flatten()
+        .filter(|r| r.kind == "skill" && r.state == STATE_SYNCED)
+}
+
+/// Does `slug` have a `synced` free-mode row?
+pub(crate) fn is_synced(conn: &Connection, slug: &str) -> bool {
+    synced_row(conn, slug).is_some()
+}
+
+/// Before a teardown removes `dir` (`~/.agents/skills/<slug>`) of a skill
+/// handed over to sync: back the whole tree up, check the backup, and turn
+/// the row `removed` naming it. `Ok` for any skill without a `synced` row
+/// (nothing to do). `Err` means the tree must not be removed. The caller
+/// holds the skill-removal lock.
+pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path) -> Result<()> {
+    let conn = Connection::open(db_path).context("could not open Scenery's state")?;
+    let Some(row) = synced_row(&conn, slug) else {
+        return Ok(());
+    };
+    let home = dirs::home_dir().context("home directory not resolvable")?;
+    validate_row(&row, slug, root, &home)
+        .map_err(|why| anyhow::anyhow!("the free-mode record is not usable ({why})"))?;
+    anyhow::ensure!(
+        canonical_path(&home, slug) == dir,
+        "not the skill's shared folder"
+    );
+    if !is_real_dir(dir) {
+        return Ok(());
+    }
+    let utf8_root = camino::Utf8PathBuf::from_path_buf(root.to_path_buf())
+        .map_err(|p| anyhow::anyhow!("non-UTF-8 data dir: {}", p.display()))?;
+    let journal = RestoreJournal::new(utf8_root);
+    let backup = back_up_local(&journal, slug, dir)
+        .context("could not back up the skill before removing it")?
+        .into_std_path_buf();
+    sync_dir_modes(dir, &backup);
+    if !tree_equal(dir, &backup, None, true) {
+        let _ = drop_backup(&journal, &backup);
+        anyhow::bail!("the skill changed while it was being backed up");
+    }
+    let rec = OpRecord {
+        schema: 1,
+        removed_backup: Some(backup.to_string_lossy().to_string()),
+        manage_record: row.prev_value.clone(),
+        ..Default::default()
+    };
+    local_state::upsert(
+        &conn,
+        &LocalItem {
+            state: "removed".into(),
+            prev_value: Some(serde_json::to_string(&rec)?),
+            changed_at: scenery_core::timefmt::now_rfc3339(),
+            ..row
+        },
+    )?;
+    forget_handover(&conn, root, slug);
+    info!(slug, backup = %backup.display(), "free mode: handed-over skill backed up before removal");
+    Ok(())
+}
+
+/// What [`project_synced_version`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncedInstall {
+    /// Not a skill handed over to sync whose tree is in place: the ordinary
+    /// push applies.
+    NotSynced,
+    /// The user's tree already is this version: nothing written.
+    InPlace,
+    /// The handed-over source was put back (rollback), after a backup.
+    Written,
+    /// No user-content copy of this version is known: the tree is left as it
+    /// is.
+    Refused(PathBuf),
+}
+
+/// See the module docs. Blocking. `local` is the local folder name.
+pub(crate) fn project_synced_version(
+    state: &AppState,
+    pusher: Option<&ManagedPathsPusher>,
+    local: &str,
+    version: &str,
+) -> SyncedInstall {
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return SyncedInstall::NotSynced;
+    };
+    let Some(row) = synced_row(&conn, local) else {
+        return SyncedInstall::NotSynced;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return SyncedInstall::NotSynced;
+    };
+    let root = state.root_dir.as_std_path();
+    let canonical = canonical_path(&home, local);
+    let key = skey(&canonical);
+    let prov = marker_provenance(&conn, &key);
+    if validate_row(&row, local, root, &home).is_err()
+        || !is_real_dir(&canonical)
+        || prov.origin.as_deref() != Some(ORIGIN_AUTO_MANAGED)
+    {
+        return SyncedInstall::NotSynced;
+    }
+    if is_handover_version(state, local, version) {
+        return SyncedInstall::InPlace;
+    }
+    let clear_key = || {
+        let _ = conn.execute(
+            "DELETE FROM sync_state WHERE key = ?1",
+            [format!("{HANDOVER_VERSION_KEY_PREFIX}{local}")],
+        );
+    };
+    // An edit this device uploaded as an own version, still the tree on disk.
+    let uploaded = prov
+        .skill_id
+        .as_deref()
+        .and_then(|id| super::super::local_edits::load(&conn, id))
+        .is_some_and(|ls| {
+            ls.local_version.as_deref() == Some(version)
+                && ls.uploaded_tree.is_some()
+                && ls.uploaded_tree == prov.tree_hash
+        });
+    if uploaded {
+        clear_key();
+        return SyncedInstall::InPlace;
+    }
+    // A rollback to the handed-over version: the source hand-over registered
+    // for it (kept only for that version).
+    let source = source_path(root, local, version).filter(|p| p.is_file());
+    if let (Some(src), Some(p)) = (source, pusher) {
+        match put_back_source(&conn, p, local, &src, &canonical) {
+            Ok(hash) => {
+                if let Err(e) = state.set_sync_state(
+                    &format!("{HANDOVER_VERSION_KEY_PREFIX}{local}"),
+                    &handover_value(version, &hash),
+                ) {
+                    warn!(local, error = %e, "free mode: could not record the restored version");
+                }
+                return SyncedInstall::Written;
+            }
+            Err(e) => {
+                warn!(local, version, error = %e, "free mode: could not put the handed-over source back");
+                return SyncedInstall::Refused(canonical);
+            }
+        }
+    }
+    clear_key();
+    warn!(
+        local,
+        version,
+        "free mode: no copy of this version from the user's tree; the tree is left as it is"
+    );
+    SyncedInstall::Refused(canonical)
+}
+
+/// Write the registered source `src` (a `.tar.gz`) over the user's tree
+/// through the pusher (which backs the tree up first, writes only the files
+/// the source has and re-baselines the marker). Returns the new baseline.
+fn put_back_source(
+    conn: &Connection,
+    pusher: &ManagedPathsPusher,
+    local: &str,
+    src: &Path,
+    canonical: &Path,
+) -> Result<String> {
+    let (skill_md, files) = read_source(src)?;
+    let installation_id: Option<String> = conn
+        .query_row(
+            "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
+            [skey(canonical)],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    pusher.push_skill_files(local, installation_id.as_deref(), &skill_md, &files, false)?;
+    marker_provenance(conn, &skey(canonical))
+        .tree_hash
+        .context("no baseline after the write")
+}
+
+/// The files of a packed source: `SKILL.md` and every other regular file with
+/// its executable bit. Only plain relative paths are accepted.
+fn read_source(src: &Path) -> Result<(Vec<u8>, Vec<TreeFile>)> {
+    let f = std::fs::File::open(src)?;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let mut skill_md = None;
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for e in ar.entries()? {
+        let mut e = e?;
+        if !e.header().entry_type().is_file() {
+            continue;
+        }
+        let path = e.path()?.into_owned();
+        let parts: Vec<String> = path
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .map(|c| match c {
+                Component::Normal(n) => Ok(n.to_string_lossy().to_string()),
+                _ => Err(anyhow::anyhow!("unsafe path in the source")),
+            })
+            .collect::<Result<_>>()?;
+        if parts.is_empty() {
+            continue;
+        }
+        let rel = parts.join("/");
+        let mut bytes = Vec::new();
+        e.read_to_end(&mut bytes)?;
+        total += bytes.len() as u64;
+        anyhow::ensure!(
+            total <= scenery_core::registry::MAX_ARTIFACT_BYTES,
+            "the source is too large"
+        );
+        if rel == "SKILL.md" {
+            skill_md = Some(bytes);
+        } else if rel != super::SIDECAR {
+            let executable = e.header().mode().is_ok_and(|m| m & 0o100 != 0);
+            files.push(TreeFile {
+                rel,
+                bytes,
+                executable,
+            });
+        }
+    }
+    Ok((skill_md.context("the source has no SKILL.md")?, files))
+}

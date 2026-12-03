@@ -165,15 +165,36 @@ pub(super) fn preflight(home: &Path, id: &str, enabled: bool) -> Option<LocalRes
     })
 }
 
-pub(super) fn set_enabled(state: &AppState, home: &Path, id: &str, enabled: bool) -> LocalResult {
-    set_enabled_with(state, home, id, enabled, &|_| {})
+pub(super) fn set_enabled(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    enabled: bool,
+    under_runner: bool,
+) -> LocalResult {
+    set_enabled_inner(state, home, id, enabled, under_runner, &|_| {})
 }
 
+#[cfg(test)]
 pub(super) fn set_enabled_with(
     state: &AppState,
     home: &Path,
     id: &str,
     enabled: bool,
+    hook: ReadHook<'_>,
+) -> LocalResult {
+    set_enabled_inner(state, home, id, enabled, false, hook)
+}
+
+/// `under_runner`: a full runner is present, so only free mode's own
+/// interrupted conversions are recovered (the daemon may be converting a
+/// skill right now).
+fn set_enabled_inner(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    enabled: bool,
+    under_runner: bool,
     hook: ReadHook<'_>,
 ) -> LocalResult {
     let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, m);
@@ -195,7 +216,11 @@ pub(super) fn set_enabled_with(
             ))
         }
     };
-    recover_interrupted(state);
+    if under_runner {
+        crate::managed_paths::conversion::recover_free_mode_conversions(state);
+    } else {
+        recover_interrupted(state);
+    }
     let conn = match Connection::open(&state.db_path) {
         Ok(c) => c,
         Err(e) => {

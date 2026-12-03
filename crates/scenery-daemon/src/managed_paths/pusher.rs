@@ -431,6 +431,22 @@ impl ManagedPathsPusher {
             }
         }
 
+        // A free-mode skill handed over to sync is the user's own tree: back
+        // the whole of it up before anything is written over it.
+        if conversion.is_none() && skill_dir.is_dir() && owned_by_db {
+            let synced = Connection::open(&self.db_path)
+                .map(|c| super::local::is_synced(&c, slug))
+                .unwrap_or(true);
+            if synced {
+                self.back_up_tree(
+                    slug,
+                    &skill_dir,
+                    "replaced-own",
+                    "replace_of_handed_over_skill",
+                )?;
+            }
+        }
+
         let sha256 = hex_sha256(skill_md_bytes);
         let now_ts = scenery_core::timefmt::now_rfc3339();
 
@@ -756,6 +772,23 @@ impl ManagedPathsPusher {
                 });
             }
             if !skill_dir.is_symlink() {
+                // A free-mode skill handed over to sync holds files no upload
+                // carries (`.git`, `node_modules`, secret-named and noise
+                // files) and that the baseline does not see: back the whole
+                // tree up and hand it back to free mode's record first. If
+                // that fails the tree stays (the links are already gone).
+                super::local::retire_synced(
+                    self.db_path.as_std_path(),
+                    self.root_dir.as_std_path(),
+                    slug,
+                    &skill_dir,
+                )
+                .with_context(|| {
+                    format!(
+                        "pusher: refusing to remove {}: the user's own skill could not be backed up",
+                        skill_dir.display()
+                    )
+                })?;
                 // The user's OWN skill may hold edits nothing else has: back
                 // them up first, and refuse to delete if that fails.
                 if let Err(e) = self.back_up_own_skill_before_removal(slug, &skill_dir, &path_key) {
@@ -825,12 +858,19 @@ impl ManagedPathsPusher {
         if !own_tree_has_unuploaded_edits(skill_dir, &prov) {
             return Ok(()); // exactly what Scenery wrote
         }
+        self.back_up_tree(slug, skill_dir, "removed-own", "teardown_of_own_skill")
+    }
+
+    /// Copy `skill_dir` into `restore-backups/<unique ts>/<kind>/<slug>` and
+    /// journal it (`source = managed`, so uninstall does not put it back over
+    /// newer work). `Err` when either fails: the caller must not go on.
+    fn back_up_tree(&self, slug: &str, skill_dir: &Path, kind: &str, reason: &str) -> Result<()> {
         let journal = self.journal();
         let src = camino::Utf8Path::from_path(skill_dir).ok_or_else(|| {
             anyhow::anyhow!("pusher: path is not valid UTF-8: {}", skill_dir.display())
         })?;
         let backup = journal
-            .backup_tree_unique("removed-own", slug, src)
+            .backup_tree_unique(kind, slug, src)
             .with_context(|| {
                 format!(
                     "pusher: refusing to remove {}: could not back up the user's own skill first",
@@ -846,7 +886,7 @@ impl ManagedPathsPusher {
                 )
                 .with_slug(slug)
                 .with_backup_path(backup.to_string())
-                .with_detail(serde_json::json!({"reason": "teardown_of_own_skill"})),
+                .with_detail(serde_json::json!({"reason": reason})),
             )
             .context("pusher: failed to journal the own-skill backup")?;
         info!(slug, backup = %backup, "pusher: backed up own skill before removal");

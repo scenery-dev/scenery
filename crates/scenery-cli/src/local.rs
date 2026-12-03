@@ -16,7 +16,8 @@ use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     disable_skill, enable_skill, enable_skill_under_runner, manage_skill, plugin_preflight,
-    remove_skill, set_plugin_enabled, LocalOutcome, LocalResult, SkillSource,
+    remove_skill, set_plugin_enabled, set_plugin_enabled_under_runner, LocalOutcome, LocalResult,
+    SkillSource,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -395,6 +396,9 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
             IdKind::Plugin => match plugin_no_op(id, on, env) {
                 Some(r) => r,
                 None => match state.get() {
+                    Ok(s) if env.presence == RunnerPresence::FullRunner => {
+                        set_plugin_enabled_under_runner(s, &env.home, id, on)
+                    }
                     Ok(s) => set_plugin_enabled(s, &env.home, id, on),
                     Err(e) => state_failed(id, &e),
                 },

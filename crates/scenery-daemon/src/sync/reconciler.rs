@@ -312,7 +312,7 @@ async fn run_loop(
 /// private `pdf`. The teardown maps the registry id to its folder itself
 /// ([`revoke_target_folder`]) and the install gates check the registry id
 /// ([`registry_key_for`]).
-fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEvent {
+pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEvent {
     let local = |name: &str| state.skill_local_name(name);
     match event {
         SyncEvent::Install {
@@ -3095,24 +3095,40 @@ pub(crate) async fn install_verified_version(
 
     // F2: Push the skill into ~/.claude/skills/ after the install.
     forget_local_branch(state, skill_id, version);
-    if crate::managed_paths::local::is_handover_version(state, skill_id, version) {
-        // The registered copy of a free-mode skill handed over to sync: the
-        // user's tree IS this version (the registry's `SKILL.md` is the
-        // compiled one), so nothing is written over it.
-        info!(
-            skill_id,
-            version, "reconciler: handed-over version, the user's copy is kept as it is"
-        );
-        if let Err(e) = crate::managed_paths::projection_outcome::record(
-            state,
-            skill_id,
-            &crate::managed_paths::projection_outcome::ProjectionOutcome::Ok,
-        ) {
-            warn!(skill_id, error = %e, "reconciler: could not record native projection outcome");
+    // A free-mode skill handed over to sync: the registry's `SKILL.md` is the
+    // compiled one, never written over the user's tree.
+    let (st, p, id, ver) = (
+        Arc::clone(state),
+        pusher.cloned(),
+        skill_id.to_string(),
+        version.to_string(),
+    );
+    let synced = tokio::task::spawn_blocking(move || {
+        crate::managed_paths::local::project_synced_version(&st, p.as_ref(), &id, &ver)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        crate::managed_paths::local::SyncedInstall::Refused(std::path::PathBuf::new())
+    });
+    use crate::managed_paths::local::SyncedInstall;
+    use crate::managed_paths::projection_outcome::{record, ProjectionOutcome};
+    let outcome = match synced {
+        SyncedInstall::NotSynced => {
+            push_skill_to_claude(pusher, skill_id, Some(&installation_id.to_string()), state);
+            return Ok(());
         }
-        return Ok(());
+        SyncedInstall::InPlace | SyncedInstall::Written => {
+            info!(
+                skill_id,
+                version, "reconciler: the user's own copy of this version is in place"
+            );
+            ProjectionOutcome::Ok
+        }
+        SyncedInstall::Refused(path) => ProjectionOutcome::PushRefused { path },
+    };
+    if let Err(e) = record(state, skill_id, &outcome) {
+        warn!(skill_id, error = %e, "reconciler: could not record native projection outcome");
     }
-    push_skill_to_claude(pusher, skill_id, Some(&installation_id.to_string()), state);
 
     Ok(())
 }

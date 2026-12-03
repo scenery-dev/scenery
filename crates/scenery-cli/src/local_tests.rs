@@ -362,7 +362,30 @@ fn enable_with_full_runner_keeps_conversion_intents() {
     let r = disable_skill(&state, &env.home, "skill:shared:a");
     assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
 
-    // The daemon is converting `b` in place right now.
+    let (intent, staging) = daemon_conversion(&env);
+    let agents = env.home.join(".agents/skills");
+
+    let d = toggle(&["skill:shared:a".to_string()], true, &env);
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Enabled,
+        "{}",
+        d.results[0].message
+    );
+    assert!(
+        intent.exists(),
+        "the daemon's conversion intent was rolled back"
+    );
+    assert!(staging.exists(), "the daemon's staging dir was removed");
+    assert_eq!(std::fs::read(agents.join("b/SKILL.md")).unwrap(), b"b");
+}
+
+/// A conversion the daemon has in flight for `b`: its intent and staging dir.
+fn daemon_conversion(env: &LocalEnv) -> (PathBuf, PathBuf) {
     let agents = env.home.join(".agents/skills");
     std::fs::create_dir_all(agents.join("b")).unwrap();
     std::fs::write(agents.join("b/SKILL.md"), "b").unwrap();
@@ -385,22 +408,41 @@ fn enable_with_full_runner_keeps_conversion_intents() {
         .to_string(),
     )
     .unwrap();
+    (intent, staging)
+}
 
-    let d = toggle(&["skill:shared:a".to_string()], true, &env);
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+/// `scenery local` plugin off and on with a full runner present leave the
+/// daemon's conversion in flight alone.
+#[test]
+fn plugin_toggle_with_full_runner_keeps_conversion_intents() {
+    let (_tmp, mut env) = plugin_fixture(r#"{"enabledPlugins":{"helper@acme":true}}"#);
+    env.presence = RunnerPresence::FullRunner;
+    AppState::bootstrap_in(env.root.clone()).unwrap();
+    let (intent, staging) = daemon_conversion(&env);
+    let id = "plugin:claude-code:helper@acme".to_string();
+
+    let d = toggle(std::slice::from_ref(&id), false, &env);
     assert_eq!(
         d.results[0].result,
-        LocalOutcome::Enabled,
+        LocalOutcome::Off,
         "{}",
         d.results[0].message
     );
     assert!(
         intent.exists(),
-        "the daemon's conversion intent was rolled back"
+        "turning a plugin off rolled back the daemon's conversion"
     );
-    assert!(staging.exists(), "the daemon's staging dir was removed");
-    assert_eq!(std::fs::read(agents.join("b/SKILL.md")).unwrap(), b"b");
+    assert!(staging.exists());
+    let d = toggle(std::slice::from_ref(&id), true, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::On,
+        "{}",
+        d.results[0].message
+    );
+    assert!(
+        intent.exists(),
+        "turning a plugin on rolled back the daemon's conversion"
+    );
+    assert!(staging.exists());
 }

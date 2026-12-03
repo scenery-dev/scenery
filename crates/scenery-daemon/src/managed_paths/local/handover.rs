@@ -36,15 +36,36 @@
 //!
 //! # Locking
 //!
-//! The tick holds the free-mode command lock for its whole run, so no
-//! `scenery local` command runs in between; under it, it first finishes what
-//! a `scenery local` command cut short (free mode's conversions only, never
-//! the daemon's, then pending manages and interrupted turn off / turn on /
-//! remove), as the next free-mode command would.
+//! The free-mode command lock (`skill-removal.lock`, which the pusher's
+//! removals also take, blocking) is never held across a network call. The
+//! tick holds it to finish what a `scenery local` command cut short (free
+//! mode's conversions only, never the daemon's, then pending manages and
+//! interrupted turn off / turn on / remove, as the next free-mode command
+//! would), to pick the candidates, and per skill to survey and pack it; it
+//! releases it to register and install, and takes it again (without
+//! waiting) for the commit, which surveys again: a changed tree, or a busy
+//! lock, writes nothing and waits for the next tick.
+//!
+//! # Names, sources and the version key
+//!
+//! Right after the backend registered (before anything can defer), the
+//! registry id is mapped to the local folder (`skill_local_names`), so an
+//! Install of that id never makes a second folder, and the packed source is
+//! kept under `<data>/handover-sources/<slug>/<version>.tar.gz`: a rollback to
+//! that version puts it back instead of the compiled copy (see `synced.rs`).
+//! The version key holds `version` and the registered tree hash; it counts
+//! only while that tree is still in place ([`is_handover_version`]).
+//!
+//! # Per-tick cost
+//!
+//! Without the lock and without hashing, the tick first decides whether
+//! anything is to do (a command cut short, an unfinished sidecar, a `managed`
+//! skill that is due); a Mac whose skills are all handed over, held and
+//! unchanged, backing off or turned off does nothing more.
 
 use super::super::auto_manage::{
-    record_attempt, should_attempt, skills_enabled, AttemptStatus, MAX_CONVERSIONS_PER_TICK,
-    OWNER_NAMESPACE_KEY,
+    get_attempt, record_attempt, should_attempt, skills_enabled, AttemptStatus,
+    MAX_CONVERSIONS_PER_TICK, OWNER_NAMESPACE_KEY,
 };
 use super::super::conversion::recover_free_mode_conversions;
 use super::super::marker::{
@@ -142,18 +163,81 @@ pub async fn run_handover_tick(state: &Arc<AppState>, registry_url: &str) -> Han
 }
 
 /// Was `version` of local skill `local_name` registered by hand-over from the
-/// live tree?
+/// live tree, and is that tree still the one in place? The key records the
+/// version and the registered tree hash; it counts only while the skill's
+/// `local_items` row is `synced`, `~/.agents/skills/<local_name>` is a real
+/// folder and its `auto_managed` marker row still has that tree hash as its
+/// baseline (an uploaded edit or a teardown ends it).
 pub fn is_handover_version(state: &AppState, local_name: &str, version: &str) -> bool {
-    state
-        .get_sync_state(&format!("{HANDOVER_VERSION_KEY_PREFIX}{local_name}"))
+    let Some((v, hash)) = handover_key(state, local_name) else {
+        return false;
+    };
+    if v != version {
+        return false;
+    }
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let canonical = canonical_path(&home, local_name);
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return false;
+    };
+    let prov = marker_provenance(&conn, &skey(&canonical));
+    let synced = local_state::get(&conn, &format!("skill:shared:{local_name}"))
         .ok()
         .flatten()
-        .is_some_and(|v| v == version)
+        .is_some_and(|r| r.state == STATE_SYNCED);
+    synced
+        && is_real_dir(&canonical)
+        && prov.is_auto_managed()
+        && prov.tree_hash.as_deref() == Some(hash.as_str())
+}
+
+/// The recorded hand-over `(version, tree hash)` of `local_name`.
+pub(super) fn handover_key(state: &AppState, local_name: &str) -> Option<(String, String)> {
+    let raw = state
+        .get_sync_state(&format!("{HANDOVER_VERSION_KEY_PREFIX}{local_name}"))
+        .ok()
+        .flatten()?;
+    let (v, h) = raw.split_once('\t')?;
+    Some((v.to_string(), h.to_string()))
+}
+
+/// The value stored under the hand-over key.
+pub(super) fn handover_value(version: &str, tree_hash: &str) -> String {
+    format!("{version}\t{tree_hash}")
+}
+
+/// Where hand-over keeps the exact source it registered for `version` (the
+/// packed tree, `<data>/handover-sources/<slug>/<version>.tar.gz`): what a
+/// rollback to that version puts back instead of the registry's compiled
+/// copy.
+pub(super) fn source_path(root: &Path, slug: &str, version: &str) -> Option<PathBuf> {
+    scenery_core::safe_path::validate_single_component("skill name", slug).ok()?;
+    scenery_core::safe_path::validate_single_component("version", version).ok()?;
+    Some(
+        root.join("handover-sources")
+            .join(slug)
+            .join(format!("{version}.tar.gz")),
+    )
+}
+
+/// Forget a skill's hand-over: the version key and the kept sources.
+pub(super) fn forget_handover(conn: &Connection, root: &Path, slug: &str) {
+    let _ = conn.execute(
+        "DELETE FROM sync_state WHERE key = ?1",
+        [format!("{HANDOVER_VERSION_KEY_PREFIX}{slug}")],
+    );
+    if scenery_core::safe_path::validate_single_component("skill name", slug).is_ok() {
+        let dir = root.join("handover-sources").join(slug);
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// What the tick works from, once it holds the lock.
 struct Ready {
-    _lock: fs::File,
     home: PathBuf,
     token: String,
     device_id: String,
@@ -217,7 +301,10 @@ async fn run_handover_tick_with(
 fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
     // Cheap first: no free-mode skill means nothing to do and nothing to
     // lock (a Mac with no free-mode data is unaffected).
-    if !has_free_mode_skills(state) {
+    let Some(home) = dirs::home_dir() else {
+        return Prep::Nothing;
+    };
+    if !has_work(state, &home) {
         return Prep::Nothing;
     }
     // 1. Signed in, paired, and the org has auto-management on.
@@ -227,10 +314,8 @@ fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
     {
         return Prep::Nothing;
     }
-    let Some(home) = dirs::home_dir() else {
-        return Prep::Nothing;
-    };
-    // 2. The command lock.
+    // 2. The command lock, held for the local work only (never across a
+    // network call: `pusher.remove_skill` takes it too, blocking).
     let lock = match try_lock_commands(state) {
         Ok(Some(f)) => f,
         Ok(None) => {
@@ -264,16 +349,17 @@ fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
             finished += 1;
         }
     }
-    // 4. Candidates: settled `managed` skill rows, by id.
+    // 4. Candidates: settled `managed` skill rows that are due, by id.
     let rows: Vec<LocalItem> = rows
         .into_iter()
         .filter(|r| is_skill_row(r, "managed"))
         .filter(|r| parse_record(r.prev_value.as_deref()).map_or(true, |rec| rec.op.is_none()))
+        .filter(|r| due(state, &r.slug, &canonical_path(&home, &r.slug)))
         .collect();
+    drop(lock);
     if rows.is_empty() {
         return Prep::Ready(
             Box::new(Ready {
-                _lock: lock,
                 home,
                 token: String::new(),
                 device_id: String::new(),
@@ -297,7 +383,6 @@ fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
     }
     Prep::Ready(
         Box::new(Ready {
-            _lock: lock,
             home,
             token,
             device_id,
@@ -311,21 +396,119 @@ fn is_skill_row(r: &LocalItem, state: &str) -> bool {
     r.kind == "skill" && r.state == state && r.id == format!("skill:shared:{}", r.slug)
 }
 
-/// Any free-mode skill row (not removed)? Read-only; a missing table or a
-/// failed query answers `false`.
-fn has_free_mode_skills(state: &AppState) -> bool {
+/// Is there anything for the tick to do, judged without the lock and
+/// without hashing: a free-mode command cut short (a conversion intent, a
+/// `pending` row, an operation in flight, leftover asides), a `synced` row
+/// whose sidecar is not finished, or a `managed` skill that is [`due`].
+/// Read-only; a missing table or a failed query answers `false`. A Mac with
+/// no free-mode skill, or whose skills are all handed over, held and
+/// unchanged, backing off or turned off, has nothing to do.
+fn has_work(state: &AppState, home: &Path) -> bool {
+    let root = state.root_dir.as_std_path();
+    let intents = root.join("conversions-in-progress");
+    if fs::read_dir(&intents).is_ok_and(|mut rd| rd.next().is_some()) {
+        return true;
+    }
     let Ok(conn) = Connection::open_with_flags(
         &state.db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
         return false;
     };
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM local_items WHERE kind = 'skill' AND state != 'removed')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )
-    .unwrap_or(false)
+    let Ok(rows) = local_state::list(&conn) else {
+        return false;
+    };
+    rows.iter().filter(|r| r.kind == "skill").any(|r| {
+        if r.state == "pending" {
+            return true;
+        }
+        if parse_record(r.prev_value.as_deref()).is_some_and(|rec| rec.op.is_some()) {
+            return true;
+        }
+        let asides = r
+            .prev_value
+            .as_deref()
+            .and_then(|p| serde_json::from_str::<super::record::PendingInfo>(p).ok())
+            .is_some_and(|i| !i.asides.is_empty());
+        match r.state.as_str() {
+            "managed" => asides || due(state, &r.slug, &canonical_path(home, &r.slug)),
+            STATE_SYNCED => {
+                asides
+                    || !read_file_marker(&canonical_path(home, &r.slug))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| m.origin.as_deref() == Some(ORIGIN_AUTO_MANAGED))
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Should `slug` be looked at (hashed) this tick? Decided from its last
+/// attempt without hashing: never tried, a failure whose backoff is over, an
+/// answer that has gone stale, or a tree with an entry changed since the
+/// last try. A precise `should_attempt` follows the hash.
+fn due(state: &AppState, slug: &str, canonical: &Path) -> bool {
+    let Some(a) = get_attempt(state, slug, &skey(canonical)) else {
+        return true;
+    };
+    let now = scenery_core::timefmt::now_unix();
+    if a.status == "failed" && now >= a.next_try_at {
+        return true;
+    }
+    let Some(tried) = scenery_core::timefmt::parse_rfc3339(&a.last_try) else {
+        return true;
+    };
+    if a.status != "failed" && (scenery_core::timefmt::now() - tried).whole_seconds() >= STALE_SECS
+    {
+        return true;
+    }
+    // A second of slack: `last_try` has whole seconds.
+    let since = SystemTime::UNIX_EPOCH
+        + Duration::from_secs(u64::try_from(tried.unix_timestamp() - 1).unwrap_or(0));
+    changed_since(canonical, since, 0)
+}
+
+/// An answer for an unchanged tree is looked at again after this long (as
+/// `auto_manage::should_attempt`).
+const STALE_SECS: i64 = 24 * 3600;
+
+/// Any entry under `dir` (the folder itself included, links not followed,
+/// entries the hash ignores not entered) modified at or after `since`? An
+/// unreadable entry counts as changed.
+fn changed_since(dir: &Path, since: SystemTime, depth: usize) -> bool {
+    let Ok(m) = fs::symlink_metadata(dir) else {
+        return true;
+    };
+    if m.modified().map_or(true, |t| t >= since) {
+        return true;
+    }
+    if !m.is_dir() || depth > 64 {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return true;
+    };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else {
+            return true;
+        };
+        let name = e.file_name().to_string_lossy().to_string();
+        if scenery_core::skill_tree::survey_drops(&name, &ft) {
+            continue;
+        }
+        if ft.is_dir() {
+            if changed_since(&e.path(), since, depth + 1) {
+                return true;
+            }
+        } else if fs::symlink_metadata(e.path())
+            .and_then(|m| m.modified())
+            .map_or(true, |t| t >= since)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// An `auth_tokens` row for `registry_url`? Reads no secret.
@@ -395,6 +578,18 @@ fn write_sidecar_from_row(conn: &Connection, canonical: &Path) -> anyhow::Result
     )
 }
 
+/// Keep the packed source registered for `version` (atomic write under the
+/// data dir).
+fn keep_source(root: &Path, slug: &str, version: &str, gz: &[u8]) -> anyhow::Result<()> {
+    let dest = source_path(root, slug, version)
+        .ok_or_else(|| anyhow::anyhow!("not a usable skill name or version"))?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    scenery_core::atomic_file::write_atomic(&dest, gz, Some(0o600))?;
+    Ok(())
+}
+
 /// What became of one candidate.
 enum Step {
     HandedOver,
@@ -415,6 +610,11 @@ enum Pre {
 }
 
 fn precheck(state: &AppState, home: &Path, row: &LocalItem) -> Pre {
+    // Survey under the command lock; it is released before the network call.
+    let _lock = match try_lock_commands(state) {
+        Ok(Some(f)) => f,
+        _ => return Pre::Done(Step::Deferred),
+    };
     let slug = row.slug.as_str();
     let root = state.root_dir.as_std_path();
     if let Err(why) = validate_row(row, slug, root, home) {
@@ -466,7 +666,24 @@ fn precheck(state: &AppState, home: &Path, row: &LocalItem) -> Pre {
             return Pre::Done(Step::Skipped);
         }
     }
-    // 6. Pack (no symlink anywhere, no secret).
+    // No secret leaves the Mac: the same hold as every other upload path.
+    let secrets = scenery_core::skill_tree::scan_secrets(&canonical);
+    if !secrets.as_ref().is_ok_and(|h| h.is_empty()) {
+        warn!(
+            slug,
+            "hand-over: a secret pattern was found; the skill stays in free mode"
+        );
+        record_attempt(
+            state,
+            slug,
+            &path,
+            &sv.tree_hash,
+            AttemptStatus::Held,
+            Some("secrets_detected"),
+        );
+        return Pre::Done(Step::Held);
+    }
+    // 6. Pack (no symlink anywhere, no secret-named file).
     match scenery_core::pack::pack_dir_to_tar_gz_no_links(&canonical) {
         Ok(gz) => Pre::Ready {
             gz,
@@ -532,6 +749,7 @@ async fn hand_over_one(
         Pre::Ready { gz, hash } => (gz, hash),
         Pre::Done(step) => return step,
     };
+    let source = gz.clone();
 
     // 7. Register (the blocking client is built and dropped off the runtime).
     *registered += 1;
@@ -563,6 +781,7 @@ async fn hand_over_one(
         }
         Err(e) => {
             warn!(error = %e, "hand-over: registration task panicked");
+            fail(AttemptStatus::Failed, "upload_failed", &hash);
             return Step::Failed;
         }
     };
@@ -597,28 +816,14 @@ async fn hand_over_one(
         .and_then(|s| Uuid::parse_str(s).ok())
         .unwrap_or_else(Uuid::new_v4);
 
-    // 8. The tree must still be the one registered.
-    let (after, c2) = (hooks.after_register, canonical.clone());
-    let now = blocking(
-        move || {
-            after(&c2);
-            survey(&c2).map(|s| s.tree_hash).ok()
-        },
-        None,
-    )
-    .await;
     if (hooks.crash)(HandoverStage::AfterRegister) {
         return Step::Crash;
     }
-    if now.as_deref() != Some(hash.as_str()) {
-        debug!(
-            slug,
-            "hand-over: edited while registering; the next tick registers the new tree"
-        );
-        return Step::Deferred;
-    }
 
-    // 9. Names (data-dir state only).
+    // 9. Names, right after the backend registered (data-dir state only), so
+    // an Install of the registry id reaches this folder whatever happens
+    // next: a deferral, a timeout, a crash. Also the exact source registered
+    // for this version, which a rollback to it puts back.
     if let Some(ns) = resp.owner_namespace.as_deref() {
         let _ = state.set_sync_state(OWNER_NAMESPACE_KEY, ns);
     }
@@ -631,8 +836,41 @@ async fn hand_over_one(
     }
     scenery_core::own_uninstall_outbox::clear(state, &skill_id);
     scenery_core::own_uninstall_outbox::clear(state, &slug);
+    let (root, s_slug, s_version) = (
+        state.root_dir.as_std_path().to_path_buf(),
+        slug.clone(),
+        version.clone(),
+    );
+    let kept = blocking(
+        move || keep_source(&root, &s_slug, &s_version, &source),
+        Err(anyhow::anyhow!("source task panicked")),
+    )
+    .await;
+    if let Err(e) = kept {
+        warn!(slug, error = %e, "hand-over: could not keep the registered source");
+        fail(AttemptStatus::Failed, "source_kept", &hash);
+        return Step::Failed;
+    }
     if (hooks.crash)(HandoverStage::AfterLocalName) {
         return Step::Crash;
+    }
+
+    // 8. The tree must still be the one registered.
+    let (after, c2) = (hooks.after_register, canonical.clone());
+    let now = blocking(
+        move || {
+            after(&c2);
+            survey(&c2).map(|s| s.tree_hash).ok()
+        },
+        None,
+    )
+    .await;
+    if now.as_deref() != Some(hash.as_str()) {
+        debug!(
+            slug,
+            "hand-over: edited while registering; the next tick registers the new tree"
+        );
+        return Step::Deferred;
     }
 
     // 10. The registry's versioned layout, under the data dir only.
@@ -675,7 +913,7 @@ async fn hand_over_one(
         Ok(false) => {
             debug!(
                 slug,
-                "hand-over: edited before the commit; the next tick registers the new tree"
+                "hand-over: edited before the commit (or the lock was busy); next tick"
             );
             return Step::Deferred;
         }
@@ -693,6 +931,9 @@ async fn hand_over_one(
     let (st, c3) = (Arc::clone(state), canonical.clone());
     let side = blocking(
         move || {
+            let Some(_lock) = try_lock_commands(&st)? else {
+                anyhow::bail!("a free-mode command holds the lock");
+            };
             Connection::open(&st.db_path)
                 .map_err(anyhow::Error::from)
                 .and_then(|c| write_sidecar_from_row(&c, &c3))
@@ -791,9 +1032,13 @@ struct Commit {
 }
 
 impl Commit {
-    /// `Ok(false)`: the tree changed since it was registered (nothing
-    /// written). `Err`: nothing written either.
+    /// `Ok(false)`: the tree changed since it was registered, or a free-mode
+    /// command holds the lock (nothing written; the next tick retries).
+    /// `Err`: nothing written either.
     fn run(&self, state: &AppState) -> anyhow::Result<bool> {
+        let Some(_lock) = try_lock_commands(state)? else {
+            return Ok(false);
+        };
         // The baseline must name the tree that is on disk.
         if survey(&self.canonical)?.tree_hash != self.hash {
             return Ok(false);
@@ -834,7 +1079,7 @@ impl Commit {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             rusqlite::params![
                 format!("{HANDOVER_VERSION_KEY_PREFIX}{}", self.slug),
-                self.version
+                handover_value(&self.version, &self.hash)
             ],
         )?;
         super::super::local_edits::note_snapshot(

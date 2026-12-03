@@ -120,12 +120,17 @@ fn finish(state: &AppState, slug: &str) {
     let journal = RestoreJournal::for_state(state);
     let _ = journal.remove_where(|e| {
         // The `removed-own` backup `remove_skill` just journaled stays.
-        let keeps_edit_backup =
-            e.detail.get("reason").and_then(|v| v.as_str()) == Some("teardown_of_own_skill");
+        let keeps_edit_backup = matches!(
+            e.detail.get("reason").and_then(|v| v.as_str()),
+            Some("teardown_of_own_skill" | "replace_of_handed_over_skill")
+        );
+        // Free mode's backups stay: its record names them (restore).
+        let free_mode = super::local::is_local_entry(e);
         e.slug.as_deref() == Some(slug)
             && matches!(e.source, JournalSource::Adopted | JournalSource::Managed)
             && e.op != JournalOp::ConfigEdit
             && !keeps_edit_backup
+            && !free_mode
     });
 }
 

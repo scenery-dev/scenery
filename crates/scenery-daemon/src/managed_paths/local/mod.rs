@@ -78,6 +78,7 @@ mod record;
 mod recover;
 mod remove;
 mod restore;
+mod synced;
 mod toggle;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
@@ -96,6 +97,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+pub(crate) use synced::{is_synced, project_synced_version, retire_synced, SyncedInstall};
 
 // Names the tests reach through `use super::*`.
 #[cfg(test)]
@@ -307,7 +309,18 @@ pub fn restore_all(state: &AppState, home: &Path) -> RestoreReport {
 /// `Protected`, other clients `Unsupported`. Edits one key of
 /// `~/.claude/settings.json`. See `plugins.rs`.
 pub fn set_plugin_enabled(state: &AppState, home: &Path, id: &str, enabled: bool) -> LocalResult {
-    plugins::set_enabled(state, home, id, enabled)
+    plugins::set_enabled(state, home, id, enabled, false)
+}
+
+/// `set_plugin_enabled` without `recover_interrupted` (conversion intents
+/// belong to the daemon), for `scenery local` while a full runner is present.
+pub fn set_plugin_enabled_under_runner(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    enabled: bool,
+) -> LocalResult {
+    plugins::set_enabled(state, home, id, enabled, true)
 }
 
 /// What [`set_plugin_enabled`] would answer without changing anything, from

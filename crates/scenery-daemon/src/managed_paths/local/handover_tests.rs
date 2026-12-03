@@ -902,3 +902,361 @@ async fn guards_let_go_exactly_at_the_commit() {
     );
     assert!(found.iter().all(|i| i.slug != "a"), "{found:?}");
 }
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────────
+
+/// Hand `a` over (`rich` tree) and return the canonical path.
+async fn handed_over(env: &mut Env) -> PathBuf {
+    env.login();
+    env.free_mode("a", rich);
+    env.seed_registry_version("a", "1.0.0");
+    let _m = env.register(false).create();
+    assert_eq!(
+        run_handover_tick(&env.state, &env.url()).await.handed_over,
+        1
+    );
+    env.agents("a")
+}
+
+/// Edits the hash baseline never sees: `.git`, a secret-named file, a noise
+/// file and `node_modules`.
+fn edit_outside_the_baseline(canonical: &Path) {
+    fs::write(canonical.join(".git/HEAD"), "ref: refs/heads/feature\n").unwrap();
+    fs::write(canonical.join(".env"), "TOKEN=newer-not-real\n").unwrap();
+    fs::write(canonical.join(".DS_Store"), [9u8, 9, 9]).unwrap();
+    fs::write(canonical.join("node_modules/x/z.js"), "new\n").unwrap();
+}
+
+/// C1: a revoke or `scenery skill uninstall` of a handed-over skill takes a
+/// full backup first; restore brings every byte back.
+#[tokio::test]
+async fn teardown_after_handover_keeps_every_byte() {
+    for how in ["revoke", "uninstall"] {
+        let mut env = Env::new().await;
+        let canonical = handed_over(&mut env).await;
+        edit_outside_the_baseline(&canonical);
+        let before = content(&canonical);
+        match how {
+            "revoke" => {
+                let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+                pusher.remove_skill_for_revoke("a").unwrap();
+            }
+            _ => {
+                crate::managed_paths::own_uninstall::uninstall_projection_detailed(
+                    &env.state, "ns~a",
+                )
+                .unwrap();
+            }
+        }
+        assert!(fs::symlink_metadata(&canonical).is_err(), "{how}");
+        assert_eq!(env.row("a").state, "removed", "{how}");
+        assert!(!is_handover_version(&env.state, "a", "1.0.0"), "{how}");
+
+        let report = restore_all(&env.state, &env.home);
+        assert!(
+            report
+                .results
+                .iter()
+                .all(|r| r.result == LocalOutcome::Restored),
+            "{how}: {:?}",
+            report.results
+        );
+        assert_eq!(content(&env.claude("a")), before, "{how}");
+    }
+}
+
+/// C1: when the backup cannot be taken, the tree is not removed.
+#[tokio::test]
+async fn teardown_without_a_backup_keeps_the_tree() {
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    let before = snapshot(&canonical);
+    let backups = env.root().join("restore-backups");
+    let aside = env.root().join("restore-backups.aside");
+    fs::rename(&backups, &aside).unwrap();
+    fs::write(&backups, "not a folder").unwrap();
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    assert!(pusher.remove_skill_for_revoke("a").is_err());
+    assert_eq!(snapshot(&canonical), before);
+    assert_eq!(env.row("a").state, "synced");
+    fs::remove_file(&backups).unwrap();
+    fs::rename(&aside, &backups).unwrap();
+}
+
+/// I1: a hard-coded key in the tree holds the skill; nothing is uploaded.
+#[tokio::test]
+async fn secret_in_the_tree_is_held() {
+    let mut env = Env::new().await;
+    env.login();
+    env.free_mode("a", |d| {
+        fs::create_dir_all(d.join("scripts")).unwrap();
+        fs::write(
+            d.join("scripts/deploy.sh"),
+            format!("curl -H 'token ghp_{}'\n", "a".repeat(36)),
+        )
+        .unwrap();
+    });
+    let canonical = env.agents("a");
+    let before = snapshot(&canonical);
+    let m = env.register(false).expect(0).create();
+    let s = run_handover_tick(&env.state, &env.url()).await;
+    m.assert();
+    assert_eq!(s.held, 1, "{s:?}");
+    assert_eq!(snapshot(&canonical), before);
+    assert!(env.marker("a").is_local_managed());
+    let a = get_attempt(&env.state, "a", &canonical.to_string_lossy()).unwrap();
+    assert_eq!(a.reason.as_deref(), Some("secrets_detected"));
+    assert!(
+        crate::managed_paths::auto_manage::attention_list(&env.state)
+            .iter()
+            .any(|x| x.slug == "a")
+    );
+}
+
+/// I2 (a): after a revoke, reinstalling the handed-over version writes it.
+#[tokio::test]
+async fn reinstall_after_revoke_writes_the_skill() {
+    let mut env = Env::new().await;
+    let canonical = handed_over(&mut env).await;
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    pusher.remove_skill_for_revoke("a").unwrap();
+    assert!(fs::symlink_metadata(&canonical).is_err());
+    crate::sync::reconciler::install_verified_version(
+        uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+        "a",
+        "1.0.0",
+        &env.state,
+        &env.url(),
+        Some(&pusher),
+    )
+    .await
+    .unwrap();
+    assert!(fs::read_to_string(canonical.join("SKILL.md"))
+        .unwrap()
+        .contains("COMPILED body"));
+}
+
+/// I2 (b) and the edit path: an edit uploads as private version 1.0.1, whose
+/// install writes nothing over the user's tree; a rollback to the handed-over
+/// 1.0.0 puts back the files the user had at hand-over (never the registry's
+/// compiled SKILL.md), after a backup of the tree it replaces.
+#[tokio::test]
+async fn edit_then_rollback_never_writes_the_compiled_copy() {
+    let mut env = Env::new().await;
+    let prev_settle = std::env::var_os("SCENERY_LOCAL_EDIT_SETTLE_SECS");
+    std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", "0");
+    let canonical = handed_over(&mut env).await;
+    let original = fs::read(canonical.join("SKILL.md")).unwrap();
+
+    // The edit, uploaded by drift as an own private version.
+    fs::write(
+        canonical.join("SKILL.md"),
+        "---\nname: a\ndescription: \"Use when testing\"\n---\n\nUSER edit v2\n",
+    )
+    .unwrap();
+    let up = env
+        .server
+        .mock("POST", "/runner/skills/ns~a/versions/local")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"outcome":"stored","skill_id":"ns~a","authorship":"own","branch_state":"own","version":"1.0.1","version_id":"vid-1","head_version":"1.0.1","conflict":false,"update_available":false,"scan":{"verdict":"clean"}}"#)
+        .expect(1)
+        .create();
+    let _patch = env
+        .server
+        .mock("PATCH", mockito::Matcher::Any)
+        .with_status(200)
+        .with_body("{}")
+        .create();
+    let stats = crate::managed_paths::drift::DriftScanner::new(Arc::clone(&env.state), env.url())
+        .unwrap()
+        .run_cycle()
+        .await
+        .unwrap();
+    up.assert();
+    assert_eq!(stats.drifted, 1);
+    let edited = content(&canonical);
+
+    // The registry's copy of 1.0.1 is compiled; installing it writes nothing.
+    let v = env.root().join("skills/a/versions/1.0.1");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("SKILL.md"), "---\nname: a\n---\n\nCOMPILED 1.0.1\n").unwrap();
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    let install = |version: &'static str| {
+        let (state, url, pusher) = (Arc::clone(&env.state), env.url(), pusher.clone());
+        async move {
+            crate::sync::reconciler::install_verified_version(
+                uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+                "a",
+                version,
+                &state,
+                &url,
+                Some(&pusher),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    install("1.0.1").await;
+    assert_eq!(
+        content(&canonical),
+        edited,
+        "1.0.1 was written over the user's tree"
+    );
+    let rows: Vec<(String, String)> = env
+        .conn()
+        .prepare("SELECT skill_id, active_version FROM installed_skills")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, vec![("a".to_string(), "1.0.1".to_string())]);
+    assert_eq!(env.state.skill_local_name("ns~a"), "a");
+    assert!(fs::symlink_metadata(env.agents("ns~a")).is_err());
+    assert!(!is_handover_version(&env.state, "a", "1.0.0"));
+
+    // Rollback to the handed-over version.
+    install("1.0.0").await;
+    let now = fs::read(canonical.join("SKILL.md")).unwrap();
+    assert_eq!(
+        now, original,
+        "the rollback did not put the user's SKILL.md back"
+    );
+    for f in [".git/HEAD", ".env", "node_modules/x/y.js", "scripts/run.sh"] {
+        assert!(canonical.join(f).exists(), "{f} was lost");
+    }
+    // The 1.0.1 tree it replaced is backed up.
+    let kept = RestoreJournal::for_state(&env.state)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.backup_path)
+        .any(|b| {
+            fs::read_to_string(Path::new(&b).join("SKILL.md"))
+                .is_ok_and(|t| t.contains("USER edit v2"))
+        });
+    assert!(kept, "the replaced tree was not backed up");
+    assert!(is_handover_version(&env.state, "a", "1.0.0"));
+    assert_eq!(
+        env.marker("a").tree_hash,
+        Some(survey(&canonical).unwrap().tree_hash),
+        "the baseline does not name the tree on disk"
+    );
+    match prev_settle {
+        Some(v) => std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", v),
+        None => std::env::remove_var("SCENERY_LOCAL_EDIT_SETTLE_SECS"),
+    }
+}
+
+static LOCK_STATE: std::sync::Mutex<Option<AppState>> = std::sync::Mutex::new(None);
+static REMOVED_WHILE_REGISTERING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// I3: the command lock is not held across the registration call: a skill
+/// removal (which takes it, blocking) completes while the backend is busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_completes_while_registering() {
+    let mut env = Env::new().await;
+    env.login();
+    env.free_mode("a", plain);
+    env.seed_registry_version("a", "1.0.0");
+    *LOCK_STATE.lock().unwrap() = Some((*env.state).clone());
+    REMOVED_WHILE_REGISTERING.store(false, std::sync::atomic::Ordering::SeqCst);
+    let m = env
+        .server
+        .mock("POST", "/runner/skills/register")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(|_| {
+            let st = LOCK_STATE.lock().unwrap().clone().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let r = crate::managed_paths::ManagedPathsPusher::new(&st).remove_skill("other");
+                let _ = tx.send(r.is_ok());
+            });
+            let done = rx.recv_timeout(std::time::Duration::from_secs(5));
+            REMOVED_WHILE_REGISTERING.store(done == Ok(true), std::sync::atomic::Ordering::SeqCst);
+            managed_body("a", false).into_bytes()
+        })
+        .expect(1)
+        .create();
+    let s = run_handover_tick(&env.state, &env.url()).await;
+    m.assert();
+    assert!(
+        REMOVED_WHILE_REGISTERING.load(std::sync::atomic::Ordering::SeqCst),
+        "a removal had to wait for the hand-over"
+    );
+    assert_eq!(s.handed_over, 1, "{s:?}");
+    *LOCK_STATE.lock().unwrap() = None;
+}
+
+/// I4: the registry id maps to the folder as soon as the backend registered,
+/// so an Install for it never makes a second folder, even when the commit
+/// is deferred.
+#[tokio::test]
+async fn name_is_recorded_before_a_deferred_commit() {
+    let mut env = Env::new().await;
+    env.login();
+    env.free_mode("a", plain);
+    env.seed_registry_version("a", "1.0.0");
+    let _m = env.register(false).expect(1).create();
+    let hooks = HandoverHooks {
+        crash: |_| false,
+        after_register: |dir| fs::write(dir.join("new.md"), "edited").unwrap(),
+    };
+    let s = run_handover_tick_with(&env.state, &env.url(), &hooks).await;
+    assert_eq!(s.deferred, 1, "{s:?}");
+    assert_eq!(env.state.skill_local_name("ns~a"), "a");
+
+    let canonical = env.agents("a");
+    let before = snapshot(&canonical);
+    let event = crate::sync::reconciler::localize_skill_names(
+        crate::sync::sse_client::SyncEvent::Install {
+            installation_id: uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+            skill_id: "ns~a".into(),
+            version: "1.0.0".into(),
+            source: None,
+        },
+        &env.state,
+    );
+    let crate::sync::sse_client::SyncEvent::Install { skill_id, .. } = event else {
+        panic!("not an install")
+    };
+    assert_eq!(skill_id, "a");
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    crate::sync::reconciler::install_verified_version(
+        uuid::Uuid::parse_str(INSTALLATION).unwrap(),
+        &skill_id,
+        "1.0.0",
+        &env.state,
+        &env.url(),
+        Some(&pusher),
+    )
+    .await
+    .unwrap();
+    assert!(fs::symlink_metadata(env.agents("ns~a")).is_err());
+    assert!(fs::symlink_metadata(env.claude("ns~a")).is_err());
+    assert_eq!(snapshot(&canonical), before);
+}
+
+/// M2/M3: with nothing left to hand over (everything synced, held and
+/// unchanged, or turned off) a tick takes no lock and does no recovery.
+#[tokio::test]
+async fn nothing_to_hand_over_takes_no_lock() {
+    let mut env = Env::new().await;
+    let _ = handed_over(&mut env).await;
+    env.free_mode("held", |d| symlink("SKILL.md", d.join("alias.md")).unwrap());
+    env.free_mode("off", plain);
+    let r = disable_skill(&env.state, &env.home, "skill:shared:off");
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    assert_eq!(run_handover_tick(&env.state, &env.url()).await.held, 1);
+
+    let held =
+        crate::managed_paths::marker::try_lock_skill_removal(env.state.db_path.as_std_path())
+            .unwrap()
+            .unwrap();
+    let s = run_handover_tick(&env.state, &env.url()).await;
+    assert_eq!(s, HandoverSummary::default(), "the tick wanted the lock");
+    drop(held);
+}
