@@ -27,7 +27,10 @@
 //! A skill handed over to sync (state `synced`) is restored like a `managed`
 //! one, with free mode's semantics: its current content goes back to its
 //! original paths. Its sidecar and marker row are the `auto_managed` ones
-//! hand-over wrote, and the hand-over version key goes with the row.
+//! hand-over wrote. Once it is back, the paid side's copy goes with the row
+//! (`installed_skills` / `skill_versions` / `skill_local_state` rows, name
+//! mappings, `<data>/skills/<id>`, the hand-over key and kept sources); a
+//! failure there fails the item and keeps the row, so a re-run finishes it.
 //!
 //! Every step is idempotent and decided from the disk, so a run cut short at
 //! any point is finished by the next one: an original that already holds the
@@ -442,7 +445,11 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     }
     ctx.crash(RestoreStage::AfterMarker)?;
     if row.state == STATE_SYNCED {
-        super::handover::forget_handover(ctx.conn, ctx.root, slug);
+        // The skill is back at its original paths: drop the paid side's copy
+        // (install rows, versioned layout, name mappings, hand-over key and
+        // kept sources) before the row goes, so a restore cut short or
+        // failing on another item never leaves them without a record.
+        super::synced::forget_paid_copy_in(ctx.conn, ctx.root, slug).map_err(|e| ctx.m(e))?;
     }
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
     Ok(restored_message(&placed, notes))

@@ -360,6 +360,12 @@ fn state_failed(id: &str, why: &str) -> LocalResult {
     )
 }
 
+/// Does this Mac have a `state.db` at all? A command that only reads it
+/// answers without creating one when it does not.
+fn db_exists(env: &LocalEnv) -> bool {
+    env.root.as_std_path().join("state.db").exists()
+}
+
 /// `disable` (`on == false`) and `enable` (`on == true`).
 fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
     let command = if on { "enable" } else { "disable" };
@@ -375,7 +381,9 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 refused_any = true;
                 refused(id)
             }
-            IdKind::Skill if env.presence == RunnerPresence::None => {
+            // No `state.db` (no runner, or an agent whose daemon never ran):
+            // nothing is managed, and nothing is created to say so.
+            IdKind::Skill if !db_exists(env) => {
                 LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
             }
             IdKind::Skill => match state.get() {
@@ -388,7 +396,7 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 Err(e) => state_failed(id, &e),
             },
             // Turning a plugin back on needs a row that turned it off.
-            IdKind::Plugin if on && env.presence == RunnerPresence::None => LocalResult::new(
+            IdKind::Plugin if on && !db_exists(env) => LocalResult::new(
                 id,
                 LocalOutcome::NotFound,
                 "Scenery has not turned anything off here.",
@@ -429,7 +437,9 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 refused_any = true;
                 refused(id)
             }
-            IdKind::Skill if env.presence == RunnerPresence::None => {
+            // No `state.db` (no runner, or an agent whose daemon never ran):
+            // nothing is managed, and nothing is created to say so.
+            IdKind::Skill if !db_exists(env) => {
                 LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
             }
             IdKind::Skill => match state.get() {

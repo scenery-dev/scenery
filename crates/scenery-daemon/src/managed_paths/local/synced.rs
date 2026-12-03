@@ -198,10 +198,52 @@ pub(crate) fn note_deleted_synced(conn: &Connection, root: &Path, slug: &str, pa
 /// created it there; a symlink inside is unlinked, never followed). Nothing
 /// outside the data dir is touched.
 pub fn forget_paid_copy(state: &AppState, slug: &str) -> Result<()> {
-    scenery_core::safe_path::validate_single_component("skill name", slug)?;
-    let root = state.root_dir.as_std_path();
     let conn = Connection::open(&state.db_path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    forget_paid_copy_in(&conn, state.root_dir.as_std_path(), slug)
+}
+
+/// Skills whose hand-over key is still recorded but which have no `synced`
+/// row any more: a restore put them back and was cut short before their
+/// paid-side copy was forgotten. Read-only; any failure gives an empty list.
+pub fn orphaned_handovers(state: &AppState) -> Vec<String> {
+    let Ok(conn) = Connection::open_with_flags(
+        &state.db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(mut st) = conn.prepare("SELECT key FROM sync_state WHERE substr(key, 1, ?1) = ?2")
+    else {
+        return Vec::new();
+    };
+    let keys: Vec<String> = st
+        .query_map(
+            rusqlite::params![
+                HANDOVER_VERSION_KEY_PREFIX.len() as i64,
+                HANDOVER_VERSION_KEY_PREFIX
+            ],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    keys.into_iter()
+        .filter_map(|k| {
+            k.strip_prefix(HANDOVER_VERSION_KEY_PREFIX)
+                .map(str::to_string)
+        })
+        .filter(|slug| match local_state::get(&conn, &row_id(slug)) {
+            Ok(Some(r)) => r.state != STATE_SYNCED,
+            Ok(None) => true,
+            Err(_) => false,
+        })
+        .collect()
+}
+
+/// [`forget_paid_copy`] on an open connection (the restore's own, under the
+/// command lock).
+pub(super) fn forget_paid_copy_in(conn: &Connection, root: &Path, slug: &str) -> Result<()> {
+    scenery_core::safe_path::validate_single_component("skill name", slug)?;
     let mut ids = vec![slug.to_string()];
     {
         let mut st =
@@ -229,7 +271,7 @@ pub fn forget_paid_copy(state: &AppState, slug: &str) -> Result<()> {
         "DELETE FROM skill_local_names WHERE local_slug = ?1",
         [slug],
     )?;
-    forget_handover(&conn, root, slug);
+    forget_handover(conn, root, slug);
     Ok(())
 }
 

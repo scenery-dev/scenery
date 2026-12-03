@@ -6302,11 +6302,16 @@ async fn cmd_daemon_uninstall() -> Result<()> {
 /// `scenery daemon uninstall --json` (see `daemon_uninstall`).
 async fn cmd_daemon_uninstall_json() -> Result<i32> {
     tokio::task::spawn_blocking(|| -> Result<i32> {
-        let home = dirs::home_dir().context("could not resolve the home directory")?;
-        let root = scenery_core::state::AppState::resolve_root_dir()?.into_std_path_buf();
+        // Never fails before the JSON is printed: the root check comes first
+        // and an unresolvable folder is answered in the JSON itself.
+        let euid = inventory::real_euid();
+        let home = dirs::home_dir();
+        let root = scenery_core::state::AppState::resolve_root_dir()
+            .ok()
+            .map(camino::Utf8PathBuf::into_std_path_buf);
         let remove = || install::uninstall_to(&mut std::io::sink());
         let env = daemon_uninstall::RemoveAgentEnv {
-            euid: inventory::real_euid(),
+            euid,
             home,
             root,
             system_plist: std::path::PathBuf::from(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),

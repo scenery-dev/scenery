@@ -21,9 +21,11 @@ use std::path::{Path, PathBuf};
 /// fixture home, no real euid and no real `launchctl`.
 pub(crate) struct RemoveAgentEnv<'a> {
     pub euid: u32,
-    pub home: PathBuf,
-    /// The Scenery data dir (where `state.db` lives).
-    pub root: PathBuf,
+    /// `None` when the home folder cannot be resolved.
+    pub home: Option<PathBuf>,
+    /// The Scenery data dir (where `state.db` lives); `None` when it cannot
+    /// be resolved.
+    pub root: Option<PathBuf>,
     pub system_plist: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
     /// Removes the per-user agent (production: `install::uninstall_to` with
@@ -52,12 +54,17 @@ fn presence_name(p: RunnerPresence) -> &'static str {
 /// exit code.
 pub(crate) fn run_json(env: &RemoveAgentEnv, out: &mut dyn std::io::Write) -> Result<i32> {
     let (code, removed, message) = decide(env);
-    let presence = presence::detect_in(
-        &env.root,
-        &env.home,
-        &env.system_plist,
-        env.xdg_config_home.as_deref(),
-    );
+    // Without a home or data folder presence cannot be read: answer the safe
+    // side.
+    let presence = match (&env.home, &env.root) {
+        (Some(home), Some(root)) => presence::detect_in(
+            root,
+            home,
+            &env.system_plist,
+            env.xdg_config_home.as_deref(),
+        ),
+        _ => RunnerPresence::FullRunner,
+    };
     let body = RemoveAgentJson {
         schema: 1,
         command: "remove_agent",
@@ -79,6 +86,14 @@ fn decide(env: &RemoveAgentEnv) -> (i32, bool, String) {
                 .into(),
         );
     }
+    let Some(home) = env.home.as_deref().filter(|_| env.root.is_some()) else {
+        return (
+            1,
+            false,
+            "Could not find your home folder or Scenery's data folder, so nothing was removed."
+                .into(),
+        );
+    };
     match (env.remove)() {
         Ok(AgentRemoval::Removed) => (
             0,
@@ -88,7 +103,7 @@ fn decide(env: &RemoveAgentEnv) -> (i32, bool, String) {
         ),
         Ok(AgentRemoval::NothingToRemove)
             if presence::foreign_agent_installed(
-                &env.home,
+                home,
                 &env.system_plist,
                 env.xdg_config_home.as_deref(),
             ) =>
@@ -111,7 +126,7 @@ fn decide(env: &RemoveAgentEnv) -> (i32, bool, String) {
             false,
             format!(
                 "Could not remove Scenery's background agent: {}.",
-                mask_home(&env.home, &format!("{e:#}"))
+                mask_home(home, &format!("{e:#}"))
                     .trim_end_matches(['.', '\n', ' '])
                     .replace('\n', " ")
             ),

@@ -491,3 +491,31 @@ fn manage_refuses_on_fresh_full_runner_without_state_db() {
     assert_eq!(v["presence"], "full_runner");
     assert!(!root.join("state.db").exists(), "state.db was created");
 }
+
+/// An agent with no `state.db` yet (its daemon never ran): `enable` and
+/// `disable` of a free-mode skill, and turning a plugin on, answer without
+/// creating `state.db`.
+#[test]
+fn toggle_with_agent_but_no_state_db_creates_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FullRunner, tmp.path());
+    let ids = vec!["skill:shared:x".to_string()];
+    let d = toggle(&ids, true, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::NotFound,
+        "{:?}",
+        d.results
+    );
+    let d = toggle(&["plugin:claude-code:demo@acme".to_string()], true, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::NotFound,
+        "{:?}",
+        d.results
+    );
+    assert!(
+        !env.root.as_std_path().join("state.db").exists(),
+        "state.db was created"
+    );
+}

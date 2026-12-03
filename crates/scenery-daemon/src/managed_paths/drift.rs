@@ -1277,11 +1277,6 @@ pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bo
     let Ok(conn) = Connection::open(state.db_path.as_std_path()) else {
         return false;
     };
-    // Short: this runs on the runtime thread. A busy database defers the
-    // report (and the free-mode transition below) to the next cycle.
-    if conn.busy_timeout(DELETION_BUSY_TIMEOUT).is_err() {
-        return false;
-    }
     let row_present: bool = conn
         .query_row(
             "SELECT 1 FROM managed_path_markers WHERE path = ?1",
@@ -1296,7 +1291,11 @@ pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bo
         // lock, so the name behaves like any deleted own skill. If that save
         // fails the deletion is not confirmed: the marker row stays and the
         // next cycle retries, so the row is never left `synced` with no
-        // marker.
+        // marker. The write waits briefly (it runs on the runtime thread);
+        // the checks above keep the connection's default timeout.
+        if conn.busy_timeout(NOTE_DELETED_BUSY_TIMEOUT).is_err() {
+            return false;
+        }
         return super::local::note_deleted_synced(
             &conn,
             state.root_dir.as_std_path(),
@@ -1307,8 +1306,9 @@ pub(crate) fn deletion_confirmed(state: &AppState, outcome: &DriftOutcome) -> bo
     confirmed
 }
 
-/// How long drift's deletion check waits for a busy `state.db`.
-const DELETION_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long the free-mode record write of a confirmed deletion waits for a
+/// busy `state.db` before the next cycle retries it.
+const NOTE_DELETED_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn drop_marker(state: &AppState, path: &str) -> Result<()> {
     let conn = Connection::open(state.db_path.as_std_path())?;

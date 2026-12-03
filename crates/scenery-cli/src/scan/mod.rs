@@ -132,11 +132,22 @@ pub(crate) async fn run_to(
         xdg.as_deref(),
     ) == crate::install::RunnerPresence::FullRunner
     {
-        writeln!(
-            out,
-            "The Scenery runner is already installed on this machine, so no \
-             scan is needed."
-        )?;
+        if crate::install::presence::agent_installed(&env.home, &env.system_plist, xdg.as_deref()) {
+            writeln!(
+                out,
+                "The Scenery runner is already installed on this machine, so no \
+                 scan is needed."
+            )?;
+        } else {
+            // No agent: only Scenery data from an earlier install (a saved
+            // sign-in, or a state file that cannot be read) is left.
+            writeln!(
+                out,
+                "Scenery data from an earlier install is on this machine, so no \
+                 scan was run. Run `scenery uninstall` to remove it, or sign in \
+                 to Scenery."
+            )?;
+        }
         return Ok(0);
     }
     if let Some(p) = &args.out {

@@ -611,7 +611,15 @@ async fn a_daemon_that_cannot_be_stopped_stops_the_uninstall_before_any_restore(
     let _ = fs::remove_dir_all(&home);
 
     let err = format!("{:#}", result.unwrap_err());
-    assert!(err.contains("nothing was restored or removed"), "{err}");
+    assert!(
+        err.contains("No skill, backup or client config was restored or deleted"),
+        "{err}"
+    );
+    assert!(
+        err.contains("failed to remove the background service")
+            && err.contains("Done: stopped the brew services daemon"),
+        "says which agents were and were not stopped: {err}"
+    );
     assert_eq!(steps, vec!["stop_daemons"], "the free restore never ran");
     assert_eq!(after, before, "nothing was changed");
     assert_eq!(rows_left, 1, "the free-mode record is kept");
@@ -653,91 +661,127 @@ async fn a_second_uninstall_finishes_after_a_failed_free_restore() {
     assert_eq!(notes.as_deref(), Some("edited"));
 }
 
-/// A skill managed from `~/.claude/skills/a`, then handed over to sync (what
-/// the daemon's hand-over commit writes, plus the paid side's install row,
-/// versioned layout, name mapping, kept source and a session), then edited.
-/// `scenery uninstall --local-only` restores the edited tree exactly once at
-/// the original path and cleans the paid-side leftovers without touching it.
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn full_uninstall_after_handover_restores_originals() {
-    use scenery_daemon::managed_paths::local::HANDOVER_VERSION_KEY_PREFIX;
+use scenery_daemon::managed_paths::local::HANDOVER_VERSION_KEY_PREFIX;
+
+/// Manage `~/.claude/skills/<slug>` in free mode, then hand it over to sync
+/// (what the daemon's hand-over commit writes, plus the paid side's install
+/// row, versioned layout, name mapping and kept source), then edit it.
+/// Returns the edited `SKILL.md` body.
+fn handed_over(home: &Path, state: &AppState, slug: &str) -> String {
     use scenery_daemon::managed_paths::marker::{
         set_marker_provenance, write_file_marker_with, Provenance, HASH_VERSION_TREE,
         ORIGIN_AUTO_MANAGED,
     };
-    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let (home, state, _home_guard) = fake_home("handed-over");
-    let root = state.root_dir.as_std_path().to_path_buf();
-    let claude = home.join(".claude/skills/a");
+    let root = state.root_dir.as_std_path();
+    let claude = home.join(".claude/skills").join(slug);
     fs::create_dir_all(&claude).unwrap();
     fs::write(
         claude.join("SKILL.md"),
-        "---\nname: a\ndescription: d\n---\nmine\n",
+        format!("---\nname: {slug}\ndescription: d\n---\nmine\n"),
     )
     .unwrap();
     let r = manage_skill(
-        &state,
-        &home,
-        "a",
+        state,
+        home,
+        slug,
         &[SkillSource {
-            id: "skill:claude-code:a".into(),
+            id: format!("skill:claude-code:{slug}"),
             path: claude.clone(),
             expected_hash: None,
         }],
         None,
     );
     assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
-    let canonical = home.join(".agents/skills/a");
+    let canonical = home.join(".agents/skills").join(slug);
     let key = canonical.to_string_lossy().to_string();
-
-    // The hand-over commit.
+    let registry_id = format!("adam~{slug}");
     let prov = Provenance {
         origin: Some(ORIGIN_AUTO_MANAGED.into()),
-        skill_id: Some("adam~a".into()),
+        skill_id: Some(registry_id.clone()),
         skill_uuid: None,
         tree_hash: Some("h".into()),
         hash_version: Some(HASH_VERSION_TREE),
     };
     let conn = Connection::open(state.db_path.as_std_path()).unwrap();
     set_marker_provenance(&conn, &key, &prov).unwrap();
-    let mut row = local_state::get(&conn, "skill:shared:a").unwrap().unwrap();
+    let mut row = local_state::get(&conn, &format!("skill:shared:{slug}"))
+        .unwrap()
+        .unwrap();
     row.state = local_state::STATE_SYNCED.into();
     local_state::upsert(&conn, &row).unwrap();
     conn.execute(
         "INSERT INTO sync_state (key, value) VALUES (?1, '1.0.0\th')",
-        [format!("{HANDOVER_VERSION_KEY_PREFIX}a")],
+        [format!("{HANDOVER_VERSION_KEY_PREFIX}{slug}")],
     )
     .unwrap();
     write_file_marker_with(&canonical, None, "sha", "2026-12-01T00:00:00Z", &prov).unwrap();
-    // The paid side's leftovers.
-    let layout = root.join("skills/a");
+    let layout = root.join("skills").join(slug);
     fs::create_dir_all(layout.join("versions/1.0.0")).unwrap();
     fs::write(layout.join("versions/1.0.0/SKILL.md"), "COMPILED body").unwrap();
     conn.execute(
         "INSERT INTO installed_skills (skill_id, active_version, install_root) \
-         VALUES ('a', '1.0.0', ?1)",
-        [layout.to_string_lossy().to_string()],
+         VALUES (?1, '1.0.0', ?2)",
+        [slug.to_string(), layout.to_string_lossy().to_string()],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('adam~a', 'a')",
-        [],
+        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES (?1, ?2)",
+        [registry_id, slug.to_string()],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) \
+        "INSERT OR IGNORE INTO auth_tokens (registry_url, access_token, refresh_token) \
          VALUES ('https://app.scenery.invalid', 'x', 'y')",
         [],
     )
     .unwrap();
     drop(conn);
-    fs::create_dir_all(root.join("handover-sources/a")).unwrap();
-    fs::write(root.join("handover-sources/a/1.0.0.tar.gz"), "gz").unwrap();
-    // The user's edits after the hand-over.
-    let edited = "---\nname: a\ndescription: d\n---\nmine, edited\n";
-    fs::write(canonical.join("SKILL.md"), edited).unwrap();
-    fs::write(canonical.join("notes.md"), "edited").unwrap();
+    fs::create_dir_all(root.join("handover-sources").join(slug)).unwrap();
+    fs::write(
+        root.join("handover-sources")
+            .join(slug)
+            .join("1.0.0.tar.gz"),
+        "gz",
+    )
+    .unwrap();
+    let edited = format!("---\nname: {slug}\ndescription: d\n---\nmine, edited\n");
+    fs::write(canonical.join("SKILL.md"), &edited).unwrap();
+    fs::write(canonical.join("notes.md"), format!("edited {slug}")).unwrap();
+    edited
+}
+
+/// What the paid side still holds for `slug`: (install rows, name mappings,
+/// hand-over keys, versioned layout present, kept sources present).
+fn paid_leftovers(state: &AppState, slug: &str) -> (i64, i64, i64, bool, bool) {
+    let root = state.root_dir.as_std_path();
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [slug], |r| r.get(0)).unwrap() };
+    (
+        count("SELECT COUNT(*) FROM installed_skills WHERE skill_id = ?1"),
+        count("SELECT COUNT(*) FROM skill_local_names WHERE local_slug = ?1"),
+        count(&format!(
+            "SELECT COUNT(*) FROM sync_state WHERE key = '{HANDOVER_VERSION_KEY_PREFIX}' || ?1"
+        )),
+        root.join("skills").join(slug).exists(),
+        root.join("handover-sources").join(slug).exists(),
+    )
+}
+
+const NO_LEFTOVERS: (i64, i64, i64, bool, bool) = (0, 0, 0, false, false);
+
+/// A skill managed from `~/.claude/skills/a`, handed over to sync, then
+/// edited: `scenery uninstall --local-only` restores the edited tree exactly
+/// once at the original path and cleans the paid-side leftovers without
+/// touching it.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn full_uninstall_after_handover_restores_originals() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("handed-over");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let edited = handed_over(&home, &state, "a");
+    let claude = home.join(".claude/skills/a");
+    let canonical = home.join(".agents/skills/a");
     assert!(matches!(
         route(&no_system_plist(&home)),
         Route::FreeFirst(..)
@@ -747,25 +791,22 @@ async fn full_uninstall_after_handover_restores_originals() {
 
     let a_real = fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir());
     let skill_md = fs::read_to_string(claude.join("SKILL.md")).ok();
-    let notes = copies_of(&home, &root, "edited");
+    let notes = copies_of(&home, &root, "edited a");
     let sidecar = claude.join(".scenery-managed.json").exists();
     let shared = fs::symlink_metadata(&canonical).is_ok();
-    let layout_left = layout.exists();
-    let sources_left = root.join("handover-sources/a").exists();
-    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
-    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-    let installed = count("SELECT COUNT(*) FROM installed_skills");
-    let names = count("SELECT COUNT(*) FROM skill_local_names");
-    let key_left = count(&format!(
-        "SELECT COUNT(*) FROM sync_state WHERE key = '{HANDOVER_VERSION_KEY_PREFIX}a'"
-    ));
-    let free_rows = local_state::list(&conn).unwrap().len();
-    drop(conn);
+    let leftovers = paid_leftovers(&state, "a");
+    let free_rows = local_state::list(&Connection::open(state.db_path.as_std_path()).unwrap())
+        .unwrap()
+        .len();
     let _ = fs::remove_dir_all(&home);
 
     result.expect("the uninstall succeeds");
     assert!(a_real, "~/.claude/skills/a is a real folder again");
-    assert_eq!(skill_md.as_deref(), Some(edited), "the edited bytes");
+    assert_eq!(
+        skill_md.as_deref(),
+        Some(edited.as_str()),
+        "the edited bytes"
+    );
     assert_eq!(
         notes,
         vec![claude.join("notes.md")],
@@ -774,9 +815,104 @@ async fn full_uninstall_after_handover_restores_originals() {
     assert!(!sidecar, "no .scenery-managed.json left");
     assert!(!shared, "~/.agents/skills/a is gone");
     assert_eq!(free_rows, 0);
-    assert_eq!(installed, 0, "the paid install row is gone");
-    assert_eq!(names, 0, "the name mapping is gone");
-    assert_eq!(key_left, 0);
-    assert!(!layout_left, "the versioned layout is gone");
-    assert!(!sources_left, "the kept source is gone");
+    assert_eq!(leftovers, NO_LEFTOVERS, "no paid-side leftovers");
+}
+
+/// Fix round 1, I1: two handed-over skills, the second cannot be restored.
+/// After the first run the first skill's files are back and its paid-side
+/// copy is gone; the second keeps everything. Once the cause is cleared, a
+/// second run finishes and nothing of either is left.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_failed_restore_still_forgets_the_handed_over_skills_it_restored() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("handed-over-two");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let edited_a = handed_over(&home, &state, "a");
+    let edited_c = handed_over(&home, &state, "c");
+    // `c`'s record names an unusable original: its restore fails.
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    let mut c = local_state::get(&conn, "skill:shared:c").unwrap().unwrap();
+    let good_paths = c.original_paths.clone();
+    c.original_paths = vec![home.join("code/c").to_string_lossy().to_string()];
+    local_state::upsert(&conn, &c).unwrap();
+    drop(conn);
+
+    let first = uninstall(&home, true).await;
+    let a_after_first = fs::read_to_string(home.join(".claude/skills/a/SKILL.md")).ok();
+    let a_left_first = paid_leftovers(&state, "a");
+    let c_left_first = paid_leftovers(&state, "c");
+    let c_tree_first = fs::read_to_string(home.join(".agents/skills/c/SKILL.md")).ok();
+
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    let mut c = local_state::get(&conn, "skill:shared:c").unwrap().unwrap();
+    c.original_paths = good_paths;
+    local_state::upsert(&conn, &c).unwrap();
+    drop(conn);
+    let second = uninstall(&home, true).await;
+    let a_after = fs::read_to_string(home.join(".claude/skills/a/SKILL.md")).ok();
+    let c_after = fs::read_to_string(home.join(".claude/skills/c/SKILL.md")).ok();
+    let c_real = fs::symlink_metadata(home.join(".claude/skills/c")).is_ok_and(|m| m.is_dir());
+    let notes_a = copies_of(&home, &root, "edited a");
+    let notes_c = copies_of(&home, &root, "edited c");
+    let shared = home
+        .join(".agents/skills")
+        .read_dir()
+        .map(|d| d.count())
+        .unwrap_or(0);
+    let a_left = paid_leftovers(&state, "a");
+    let c_left = paid_leftovers(&state, "c");
+    let _ = fs::remove_dir_all(&home);
+
+    assert!(first.is_err(), "the first run stops on c");
+    assert_eq!(a_after_first.as_deref(), Some(edited_a.as_str()));
+    assert_eq!(
+        a_left_first, NO_LEFTOVERS,
+        "a's paid copy is gone after run 1"
+    );
+    assert_eq!(c_left_first, (1, 1, 1, true, true), "c keeps everything");
+    assert_eq!(c_tree_first.as_deref(), Some(edited_c.as_str()));
+
+    second.expect("the second run finishes");
+    assert_eq!(a_after.as_deref(), Some(edited_a.as_str()));
+    assert_eq!(c_after.as_deref(), Some(edited_c.as_str()));
+    assert!(c_real);
+    assert_eq!(notes_a, vec![home.join(".claude/skills/a/notes.md")]);
+    assert_eq!(notes_c, vec![home.join(".claude/skills/c/notes.md")]);
+    assert_eq!(shared, 0, "nothing left under ~/.agents/skills");
+    assert_eq!(a_left, NO_LEFTOVERS);
+    assert_eq!(c_left, NO_LEFTOVERS);
+}
+
+/// A hand-over key left with no `synced` row (a restore cut short after the
+/// row went) is forgotten by the next uninstall.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_orphaned_hand_over_is_forgotten_by_the_next_uninstall() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("orphaned-handover");
+    manage_b(&home, &state);
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let layout = root.join("skills/z");
+    fs::create_dir_all(layout.join("versions/1.0.0")).unwrap();
+    let conn = Connection::open(state.db_path.as_std_path()).unwrap();
+    conn.execute(
+        "INSERT INTO installed_skills (skill_id, active_version, install_root) \
+         VALUES ('z', '1.0.0', ?1)",
+        [layout.to_string_lossy().to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_state (key, value) VALUES (?1, '1.0.0\th')",
+        [format!("{HANDOVER_VERSION_KEY_PREFIX}z")],
+    )
+    .unwrap();
+    drop(conn);
+
+    let result = uninstall(&home, true).await;
+    let left = paid_leftovers(&state, "z");
+    let _ = fs::remove_dir_all(&home);
+
+    result.expect("the uninstall succeeds");
+    assert_eq!(left, NO_LEFTOVERS);
 }

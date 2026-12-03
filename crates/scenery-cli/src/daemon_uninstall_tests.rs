@@ -29,8 +29,8 @@ fn fx() -> Fx {
 fn env<'a>(f: &Fx, euid: u32, remove: &'a dyn Fn() -> Result<AgentRemoval>) -> RemoveAgentEnv<'a> {
     RemoveAgentEnv {
         euid,
-        home: f.home.clone(),
-        root: f.root.clone(),
+        home: Some(f.home.clone()),
+        root: Some(f.root.clone()),
         system_plist: f.sys.clone(),
         xdg_config_home: None,
         remove,
@@ -128,4 +128,30 @@ fn daemon_uninstall_failure_exits_1_with_home_masked() {
     let msg = v["message"].as_str().unwrap();
     assert!(msg.contains("~/Library/LaunchAgents"), "{msg}");
     assert!(!msg.contains(&f.home.display().to_string()), "{msg}");
+}
+
+#[test]
+fn daemon_uninstall_without_a_home_still_prints_json() {
+    let f = fx();
+    let calls = Cell::new(0);
+    let remove = || {
+        calls.set(calls.get() + 1);
+        Ok(AgentRemoval::Removed)
+    };
+    let mut e = env(&f, 501, &remove);
+    e.home = None;
+    let (code, v) = run(&e);
+    assert_eq!(code, 1);
+    assert_eq!(v["removed"], false);
+    assert_eq!(v["command"], "remove_agent");
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(calls.get(), 0);
+    // Root is refused first, even without a home.
+    let (code, _) = run(&env(&f, 0, &remove));
+    assert_eq!(code, 2);
+    let mut e = env(&f, 0, &remove);
+    e.root = None;
+    let (code, v) = run(&e);
+    assert_eq!(code, 2);
+    assert_eq!(v["removed"], false);
 }

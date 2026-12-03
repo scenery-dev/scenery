@@ -196,7 +196,10 @@ fn free_mode_state_db_is_not_modified() {
     let out_path = tmpdir.join("scan.stdout");
     let pgid = run_scan(&home, &tmpdir, "http://127.0.0.1:9", true);
     let printed = fs::read_to_string(&out_path).unwrap();
-    assert!(!printed.contains("already installed"), "{printed}");
+    assert!(
+        !printed.contains("already installed") && !printed.contains("earlier install"),
+        "{printed}"
+    );
     assert!(printed.contains("memo"), "the scan ran: {printed}");
     let after = snapshot(&home);
     let new: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();

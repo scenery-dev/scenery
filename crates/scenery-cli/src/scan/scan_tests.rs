@@ -158,7 +158,7 @@ fn scan_skips_when_runner_present() {
     assert_eq!(code, 0);
     assert!(String::from_utf8(out)
         .unwrap()
-        .contains("already installed"));
+        .contains("Scenery data from an earlier install"));
     session.assert();
     reports.assert();
 }
@@ -285,6 +285,22 @@ fn scan_skips_with_full_runner() {
     drop(conn);
     let mut out = Vec::new();
     let code = block(run_to(args(true, false), &fx.env(501), &mut out)).unwrap();
+    assert_eq!(code, 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("Scenery data from an earlier install") && text.contains("scenery uninstall"),
+        "a saved sign-in with no agent: {text}"
+    );
+}
+
+/// An agent file (here the pkg's system plist) is an installed runner.
+#[test]
+fn scan_skips_with_an_agent_and_says_it_is_installed() {
+    let fx = Fixture::new();
+    let env = fx.env(501);
+    fs::write(&env.system_plist, "x").unwrap();
+    let mut out = Vec::new();
+    let code = block(run_to(args(true, false), &env, &mut out)).unwrap();
     assert_eq!(code, 0);
     assert!(String::from_utf8(out)
         .unwrap()

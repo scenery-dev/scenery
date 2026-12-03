@@ -102,7 +102,12 @@ fn detect_with(
     }
 }
 
-fn agent_installed(home: &Path, system_plist: &Path, xdg_config_home: Option<&Path>) -> bool {
+/// Any Scenery agent file (ours, the pkg's or a brew one). Files only.
+pub(crate) fn agent_installed(
+    home: &Path,
+    system_plist: &Path,
+    xdg_config_home: Option<&Path>,
+) -> bool {
     own_agent_installed(home, xdg_config_home)
         || foreign_agent_installed(home, system_plist, xdg_config_home)
 }
