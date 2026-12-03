@@ -15,7 +15,7 @@
 # exists), and the per-app folders macOS creates for a bundle id (Preferences,
 # Caches, HTTPStorages, Saved Application State, WebKit, Logs, Cookies). Only the
 # live runner files under Application Support/Scenery (state.db*, logs, lock and
-# socket files) are compared by name, because a running runner rewrites them.
+# socket files) are left out, because a running runner creates and rewrites them. So is com.apple.sharedfilelist, which macOS rewrites on any app launch.
 set -u
 
 [ "$#" -eq 1 ] || { echo "usage: sh smoke-app-vm.sh <Scenery.app or .dmg>" >&2; exit 2; }
@@ -102,12 +102,15 @@ snap() { # output file
         done
         if [ -d "$APPSUP" ]; then
             find "$APPSUP" -maxdepth 1 ! -path "$APPSUP" ! -name "$BID" ! -name Scenery -print |
-                while IFS= read -r p; do ls -ldT "$p" 2>/dev/null; done
+                while IFS= read -r p; do
+                    # macOS itself records every app launch (Recent Items) here.
+                    if [ "$(basename "$p")" = com.apple.sharedfilelist ]; then echo "$p"; else ls -ldT "$p" 2>/dev/null; fi
+                done
             if [ -d "$APPSUP/Scenery" ]; then
                 echo "$APPSUP/Scenery"
                 find "$APPSUP/Scenery" -maxdepth 1 ! -path "$APPSUP/Scenery" -print |
                     while IFS= read -r p; do
-                        if live "$(basename "$p")"; then echo "$p"; else ls -ldT "$p" 2>/dev/null; fi
+                        live "$(basename "$p")" || ls -ldT "$p" 2>/dev/null
                     done
             fi
         fi
