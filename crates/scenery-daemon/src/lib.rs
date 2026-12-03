@@ -409,29 +409,14 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // ── Authoring with Scenery ────────────────────────────────────────────────
     //
     // The create hook lets `scenery_create_skill` register + convert a new
-    // skill at once; the built-in skill that teaches the AI client to use it
-    // is written (or refreshed after an upgrade) before anything is scanned.
+    // skill at once. The built-in skill that teaches the AI client to use it
+    // is written by `managed_paths::signed_in_setup` (below, or at sign-in).
     managed_paths::authoring::init(Arc::new(state.clone()));
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
-        match managed_paths::builtin::ensure_builtin_skill(&state) {
-            Ok(outcome) => info!(?outcome, "startup: built-in authoring skill"),
-            Err(e) => {
-                warn!(error = %e, "startup: could not write the built-in authoring skill (non-fatal)")
-            }
-        }
-    }
 
-    // ── Active-skill self-heal ────────────────────────────────────────────────
-    //
-    // The pre-v1.0.51 `reclaim_active_skills` pass that used to run here was
-    // retired with the ~/.agents/skills pivot: the legacy installer symlink it
-    // looked for could only ever exist at the old canonical path, and
-    // `push_missing_active_skills` already covers the surviving job.
+    // Servers activated from a 2.2.0 pending hold were removed from the
+    // clients' configs; put them back.
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let one_shot_pusher = managed_paths::ManagedPathsPusher::new(&state);
-
-        // Servers activated from a 2.2.0 pending hold were removed from the
-        // clients' configs; put them back.
         for row in &activated_mcp {
             let slug = mcp_server_slug(&row.mcp_server_name);
             if let Err(e) = one_shot_pusher.push_mcp(
@@ -442,124 +427,17 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                 warn!(slug = %slug, error = %e, "startup: push_mcp for activated server failed (non-fatal)");
             }
         }
-
-        // Self-heal: re-push any active installed skill whose canonical
-        // ~/.agents/skills dir is missing (e.g. removed by the v1.0.67 cleanup
-        // pass). Installed skills must always show in every client's list.
-        match managed_paths::push_missing_active_skills(&state, &one_shot_pusher) {
-            Ok(n) if n > 0 => info!(
-                healed = n,
-                "heal: re-pushed installed skills missing from ~/.claude/skills/"
-            ),
-            Ok(_) => {}
-            Err(e) => warn!(error = %e, "heal: active-skill self-heal failed (non-fatal)"),
-        }
-
-        // Self-heal: rewrite any `scenery` MCP entry in a known AI-client
-        // config (~/.claude.json, Cursor, Windsurf, ...) whose `command` is a
-        // stale absolute path — either removed by a later `brew upgrade`, or
-        // a pre-efb7fe1 versioned Homebrew Cellar path — back to the current
-        // stable bin path. Covers machines upgraded headlessly over SSH,
-        // where the brew post_install `mcp setup` hook can't run (no
-        // D-Bus/desktop session) and a stale entry would otherwise never
-        // self-correct. Idempotent; only the `scenery` entry is touched.
-        let repaired_mcp_clients = scenery_mcp::setup::repair_stale_mcp_entries();
-        if !repaired_mcp_clients.is_empty() {
-            info!(
-                clients = ?repaired_mcp_clients,
-                "heal: rewrote stale scenery MCP command to the stable bin path"
-            );
-        }
-
-        // De-bloat: remove Scenery's own management command-skills
-        // (/scenery, /skill-*, /mcp-*) from ~/.claude/skills/. These wrap MCP
-        // tools and clutter the slash-command list; management lives in the
-        // portal. User-installed skills above are untouched.
-        match scenery_mcp::setup::uninstall_claude_skills() {
-            Ok(removed) if !removed.is_empty() => info!(
-                removed = removed.len(),
-                "debloat: removed Scenery command-skills from ~/.claude/skills/"
-            ),
-            Ok(_) => {}
-            Err(e) => warn!(error = %e, "debloat: command-skill removal failed (non-fatal)"),
-        }
     }
 
-    // ── Native-content cleanup ────────────────────────────────────────────────
+    // ── Start-up file work ────────────────────────────────────────────────────
     //
-    // Earlier builds adopted plugins from Anthropic's official marketplace
-    // (`external_plugins/`). Undo that bookkeeping before migration runs:
-    // remove our sidecars / marker rows / journal entries. Idempotent;
-    // never modifies plugin files. Failure is non-fatal.
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
-        match managed_paths::native_cleanup::cleanup_native_markers(&state) {
-            Ok(r) if r.is_noop() => {}
-            Ok(r) => info!(
-                sidecars = r.sidecars_removed,
-                native_dirs_with_state_removed = r.native_dirs_with_state_removed,
-                marker_rows = r.marker_rows_removed,
-                journal_entries = r.journal_entries_removed,
-                "managed_paths: native-marketplace cleanup complete"
-            ),
-            Err(e) => {
-                warn!(error = %e, "managed_paths: native-marketplace cleanup failed (non-fatal)")
-            }
-        }
-    }
-
-    // ── F1: Managed-paths first-run migration ─────────────────────────────────
-    //
-    // Scans ~/.claude/skills/, ~/.claude/plugins/, and ~/.claude.json; migrates
-    // anything not already tracked in `managed_path_markers`.  Run once at
-    // startup.  Failure is non-fatal — the daemon continues regardless.
-    //
-    // One-shot adoption alert surfaced to the first connecting MCP client.
-    // Headless installs (e.g. openclaw) set SCENERY_HEADLESS=1 to suppress the
-    // in-client alert and rely on the portal banner instead.
-    let pending_alert: Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let headless = std::env::var("SCENERY_HEADLESS").is_ok();
-
-    // Set SCENERY_DISABLE_FILESYSTEM_RECONCILER=1 to skip entirely (useful
-    // in tests, CI, and operator opt-out scenarios).
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
-        let state_arc_f1 = Arc::new(state.clone());
-        let registry_url_f1 = registry_url.clone();
-        match managed_paths::ManagedPathsReconciler::new(state_arc_f1, registry_url_f1) {
-            Ok(reconciler) => match reconciler.migrate_existing().await {
-                Ok(report) => {
-                    info!(
-                        plugins = report.plugins_migrated,
-                        mcps = report.mcps_migrated,
-                        errors = report.errors.len(),
-                        "managed_paths: first-run migration complete"
-                    );
-                    let adopted = report.plugins_migrated + report.mcps_migrated;
-                    if adopted > 0 && !headless {
-                        let msg = format!(
-                            "Scenery adopted {adopted} tool(s) for governance \
-                             ({} plugin(s), {} MCP server(s)). They are private \
-                             and pending IT review — review them in the portal, or run \
-                             `scenery migrate rollback` to undo.",
-                            report.plugins_migrated, report.mcps_migrated
-                        );
-                        if let Ok(mut guard) = pending_alert.lock() {
-                            *guard = Some((msg, std::time::Instant::now()));
-                        }
-                    }
-                }
-                Err(e) => warn!(
-                    error = %e,
-                    "managed_paths: migration failed; daemon continues without ownership"
-                ),
-            },
-            Err(e) => {
-                warn!(error = %e, "managed_paths: reconciler initialisation failed; skipping migration");
-            }
-        }
-    } else {
-        info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping migration");
-    }
+    // Self-heal, stale MCP entry repair, de-bloat and native cleanup, then
+    // (only on a daemon that was paired before) the built-in authoring skill
+    // and the F1 plugin/MCP migration. A never-paired daemon writes no file
+    // and uploads nothing: that work runs at sign-in (`auth/reload`) instead.
+    // The adoption alert is surfaced to connecting MCP clients.
+    let pending_alert: managed_paths::PendingAlert = Arc::new(std::sync::Mutex::new(None));
+    managed_paths::startup_file_work(&state, &registry_url, Arc::clone(&pending_alert)).await;
 
     // ── F3: Drift scanner ─────────────────────────────────────────────────────
     //

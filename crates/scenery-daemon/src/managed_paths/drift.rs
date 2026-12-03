@@ -195,6 +195,10 @@ impl DriftScanner {
 
     /// Run one drift-scan cycle: scan, apply policy, report to backend.
     pub async fn run_cycle(&self) -> Result<CycleStats> {
+        // A daemon that was never signed in reports nothing and writes nothing.
+        if super::never_paired(&self.state) {
+            return Ok(CycleStats::default());
+        }
         super::builtin::refresh_if_modified(&self.state);
         let outcomes = self.scan_once()?;
         let mode = read_policy_mode(&self.state);

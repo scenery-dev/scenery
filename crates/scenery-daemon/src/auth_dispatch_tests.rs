@@ -37,6 +37,7 @@ async fn get_port_returns_error_when_listener_not_running() {
 
 #[tokio::test]
 async fn reload_returns_inactive_without_token_and_is_idempotent() {
+    let _home = FixtureHome::enter();
     use crate::SyncController;
     use scenery_core::state::AppState;
     use scenery_mcp::aggregator::BackendRegistry;
@@ -57,7 +58,7 @@ async fn reload_returns_inactive_without_token_and_is_idempotent() {
 
     // No auth token persisted → sync must not start, and the handler must report
     // it cleanly rather than erroring.
-    let resp = handle_reload(id(), Arc::clone(&controller)).await;
+    let resp = handle_reload(id(), Arc::clone(&controller), no_alert()).await;
     assert!(resp.error.is_none(), "should not error: {:?}", resp.error);
     assert_eq!(resp.result.unwrap()["sync_active"], false);
 
@@ -76,6 +77,7 @@ async fn reload_returns_inactive_without_token_and_is_idempotent() {
 /// directly, so this exercises the exact code path the CLI hit.
 #[tokio::test]
 async fn reload_reports_active_after_credential_change_on_running_daemon() {
+    let _home = FixtureHome::enter();
     use crate::SyncController;
     use scenery_mcp::aggregator::BackendRegistry;
     use tokio::sync::broadcast;
@@ -134,7 +136,7 @@ async fn reload_reports_active_after_credential_change_on_running_daemon() {
     // with tok-1.
     scenery_core::auth::save_tokens(&state, &registry_url, "tok-1", "ref-1")
         .expect("save_tokens tok-1");
-    let resp = handle_reload(id(), Arc::clone(&controller)).await;
+    let resp = handle_reload(id(), Arc::clone(&controller), no_alert()).await;
     assert!(resp.error.is_none(), "should not error: {:?}", resp.error);
     assert_eq!(
         resp.result.unwrap()["sync_active"],
@@ -148,7 +150,7 @@ async fn reload_reports_active_after_credential_change_on_running_daemon() {
     // from above is still running — exactly what a re-pair mid-demo does.
     scenery_core::auth::save_tokens(&state, &registry_url, "tok-2", "ref-2")
         .expect("save_tokens tok-2");
-    let resp = handle_reload(id(), Arc::clone(&controller)).await;
+    let resp = handle_reload(id(), Arc::clone(&controller), no_alert()).await;
     assert!(resp.error.is_none(), "should not error: {:?}", resp.error);
     assert_eq!(
         resp.result.unwrap()["sync_active"],
@@ -170,6 +172,7 @@ async fn reload_reports_active_after_credential_change_on_running_daemon() {
 /// a false "success" alongside fixing the false "failure".
 #[tokio::test]
 async fn reload_reports_inactive_when_sse_connection_genuinely_fails() {
+    let _home = FixtureHome::enter();
     use crate::SyncController;
     use scenery_mcp::aggregator::BackendRegistry;
     use tokio::sync::broadcast;
@@ -214,7 +217,7 @@ async fn reload_reports_inactive_when_sse_connection_genuinely_fails() {
 
     scenery_core::auth::save_tokens(&state, &registry_url, "tok-1", "ref-1").expect("save_tokens");
 
-    let resp = handle_reload(id(), Arc::clone(&controller)).await;
+    let resp = handle_reload(id(), Arc::clone(&controller), no_alert()).await;
     assert!(resp.error.is_none(), "should not error: {:?}", resp.error);
     assert_eq!(
         resp.result.unwrap()["sync_active"],
@@ -381,6 +384,42 @@ async fn wait_for_callback_default_timeout_is_accepted() {
 }
 
 // ── auth/get_portal_session ──────────────────────────────────────────────────
+
+/// `auth/reload` spawns `signed_in_setup` once sync is active, which writes
+/// the built-in skill and scans `~/.claude`: point HOME at a temp dir for the
+/// test's lifetime. Taken before `KeychainOff` in every test.
+struct FixtureHome {
+    _tmp: tempfile::TempDir,
+    prev: Option<std::ffi::OsString>,
+    _g: std::sync::MutexGuard<'static, ()>,
+}
+impl FixtureHome {
+    fn enter() -> Self {
+        let g = crate::managed_paths::ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", tmp.path());
+        FixtureHome {
+            _tmp: tmp,
+            prev,
+            _g: g,
+        }
+    }
+}
+impl Drop for FixtureHome {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
+
+fn no_alert() -> crate::managed_paths::PendingAlert {
+    Arc::new(std::sync::Mutex::new(None))
+}
 
 /// Force the SQLite fallback so these tests don't pollute the real macOS
 /// keychain. Holds a global mutex so concurrent tests can't race each

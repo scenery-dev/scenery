@@ -273,6 +273,11 @@ pub async fn run_once_with(
         debug!("discoveries: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping");
         return Ok(0);
     }
+    // A daemon that was never signed in uploads nothing and converts nothing.
+    if super::never_paired(&state) {
+        debug!("discoveries: never paired — skipping");
+        return Ok(0);
+    }
 
     // The daemon runs on a current-thread Tokio executor (see the
     // spawn_blocking discipline doc at the top of `lib.rs`) — any blocking
