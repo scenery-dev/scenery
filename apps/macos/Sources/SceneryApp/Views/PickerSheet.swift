@@ -10,7 +10,7 @@ struct PickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(Copy.text(.pickerManageTitle))
+            Text(title)
                 .font(Theme.heading(24))
                 .foregroundColor(Theme.text)
             if picker.rows.isEmpty {
@@ -35,13 +35,31 @@ struct PickerSheet: View {
             HStack {
                 Spacer()
                 Button(Copy.text(.cancel), action: onCancel)
-                Button(Copy.text(.pickerManageButton)) { onConfirm(picker.selectedIds) }
+                Button(buttonLabel) { onConfirm(picker.selectedIds) }
                     .disabled(isBusy || picker.selected.isEmpty)
             }
         }
         .padding(24)
         .frame(minWidth: 520, minHeight: 420)
         .background(Theme.background)
+    }
+
+    private var title: String {
+        switch picker.mode {
+        case .manage: return Copy.text(.pickerManageTitle)
+        case .turnOff: return Copy.text(.pickerTurnOffTitle)
+        case .turnOn: return Copy.text(.pickerTurnOnTitle)
+        case .remove: return Copy.text(.pickerRemoveTitle)
+        }
+    }
+
+    private var buttonLabel: String {
+        switch picker.mode {
+        case .manage: return Copy.text(.pickerManageButton)
+        case .turnOff: return Copy.text(.turnOff)
+        case .turnOn: return Copy.text(.turnOn)
+        case .remove: return Copy.text(.remove)
+        }
     }
 
     private func binding(_ id: String) -> Binding<Bool> {

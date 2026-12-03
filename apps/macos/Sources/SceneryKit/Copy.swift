@@ -33,6 +33,12 @@ public enum CopyKey: String, CaseIterable {
     case summaryDoneOne, summaryDoneMany, summaryConflict, dismiss
     case actionNoFile, actionNoFileSave
 
+    // Turn off, turn on, remove, teams prompts
+    case turnOff, turnOn, remove, shareWithTeam, selectMenu
+    case pickerTurnOffTitle, pickerTurnOnTitle, pickerRemoveTitle
+    case removeConfirmOne, removeConfirmMany, removeConfirmButton
+    case upgradeMcp, upgradeShare, requestDemo, enableSync, close
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -132,6 +138,25 @@ public enum Copy {
         case .dismiss: return "Dismiss"
         case .actionNoFile: return "The saved scan is missing, so nothing was changed. Scan again."
         case .actionNoFileSave: return "Scenery could not save the scan to its folder, so nothing was changed. Scan again."
+
+        case .turnOff: return "Turn off"
+        case .turnOn: return "Turn on"
+        case .remove: return "Remove"
+        case .shareWithTeam: return "Share with your team"
+        case .selectMenu: return "Select..."
+        case .pickerTurnOffTitle: return "Choose what to turn off"
+        case .pickerTurnOnTitle: return "Choose what to turn on"
+        case .pickerRemoveTitle: return "Choose what to remove"
+        case .removeConfirmOne:
+            return "Remove %@? It disappears from every AI client. A backup is kept, and Restore original setup brings it back."
+        case .removeConfirmMany:
+            return "Remove %d items? They disappear from every AI client. A backup is kept, and Restore original setup brings them back."
+        case .removeConfirmButton: return "Remove"
+        case .upgradeMcp: return "Managing MCP servers is part of Scenery for teams."
+        case .upgradeShare: return "Sharing skills with your team is part of Scenery for teams."
+        case .requestDemo: return "Request a demo"
+        case .enableSync: return "Enable sync with Scenery"
+        case .close: return "Close"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

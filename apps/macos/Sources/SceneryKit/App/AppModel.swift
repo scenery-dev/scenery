@@ -1,5 +1,7 @@
 import Foundation
 
+public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
+
 public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
 
 /// What the window shows and the one runner command that may run at a time.
@@ -21,6 +23,10 @@ public final class AppModel: ObservableObject {
     @Published public var picker: PickerModel?
     /// A message for a failed action that is not a runner error.
     @Published public private(set) var actionMessage: String?
+    /// The "part of Scenery for teams" sheet, when one is open.
+    @Published public var upgradePrompt: UpgradeReason?
+    /// Ids waiting for the user's yes to a Remove.
+    @Published public private(set) var pendingRemove: [String]?
     private var conflictQueue: [ConflictGroup] = []
 
     private let runner: RunnerClient
@@ -125,8 +131,8 @@ public final class AppModel: ObservableObject {
     public func manage(ids: [String]) async {
         guard !ids.isEmpty else { return }
         picker = nil
-        await perform(markAnswered: true) { runner, file in
-            try await runner.manage(from: file, selection: .ids(ids), keep: [])
+        await run(markAnswered: true, needsFile: true) { runner, file in
+            try await runner.manage(from: file!, selection: .ids(ids), keep: [])
         }
     }
 
@@ -135,8 +141,8 @@ public final class AppModel: ObservableObject {
         guard !isBusy else { return }
         pendingConflict = nil
         conflictQueue.removeAll { $0 == g }
-        await perform(markAnswered: true) { runner, file in
-            try await runner.manage(from: file, selection: .ids(g.candidates), keep: [keep])
+        await run(markAnswered: true, needsFile: true) { runner, file in
+            try await runner.manage(from: file!, selection: .ids(g.candidates), keep: [keep])
         }
     }
 
@@ -157,6 +163,76 @@ public final class AppModel: ObservableObject {
         picker = nil
     }
 
+    // MARK: Turn off, turn on, remove, and the teams prompts
+
+    /// One action on the rows the app shows as eligible for it. Ids the
+    /// action does not apply to are dropped, so nothing the app does not
+    /// offer ever reaches the runner (an `mcp:` id never does).
+    public func perform(_ action: RowAction, on ids: [String]) async {
+        guard let inventory = saved?.snapshot.inventory else { return }
+        let rows = ResultsSections.make(inventory, managementAllowed: true).flatMap(\.rows)
+        let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        switch action {
+        case .shareWithTeam:
+            if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
+                upgradePrompt = .shareWithTeam(name: row.name)
+            }
+        case .teamsFeature:
+            promptForMcp(ids.compactMap { byId[$0] })
+        case .manage:
+            let eligible = ids.filter { byId[$0]?.actions.contains(.manage) == true }
+            if eligible.isEmpty { promptForMcp(ids.compactMap { byId[$0] }) } else { await manage(ids: eligible) }
+        case .turnOff, .turnOn, .remove:
+            let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
+            guard !eligible.isEmpty else {
+                promptForMcp(ids.compactMap { byId[$0] })
+                return
+            }
+            await run(markAnswered: true, needsFile: false) { runner, _ in
+                switch action {
+                case .turnOff: return try await runner.disable(eligible)
+                case .turnOn: return try await runner.enable(eligible)
+                default: return try await runner.remove(eligible)
+                }
+            }
+        }
+    }
+
+    /// An MCP row that is not built in opens the teams prompt; anything else
+    /// (a built-in or protected row, an unknown id) does nothing.
+    private func promptForMcp(_ rows: [RowPresentation]) {
+        if let row = rows.first(where: { $0.actions.contains(.teamsFeature) }) {
+            upgradePrompt = .mcp(name: row.name)
+        }
+    }
+
+    public func dismissUpgrade() { upgradePrompt = nil }
+
+    /// The text of the confirmation shown before a Remove.
+    public func confirmRemove(_ ids: [String]) -> String {
+        if ids.count == 1 {
+            let name = saved?.snapshot.inventory.items.first { $0.id == ids[0] }?.name
+                ?? ActionSummarizer.displayName(ids[0])
+            return Copy.format(.removeConfirmOne, name)
+        }
+        return Copy.format(.removeConfirmMany, ids.count)
+    }
+
+    /// Remove always asks first: this only records what is waiting.
+    public func requestRemove(_ ids: [String]) {
+        guard !isBusy, !ids.isEmpty else { return }
+        picker = nil
+        pendingRemove = ids
+    }
+
+    public func confirmPendingRemove() async {
+        guard let ids = pendingRemove else { return }
+        pendingRemove = nil
+        await perform(.remove, on: ids)
+    }
+
+    public func cancelRemove() { pendingRemove = nil }
+
     public func dismissSummary() {
         lastSummary = nil
         actionMessage = nil
@@ -164,15 +240,19 @@ public final class AppModel: ObservableObject {
 
     /// One runner command at a time. Runs it, shows what happened, rescans
     /// and saves. A thrown `RunnerError` leaves the saved scan alone.
-    private func perform(markAnswered mark: Bool,
-                         _ command: (RunnerClient, URL) async throws -> LocalCommandResult) async {
+    private func run(markAnswered mark: Bool, needsFile: Bool,
+                     _ command: (RunnerClient, URL?) async throws -> LocalCommandResult) async {
         guard !isBusy else { return }
         isBusy = true
         error = nil
         actionMessage = nil
         defer { isBusy = false }
         if mark { markAnswered() }
-        guard let file = fileForManage() else { return }
+        var file: URL?
+        if needsFile {
+            guard let f = fileForManage() else { return }
+            file = f
+        }
         let result: LocalCommandResult
         do {
             result = try await command(runner, file)

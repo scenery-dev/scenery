@@ -1,11 +1,11 @@
 import SceneryKit
 import SwiftUI
 
-/// One skill, plugin or MCP server. Only Manage is wired so far.
+/// One skill, plugin or MCP server, with the actions its row offers.
 struct ItemRowView: View {
     let row: RowPresentation
     let isBusy: Bool
-    let onManage: () -> Void
+    let onAction: (RowAction) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -17,14 +17,31 @@ struct ItemRowView: View {
                     .font(Theme.mono)
                     .foregroundColor(Theme.textCaption)
                 Spacer(minLength: 8)
-                if !row.stateText.isEmpty {
+                if row.actions.contains(.teamsFeature) {
+                    Button(Copy.text(.stateTeamsFeature)) { onAction(.teamsFeature) }
+                        .buttonStyle(.borderless)
+                        .font(Theme.mono)
+                        .foregroundColor(Theme.accent)
+                } else if !row.stateText.isEmpty {
                     Text(row.stateText)
                         .font(Theme.mono)
                         .foregroundColor(Theme.textSupporting)
                 }
                 if row.actions.contains(.manage) {
-                    Button(Copy.text(.pickerManageButton), action: onManage)
-                        .disabled(isBusy)
+                    Button(Copy.text(.pickerManageButton)) { onAction(.manage) }.disabled(isBusy)
+                }
+                if row.actions.contains(.turnOff) {
+                    Button(Copy.text(.turnOff)) { onAction(.turnOff) }.disabled(isBusy)
+                }
+                if row.actions.contains(.turnOn) {
+                    Button(Copy.text(.turnOn)) { onAction(.turnOn) }.disabled(isBusy)
+                }
+                if row.actions.contains(.shareWithTeam) {
+                    Button(Copy.text(.shareWithTeam)) { onAction(.shareWithTeam) }
+                        .buttonStyle(.borderless)
+                }
+                if row.actions.contains(.remove) {
+                    Button(Copy.text(.remove)) { onAction(.remove) }.disabled(isBusy)
                 }
             }
             Text(row.path)

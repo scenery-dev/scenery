@@ -26,6 +26,13 @@ struct ResultsView: View {
                         .font(Theme.mono)
                         .foregroundColor(Theme.textCaption)
                 }
+                Menu(Copy.text(.selectMenu)) {
+                    Button(Copy.text(.turnOff)) { model.openPicker(.turnOff) }
+                    Button(Copy.text(.turnOn)) { model.openPicker(.turnOn) }
+                    Button(Copy.text(.remove)) { model.openPicker(.remove) }
+                }
+                .fixedSize()
+                .disabled(isBusy)
                 Button(Copy.text(.scanAgain), action: onScanAgain)
                     .disabled(isBusy)
             }
@@ -47,7 +54,13 @@ struct ResultsView: View {
                 ForEach(ResultsSections.make(inventory, managementAllowed: true)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in
-                            ItemRowView(row: row, isBusy: isBusy) { Task { await model.manage(ids: [row.id]) } }
+                            ItemRowView(row: row, isBusy: isBusy) { action in
+                                if action == .remove {
+                                    model.requestRemove([row.id])
+                                } else {
+                                    Task { await model.perform(action, on: [row.id]) }
+                                }
+                            }
                         }
                     }
                 }
@@ -66,7 +79,14 @@ struct ResultsView: View {
         .sheet(item: pickerBinding) { _ in
             if let picker = model.picker {
                 PickerSheet(picker: picker, isBusy: isBusy,
-                            onConfirm: { ids in Task { await model.manage(ids: ids) } },
+                            onConfirm: { ids in
+                                switch picker.mode {
+                                case .manage: Task { await model.manage(ids: ids) }
+                                case .turnOff: Task { await model.perform(.turnOff, on: ids) }
+                                case .turnOn: Task { await model.perform(.turnOn, on: ids) }
+                                case .remove: model.requestRemove(ids)
+                                }
+                            },
                             onCancel: { model.cancelPicker() })
             }
         }
@@ -76,6 +96,20 @@ struct ResultsView: View {
                 onManageAll: { Task { await model.manageAll() } },
                 onChoose: { model.confirmFlagged = nil; model.openPicker(.manage) },
                 onCancel: { model.confirmFlagged = nil })
+        })
+        .background(Color.clear.sheet(item: upgradeBinding) { reason in
+            UpgradeSheet(reason: reason,
+                         onRequestDemo: { model.dismissUpgrade() },
+                         onEnableSync: { model.dismissUpgrade() },
+                         onClose: { model.dismissUpgrade() })
+        })
+        .background(Color.clear.alert(isPresented: removeBinding) {
+            Alert(title: Text(Copy.text(.remove)),
+                  message: Text(model.confirmRemove(model.pendingRemove ?? [])),
+                  primaryButton: .destructive(Text(Copy.text(.removeConfirmButton))) {
+                      Task { await model.confirmPendingRemove() }
+                  },
+                  secondaryButton: .cancel(Text(Copy.text(.cancel))) { model.cancelRemove() })
         })
         .background(Color.clear.sheet(item: conflictBinding) { group in
             ConflictSheet(
@@ -93,9 +127,26 @@ struct ResultsView: View {
         Binding(get: { model.confirmFlagged != nil }, set: { if !$0 { model.confirmFlagged = nil } })
     }
 
+    private var upgradeBinding: Binding<UpgradeReason?> {
+        Binding(get: { model.upgradePrompt }, set: { if $0 == nil { model.dismissUpgrade() } })
+    }
+
+    private var removeBinding: Binding<Bool> {
+        Binding(get: { model.pendingRemove != nil }, set: { _ in })  // the alert's buttons decide; clearing here would drop the ids before Remove runs
+    }
+
     private var conflictBinding: Binding<ConflictGroup?> {
         Binding(get: { model.pendingConflict }, set: { if $0 == nil { model.hideConflict() } })
     }
 }
 
 private struct PickerSheetID: Identifiable { let id = 0 }
+
+extension UpgradeReason: Identifiable {
+    public var id: String {
+        switch self {
+        case .mcp(let n): return "mcp:" + n
+        case .shareWithTeam(let n): return "share:" + n
+        }
+    }
+}
