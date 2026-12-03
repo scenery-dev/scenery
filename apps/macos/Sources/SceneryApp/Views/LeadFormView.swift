@@ -23,6 +23,9 @@ struct LeadFormView: View {
             if showErrors, let errors = flow?.form.errors, !errors.isEmpty {
                 ForEach(errors, id: \.self) { Text($0).font(Theme.small).foregroundColor(Theme.critical) }
             }
+            if let notice = model.registryNotice {
+                Text(notice).font(Theme.mono).foregroundColor(Theme.textCaption)
+            }
             Text(Copy.text(.leadSmallPrint))
                 .font(Theme.mono)
                 .foregroundColor(Theme.textCaption)

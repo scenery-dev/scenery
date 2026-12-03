@@ -10,7 +10,7 @@ struct NetworkAuditTests {
     /// `Data(contentsOf:)` / `String(contentsOf:)` call sites, all on file URLs in the app's own folder.
     private static let contentsOfAllowlist: Set<String> = [
         "SceneryKit/Lead/PendingLeadStore.swift", "SceneryKit/Store/ScanStore.swift",
-        "SceneryKit/Store/AppStateStore.swift",
+        "SceneryKit/Store/AppStateStore.swift", "SceneryKit/Handover/EnableRecordStore.swift",
     ]
 
     /// Every file under Sources (any extension) and the packaging scripts.

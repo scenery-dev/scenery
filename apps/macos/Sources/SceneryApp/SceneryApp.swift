@@ -40,17 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bundleURL = Bundle.main.bundleURL
         let home = FileManager.default.homeDirectoryForCurrentUser
         let runner = LiveRunner.make(bundleURL: bundleURL, environment: environment, registry: registry)
-        // FREE 3: switch to ProcessHandoverClient
-        let handover: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
+        // The plist-based answer, also the fallback when `status` is slow.
+        let plistStatus: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
             StubHandoverClient(home: home, helper: $0, registry: registry, baseEnvironment: environment)
         }
+        // FREE 3: switch to ProcessHandoverClient
+        let handover = plistStatus
         let model = AppModel(
             runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+            registry: registry,
             leads: LeadClient(registry: registry, appVersion: AppConfig.appVersion),
             pendingLeads: PendingLeadStore(folder: folder),
             reportDestination: SavePanel(), appVersion: AppConfig.appVersion,
             machineName: { Host.current().localizedName }, handover: handover,
-            bundleURL: bundleURL, home: home)
+            bundleURL: bundleURL, home: home, enableRecords: EnableRecordStore(folder: folder),
+            fallbackHandover: plistStatus)
         Task { @MainActor in await model.start() }
         self.model = model
         window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))
@@ -62,5 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// Quit (or the last window closing) during a sign-in: stop `auth
+    /// login` and remove the agent the app installed, for up to a few
+    /// seconds. Whatever is left is cleaned up at the next launch.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.enable?.isRunning == true else { return .terminateNow }
+        Task { @MainActor in
+            _ = await model.prepareToQuit(timeout: 5)
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }

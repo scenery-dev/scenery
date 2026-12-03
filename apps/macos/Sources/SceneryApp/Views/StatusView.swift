@@ -33,6 +33,9 @@ struct StatusView: View {
                         .disabled(model.isBusy)
                     Spacer()
                     if model.isBusy { ProgressView().controlSize(.small) }
+                    if !model.restoreOnStatusVisible && model.status?.hasRunner == true {
+                        Text(Copy.text(.statusManagedByIT)).font(Theme.small).foregroundColor(Theme.textSupporting)
+                    }
                     if model.restoreOnStatusVisible && (model.status?.hasRunner == true || model.handedOver) {
                         Button(Copy.text(.restoreButton)) { model.requestStatusRestore() }
                             .buttonStyle(.borderless)

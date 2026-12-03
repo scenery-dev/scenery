@@ -44,7 +44,7 @@ public enum CopyKey: String, CaseIterable {
     case restoreRefused, restoreNothing, restoreExit1
     case restoreInterrupted, restoreBodyDoneRemoved, restoreBodyDoneKept, restoreNotThere
     case restoreTitleDone, restoreTitleSetAside, restoreTitleFailed, restoreBodyDone, restoreBodyFailed
-    case restoreSetAsideIntro, showInFinder, restoreBackToResults, restoreDone, restoreStatusTitle
+    case restoreSetAsideIntro, showInFinder, restoreBackToResults, restoreDone
 
     // Report and lead form
     case getReport, leadTitleReport, leadTitleDemo, leadName, leadEmail, leadCompany, leadRole
@@ -61,6 +61,8 @@ public enum CopyKey: String, CaseIterable {
     case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusNotSynced
     case statusBackups, statusRegistry, statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
+    case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, checkingThisMac
+    case statusManagedByIT, registryNotice, statusRestoreFailed
 
     // Errors
     case tryAgain
@@ -244,7 +246,6 @@ public enum Copy {
         case .showInFinder: return "Show in Finder"
         case .restoreBackToResults: return "Back to results"
         case .restoreDone: return "Done"
-        case .restoreStatusTitle: return "Managed through sync"
 
         case .enableLine1: return "Scenery signs you in, then manages the AI tools listed above."
         case .enableLine2: return "Before managing anything it backs up the originals on this Mac."
@@ -258,7 +259,7 @@ public enum Copy {
             return "Scenery could not check how this Mac is set up, so nothing was changed. Try again."
         case .enableInstallFailed: return "Scenery could not set up its background agent."
         case .enableSignInFailed:
-            return "Sign-in didn't finish. Scenery removed what it had set up; free mode carries on as before."
+            return "Sign-in didn't finish. Scenery removed the background agent it had set up, and the skills and plugins on this Mac were not changed."
         case .enableSignInFailedKept:
             return "Sign-in didn't finish. Scenery was already set up on this Mac before you started, so nothing was removed."
         case .enableRemoveFailed:
@@ -281,9 +282,20 @@ public enum Copy {
         case .statusInstalledBrew: return "Scenery is set up on this Mac (installed with Homebrew)."
         case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."
         case .statusRestoreConfirmBody:
-            return "Scenery stops syncing on this Mac and puts back the AI tools it manages. What the runner reports is shown when it finishes."
+            return "Scenery stops and puts back the original setup of the AI tools it manages. Its data folder may stay on this Mac. What the runner reports is shown when it finishes."
         case .statusUninstallTitle: return "What the runner reported"
         case .statusExitCode: return "Exit code %d"
+        case .enableRecordFailed:
+            return "Scenery could not save its progress in its own folder, so nothing was changed. Try again."
+        case .enableLeftoverRemoved:
+            return "An earlier sign-in to Scenery did not finish. Scenery removed the background agent it had set up; your skills and plugins were not changed."
+        case .enableLeftoverNotRemoved:
+            return "An earlier sign-in to Scenery did not finish, and Scenery could not remove the background agent it had set up. It will try again next time you open Scenery."
+        case .checkingThisMac: return "Checking this Mac…"
+        case .statusManagedByIT: return "IT manages Scenery on this Mac. To remove it, ask IT."
+        case .registryNotice: return "Uses %@"
+        case .statusRestoreFailed:
+            return "Restore original setup did not finish (exit code %d). The list is updated. The runner said: %@"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

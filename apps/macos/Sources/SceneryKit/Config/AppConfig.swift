@@ -12,9 +12,19 @@ public enum AppConfig {
         registry(override: defaults.string(forKey: registryDefaultsKey))
     }
 
+    /// Only an https origin on `scenery.dev` or a subdomain of it: no
+    /// user info, port, query or fragment, and no path beyond "/".
+    /// Anything else is production.
     public static func registry(override: String?) -> URL {
-        guard let override, let url = URL(string: override.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty
+        guard let override,
+              let parts = URLComponents(string: override.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme == "https", let host = parts.host?.lowercased(),
+              host == "scenery.dev" || host.hasSuffix(".scenery.dev"),
+              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }),
+              !host.contains(".."),
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil, parts.path.isEmpty || parts.path == "/",
+              let url = URL(string: "https://\(host)")
         else { return defaultRegistry }
         return url
     }

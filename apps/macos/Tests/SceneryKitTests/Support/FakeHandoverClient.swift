@@ -14,6 +14,12 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
     var signInExit: Int32 = 0
     var uninstallResult: Result<CommandOutput, RunnerError> = .success(output(0, stdout: "Scenery uninstalled."))
     private var signedIn = false
+    /// Answers after a removal, when set.
+    var statusAfterRemove: RunnerStatus?
+    var removeResult = AgentRemoval(schema: 1, removed: true, presence: .none, message: "")
+    /// `status()` waits this long first (nanoseconds).
+    var statusDelay: UInt64 = 0
+    private var removedAgent = false
 
     init(status: Result<RunnerStatus, RunnerError>) {
         statusResult = status
@@ -33,7 +39,9 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
 
     func status() async throws -> RunnerStatus {
         record(.status)
+        if statusDelay > 0 { try? await Task.sleep(nanoseconds: statusDelay) }
         if signedIn, let after = statusAfterSignIn { return after }
+        if removedAgent, let after = statusAfterRemove { return after }
         return try statusResult.get()
     }
 
@@ -51,7 +59,8 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
 
     func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
         record(.removeAgent)
-        return AgentRemoval(schema: 1, removed: true, presence: .none, message: "")
+        if removeResult.removed { removedAgent = true }
+        return removeResult
     }
 
     func fullUninstall() async throws -> CommandOutput {

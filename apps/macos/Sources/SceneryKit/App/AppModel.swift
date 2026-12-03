@@ -66,6 +66,16 @@ public final class AppModel: ObservableObject {
     private let handover: HandoverClient?
     private let bundleURL: URL
     private let home: URL
+    private let registry: URL
+    private let enableRecords: EnableRecordStore
+    private let fallbackHandover: HandoverClient?
+    private let statusTimeout: UInt64
+    /// The app's own agent from an unfinished sign-in could not be removed
+    /// at launch: free mode carries on and the next launch tries again.
+    private var leftoverAgent = false
+
+    /// One line shown at launch (an unfinished earlier sign-in).
+    @Published public private(set) var launchNotice: String?
 
     /// The runner's status, read at launch (nil: free mode, or it could not be read).
     @Published public private(set) var status: RunnerStatus?
@@ -87,11 +97,14 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isSubmittingLead = false
 
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
+                registry: URL = AppConfig.defaultRegistry,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
                 reportDestination: ReportDestination? = nil, appVersion: String = "dev",
                 machineName: @escaping () -> String? = { nil }, handover: HandoverClient? = nil,
                 bundleURL: URL = Bundle.main.bundleURL,
-                home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+                home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                enableRecords: EnableRecordStore? = nil, fallbackHandover: HandoverClient? = nil,
+                statusTimeout: UInt64 = 5_000_000_000) {
         self.runner = runner
         self.scans = scans
         self.appState = appState
@@ -103,6 +116,15 @@ public final class AppModel: ObservableObject {
         self.handover = handover
         self.bundleURL = bundleURL
         self.home = home
+        self.registry = registry
+        self.enableRecords = enableRecords ?? EnableRecordStore(folder: nil)
+        self.fallbackHandover = fallbackHandover
+        self.statusTimeout = statusTimeout
+    }
+
+    /// Names the registry when it is not production (Enable screen, lead form).
+    public var registryNotice: String? {
+        registry == AppConfig.defaultRegistry ? nil : Copy.format(.registryNotice, registry.absoluteString)
     }
 
     /// Asks the runner's status (an error counts as free mode), loads the
@@ -111,14 +133,58 @@ public final class AppModel: ObservableObject {
         saved = scans.load()
         questionAnswered = appState.load().questionAnswered
         status = await readStatus()
-        route = LaunchRouter.route(status: status, saved: saved)
+        await finishLeftoverEnable()
+        route = leftoverAgent ? (saved == nil ? .welcome : .results) : LaunchRouter.route(status: status, saved: saved)
         isStarting = false
         Task { await retryPendingLeads() }
     }
 
+    /// An Enable that never finished (quit, crash): when the runner is not
+    /// signed in, the agent the app installed is removed and free mode
+    /// carries on; when it is signed in, the record is simply cleared.
+    private func finishLeftoverEnable() async {
+        // Without a helper nothing can be removed: keep the record for later.
+        guard let record = enableRecords.load(), let handover else { return }
+        guard status?.signedIn != true, record.appInstalledAgent else {
+            try? enableRecords.clear()
+            return
+        }
+        if let removal = try? await handover.removeAgentAfterFailedSignIn(), removal.removed {
+            try? enableRecords.clear()
+            launchNotice = Copy.text(.enableLeftoverRemoved)
+            status = await readStatus()
+        } else {
+            leftoverAgent = true
+            launchNotice = Copy.text(.enableLeftoverNotRemoved)
+        }
+    }
+
+    public func dismissLaunchNotice() { launchNotice = nil }
+
+    private enum StatusOutcome { case status(RunnerStatus), failed, timedOut }
+
+    /// `status()` with a short timeout; past it, the plist-based answer.
+    /// A thrown error is free mode (nil).
     private func readStatus() async -> RunnerStatus? {
         guard let handover else { return nil }
-        return try? await handover.status()
+        let timeout = statusTimeout
+        let outcome = await withTaskGroup(of: StatusOutcome.self) { group -> StatusOutcome in
+            group.addTask {
+                do { return .status(try await handover.status()) } catch { return .failed }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeout)
+                return .timedOut
+            }
+            let first = await group.next() ?? .failed
+            group.cancelAll()
+            return first
+        }
+        switch outcome {
+        case .status(let s): return s
+        case .failed: return nil
+        case .timedOut: return try? await fallbackHandover?.status()
+        }
     }
 
     private func refreshStatus() async {
@@ -130,7 +196,7 @@ public final class AppModel: ObservableObject {
     /// Free-mode Manage, skill Turn off and Remove, and the post-scan
     /// question. Off under a full runner (from status or the last report).
     public var managementAllowed: Bool {
-        LaunchRouter.managementAllowed(status) && !handedOver && lastPresence != .fullRunner
+        (leftoverAgent || LaunchRouter.managementAllowed(status)) && !handedOver && lastPresence != .fullRunner
     }
 
     /// "Enable sync with Scenery" (otherwise the Status button).
@@ -510,7 +576,7 @@ public final class AppModel: ObservableObject {
     /// Opens the Enable screen (from Results or the teams prompt).
     public func openEnable() {
         guard let handover, !isBusy, enableVisible else { return }
-        enable = EnableModel(client: handover, bundleURL: bundleURL, home: home)
+        enable = EnableModel(client: handover, bundleURL: bundleURL, home: home, records: enableRecords)
         route = .enableSync
     }
 
@@ -529,14 +595,31 @@ public final class AppModel: ObservableObject {
         await enable.signIn()
         if enable.phase == .done {
             handedOver = true
+            leftoverAgent = false
             status = enable.finalStatus ?? status
             route = .status
         } else {
             await refreshStatus()
+            // An agent of the app's that could not be removed stays
+            // recorded; free mode carries on around it.
+            leftoverAgent = enableRecords.load()?.appInstalledAgent == true
         }
     }
 
     public func cancelEnable() { enable?.cancel() }
+
+    /// Quit or window close: stops a running sign-in and waits (bounded)
+    /// for its undo. Returns whether nothing is left running; if it is
+    /// not, the launch-time rule cleans up next time.
+    public func prepareToQuit(timeout: TimeInterval) async -> Bool {
+        guard let enable, enable.isRunning else { return true }
+        enable.cancel()
+        let deadline = Date().addingTimeInterval(timeout)
+        while enable.isRunning && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return !enable.isRunning
+    }
 
     /// Back from the Enable screen (not while it runs).
     public func closeEnable() {
@@ -563,6 +646,7 @@ public final class AppModel: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         error = nil
+        actionMessage = nil
         do {
             let out = try await handover.fullUninstall()
             let parts = [out.stdout, out.stderr]
@@ -570,6 +654,11 @@ public final class AppModel: ObservableObject {
                 .filter { !$0.isEmpty }
             let code = out.terminatedBySignal ? 128 + out.exitCode : out.exitCode
             uninstallOutcome = UninstallOutcome(exitCode: code, text: parts.joined(separator: "\n\n"))
+            if code != 0 {
+                // It may have restored part of the setup: show fresh rows and say so.
+                actionMessage = Copy.format(.statusRestoreFailed, Int(code), parts.joined(separator: " "))
+                if saved != nil, let fresh = try? await runner.inventory() { adopt(fresh) }
+            }
             if code == 0 {
                 try? scans.delete()
                 try? appState.delete()

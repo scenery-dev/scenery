@@ -287,7 +287,7 @@ struct EnableModelTests {
         #expect(!ranRestoreOrUninstall(e.calls))
         #expect(m.phase == .failed(Copy.text(.enableSignInFailed)))
         #expect(Copy.text(.enableSignInFailed)
-            == "Sign-in didn't finish. Scenery removed what it had set up; free mode carries on as before.")
+            == "Sign-in didn't finish. Scenery removed the background agent it had set up, and the skills and plugins on this Mac were not changed.")
     }
 
     @Test func failed_login_with_the_future_runner_uses_remove_agent() async throws {
@@ -325,13 +325,19 @@ struct EnableModelTests {
         #expect(!ranRestoreOrUninstall(e.calls))
     }
 
-    @Test func install_failure_runs_nothing_else() async throws {
+    /// `daemon install` can fail after writing its plist (bootstrap), so a
+    /// failed install also runs the agent removal (a no-op when nothing was
+    /// written), and nothing else.
+    @Test func install_failure_removes_only_the_agent() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let e = ScriptedExecutor { _ in output(1, stderr: "daemon install failed: no LaunchAgents") }
+        let e = ScriptedExecutor { args in
+            args == installArgv ? output(1, stderr: "daemon install failed: no LaunchAgents") : output(0)
+        }
         let m = model(stub(home, e), home: home)
         await m.signIn()
-        #expect(e.calls == [installArgv])
+        #expect(e.calls == [installArgv, ["daemon", "uninstall"]])
+        #expect(!ranRestoreOrUninstall(e.calls))
         #expect(m.phase == .failed("daemon install failed: no LaunchAgents"))
     }
 

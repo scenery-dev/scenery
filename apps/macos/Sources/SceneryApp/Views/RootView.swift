@@ -14,6 +14,20 @@ struct RootView: View {
                             retryDisabled: model.isBusy)
                     .padding([.horizontal, .top], 24)
             }
+            if let notice = model.launchNotice {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(notice)
+                        .font(Theme.small)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
+                }
+                .padding(12)
+                .background(Theme.card)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+                .padding([.horizontal, .top], 24)
+            }
             screen
         }
         .frame(minWidth: 720, minHeight: 480)
@@ -22,7 +36,13 @@ struct RootView: View {
 
     @ViewBuilder private var screen: some View {
         if model.isStarting {
-            Spacer()
+            VStack(spacing: 12) {
+                Spacer()
+                ProgressView().controlSize(.small)
+                Text(Copy.text(.checkingThisMac)).font(Theme.mono).foregroundColor(Theme.textCaption)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
         } else {
             routed
         }

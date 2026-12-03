@@ -41,6 +41,9 @@ public struct ProcessExecutor: CommandExecutor {
         let stopper = ProcessStopper(process)
         // Cancelling the calling task stops the process (SIGTERM, then
         // SIGKILL after the grace period); its output is still returned.
+        // Only the browser sign-in is ever cancelled: run `local` commands
+        // from unstructured tasks so a view going away cannot stop one
+        // half done.
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let run = ProcessRun(continuation: continuation)

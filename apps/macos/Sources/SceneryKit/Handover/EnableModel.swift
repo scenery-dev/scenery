@@ -24,11 +24,15 @@ public final class EnableModel: ObservableObject {
     private let bundleURL: URL
     private let home: URL
     private let retryDelay: UInt64
+    private let records: EnableRecordStore
     private var handle: SignInHandle?
     private var cancelRequested = false
 
-    public init(client: HandoverClient, bundleURL: URL, home: URL, signInRetryDelay: UInt64 = 1_000_000_000) {
+    /// `records` keeps "enable in progress" in the app's folder; nil keeps it in memory.
+    public init(client: HandoverClient, bundleURL: URL, home: URL, records: EnableRecordStore? = nil,
+                signInRetryDelay: UInt64 = 1_000_000_000) {
         self.client = client
+        self.records = records ?? EnableRecordStore(folder: nil)
         self.bundleURL = bundleURL
         self.home = home
         self.retryDelay = signInRetryDelay
@@ -46,28 +50,45 @@ public final class EnableModel: ObservableObject {
             return
         }
         phase = .installing
-        // Whether an agent is already there decides whether a failure may
-        // remove it: only an agent this app installed is ever removed.
-        let before: RunnerStatus
-        do {
-            before = try await client.status()
-        } catch {
-            phase = .failed(Copy.text(.enableStatusFailed))
-            return
+        // Whether the agent is the app's to remove comes from the record:
+        // a retry after a failed removal must not mistake the app's own
+        // agent for one that was there before.
+        let record: EnableRecord
+        if let existing = records.load() {
+            record = existing
+        } else {
+            let before: RunnerStatus
+            do {
+                before = try await client.status()
+            } catch {
+                phase = .failed(Copy.text(.enableStatusFailed))
+                return
+            }
+            record = EnableRecord(agentExisted: before.hasRunner)
+            do {
+                // On disk before the agent exists, so a quit or crash can be undone at the next launch.
+                try records.save(record)
+            } catch {
+                phase = .failed(Copy.text(.enableRecordFailed))
+                return
+            }
         }
-        let installsAgent = !before.hasRunner
 
-        let install: CommandOutput
+        let install: CommandOutput?
         do {
             install = try await client.installAgent()
         } catch {
-            phase = .failed(Copy.text(.enableInstallFailed))
-            return
+            install = nil
         }
-        guard !install.terminatedBySignal, install.exitCode == 0 else {
-            // Nothing to undo: the agent was not installed.
-            let text = String(decoding: install.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            phase = .failed(text.isEmpty ? Copy.text(.enableInstallFailed) : text)
+        guard let install, !install.terminatedBySignal, install.exitCode == 0 else {
+            // `daemon install` can fail after writing its plist: remove it
+            // anyway (a no-op when nothing was written).
+            let text = install.map { String(decoding: $0.stderr, as: UTF8.self) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let removed = await removeIfAppInstalled(record)
+            let message = removed ? (text.isEmpty ? Copy.text(.enableInstallFailed) : text) : Copy.text(.enableRemoveFailed)
+            phase = .failed(message)
+            failureText = message
             return
         }
 
@@ -88,12 +109,14 @@ public final class EnableModel: ObservableObject {
             if code != 2 { break }
         }
 
-        if code == 0 && !cancelRequested {
+        // `auth login` exited 0: signed in, even if Cancel came late.
+        if code == 0 {
+            try? records.clear()
             finalStatus = try? await client.status()
             phase = .done
             return
         }
-        await undo(installsAgent: installsAgent)
+        await undo(record)
     }
 
     /// Cancel while signing in: stops `auth login`; `signIn()` then removes the agent.
@@ -103,14 +126,30 @@ public final class EnableModel: ObservableObject {
         handle?.cancel()
     }
 
-    private func undo(installsAgent: Bool) async {
-        var text = Copy.text(.enableSignInFailedKept)
-        if installsAgent {
-            let removal = try? await client.removeAgentAfterFailedSignIn()
-            text = removal?.removed == true ? Copy.text(.enableSignInFailed) : Copy.text(.enableRemoveFailed)
+    private func undo(_ record: EnableRecord) async {
+        let text: String
+        if record.appInstalledAgent {
+            text = await removeIfAppInstalled(record) ? Copy.text(.enableSignInFailed) : Copy.text(.enableRemoveFailed)
+        } else {
+            _ = await removeIfAppInstalled(record)
+            text = Copy.text(.enableSignInFailedKept)
         }
         phase = cancelRequested ? .cancelled : .failed(text)
         failureText = text
+    }
+
+    /// Removes the agent when the record says the app installed it, and
+    /// clears the record once that is done (or the agent was never the
+    /// app's). A failed removal keeps the record for a retry or the next
+    /// launch. Returns whether nothing of the app's is left.
+    private func removeIfAppInstalled(_ record: EnableRecord) async -> Bool {
+        guard record.appInstalledAgent else {
+            try? records.clear()
+            return true
+        }
+        guard let removal = try? await client.removeAgentAfterFailedSignIn(), removal.removed else { return false }
+        try? records.clear()
+        return true
     }
 
     /// The text shown for `.failed` and `.cancelled`.

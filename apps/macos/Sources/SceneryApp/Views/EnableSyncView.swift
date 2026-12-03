@@ -36,6 +36,9 @@ struct EnableSyncView: View {
                 .buttonStyle(.link)
                 .disabled(enable.isRunning)
             }
+            if let notice = model.registryNotice {
+                Text(notice).font(Theme.mono).foregroundColor(Theme.textCaption)
+            }
             outcome
             Spacer()
             HStack {
