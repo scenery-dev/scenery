@@ -285,3 +285,73 @@ fn caps_item_count_and_body_size() {
     enforce_limits(&mut items, 5, one + 10);
     assert_eq!(items.len(), 1);
 }
+
+// ── Free-mode skills ──────────────────────────────────────────────────────────
+
+#[test]
+fn free_mode_skill_is_reported_plain_not_suspicious() {
+    use crate::managed_paths::local::{self, LocalOutcome, SkillSource};
+    let fx = Fixture::new();
+    // The real data dir under this HOME, as `scenery local manage` uses it.
+    let data = AppState::resolve_root_dir().unwrap();
+    let state = AppState::bootstrap_in(data.clone()).unwrap();
+    let r = local::manage_skill(
+        &state,
+        &fx.home,
+        "notes",
+        &[SkillSource {
+            id: "skill:claude:notes".into(),
+            path: fx.home.join(".claude/skills/notes"),
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert_eq!(r[0].result, LocalOutcome::Managed, "{}", r[0].message);
+    assert!(fx
+        .home
+        .join(".agents/skills/notes/.scenery-managed.json")
+        .is_file());
+
+    let notes = |items: &[DiscoveryItem]| -> DiscoveryItem {
+        let found: Vec<_> = kinds(items, "skill")
+            .into_iter()
+            .filter(|i| i.slug == "notes")
+            .collect();
+        assert_eq!(found.len(), 1, "{items:?}");
+        found[0].clone()
+    };
+    let suspicious = |i: &DiscoveryItem| {
+        i.detail
+            .as_ref()
+            .and_then(|d| d.get("suspicious_reason"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+
+    // With the real `state.db`: a plain skill, classified like any other.
+    let item = notes(&fx.collect(false));
+    assert_eq!(suspicious(&item), None, "{:?}", item.detail);
+    let deploy = kinds(&fx.collect(false), "skill")
+        .into_iter()
+        .find(|i| i.slug == "deploy")
+        .unwrap();
+    assert_eq!(
+        item.detail, deploy.detail,
+        "same classifier detail as a plain skill"
+    );
+
+    // Without it, the sidecar alone proves nothing.
+    drop(state);
+    fs::remove_dir_all(data.as_std_path()).unwrap();
+    let item = notes(&fx.collect(false));
+    assert_eq!(
+        suspicious(&item).as_deref(),
+        Some("unverified_managed_marker"),
+        "{:?}",
+        item.detail
+    );
+    assert!(
+        !data.as_std_path().exists(),
+        "the scan created the data dir"
+    );
+}

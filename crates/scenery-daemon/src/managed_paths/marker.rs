@@ -73,6 +73,10 @@ impl Provenance {
     pub fn is_builtin(&self) -> bool {
         self.origin.as_deref() == Some(ORIGIN_BUILTIN)
     }
+
+    pub fn is_local_managed(&self) -> bool {
+        self.origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED)
+    }
 }
 
 /// Row in the `managed_path_markers` SQLite table.
@@ -323,6 +327,17 @@ pub fn is_auto_managed_path(conn: &Connection, dir: &Path) -> bool {
 pub fn is_builtin_path(conn: &Connection, dir: &Path) -> bool {
     match tracked_marker_for_path(conn, "skill", dir) {
         Ok(Some(row)) => marker_provenance(conn, &row.path).is_builtin(),
+        _ => false,
+    }
+}
+
+/// Is the skill directory `dir` managed by free mode (`origin =
+/// 'local_managed'`) according to the DB row (never the marker file)?
+/// Canonicalised lookup like [`tracked_marker_for_path`]; a DB error answers
+/// `false`.
+pub fn is_local_managed_path(conn: &Connection, dir: &Path) -> bool {
+    match tracked_marker_for_path(conn, "skill", dir) {
+        Ok(Some(row)) => marker_provenance(conn, &row.path).is_local_managed(),
         _ => false,
     }
 }

@@ -482,3 +482,48 @@ fn the_fingerprint_ignores_listing_order_but_not_content_or_identity() {
     assert_ne!(fp(&a, "d", "u"), fp(&a, "d2", "u"));
     assert_ne!(fp(&a, "d", "u"), fp(&a, "d", "u2"));
 }
+
+// ── Free-mode skills are never discovered ─────────────────────────────────────
+
+#[test]
+fn free_mode_rows_are_never_discovered() {
+    use crate::managed_paths::local::{self, LocalOutcome};
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "alpha");
+    fm::free_mode_skill(&env, "beta");
+    let conn = env.conn();
+    let agents = env.home.join(".agents/skills");
+    let roots = vec![agents.clone(), env.home.join(".claude/skills")];
+
+    // The `enable` window: the tree is back, the marker row is not yet.
+    conn.execute(
+        "DELETE FROM managed_path_markers WHERE path = ?1",
+        [agents.join("alpha").to_string_lossy()],
+    )
+    .unwrap();
+    // A removed skill whose name the user then created again.
+    let r = local::remove_skill(&env.state, &env.home, "skill:shared:beta");
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+    fs::create_dir_all(agents.join("beta")).unwrap();
+    fs::write(
+        agents.join("beta/SKILL.md"),
+        "---\nname: beta\ndescription: new\n---\nnew body\n",
+    )
+    .unwrap();
+
+    let items = collect_discoveries_in(&conn, &roots);
+    let slugs: Vec<&str> = items
+        .iter()
+        .filter(|i| i.kind == "skill")
+        .map(|i| i.slug.as_str())
+        .collect();
+    assert!(
+        !slugs.contains(&"alpha"),
+        "free-mode skill discovered: {slugs:?}"
+    );
+    assert!(
+        slugs.contains(&"beta"),
+        "re-created skill missing: {slugs:?}"
+    );
+}

@@ -368,6 +368,11 @@ pub fn find_local_skill(state: &AppState, name: &str) -> Option<LocalSkill> {
         .collect();
     for m in rows {
         let prov = marker::marker_provenance(&conn, &m.path);
+        // A free-mode skill is not a branch of anything until the hand-over:
+        // merge, share, history and rollback answer as for an unknown skill.
+        if prov.is_local_managed() {
+            continue;
+        }
         let rid = local_edits::registry_id_for(state, &m, &prov);
         if m.slug == name || rid == name {
             let st = local_edits::load(&conn, &rid).unwrap_or_default();
@@ -955,7 +960,7 @@ pub fn save_unsynced_branch_edits(
             continue;
         }
         let prov = marker::marker_provenance(&conn, &path);
-        if prov.is_auto_managed() || prov.is_builtin() {
+        if prov.is_auto_managed() || prov.is_builtin() || prov.is_local_managed() {
             continue;
         }
         let m = ManagedPathMarker {

@@ -14,10 +14,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
 
-struct Env {
+pub(super) struct Env {
     _tmp: TempDir,
-    home: PathBuf,
-    state: AppState,
+    pub(super) home: PathBuf,
+    pub(super) state: AppState,
     prev_home: Option<std::ffi::OsString>,
     prev_killswitch: Option<std::ffi::OsString>,
     prev_extra_roots: Option<std::ffi::OsString>,
@@ -25,7 +25,7 @@ struct Env {
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -49,11 +49,11 @@ impl Env {
         }
     }
 
-    fn conn(&self) -> Connection {
+    pub(super) fn conn(&self) -> Connection {
         Connection::open(&self.state.db_path).unwrap()
     }
 
-    fn sign_in(&self, url: &str) {
+    pub(super) fn sign_in(&self, url: &str) {
         scenery_core::auth::save_tokens(&self.state, url, "tok", "ref").unwrap();
         self.state.set_sync_state("device_id", "dev-1").unwrap();
     }
@@ -81,7 +81,7 @@ fn no_alert() -> PendingAlert {
 }
 
 /// A skill managed by free mode (`scenery local manage`).
-fn free_mode_skill(env: &Env, slug: &str) {
+pub(super) fn free_mode_skill(env: &Env, slug: &str) {
     let dir = env.home.join(".claude/skills").join(slug);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -139,7 +139,7 @@ fn plugin_and_mcp(env: &Env) {
 }
 
 /// Every entry under `root`: kind, mode, bytes or link target.
-fn tree(root: &Path) -> BTreeMap<String, String> {
+pub(super) fn tree(root: &Path) -> BTreeMap<String, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -199,7 +199,7 @@ fn rows(env: &Env) -> BTreeMap<String, Vec<String>> {
 }
 
 /// One mock per method on every path, each expecting no call.
-async fn no_calls(server: &mut mockito::Server) -> Vec<mockito::Mock> {
+pub(super) async fn no_calls(server: &mut mockito::Server) -> Vec<mockito::Mock> {
     let mut mocks = Vec::new();
     for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
         mocks.push(

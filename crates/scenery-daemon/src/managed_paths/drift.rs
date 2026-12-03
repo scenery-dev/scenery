@@ -495,13 +495,17 @@ impl DriftScanner {
             {
                 continue;
             }
-            // The built-in `authoring-with-scenery` skill is Scenery-owned: it is
-            // never drift-reported or quarantined. A modified copy is simply
-            // re-written from the embedded content ([`super::builtin`]).
-            if marker.kind == "skill"
-                && super::marker::marker_provenance(&conn, &marker.path).is_builtin()
-            {
-                continue;
+            if marker.kind == "skill" {
+                let prov = super::marker::marker_provenance(&conn, &marker.path);
+                // The built-in `authoring-with-scenery` skill is Scenery-owned: it
+                // is never drift-reported or quarantined. A modified copy is
+                // simply re-written from the embedded content ([`super::builtin`]).
+                // A free-mode skill (`local_managed`) belongs to free mode until
+                // the hand-over: no hash, upload, link check, quarantine, report
+                // or "deleted" drop.
+                if prov.is_builtin() || prov.is_local_managed() {
+                    continue;
+                }
             }
             out.push(classify(&self.state, &conn, &marker));
         }

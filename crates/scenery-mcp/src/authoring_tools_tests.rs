@@ -728,3 +728,36 @@ fn a_symlink_inside_the_root_pointing_outside_is_refused() {
     assert_eq!(r.is_error, Some(true));
     assert!(text(&r).contains("not a skill folder"), "{}", text(&r));
 }
+
+#[test]
+fn share_refuses_local_managed_folder() {
+    let env = Env::new();
+    let dir = env.own_skill("notes", "body");
+    let conn = Connection::open(&env.state.db_path).unwrap();
+    conn.execute(
+        "UPDATE managed_path_markers SET origin = 'local_managed', skill_id = NULL, \
+         skill_uuid = NULL WHERE path = ?1",
+        [dir.to_string_lossy().to_string()],
+    )
+    .unwrap();
+    let mut server = Server::new();
+    let url = server.url();
+    env.login(&url);
+    let none = server
+        .mock("POST", Matcher::Any)
+        .with_status(500)
+        .expect(0)
+        .create();
+    for args in [
+        serde_json::json!({"name": "notes"}),
+        serde_json::json!({"path": dir.to_string_lossy()}),
+    ] {
+        let r = call("scenery_share_skill", args, &env, &Some(url.clone()));
+        assert_eq!(r.is_error, Some(true));
+        assert_eq!(
+            text(&r),
+            "Scenery is still setting this skill up for sync; try again in a few minutes."
+        );
+    }
+    none.assert();
+}

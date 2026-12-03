@@ -418,6 +418,31 @@ fn is_builtin_dir(state: &AppState, dir: &Path) -> bool {
     matches!(origin, Some(Some(o)) if o == "builtin")
 }
 
+/// Is this folder managed by free mode (marker row `origin = 'local_managed'`,
+/// at its path or its canonical path)? It has no registry identity until the
+/// signed-in daemon takes it over.
+fn is_local_managed_dir(state: &AppState, dir: &Path) -> bool {
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return false;
+    };
+    let key = dir.to_string_lossy().to_string();
+    let canon = std::fs::canonicalize(dir)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| key.clone());
+    let free = [&key, &canon].into_iter().any(|k| {
+        conn.query_row(
+            "SELECT origin FROM managed_path_markers WHERE path = ?1 AND kind = 'skill'",
+            [k],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .as_deref()
+            == Some("local_managed")
+    });
+    free
+}
+
 fn pack(dir: &Path) -> Result<Vec<u8>, String> {
     scenery_core::pack::pack_dir_to_tar_gz_no_links(dir).map_err(|e| format!("{e:#}"))
 }
@@ -563,6 +588,11 @@ fn handle_share(
     if is_builtin_dir(state, &dir) || slug == authoring::BUILTIN_SLUG {
         return ToolCallResult::error_result(
             "authoring-with-scenery is built into Scenery and cannot be shared.",
+        );
+    }
+    if is_local_managed_dir(state, &dir) {
+        return ToolCallResult::error_result(
+            "Scenery is still setting this skill up for sync; try again in a few minutes.",
         );
     }
     let url = registry(registry_url);

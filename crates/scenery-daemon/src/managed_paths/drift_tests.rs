@@ -1038,3 +1038,44 @@ fn link_integrity_false_when_diverged_copy_carries_a_forged_marker() {
 
     assert!(!super::check_link_integrity("demo", &hex_sha256(b"managed")).unwrap());
 }
+
+// ── Free-mode skills are left to free mode ────────────────────────────────────
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn drift_ignores_local_managed_skills() {
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "alpha");
+    let mut server = mockito::Server::new_async().await;
+    let mocks = fm::no_calls(&mut server).await;
+    let url = server.url();
+    env.sign_in(&url);
+    env.state
+        .set_sync_state("managed_paths_mode", "quarantine")
+        .unwrap();
+    let prev_settle = std::env::var_os("SCENERY_LOCAL_EDIT_SETTLE_SECS");
+    std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", "0");
+    let dir = env.home.join(".agents/skills/alpha");
+    fs::write(dir.join("SKILL.md"), "---\nname: alpha\n---\nmy edit\n").unwrap();
+    let before = fm::tree(&env.home);
+
+    let scanner = DriftScanner::new(std::sync::Arc::new(env.state.clone()), url.clone()).unwrap();
+    let outcomes = scanner.scan_once().unwrap();
+    let stats = scanner.run_cycle().await.unwrap();
+    match prev_settle {
+        Some(v) => std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", v),
+        None => std::env::remove_var("SCENERY_LOCAL_EDIT_SETTLE_SECS"),
+    }
+
+    assert!(
+        outcomes.iter().all(|o| o.slug != "alpha"),
+        "free-mode skill classified: {outcomes:?}"
+    );
+    assert_eq!(stats.drifted, 0);
+    assert_eq!(fm::tree(&env.home), before, "HOME changed");
+    assert!(!env.home.join(".claude/.scenery-quarantine").exists());
+    for m in mocks {
+        m.assert_async().await;
+    }
+}

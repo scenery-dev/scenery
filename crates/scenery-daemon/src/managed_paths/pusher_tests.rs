@@ -2136,3 +2136,91 @@ fn push_skill_into_a_missing_dir_keeps_existing_row_provenance() {
     assert_eq!(prov.skill_id.as_deref(), Some("sid"));
     assert_eq!(prov.skill_uuid.as_deref(), Some("uuid-1"));
 }
+
+// ── Free-mode skills: never overwritten or deleted ────────────────────────────
+
+/// Every `managed_path_markers` row, for before/after comparisons.
+fn marker_rows(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT path, slug, origin, tree_hash, source_sha256 FROM managed_path_markers ORDER BY path")
+        .unwrap();
+    stmt.query_map([], |r| {
+        Ok(format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}",
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, String>(4)?
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+#[test]
+fn catalog_push_refuses_a_local_managed_dir() {
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "a");
+    let before = fm::tree(&env.home);
+    let rows_before = marker_rows(&env.conn());
+
+    let pusher = ManagedPathsPusher::new(&env.state);
+    let files = vec![TreeFile {
+        rel: "prompts/p.md".into(),
+        bytes: b"catalog".to_vec(),
+        executable: false,
+    }];
+    let err = pusher
+        .push_skill_files(
+            "a",
+            Some("inst-1"),
+            b"---\nname: a\n---\ncatalog",
+            &files,
+            false,
+        )
+        .unwrap_err();
+    let free = err
+        .downcast_ref::<FreeModeSkill>()
+        .unwrap_or_else(|| panic!("not FreeModeSkill: {err:#}"));
+    assert_eq!(free.path, env.home.join(".agents/skills/a"));
+    assert_eq!(
+        err.to_string(),
+        "managed in free mode; Scenery syncs it shortly"
+    );
+    // The in-place adopt variant is refused too.
+    let err = pusher
+        .push_skill_files("a", None, b"---\nname: a\n---\ncatalog", &files, true)
+        .unwrap_err();
+    assert!(err.downcast_ref::<FreeModeSkill>().is_some(), "{err:#}");
+
+    assert_eq!(fm::tree(&env.home), before, "HOME changed");
+    assert_eq!(marker_rows(&env.conn()), rows_before);
+}
+
+#[test]
+fn revoke_of_same_slug_keeps_local_managed_dir() {
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "a");
+    let before = fm::tree(&env.home);
+    let rows_before = marker_rows(&env.conn());
+
+    let pusher = ManagedPathsPusher::new(&env.state);
+    let err = pusher.remove_skill_for_revoke("a").unwrap_err();
+    assert!(err.downcast_ref::<FreeModeSkill>().is_some(), "{err:#}");
+    let err = pusher.remove_skill("a").unwrap_err();
+    assert!(err.downcast_ref::<FreeModeSkill>().is_some(), "{err:#}");
+    // A user uninstall (`scenery skill uninstall a`) answers the same.
+    let err = crate::managed_paths::own_uninstall::uninstall_projection_detailed(&env.state, "a")
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "managed in free mode; Scenery syncs it shortly"
+    );
+
+    assert_eq!(fm::tree(&env.home), before, "HOME changed");
+    assert_eq!(marker_rows(&env.conn()), rows_before);
+}

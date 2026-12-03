@@ -572,6 +572,7 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
     // Built once per scan: looking each directory up row-by-row canonicalised
     // every marker row per skill (quadratic in the skill count).
     let mut markers = load_marker_index(conn);
+    let free_mode = free_mode_skill_paths(conn);
     let classify_ctx = ClassifyContext::from_env().for_scan();
     for root in roots {
         if !root.exists() {
@@ -583,6 +584,10 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
             Ok(found) => {
                 for mut item in found {
                     let path = Path::new(&item.source_path);
+                    if is_free_mode_path(&free_mode, path) {
+                        debug!(slug = %item.slug, "discoveries: free-mode skill — skipping");
+                        continue;
+                    }
                     // Scenery's own built-in skill is never discovered, whatever
                     // its content hash says (a modified copy is rewritten, not
                     // reported as suspicious).
@@ -661,6 +666,50 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
     }
 
     items
+}
+
+/// The `~/.agents/skills/<slug>` path (raw and canonical) of every free-mode
+/// skill: a `local_items` skill row in any state but `removed`. Free mode owns
+/// these even while no marker row says so (`enable` puts the tree back before
+/// it writes the row). A row whose path is not exactly
+/// `~/.agents/skills/<slug>` is ignored. A missing table or a failed query
+/// gives an empty set.
+fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf> {
+    let mut out = std::collections::HashSet::new();
+    let Some(agents) = super::paths::agents_skills_dir() else {
+        return out;
+    };
+    let rows: Vec<(String, Option<String>)> = conn
+        .prepare(
+            "SELECT slug, canonical_path FROM local_items \
+             WHERE kind = 'skill' AND state != 'removed'",
+        )
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    for (slug, canonical) in rows {
+        if scenery_core::safe_path::validate_single_component("skill name", &slug).is_err() {
+            continue;
+        }
+        let expected = agents.join(&slug);
+        if canonical.as_deref().map(Path::new) != Some(expected.as_path()) {
+            continue;
+        }
+        if let Ok(c) = fs::canonicalize(&expected) {
+            out.insert(c);
+        }
+        out.insert(expected);
+    }
+    out
+}
+
+/// Is `path` (or what it resolves to) one of [`free_mode_skill_paths`]?
+fn is_free_mode_path(free_mode: &std::collections::HashSet<PathBuf>, path: &Path) -> bool {
+    !free_mode.is_empty()
+        && (free_mode.contains(path)
+            || fs::canonicalize(path).is_ok_and(|c| free_mode.contains(&c)))
 }
 
 /// The skill marker rows, indexed once per scan. A DB error yields an empty

@@ -824,3 +824,21 @@ async fn a_cleared_branch_installs_the_catalog_version_only_when_no_edits_would_
     .unwrap();
     assert!(evs.is_empty());
 }
+
+// ── Free-mode skills are not branches ─────────────────────────────────────────
+
+#[test]
+fn branch_tools_ignore_local_managed() {
+    use crate::managed_paths::unpaired_tests as fm;
+    let env = fm::Env::new();
+    fm::free_mode_skill(&env, "alpha");
+    let dir = env.home.join(".agents/skills/alpha");
+    fs::write(dir.join("SKILL.md"), "---\nname: alpha\n---\nmy edit\n").unwrap();
+
+    assert!(find_local_skill(&env.state, "alpha").is_none());
+    assert!(!has_unsynced_branch_edits(&env.state, "alpha"));
+    let dest = env.home.join("Scenery-uninstall-test");
+    assert!(save_unsynced_branch_edits(&env.state, &dest, None).is_empty());
+    assert!(save_unsynced_branch_edits(&env.state, &dest, Some("alpha")).is_empty());
+    assert!(!dest.exists());
+}

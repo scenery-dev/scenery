@@ -111,6 +111,22 @@ impl std::fmt::Display for DirtyLocalEdit {
 
 impl std::error::Error for DirtyLocalEdit {}
 
+/// A write or delete aimed at a directory whose marker row is `local_managed`:
+/// free mode owns it until the hand-over to sync, so the paid paths (catalog
+/// install, revoke, heal, user uninstall) leave it exactly as it is.
+#[derive(Debug)]
+pub struct FreeModeSkill {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for FreeModeSkill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("managed in free mode; Scenery syncs it shortly")
+    }
+}
+
+impl std::error::Error for FreeModeSkill {}
+
 // ── ManagedPathsPusher ────────────────────────────────────────────────────────
 
 /// Pushes Scenery-managed items into Claude Code's native directories.
@@ -261,6 +277,23 @@ impl ManagedPathsPusher {
             .unwrap_or(false)
     }
 
+    /// `Err(FreeModeSkill)` when `dir`'s marker row is `local_managed`: free
+    /// mode owns that tree until the hand-over, so no paid write or delete may
+    /// touch it, its sidecar or its links. A DB that cannot be opened answers
+    /// "not free mode"; the ownership checks then refuse on their own.
+    fn refuse_free_mode(&self, dir: &Path) -> Result<()> {
+        let free = Connection::open(&self.db_path)
+            .map(|c| super::marker::is_local_managed_path(&c, dir))
+            .unwrap_or(false);
+        if free {
+            warn!(path = %dir.display(), "pusher: skill is managed in free mode; left as it is");
+            return Err(anyhow::Error::new(FreeModeSkill {
+                path: dir.to_path_buf(),
+            }));
+        }
+        Ok(())
+    }
+
     /// True iff `link` is a copy of the DB-owned `canonical` (see
     /// `marker::db_owns_link_copy`).
     fn owns_link_copy(&self, canonical: &Path, link: &Path) -> bool {
@@ -303,6 +336,7 @@ impl ManagedPathsPusher {
 
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
+        self.refuse_free_mode(&skill_dir)?;
         let mut conversion: Option<super::conversion::Conversion> = None;
         // Ownership is the state DB's call (a row at this exact path), never
         // the `.scenery-managed.json` file: any skill author can ship one.
@@ -652,6 +686,8 @@ impl ManagedPathsPusher {
         }
         scenery_core::safe_path::validate_single_component("skill slug", slug)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Before the lock and before any link is touched.
+        self.refuse_free_mode(&resolve_skills_dir()?.join(slug))?;
         // Held to the end: drift must not see the directory gone while the
         // row is still present (it would report a false "deleted").
         let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;

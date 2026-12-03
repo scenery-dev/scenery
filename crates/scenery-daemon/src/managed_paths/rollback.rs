@@ -191,6 +191,17 @@ pub async fn rollback(
 
         info!(slug = %item.slug, kind = %item.kind, "rollback: restoring item");
 
+        // A skill free mode manages under this name is free mode's: restoring
+        // an old backup would delete it (through the Claude-path link).
+        if item.kind == "skill" && is_free_mode_skill(state, home, &item.slug) {
+            warn!(slug = %item.slug, "rollback: skill is managed in free mode; left as it is");
+            report.errors.push(RollbackError {
+                slug: item.slug.clone(),
+                message: "managed in free mode; left as it is".to_string(),
+            });
+            continue;
+        }
+
         // ── 1. Restore files ──────────────────────────────────────────────────
         let original_path = PathBuf::from(&item.original_path);
         let backup_path = PathBuf::from(&item.backup_path);
@@ -565,6 +576,19 @@ fn restore_item(
     Ok(())
 }
 
+/// Does `<home>/.agents/skills/<slug>` carry a `local_managed` marker row?
+/// A DB that cannot be opened answers `false`.
+fn is_free_mode_skill(state: &AppState, home: &Path, slug: &str) -> bool {
+    Connection::open(&state.db_path)
+        .map(|c| {
+            super::marker::is_local_managed_path(
+                &c,
+                &home.join(".agents").join("skills").join(slug),
+            )
+        })
+        .unwrap_or(false)
+}
+
 /// Recursively copy `src` directory into `dest`. Symlink-safe: links are
 /// copied as links and never followed, special files are skipped.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
@@ -582,6 +606,9 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
 /// nothing and drift keeps governing the orphaned row. `(kind, slug)` is
 /// stable across the pivot and across any future relocation.
 ///
+/// A free-mode row (`origin = 'local_managed'`) is never deleted: free mode
+/// owns that skill.
+///
 /// Returns the number of rows deleted, so the caller can tell a real cleanup
 /// from a silent no-match.
 ///
@@ -591,7 +618,8 @@ fn delete_db_marker(db_path: &camino::Utf8PathBuf, kind: &str, slug: &str) -> Re
         Connection::open(db_path).context("rollback: failed to open state DB for marker delete")?;
     let deleted = conn
         .execute(
-            "DELETE FROM managed_path_markers WHERE kind = ?1 AND slug = ?2",
+            "DELETE FROM managed_path_markers WHERE kind = ?1 AND slug = ?2 \
+             AND (origin IS NULL OR origin != 'local_managed')",
             rusqlite::params![kind, slug],
         )
         .context("rollback: failed to delete managed_path_markers row")?;
@@ -751,7 +779,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS auth_tokens (id INTEGER PRIMARY KEY, registry_url TEXT, access_token TEXT, refresh_token TEXT, expires_at INTEGER);
              CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT);
-             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT);",
+             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT, origin TEXT);",
         )
         .unwrap();
         drop(conn);
@@ -849,7 +877,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS auth_tokens (id INTEGER PRIMARY KEY, registry_url TEXT, access_token TEXT, refresh_token TEXT, expires_at INTEGER);
              CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT);
-             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT);",
+             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT, origin TEXT);",
         )
         .unwrap();
         // The row as the later move re-keyed it: canonical path.
@@ -950,7 +978,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS auth_tokens (id INTEGER PRIMARY KEY, registry_url TEXT, access_token TEXT, refresh_token TEXT, expires_at INTEGER);
              CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT);
-             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT);",
+             CREATE TABLE IF NOT EXISTS managed_path_markers (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, source_sha256 TEXT, migrated_at TEXT, origin TEXT);",
         )
         .unwrap();
         drop(conn);
@@ -1040,7 +1068,7 @@ mod tests {
              CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT); \
              CREATE TABLE IF NOT EXISTS managed_path_markers \
                 (path TEXT PRIMARY KEY, kind TEXT, slug TEXT, installation_id TEXT, \
-                 source_sha256 TEXT, migrated_at TEXT);",
+                 source_sha256 TEXT, migrated_at TEXT, origin TEXT);",
         )
         .unwrap();
         // Insert a fake token so the HTTP leg fires.
@@ -1113,6 +1141,71 @@ mod tests {
             catalog_err.is_some(),
             "expected an error entry for the 500 catalog DELETE; errors: {:?}",
             report.errors
+        );
+    }
+
+    // ── Free-mode skills ──────────────────────────────────────────────────────
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn migrate_rollback_keeps_local_managed_row() {
+        use crate::managed_paths::unpaired_tests as fm;
+        let env = fm::Env::new();
+        fm::free_mode_skill(&env, "alpha");
+        let home = env.home.clone();
+        let ts = "2025-07-19T000000Z";
+        let run_dir = home.join(".claude/.scenery-backup").join(ts);
+        let backup_dir = run_dir.join("skills/alpha");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::write(backup_dir.join("SKILL.md"), b"an old F1 backup").unwrap();
+        let claude_path = home.join(".claude/skills/alpha");
+        let item = ManifestItem {
+            kind: "skill".to_string(),
+            slug: "alpha".to_string(),
+            original_path: claude_path.to_string_lossy().to_string(),
+            backup_path: backup_dir.to_string_lossy().to_string(),
+            f2_marker_path: claude_path.to_string_lossy().to_string(),
+            catalog_skill_id: None,
+            installation_id: None,
+        };
+        append_manifest_item(&run_dir, ts, item).unwrap();
+        let canonical = home.join(".agents/skills/alpha");
+        let skill_before = fm::tree(&canonical);
+        let count = |c: &Connection| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'alpha' AND origin = 'local_managed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count(&env.conn()), 1);
+
+        // The row delete by kind+slug never takes a free-mode row.
+        assert_eq!(
+            delete_db_marker(&env.state.db_path, "skill", "alpha").unwrap(),
+            0
+        );
+        assert_eq!(count(&env.conn()), 1);
+
+        // A whole rollback leaves the skill, its link and its row alone.
+        let report = rollback(&env.state, "http://127.0.0.1:9", &home, ts, None)
+            .await
+            .unwrap();
+        assert!(report.restored.is_empty(), "{report:?}");
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.slug == "alpha" && e.message.contains("free mode")),
+            "{report:?}"
+        );
+        assert_eq!(count(&env.conn()), 1);
+        assert_eq!(fm::tree(&canonical), skill_before);
+        assert!(claude_path.is_symlink());
+        assert!(
+            backup_dir.join("SKILL.md").is_file(),
+            "the old backup is kept"
         );
     }
 }

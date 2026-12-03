@@ -9,7 +9,7 @@
 //! and the batch is cut to the backend's report limits.
 
 use super::discoveries::{self, DiscoveryItem};
-use super::{mcp_discovery, paths, scanner};
+use super::{foreign, marker, mcp_discovery, paths, scanner};
 use anyhow::Result;
 use std::path::Path;
 use tracing::warn;
@@ -29,7 +29,9 @@ pub const MAX_ITEMS_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
 /// `GET /scan/session`: redacted MCP args travel only when it is true.
 ///
 /// Reads only. The marker DB is in memory and starts empty, so nothing is
-/// treated as Scenery-managed and nothing is written anywhere.
+/// treated as Scenery-managed and nothing is written anywhere. The one read of
+/// the real `state.db` (read-only, only when it exists) reports a free-mode
+/// skill as a plain skill instead of a suspicious one.
 pub fn collect_for_scan(
     home: &Path,
     registry_url: &str,
@@ -37,6 +39,7 @@ pub fn collect_for_scan(
 ) -> Result<Vec<DiscoveryItem>> {
     let conn = scenery_core::state::ephemeral_schema_connection()?;
     let mut items = discoveries::collect_discoveries_in(&conn, &discoveries::extra_roots());
+    unflag_free_mode_skills(&mut items);
     let clients = scenery_mcp::setup::detect_ai_clients();
     for mcp in
         mcp_discovery::collect_mcp_discoveries_in(&conn, &clients, registry_url, include_args)
@@ -52,6 +55,56 @@ pub fn collect_for_scan(
     }
     enforce_limits(&mut items, MAX_REPORT_ITEMS, MAX_ITEMS_BYTES);
     Ok(items)
+}
+
+/// A skill whose sidecar names it Scenery-managed reads as suspicious
+/// (`unverified_managed_marker`) against the empty in-memory schema. When the
+/// real `state.db` (opened read-only, only if it exists) has a `local_managed`
+/// row at its path, free mode manages it: it is reported as a plain skill with
+/// its classifier detail instead. Never skipped. Any DB failure leaves the
+/// items as they are.
+fn unflag_free_mode_skills(items: &mut [DiscoveryItem]) {
+    let flagged = |i: &DiscoveryItem| {
+        i.kind == "skill"
+            && i.detail
+                .as_ref()
+                .and_then(|d| d.get("suspicious_reason"))
+                .and_then(|v| v.as_str())
+                == Some("unverified_managed_marker")
+    };
+    if !items.iter().any(flagged) {
+        return;
+    }
+    let Some(conn) = open_state_db_read_only() else {
+        return;
+    };
+    let ctx = foreign::ClassifyContext::from_env().for_scan();
+    for item in items.iter_mut().filter(|i| flagged(i)) {
+        let path = Path::new(&item.source_path);
+        if marker::is_local_managed_path(&conn, path) {
+            item.detail = foreign::classify_skill(path, &item.slug, &ctx)
+                .treatment
+                .detail();
+        }
+    }
+}
+
+/// This user's `state.db`, read-only, when the file exists. Never creates it.
+fn open_state_db_read_only() -> Option<rusqlite::Connection> {
+    let db = scenery_core::state::AppState::resolve_root_dir()
+        .ok()?
+        .join("state.db");
+    if !db.as_std_path().is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        db.as_std_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    conn.busy_timeout(std::time::Duration::from_millis(100))
+        .ok()?;
+    Some(conn)
 }
 
 /// Top-level and marketplace plugins as `kind: "plugin"` items. `detail`
