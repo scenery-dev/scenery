@@ -1,0 +1,56 @@
+import Foundation
+
+/// A scan as decoded, plus the exact bytes the runner printed (saved and
+/// passed back to `manage --from`).
+public struct InventorySnapshot: Equatable {
+    public let inventory: Inventory
+    public let raw: Data
+
+    public init(inventory: Inventory, raw: Data) {
+        self.inventory = inventory
+        self.raw = raw
+    }
+}
+
+/// A `scenery local` report and its exit code: 0 done, 1 something failed,
+/// 2 refused, 3 changed or conflict (rescan or ask).
+public struct LocalCommandResult: Equatable {
+    public let report: LocalReport
+    public let exitCode: Int32
+
+    public init(report: LocalReport, exitCode: Int32) {
+        self.report = report
+        self.exitCode = exitCode
+    }
+}
+
+public enum ManageSelection: Equatable {
+    case all
+    case ids([String])
+}
+
+public enum RunnerError: Error, Equatable {
+    /// No helper binary was found.
+    case helperMissing
+    /// The helper printed JSON whose `"schema"` is not 1 (nil: no schema).
+    case incompatibleSchema(Int?)
+    /// Killed by a signal, or the output is not the expected JSON.
+    case unreadableOutput(exitCode: Int32, stderr: String)
+    /// Exit 2 with no JSON: the helper did not accept the arguments.
+    case usage(stderr: String)
+    /// `inventory` exit 2: run as root.
+    case rootRefused
+    case timedOut(command: String)
+    case launchFailed(String)
+}
+
+/// Everything the app asks of the runner. One implementation runs the
+/// bundled helper; tests use fakes.
+public protocol RunnerClient: Sendable {
+    func inventory() async throws -> InventorySnapshot
+    func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult
+    func disable(_ ids: [String]) async throws -> LocalCommandResult
+    func enable(_ ids: [String]) async throws -> LocalCommandResult
+    func remove(_ ids: [String]) async throws -> LocalCommandResult
+    func restore() async throws -> LocalCommandResult
+}

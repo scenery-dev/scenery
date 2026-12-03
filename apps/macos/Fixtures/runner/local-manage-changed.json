@@ -1,0 +1,13 @@
+{
+  "command": "manage",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:drafts",
+      "message": "This skill changed after it was scanned. Nothing was touched; scan again.",
+      "result": "changed"
+    }
+  ],
+  "schema": 1
+}

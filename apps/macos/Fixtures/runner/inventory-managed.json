@@ -1,0 +1,140 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:claude-code:github",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "github",
+      "paid_only": true,
+      "path": "~/.claude.json#github",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "enabled": true,
+      "id": "plugin:claude-code:acme-toolkit@acme",
+      "kind": "plugin",
+      "marketplace": "acme",
+      "name": "acme-toolkit",
+      "paid_only": false,
+      "path": "~/.claude/plugins/cache/acme/acme-toolkit/1.0.0",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "not_checked",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": null,
+      "enabled": null,
+      "id": "plugin:claude-code:github@claude-plugins-official",
+      "kind": "plugin",
+      "marketplace": "claude-plugins-official",
+      "name": "github",
+      "paid_only": false,
+      "path": "~/.claude/plugins/cache/claude-plugins-official/github/1.0.0",
+      "protected": true,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [
+          {
+            "location": "SKILL.md:5",
+            "message": "downloads content and pipes it to a shell or interpreter",
+            "rule_id": "skill.download_and_execute",
+            "severity": "critical"
+          }
+        ],
+        "ruleset_version": "1",
+        "status": "findings",
+        "worst": "critical"
+      },
+      "client": "shared",
+      "content_hash": "ea1c6eae5f414107ea701e020ec7e66600c629efda9ed2a0643ca08304d0234d",
+      "enabled": null,
+      "id": "skill:shared:fetcher",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "fetcher",
+      "paid_only": false,
+      "path": "~/.agents/skills/fetcher",
+      "protected": false,
+      "state": "managed"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "644d8279bff81dffe08a4b7f318612f55438b7157380f53881649af3c45f82d0",
+      "enabled": null,
+      "id": "skill:shared:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.agents/skills/notes",
+      "protected": false,
+      "state": "managed"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "1d711d2f1dda96bbd63d9c64fb74276d49cd1985b3b6482c1a608691e69539f1",
+      "enabled": null,
+      "id": "skill:shared:pdf-tools",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "pdf-tools",
+      "paid_only": false,
+      "path": "~/.agents/skills/pdf-tools",
+      "protected": false,
+      "state": "managed"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

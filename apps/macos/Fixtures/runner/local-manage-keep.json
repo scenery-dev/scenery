@@ -1,0 +1,19 @@
+{
+  "command": "manage",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:notes",
+      "message": "Replaced by the copy you kept (~/.agents/skills/notes). This copy is backed up at ~/Library/Application Support/Scenery/restore-backups/TS/adopted/notes.",
+      "result": "managed"
+    },
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "Managed. The shared copy is now ~/.agents/skills/notes; Claude Code links to it. The original is backed up at ~/Library/Application Support/Scenery/restore-backups/TS/adopted/notes.",
+      "result": "managed"
+    }
+  ],
+  "schema": 1
+}

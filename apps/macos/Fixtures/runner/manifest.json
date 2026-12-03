@@ -1,0 +1,151 @@
+[
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-unmanaged.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--all",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "local-manage-conflict.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--id",
+      "skill:claude-code:notes",
+      "--id",
+      "skill:shared:notes",
+      "--keep",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-manage-keep.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-managed.json"
+  },
+  {
+    "argv": [
+      "local",
+      "disable",
+      "skill:shared:pdf-tools",
+      "plugin:claude-code:acme-toolkit@acme",
+      "plugin:claude-code:github@claude-plugins-official",
+      "mcp:claude-code:github",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-disable.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-disabled.json"
+  },
+  {
+    "argv": [
+      "local",
+      "enable",
+      "skill:shared:pdf-tools",
+      "plugin:claude-code:acme-toolkit@acme",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-enable.json"
+  },
+  {
+    "argv": [
+      "local",
+      "remove",
+      "skill:shared:fetcher",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-remove.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--id",
+      "skill:claude-code:drafts",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "local-manage-changed.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-restore.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-restore-nothing.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--all",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "local-manage-refused.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "local-restore-refused.json"
+  },
+  {
+    "argv": [
+      "local",
+      "disable",
+      "plugin:claude-code:acme-toolkit@acme",
+      "--json"
+    ],
+    "exit": 1,
+    "file": "local-disable-failed.json"
+  }
+]

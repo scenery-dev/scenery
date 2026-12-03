@@ -1,0 +1,37 @@
+{
+  "command": "manage",
+  "presence": "none",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:fetcher",
+      "message": "Managed. The shared copy is now ~/.agents/skills/fetcher; Claude Code links to it. The original is backed up at ~/Library/Application Support/Scenery/restore-backups/TS/adopted/fetcher.",
+      "result": "managed"
+    },
+    {
+      "candidates": [
+        "skill:claude-code:notes",
+        "skill:shared:notes"
+      ],
+      "id": "skill:claude-code:notes",
+      "message": "These copies differ. Choose which one to keep; nothing was changed.",
+      "result": "conflict"
+    },
+    {
+      "candidates": [],
+      "id": "skill:claude-code:pdf-tools",
+      "message": "Managed. The shared copy is now ~/.agents/skills/pdf-tools; Claude Code links to it. The original is backed up at ~/Library/Application Support/Scenery/restore-backups/TS/adopted/pdf-tools.",
+      "result": "managed"
+    },
+    {
+      "candidates": [
+        "skill:claude-code:notes",
+        "skill:shared:notes"
+      ],
+      "id": "skill:shared:notes",
+      "message": "These copies differ. Choose which one to keep; nothing was changed.",
+      "result": "conflict"
+    }
+  ],
+  "schema": 1
+}

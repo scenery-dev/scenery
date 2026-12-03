@@ -1,0 +1,13 @@
+{
+  "command": "disable",
+  "presence": "none",
+  "results": [
+    {
+      "candidates": [],
+      "id": "plugin:claude-code:acme-toolkit@acme",
+      "message": "~/.claude/settings.json is not valid JSON (key must be a string at line 1 column 2). Nothing was changed.",
+      "result": "failed"
+    }
+  ],
+  "schema": 1
+}

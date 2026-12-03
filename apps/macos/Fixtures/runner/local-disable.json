@@ -1,0 +1,31 @@
+{
+  "command": "disable",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:pdf-tools",
+      "message": "Turned off. No AI client sees it now; the files are kept at ~/Library/Application Support/Scenery/disabled/pdf-tools and come back with turn on.",
+      "result": "disabled"
+    },
+    {
+      "candidates": [],
+      "id": "plugin:claude-code:acme-toolkit@acme",
+      "message": "Turned off in Claude Code. `scenery local enable` turns it back on.",
+      "result": "off"
+    },
+    {
+      "candidates": [],
+      "id": "plugin:claude-code:github@claude-plugins-official",
+      "message": "This plugin comes from Anthropic's official marketplace and is left alone.",
+      "result": "protected"
+    },
+    {
+      "candidates": [],
+      "id": "mcp:claude-code:github",
+      "message": "MCP servers are listed but not managed in free mode; nothing was changed.",
+      "result": "paid_only"
+    }
+  ],
+  "schema": 1
+}

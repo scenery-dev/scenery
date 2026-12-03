@@ -1,0 +1,13 @@
+{
+  "command": "manage",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:solo",
+      "message": "Scenery is already managing this Mac",
+      "result": "refused"
+    }
+  ],
+  "schema": 1
+}

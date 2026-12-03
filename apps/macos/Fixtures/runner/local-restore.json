@@ -1,0 +1,28 @@
+{
+  "command": "restore",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:fetcher",
+      "message": "Put back at ~/.claude/skills/fetcher.",
+      "result": "restored"
+    },
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "Put back at ~/.agents/skills/notes, ~/.claude/skills/notes.",
+      "result": "restored"
+    },
+    {
+      "candidates": [],
+      "id": "skill:shared:pdf-tools",
+      "message": "Restored. ~/.claude/skills/pdf-tools now holds something else, so it was left as it is; Scenery's copy is at ~/Scenery-restored/pdf-tools.",
+      "result": "restored"
+    }
+  ],
+  "schema": 1,
+  "set_aside": [
+    "~/Scenery-restored/pdf-tools"
+  ]
+}

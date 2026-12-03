@@ -122,6 +122,10 @@ With a full runner present, `manage`, `remove`, `restore` and skill `disable` re
 
 Exit codes, in order of precedence: 1 at least one `failed`. 3 at least one `changed` or `conflict` (rescan or ask). 2 usage error, run as root, or a full-runner refusal (usage and root always give 2). 0 every result is a success or a no-op. `--json` prints `{"schema": 1, "command", "presence", "results", "set_aside"}`; `set_aside` is only for `restore`. Tests: `crates/scenery-cli/tests/local_footprint.rs` (fixture home, real binary).
 
+## Scenery for Mac app (free mode, plan 4)
+
+`apps/macos/` is a Swift package (Command Line Tools only, no Xcode, no third-party packages, macOS 12 floor): library `SceneryKit` (models, `RunnerClient` / `ProcessRunnerClient` that runs the bundled helper with `--json`, `Copy` table holding every user-facing string, `Theme`) and the thin executable `SceneryApp` (AppKit lifecycle hosting SwiftUI views; a SwiftUI `WindowGroup` would write a prefs plist at launch). The app talks to the runner only through `Scenery.app/Contents/MacOS/scenery` and never reads the runner's data dir; its own folder is `~/Library/Application Support/dev.scenery.mac/`. Tests: `apps/macos/scripts/test.sh` (wraps `swift test` with the Testing.framework flags the Command Line Tools need and fails when zero tests run). Bundle: `scripts/build-app.sh --no-dmg` → `dist/Scenery.app` (ad-hoc signed). Runner JSON fixtures live once in `apps/macos/Fixtures/runner/` and are checked against the real binary by `crates/scenery-cli/tests/app_contract.rs` (macOS only); after a change to `inventory`/`local` JSON, regenerate with `SCENERY_UPDATE_APP_FIXTURES=1 cargo test -p scenery-cli --test app_contract`, review the diff, and rerun the Swift tests.
+
 ## Releasing
 
 After bumping the workspace `Cargo.toml` version, tag `vX.Y.Z` and push the tag

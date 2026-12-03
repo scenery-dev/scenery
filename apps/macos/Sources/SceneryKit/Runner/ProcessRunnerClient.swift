@@ -1,0 +1,107 @@
+import Foundation
+
+/// Runs the bundled `scenery` helper with `--json`. The parent environment
+/// is passed through unchanged (`HOME` included) plus
+/// `SCENERY_REGISTRY_URL`, and only output with `"schema": 1` is read.
+public struct ProcessRunnerClient: RunnerClient {
+    static let inventoryTimeout: TimeInterval = 120
+    static let localTimeout: TimeInterval = 300
+
+    private let helper: URL
+    private let registry: URL
+    private let executor: CommandExecutor
+    private let baseEnvironment: [String: String]
+
+    public init(helper: URL, registry: URL, executor: CommandExecutor = ProcessExecutor(),
+                baseEnvironment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.helper = helper
+        self.registry = registry
+        self.executor = executor
+        self.baseEnvironment = baseEnvironment
+    }
+
+    private var environment: [String: String] {
+        var env = baseEnvironment
+        env["SCENERY_REGISTRY_URL"] = registry.absoluteString
+        return env
+    }
+
+    public func inventory() async throws -> InventorySnapshot {
+        let out = try await executor.run(
+            helper, ["inventory", "--json"], environment: environment, timeout: Self.inventoryTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 { throw RunnerError.rootRefused }
+        let inventory = try decode(Inventory.self, out)
+        return InventorySnapshot(inventory: inventory, raw: out.stdout)
+    }
+
+    public func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult {
+        var args = ["manage", "--from", inventoryFile.path]
+        switch selection {
+        case .all:
+            args.append("--all")
+        case .ids(let ids):
+            for id in ids { args += ["--id", id] }
+        }
+        for k in keep { args += ["--keep", k] }
+        return try await local(args)
+    }
+
+    public func disable(_ ids: [String]) async throws -> LocalCommandResult {
+        try await local(["disable"] + ids)
+    }
+
+    public func enable(_ ids: [String]) async throws -> LocalCommandResult {
+        try await local(["enable"] + ids)
+    }
+
+    public func remove(_ ids: [String]) async throws -> LocalCommandResult {
+        try await local(["remove"] + ids)
+    }
+
+    public func restore() async throws -> LocalCommandResult {
+        try await local(["restore"])
+    }
+
+    /// `scenery local <args> --json`. Exit 0, 1, 2 and 3 all carry a report;
+    /// exit 2 with nothing on stdout is a usage error.
+    private func local(_ args: [String]) async throws -> LocalCommandResult {
+        let out = try await executor.run(
+            helper, ["local"] + args + ["--json"], environment: environment, timeout: Self.localTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 && isBlank(out.stdout) {
+            throw RunnerError.usage(stderr: text(out.stderr))
+        }
+        let report = try decode(LocalReport.self, out)
+        guard (0...3).contains(out.exitCode) else { throw unreadable(out) }
+        return LocalCommandResult(report: report, exitCode: out.exitCode)
+    }
+
+    private struct SchemaProbe: Decodable {
+        let schema: Int?
+    }
+
+    /// Checks `"schema"` before reading the payload, so a newer helper's
+    /// output is reported as incompatible rather than as unreadable.
+    private func decode<T: Decodable>(_ type: T.Type, _ out: CommandOutput) throws -> T {
+        let decoder = RunnerJSON.decoder()
+        guard let probe = try? decoder.decode(SchemaProbe.self, from: out.stdout) else {
+            throw unreadable(out)
+        }
+        guard probe.schema == 1 else { throw RunnerError.incompatibleSchema(probe.schema) }
+        guard let value = try? decoder.decode(T.self, from: out.stdout) else { throw unreadable(out) }
+        return value
+    }
+
+    private func unreadable(_ out: CommandOutput) -> RunnerError {
+        .unreadableOutput(exitCode: out.exitCode, stderr: text(out.stderr))
+    }
+
+    private func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func isBlank(_ data: Data) -> Bool {
+        text(data).isEmpty
+    }
+}

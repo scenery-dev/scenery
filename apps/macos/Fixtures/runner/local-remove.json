@@ -1,0 +1,13 @@
+{
+  "command": "remove",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:fetcher",
+      "message": "Removed. A backup of it is at ~/Library/Application Support/Scenery/restore-backups/TS/adopted/fetcher; restore puts it back.",
+      "result": "removed"
+    }
+  ],
+  "schema": 1
+}

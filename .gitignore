@@ -14,3 +14,4 @@ state.db
 state.db-*
 agent.sock
 /target-linux
+/dist

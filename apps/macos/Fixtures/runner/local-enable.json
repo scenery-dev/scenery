@@ -1,0 +1,19 @@
+{
+  "command": "enable",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:pdf-tools",
+      "message": "Turned on. The shared copy is back at ~/.agents/skills/pdf-tools; Claude Code links to it.",
+      "result": "enabled"
+    },
+    {
+      "candidates": [],
+      "id": "plugin:claude-code:acme-toolkit@acme",
+      "message": "Turned back on in Claude Code with its previous setting.",
+      "result": "on"
+    }
+  ],
+  "schema": 1
+}

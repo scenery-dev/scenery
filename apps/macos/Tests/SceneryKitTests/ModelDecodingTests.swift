@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import SceneryKit
+
+struct ModelDecodingTests {
+    @Test func decodes_every_runner_fixture() throws {
+        let manifest = try Fixtures.manifest()
+        #expect(manifest.count == 14)
+        for entry in manifest {
+            if entry.argv.first == "inventory" {
+                let inv = try Fixtures.inventory(entry.file)
+                #expect(inv.schema == 1, "\(entry.file)")
+                #expect(!inv.items.isEmpty, "\(entry.file)")
+            } else {
+                let report = try Fixtures.report(entry.file)
+                #expect(report.schema == 1, "\(entry.file)")
+                #expect(report.command == entry.argv[1], "\(entry.file)")
+            }
+        }
+    }
+
+    @Test func unmanaged_inventory_fields() throws {
+        let inv = try Fixtures.inventory("inventory-unmanaged.json")
+        func item(_ id: String) throws -> InventoryItem {
+            try #require(inv.items.first { $0.id == id })
+        }
+        let fetcher = try item("skill:claude-code:fetcher")
+        #expect(fetcher.kind == .skill)
+        #expect(fetcher.client == "claude-code")
+        #expect(fetcher.path == "~/.claude/skills/fetcher")
+        #expect(fetcher.state == .unmanaged)
+        #expect(fetcher.contentHash != nil)
+        #expect(fetcher.check.status == .findings)
+        #expect(fetcher.check.worst == .critical)
+        #expect(fetcher.check.findings[0].ruleId == "skill.download_and_execute")
+        #expect(fetcher.check.findings[0].severity == .critical)
+        #expect(fetcher.check.findings[0].location == "SKILL.md:5")
+        #expect(fetcher.check.filesChecked == 1)
+
+        let mcp = try item("mcp:claude-code:github")
+        #expect(mcp.kind == .mcp)
+        #expect(mcp.paidOnly == true)
+
+        let official = try item("plugin:claude-code:github@claude-plugins-official")
+        #expect(official.protected == true)
+        #expect(official.enabled == nil)
+        #expect(official.marketplace == "claude-plugins-official")
+        #expect(official.check.status == .notChecked)
+
+        let acme = try item("plugin:claude-code:acme-toolkit@acme")
+        #expect(acme.enabled == true)
+    }
+
+    @Test func managed_and_disabled_inventory_fields() throws {
+        let managed = try Fixtures.inventory("inventory-managed.json")
+        let notes = managed.items.filter { $0.name == "notes" && $0.kind == .skill }
+        #expect(notes.count == 1)
+        #expect(notes.first?.client == "shared")
+        #expect(notes.first?.path == "~/.agents/skills/notes")
+        #expect(notes.first?.state == .managed)
+
+        let disabled = try Fixtures.inventory("inventory-disabled.json")
+        let pdf = try #require(disabled.items.first { $0.id == "skill:shared:pdf-tools" })
+        #expect(pdf.state == .disabled)
+        #expect(pdf.path == "~/.agents/skills/pdf-tools")
+        let acme = try #require(disabled.items.first { $0.id == "plugin:claude-code:acme-toolkit@acme" })
+        #expect(acme.state == .unmanaged)
+        #expect(acme.enabled == false)
+    }
+
+    @Test func conflict_candidates() throws {
+        let report = try Fixtures.report("local-manage-conflict.json")
+        let conflicts = report.results.filter { $0.result == .conflict }
+        #expect(conflicts.count == 2)
+        for r in conflicts {
+            #expect(r.candidates == ["skill:claude-code:notes", "skill:shared:notes"])
+        }
+        #expect(report.presence == .none)
+        #expect(report.setAside == nil)
+    }
+
+    @Test func disable_outcomes() throws {
+        let report = try Fixtures.report("local-disable.json")
+        #expect(report.results.map(\.result) == [.disabled, .off, .protected, .paidOnly])
+        #expect(report.presence == .freeMode)
+    }
+
+    @Test func restore_set_aside() throws {
+        let report = try Fixtures.report("local-restore.json")
+        #expect(report.setAside == ["~/Scenery-restored/pdf-tools"])
+        #expect(report.results.allSatisfy { $0.result == .restored })
+        let nothing = try Fixtures.report("local-restore-nothing.json")
+        #expect(nothing.presence == .none)
+        #expect(nothing.results.isEmpty)
+        let refused = try Fixtures.report("local-restore-refused.json")
+        #expect(refused.presence == .fullRunner)
+        #expect(refused.results.map(\.result) == [.refused])
+    }
+
+    @Test func unknown_values_decode_as_unknown() throws {
+        let json = """
+        {"schema": 1, "runner_version": "9.9.9", "scanned_at": "2026-12-03T02:03:39Z", "items": [
+          {"id": "agent:x:y", "kind": "agent", "client": "x", "name": "y", "path": "~/y",
+           "content_hash": null, "state": "quarantined", "enabled": null, "marketplace": null,
+           "protected": false, "paid_only": false,
+           "check": {"ruleset_version": "2", "status": "new_status", "worst": "medium",
+                     "findings": [{"rule_id": "r", "severity": "medium", "message": "m", "location": "l"}],
+                     "files_checked": 0, "files_skipped": 0}}]}
+        """
+        let inv = try RunnerJSON.decoder().decode(Inventory.self, from: Data(json.utf8))
+        let item = try #require(inv.items.first)
+        #expect(item.kind == .unknown)
+        #expect(item.state == .unknown)
+        #expect(item.check.status == .unknown)
+        #expect(item.check.worst == .unknown)
+        #expect(item.check.findings[0].severity == .unknown)
+
+        let report = """
+        {"schema": 1, "command": "manage", "presence": "cloud",
+         "results": [{"id": "a", "result": "teleported", "message": "m", "candidates": []}]}
+        """
+        let r = try RunnerJSON.decoder().decode(LocalReport.self, from: Data(report.utf8))
+        #expect(r.presence == .unknown)
+        #expect(r.results[0].result == .unknown)
+    }
+
+    @Test func scanned_date_parses_six_fraction_digits() throws {
+        func inventory(_ at: String) -> Inventory {
+            Inventory(schema: 1, runnerVersion: "x", scannedAt: at, items: [])
+        }
+        let precise = try #require(inventory("2026-12-03T02:03:39.283261Z").scannedDate)
+        let whole = try #require(inventory("2026-12-03T02:03:39Z").scannedDate)
+        #expect(abs(precise.timeIntervalSince(whole) - 0.283261) < 0.0001)
+        #expect(inventory("yesterday").scannedDate == nil)
+        let fixture = try Fixtures.inventory("inventory-unmanaged.json")
+        #expect(fixture.scannedDate != nil)
+    }
+}

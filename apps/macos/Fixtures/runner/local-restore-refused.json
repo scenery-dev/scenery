@@ -1,0 +1,13 @@
+{
+  "command": "restore",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "*",
+      "message": "Scenery is already managing this Mac",
+      "result": "refused"
+    }
+  ],
+  "schema": 1
+}
