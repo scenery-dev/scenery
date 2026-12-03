@@ -28,8 +28,11 @@ struct ResultsView: View {
                 }
                 Menu(Copy.text(.selectMenu)) {
                     Button(Copy.text(.turnOff)) { model.openPicker(.turnOff) }
+                        .disabled(!model.hasRows(for: .turnOff))
                     Button(Copy.text(.turnOn)) { model.openPicker(.turnOn) }
+                        .disabled(!model.hasRows(for: .turnOn))
                     Button(Copy.text(.remove)) { model.openPicker(.remove) }
+                        .disabled(!model.hasRows(for: .remove))
                 }
                 .fixedSize()
                 .disabled(isBusy)
@@ -104,10 +107,12 @@ struct ResultsView: View {
                          onClose: { model.dismissUpgrade() })
         })
         .background(Color.clear.alert(isPresented: removeBinding) {
-            Alert(title: Text(Copy.text(.remove)),
-                  message: Text(model.confirmRemove(model.pendingRemove ?? [])),
+            // The ids are captured now: SwiftUI may clear the binding before a button runs.
+            let ids = model.pendingRemove ?? []
+            return Alert(title: Text(Copy.text(.remove)),
+                  message: Text(model.confirmRemove(ids)),
                   primaryButton: .destructive(Text(Copy.text(.removeConfirmButton))) {
-                      Task { await model.confirmPendingRemove() }
+                      Task { await model.perform(.remove, on: ids) }
                   },
                   secondaryButton: .cancel(Text(Copy.text(.cancel))) { model.cancelRemove() })
         })
@@ -132,7 +137,7 @@ struct ResultsView: View {
     }
 
     private var removeBinding: Binding<Bool> {
-        Binding(get: { model.pendingRemove != nil }, set: { _ in })  // the alert's buttons decide; clearing here would drop the ids before Remove runs
+        Binding(get: { model.pendingRemove != nil }, set: { if !$0 { model.dismissRemoveAlert() } })
     }
 
     private var conflictBinding: Binding<ConflictGroup?> {

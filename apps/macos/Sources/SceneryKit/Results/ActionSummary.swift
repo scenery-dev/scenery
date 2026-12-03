@@ -80,7 +80,10 @@ public enum ActionSummarizer {
             case .unsupported:
                 notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeUnsupported)))
             case .notFound:
-                notices.append(ItemNotice(id: item.id, text: Copy.text(.noticeNotFound)))
+                // For turn off, turn on and remove the runner says why (e.g. Scenery
+                // did not turn this off), so its message is the honest one.
+                let own = ["disable", "enable", "remove"].contains(r.report.command) && !item.message.isEmpty
+                notices.append(ItemNotice(id: item.id, text: own ? item.message : Copy.text(.noticeNotFound)))
             case .failed:
                 failures.append(ItemNotice(id: item.id, text: item.message))
             case .unknown:

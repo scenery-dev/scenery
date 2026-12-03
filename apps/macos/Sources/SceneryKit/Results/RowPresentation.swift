@@ -85,7 +85,11 @@ public enum RowPresenter {
             }
         case .plugin:
             var parts: [String] = []
-            if let enabled = item.enabled { parts.append(Copy.text(enabled ? .stateOn : .stateOff)) }
+            if let enabled = item.enabled {
+                if enabled { parts.append(Copy.text(.stateOn)) }
+                else if item.state == .disabled { parts.append(Copy.text(.stateOff)) }
+                else { parts.append(Copy.text(.stateOffInClient)) }
+            }
             if item.client != "claude-code" { parts.append(Copy.text(.stateListedOnly)) }
             return parts.joined(separator: " · ")
         case .mcp, .unknown:
@@ -107,7 +111,10 @@ public enum RowPresenter {
             }
         case .plugin:
             guard item.client == "claude-code" else { return [] }
-            return item.enabled == false ? [.turnOn] : [.turnOff]
+            // Turn on only undoes a Turn off by Scenery; a plugin switched off
+            // in the client's own settings is the user's choice and is left as is.
+            if item.state == .disabled { return [.turnOn] }
+            return item.enabled == false ? [] : [.turnOff]
         case .mcp, .unknown:
             return []
         }

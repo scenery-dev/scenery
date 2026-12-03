@@ -21,12 +21,12 @@ public enum CopyKey: String, CaseIterable {
     case kindSkill, kindPlugin, kindMcp, kindUnknown
     case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
     case emptyInventory
-    case stateManaged, stateOff, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
+    case stateManaged, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
     // Question, picker, manage
     case questionTitle, questionBody, manageAll, choose, notNow, manageMenu
     case confirmTitle, confirmBody, cancel
-    case pickerManageTitle, pickerManageButton, pickerEmpty
+    case pickerManageTitle, pickerManageButton, pickerEmpty, pickerEmptyTurnOff, pickerEmptyTurnOn, pickerEmptyRemove
     case conflictTitle, conflictKeep
     case noticeProtected, noticePaidOnly, noticeUnsupported, noticeNotFound, noticeUnknownOutcome, noticeExit1
     case noticeChanged, noticeFullRunner
@@ -101,6 +101,7 @@ public enum Copy {
             return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
         case .stateManaged: return "managed · all clients"
         case .stateOff: return "off"
+        case .stateOffInClient: return "off · turned off in Claude Code"
         case .stateOn: return "on"
         case .stateProtected: return "built in · left alone"
         case .stateListedOnly: return "listed only"
@@ -120,6 +121,9 @@ public enum Copy {
         case .pickerManageTitle: return "Choose what to manage"
         case .pickerManageButton: return "Manage"
         case .pickerEmpty: return "Nothing here can be managed right now."
+        case .pickerEmptyTurnOff: return "Nothing here can be turned off."
+        case .pickerEmptyTurnOn: return "Nothing here can be turned on."
+        case .pickerEmptyRemove: return "Nothing here can be removed."
         case .conflictTitle: return "These copies of %@ differ. Choose the one to keep. The other is backed up, not merged."
         case .conflictKeep: return "Keep this one"
         case .noticeProtected: return "Built in. Scenery leaves it alone."
@@ -194,6 +198,16 @@ extension RunnerError {
 }
 
 extension Copy {
+    /// The empty-picker text for one picker mode.
+    public static func pickerEmpty(for mode: PickerMode) -> String {
+        switch mode {
+        case .manage: return text(.pickerEmpty)
+        case .turnOff: return text(.pickerEmptyTurnOff)
+        case .turnOn: return text(.pickerEmptyTurnOn)
+        case .remove: return text(.pickerEmptyRemove)
+        }
+    }
+
     /// Plain text for a runner failure.
     public static func message(for error: RunnerError) -> String {
         switch error {

@@ -188,7 +188,8 @@ public final class AppModel: ObservableObject {
                 promptForMcp(ids.compactMap { byId[$0] })
                 return
             }
-            await run(markAnswered: true, needsFile: false) { runner, _ in
+            // Only manage (or "Not now") answers the post-scan question.
+            await run(markAnswered: false, needsFile: false) { runner, _ in
                 switch action {
                 case .turnOff: return try await runner.disable(eligible)
                 case .turnOn: return try await runner.enable(eligible)
@@ -230,6 +231,15 @@ public final class AppModel: ObservableObject {
         pendingRemove = nil
         await perform(.remove, on: ids)
     }
+
+    /// Whether a picker in this mode would have any rows.
+    public func hasRows(for mode: PickerMode) -> Bool {
+        guard let inventory = saved?.snapshot.inventory else { return false }
+        return !PickerModel.make(mode, inventory: inventory).rows.isEmpty
+    }
+
+    /// The alert went away by any route.
+    public func dismissRemoveAlert() { pendingRemove = nil }
 
     public func cancelRemove() { pendingRemove = nil }
 

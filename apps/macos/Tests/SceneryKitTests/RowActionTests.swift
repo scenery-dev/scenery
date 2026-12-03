@@ -33,8 +33,58 @@ struct RowActionTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-disabled.json", local: "local-enable.json")
         let m = await scanned(f, folder)
+        f.inventoryResult = .success(try snapshotWithScenerysOffPlugin())
+        await m.scan()
+        await m.perform(.turnOn, on: ["plugin:claude-code:off-one@m"])
+        #expect(f.calls.contains(.enable(["plugin:claude-code:off-one@m"])))
+        // The plugin turned off in settings.json is not offered Turn on.
         await m.perform(.turnOn, on: ["plugin:claude-code:acme-toolkit@acme"])
-        #expect(f.calls.contains(.enable(["plugin:claude-code:acme-toolkit@acme"])))
+        #expect(!f.calls.contains(.enable(["plugin:claude-code:acme-toolkit@acme"])))
+    }
+
+    private func snapshotWithScenerysOffPlugin() throws -> InventorySnapshot {
+        let base = try Fixtures.inventory("inventory-disabled.json")
+        let inv = Inventory(
+            schema: base.schema, runnerVersion: base.runnerVersion, scannedAt: base.scannedAt,
+            items: base.items + [makeItem(kind: .plugin, name: "off-one@m", state: .disabled, enabled: false)])
+        return InventorySnapshot(inventory: inv, raw: try Fixtures.data("inventory-disabled.json"))
+    }
+
+    @Test func turn_off_on_remove_do_not_answer_the_question() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let f = try fake(local: "local-disable.json")
+        let m = await scanned(f, folder)
+        #expect(!m.questionAnswered)
+        await m.perform(.turnOff, on: ["skill:shared:notes"])
+        m.requestRemove(["skill:shared:fetcher"])
+        await m.confirmPendingRemove()
+        #expect(!m.questionAnswered)
+        #expect(!AppStateStore(folder: folder).load().questionAnswered)
+    }
+
+    @Test func picker_menu_entries_follow_what_qualifies() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = await scanned(try fake(local: "local-disable.json"), folder)
+        #expect(m.hasRows(for: .turnOff))
+        #expect(m.hasRows(for: .remove))
+        #expect(!m.hasRows(for: .turnOn))  // nothing was turned off by Scenery
+    }
+
+    @Test func empty_picker_texts_are_per_mode() {
+        let texts = [PickerMode.manage, .turnOff, .turnOn, .remove].map { Copy.pickerEmpty(for: $0) }
+        #expect(Set(texts).count == 4)
+        #expect(Copy.pickerEmpty(for: .turnOn) == "Nothing here can be turned on.")
+    }
+
+    @Test func dismissing_the_alert_by_any_route_clears_the_pending_remove() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = await scanned(try fake(local: "local-remove.json"), folder)
+        m.requestRemove(["skill:shared:fetcher"])
+        m.dismissRemoveAlert()
+        #expect(m.pendingRemove == nil)
     }
 
     @Test func remove_calls_remove_after_confirm_text() async throws {
@@ -169,19 +219,19 @@ struct RowActionTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-disable.json")
-        let m = await scanned(f, folder)
         let slow = SlowDisable(f)
         let busy = model(slow, folder)
         busy.start()
         await busy.scan()
         let first = Task { await busy.perform(.turnOff, on: ["skill:shared:notes"]) }
         while !slow.started { await Task.yield() }
+        #expect(busy.isBusy)
         await busy.perform(.turnOff, on: ["skill:shared:fetcher"])
         slow.resume()
         await first.value
         #expect(f.calls.filter { if case .disable = $0 { return true } else { return false } }
             == [.disable(["skill:shared:notes"])])
-        _ = m
+        #expect(!busy.isBusy)
     }
 
     @Test func upgrade_copy_is_exact() {

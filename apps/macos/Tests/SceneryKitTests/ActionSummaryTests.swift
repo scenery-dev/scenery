@@ -74,6 +74,19 @@ struct ActionSummaryTests {
             == "This item is no longer there. The list is updated.")
     }
 
+    @Test func not_found_on_toggle_or_remove_shows_the_runner_message() {
+        for command in ["disable", "enable", "remove"] {
+            let r = LocalCommandResult(
+                report: LocalReport(
+                    schema: 1, command: command, presence: .freeMode,
+                    results: [LocalItemResult(id: "plugin:claude-code:p@m", result: .notFound,
+                                              message: "Scenery did not turn this off.", candidates: [])],
+                    setAside: nil),
+                exitCode: 0)
+            #expect(ActionSummarizer.summarize(r).notices.first?.text == "Scenery did not turn this off.", "\(command)")
+        }
+    }
+
     @Test func every_succeeded_outcome_counts() {
         for o in [LocalOutcome.managed, .disabled, .enabled, .removed, .off, .on, .restored] {
             #expect(ActionSummarizer.summarize(result(o, exit: 0)).succeeded == ["skill:claude-code:x"], "\(o)")

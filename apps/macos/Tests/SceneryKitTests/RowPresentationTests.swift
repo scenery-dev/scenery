@@ -71,8 +71,15 @@ struct RowPresentationTests {
         #expect(r.stateText == "on")
     }
 
-    @Test func plugin_off_shows_turn_on() throws {
+    @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
         let r = try row("inventory-disabled.json", "plugin:claude-code:acme-toolkit@acme")
+        #expect(r.actions.isEmpty)
+        #expect(r.stateText == "off · turned off in Claude Code")
+    }
+
+    @Test func plugin_scenery_turned_off_shows_turn_on() {
+        let r = RowPresenter.make(
+            makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: true)
         #expect(r.actions == [.turnOn])
         #expect(r.stateText == "off")
     }

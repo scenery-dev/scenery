@@ -14,7 +14,7 @@ struct PickerSheet: View {
                 .font(Theme.heading(24))
                 .foregroundColor(Theme.text)
             if picker.rows.isEmpty {
-                Text(Copy.text(.pickerEmpty))
+                Text(Copy.pickerEmpty(for: picker.mode))
                     .font(Theme.small)
                     .foregroundColor(Theme.textSupporting)
             }
