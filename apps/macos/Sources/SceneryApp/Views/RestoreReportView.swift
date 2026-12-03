@@ -59,7 +59,7 @@ struct RestoreReportView: View {
                     Spacer(minLength: 12)
                     switch target {
                     case .url(let url), .nearestParent(let url):
-                        Button(Copy.text(.showInFinder)) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Button(Copy.text(.showInFinder)) { ExternalLinks.revealInFinder(url) }
                     case .missing:
                         Text(Copy.text(.restoreNotThere)).font(Theme.mono).foregroundColor(Theme.textCaption)
                     case .none:

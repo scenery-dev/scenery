@@ -2,6 +2,17 @@ import Foundation
 
 public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
 
+public struct LeadFlow: Equatable {
+    public var form: LeadForm
+    public let savesReport: Bool
+}
+
+public struct LeadOutcome: Equatable {
+    public var reportURL: URL?
+    /// The user picked a file but writing it failed.
+    public var reportFailed: Bool
+}
+
 public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
 
 /// What the window shows and the one runner command that may run at a time.
@@ -40,11 +51,31 @@ public final class AppModel: ObservableObject {
     private let runner: RunnerClient
     private let scans: ScanStore
     private let appState: AppStateStore
+    private let leads: LeadSending?
+    private let pendingLeads: PendingLeadStore?
+    private let reportDestination: ReportDestination?
+    private let appVersion: String
+    private let machineName: () -> String?
+    private var retriedPendingLeads = false
 
-    public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore) {
+    /// The lead form, when it is open.
+    @Published public var leadFlow: LeadFlow?
+    /// What the user sees after submitting the form.
+    @Published public private(set) var leadOutcome: LeadOutcome?
+    @Published public private(set) var isSubmittingLead = false
+
+    public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
+                leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
+                reportDestination: ReportDestination? = nil, appVersion: String = "dev",
+                machineName: @escaping () -> String? = { nil }) {
         self.runner = runner
         self.scans = scans
         self.appState = appState
+        self.leads = leads
+        self.pendingLeads = pendingLeads
+        self.reportDestination = reportDestination
+        self.appVersion = appVersion
+        self.machineName = machineName
     }
 
     /// Loads the saved scan without running the helper.
@@ -52,6 +83,7 @@ public final class AppModel: ObservableObject {
         saved = scans.load()
         questionAnswered = appState.load().questionAnswered
         route = saved == nil ? .welcome : .results
+        Task { await retryPendingLeads() }
     }
 
     /// Scans, saves, and shows the results. A failure leaves the previous
@@ -79,6 +111,67 @@ public final class AppModel: ObservableObject {
         } catch {
             saved = SavedScan(snapshot: snapshot, fileURL: scans.fileURL)
             saveFailed = true
+        }
+    }
+
+    // MARK: Report and lead
+
+    /// "Get the report" opens the form with the box unchecked and saves the
+    /// report on submit; "Request a demo" opens it checked and saves none.
+    public func openLeadForm(demo: Bool) {
+        leadFlow = LeadFlow(form: LeadForm(demoRequested: demo), savesReport: !demo)
+    }
+
+    public func closeLeadForm() { leadFlow = nil }
+
+    public func submitLeadFlow() async {
+        guard let flow = leadFlow else { return }
+        await submitLead(flow.form, thenSaveReport: flow.savesReport)
+    }
+
+    public func closeLeadOutcome() { leadOutcome = nil }
+
+    /// Starts the lead POST without waiting for it, then (for the report)
+    /// asks where to save and writes the file. A lead that cannot be sent
+    /// is queued for the next launch, a rejected one is dropped. The user
+    /// is thanked in every case.
+    public func submitLead(_ form: LeadForm, thenSaveReport: Bool) async {
+        guard form.errors.isEmpty, !isSubmittingLead else { return }
+        isSubmittingLead = true
+        defer { isSubmittingLead = false }
+        let inventory = saved?.snapshot.inventory
+        let payload = form.payload(summary: inventory.map { ScanSummary(ResultsSections.counts($0)) }, appVersion: appVersion)
+        let sender = leads
+        let sending = Task.detached { await sender?.send(payload) ?? .rejected }
+        var outcome = LeadOutcome(reportURL: nil, reportFailed: false)
+        if thenSaveReport, let inventory, let destination = reportDestination {
+            let now = Date()
+            if let url = await destination.chooseURL(defaultName: ReportBuilder.defaultFileName(now)) {
+                let html = ReportBuilder.html(
+                    inventory: inventory, generatedAt: now, machineName: form.includeMachineName ? machineName() : nil)
+                do {
+                    try Data(html.utf8).write(to: url, options: .atomic)
+                    outcome.reportURL = url
+                } catch {
+                    outcome.reportFailed = true
+                }
+            }
+        }
+        leadFlow = nil
+        leadOutcome = outcome
+        if await sending.value == .retryLater { try? pendingLeads?.add(payload) }
+    }
+
+    /// One attempt for every lead left from earlier launches, once per launch.
+    public func retryPendingLeads() async {
+        guard !retriedPendingLeads else { return }
+        retriedPendingLeads = true
+        guard let leads, let store = pendingLeads else { return }
+        for lead in store.all() {
+            switch await leads.send(lead) {
+            case .sent, .rejected: try? store.remove(lead)
+            case .retryLater: break
+            }
         }
     }
 

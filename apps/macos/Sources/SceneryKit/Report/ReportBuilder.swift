@@ -1,0 +1,98 @@
+import Foundation
+
+/// The shareable report: one self-contained HTML file, no scripts and no
+/// outside resources. Every inserted value is escaped.
+public enum ReportBuilder {
+    public static func html(inventory: Inventory, generatedAt: Date, machineName: String?) -> String {
+        let counts = ResultsSections.counts(inventory)
+        var out = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>\(escape(Copy.text(.reportTitle)))</title>
+        <style>\(css)</style></head><body><main>
+        <h1>\(escape(Copy.text(.reportTitle)))</h1>
+        <p class="meta">\(escape(Copy.format(.reportCreated, timestamp(generatedAt))))</p>
+        """
+        if let machineName, !machineName.isEmpty {
+            out += "\n<p class=\"meta\">\(escape(Copy.format(.reportMachine, machineName)))</p>"
+        }
+        out += "\n<p class=\"counts\">\(escape(ResultsModel.countsLine(counts)))</p>"
+        out += "\n<p>\(escape(Copy.text(.reportMeaning)))</p>"
+        let sections = ResultsSections.make(inventory, managementAllowed: false)
+        if sections.isEmpty {
+            out += "\n<p class=\"meta\">\(escape(Copy.text(.emptyInventory)))</p>"
+        }
+        for section in sections {
+            out += "\n<h2>\(escape(section.title))</h2>\n<table><thead><tr>"
+            for key in [CopyKey.reportColName, .reportColKind, .reportColPath, .reportColCheck, .reportColState] {
+                out += "<th>\(escape(Copy.text(key)))</th>"
+            }
+            out += "</tr></thead><tbody>"
+            for row in section.rows {
+                out += "\n<tr><td>\(escape(row.name))</td><td>\(escape(row.kindLabel))</td>"
+                out += "<td class=\"mono\">\(escape(row.path))</td>"
+                out += "<td class=\"\(tone(row.checkTone))\">\(escape(row.checkText))</td>"
+                out += "<td>\(escape(row.stateText))</td></tr>"
+            }
+            out += "</tbody></table>"
+        }
+        out += "\n<p class=\"foot\"><a href=\"\(escape(AppConfig.siteURL.absoluteString))\">"
+        out += "\(escape(Copy.text(.reportSiteLink)))</a></p>\n</main></body></html>\n"
+        return out
+    }
+
+    public static func defaultFileName(_ date: Date) -> String {
+        Copy.format(.reportFileName, format(date, "yyyy-MM-dd"))
+    }
+
+    /// `& < > " '` become entities.
+    public static func escape(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        for c in s {
+            switch c {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            case "'": out += "&#39;"
+            default: out.append(c)
+            }
+        }
+        return out
+    }
+
+    private static func tone(_ t: CheckTone) -> String {
+        switch t {
+        case .critical: return "critical"
+        case .warning: return "warning"
+        case .muted: return "muted"
+        case .neutral: return ""
+        }
+    }
+
+    private static func timestamp(_ date: Date) -> String { format(date, "yyyy-MM-dd HH:mm") }
+
+    private static func format(_ date: Date, _ pattern: String) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = pattern
+        return f.string(from: date)
+    }
+
+    private static let css = """
+    body{margin:0;background:#05070c;color:#d9d4cc;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}\
+    main{max-width:960px;margin:0 auto;padding:32px 24px}\
+    h1{font-weight:300;font-size:28px;color:#f4f1ec;margin:0 0 8px}\
+    h2{font-weight:400;font-size:17px;color:#f4f1ec;margin:28px 0 8px}\
+    .meta{color:#8a8a8a;font-size:13px;margin:2px 0}\
+    .counts{font-family:ui-monospace,Menlo,monospace;color:#a9a39a}\
+    table{width:100%;border-collapse:collapse;background:#0e1118;border-radius:6px;font-size:13px}\
+    th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.08)}\
+    th{color:#a9a39a;font-weight:400}\
+    .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#a9a39a;word-break:break-all}\
+    .warning{color:#f5a623}.critical{color:#ef4444}.muted{color:#8a8a8a}\
+    .foot{margin-top:32px}a{color:#f5a623}
+    """
+}

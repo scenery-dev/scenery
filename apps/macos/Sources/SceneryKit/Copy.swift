@@ -46,6 +46,13 @@ public enum CopyKey: String, CaseIterable {
     case restoreTitleDone, restoreTitleSetAside, restoreTitleFailed, restoreBodyDone, restoreBodyFailed
     case restoreSetAsideIntro, showInFinder, restoreBackToResults, restoreDone, restoreStatusTitle
 
+    // Report and lead form
+    case getReport, leadTitleReport, leadTitleDemo, leadName, leadEmail, leadCompany, leadRole
+    case leadDemoCheckbox, leadMachineName, leadSmallPrint, leadSend, leadErrorName, leadErrorEmail
+    case leadThanks, reportSavedTitle, reportSavedBody, reportSaveFailed, reportOpen, reportShare
+    case reportTitle, reportCreated, reportMachine, reportMeaning, reportSiteLink, reportFileName
+    case reportColName, reportColKind, reportColPath, reportColCheck, reportColState
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -168,6 +175,38 @@ public enum Copy {
         case .requestDemo: return "Request a demo"
         case .enableSync: return "Enable sync with Scenery"
         case .close: return "Close"
+
+        case .getReport: return "Get the report"
+        case .leadTitleReport: return "Get the report"
+        case .leadTitleDemo: return "Request a demo"
+        case .leadName: return "Name"
+        case .leadEmail: return "Work email"
+        case .leadCompany: return "Company (optional)"
+        case .leadRole: return "Role (optional)"
+        case .leadDemoCheckbox: return "I'd like a demo"
+        case .leadMachineName: return "Include this Mac's name in the report"
+        case .leadSmallPrint: return "We'll receive your details and the totals above, not the list."
+        case .leadSend: return "Send"
+        case .leadErrorName: return "Enter your name."
+        case .leadErrorEmail: return "Enter a work email address."
+        case .leadThanks: return "Thanks. We'll be in touch."
+        case .reportSavedTitle: return "Report saved"
+        case .reportSavedBody: return "The report is one HTML file. It lists what the basic check found on this Mac."
+        case .reportSaveFailed: return "Scenery could not write the report file."
+        case .reportOpen: return "Open"
+        case .reportShare: return "Share"
+        case .reportTitle: return "Scenery report"
+        case .reportCreated: return "Created %@"
+        case .reportMachine: return "Mac: %@"
+        case .reportMeaning:
+            return "This is what the Scenery basic check found on one Mac. It looks for dangerous commands and data exfiltration only; it does not catch prompt injection. Scenery for teams adds the full scan, IT review and the MCP gateway."
+        case .reportSiteLink: return "Get Scenery for your team"
+        case .reportFileName: return "Scenery report %@.html"
+        case .reportColName: return "Name"
+        case .reportColKind: return "Kind"
+        case .reportColPath: return "Path"
+        case .reportColCheck: return "Basic check"
+        case .reportColState: return "State"
 
         case .restoreButton: return "Restore original setup"
         case .restoreConfirmTitle: return "Restore original setup?"

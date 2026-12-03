@@ -68,9 +68,13 @@ struct ResultsView: View {
                     }
                 }
             }
-            if model.restoreAvailable {
-                HStack {
-                    Spacer()
+            HStack {
+                Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
+                    .disabled(model.isSubmittingLead)
+                Button(Copy.text(.requestDemo)) { model.openLeadForm(demo: true) }
+                    .disabled(model.isSubmittingLead)
+                Spacer()
+                if model.restoreAvailable {
                     Button(Copy.text(.restoreButton)) { model.requestRestore() }
                         .buttonStyle(.borderless)
                         .foregroundColor(Theme.textSupporting)
@@ -111,9 +115,19 @@ struct ResultsView: View {
         })
         .background(Color.clear.sheet(item: upgradeBinding) { reason in
             UpgradeSheet(reason: reason,
-                         onRequestDemo: { model.dismissUpgrade() },
+                         onRequestDemo: {
+                             model.dismissUpgrade()
+                             // Let this sheet finish closing before the next one opens.
+                             DispatchQueue.main.async { model.openLeadForm(demo: true) }
+                         },
                          onEnableSync: { model.dismissUpgrade() },
                          onClose: { model.dismissUpgrade() })
+        })
+        .background(Color.clear.sheet(isPresented: leadFormBinding) { LeadFormView(model: model) })
+        .background(Color.clear.sheet(item: outcomeBinding) { _ in
+            if let outcome = model.leadOutcome {
+                ReportSavedView(outcome: outcome, onClose: { model.closeLeadOutcome() })
+            }
         })
         .background(Color.clear.alert(isPresented: removeBinding) {
             // The ids are captured now: SwiftUI may clear the binding before a button runs.
@@ -151,6 +165,14 @@ struct ResultsView: View {
 
     private var upgradeBinding: Binding<UpgradeReason?> {
         Binding(get: { model.upgradePrompt }, set: { if $0 == nil { model.dismissUpgrade() } })
+    }
+
+    private var leadFormBinding: Binding<Bool> {
+        Binding(get: { model.leadFlow != nil }, set: { if !$0 { model.closeLeadForm() } })
+    }
+
+    private var outcomeBinding: Binding<PickerSheetID?> {
+        Binding(get: { model.leadOutcome == nil ? nil : PickerSheetID() }, set: { if $0 == nil { model.closeLeadOutcome() } })
     }
 
     private var removeBinding: Binding<Bool> {

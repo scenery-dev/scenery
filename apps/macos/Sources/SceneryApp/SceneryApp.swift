@@ -34,10 +34,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(Theme.background)
         let folder = AppFolder.standard()
+        let registry = AppConfig.registry()
         let runner = LiveRunner.make(
             bundleURL: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
-            registry: URL(string: "https://app.scenery.dev")!)
-        let model = AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
+            registry: registry)
+        let model = AppModel(
+            runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+            leads: LeadClient(registry: registry), pendingLeads: PendingLeadStore(folder: folder),
+            reportDestination: SavePanel(), appVersion: AppConfig.appVersion,
+            machineName: { Host.current().localizedName })
         model.start()
         self.model = model
         window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))

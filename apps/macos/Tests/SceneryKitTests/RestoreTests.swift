@@ -82,7 +82,7 @@ struct RestoreTests {
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = await scanned(f, folder)
         m.notNow()
-        let lead = folder.url.appendingPathComponent("pending-lead.json")
+        let lead = folder.url.appendingPathComponent("pending-leads.json")
         try Data("{}".utf8).write(to: lead)
         let fm = FileManager.default
         #expect(fm.fileExists(atPath: folder.url.appendingPathComponent("last-inventory.json").path))
