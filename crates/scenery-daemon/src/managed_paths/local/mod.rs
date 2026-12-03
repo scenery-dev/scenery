@@ -66,6 +66,7 @@ mod plugins;
 mod record;
 mod recover;
 mod remove;
+mod restore;
 mod toggle;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
@@ -226,6 +227,25 @@ pub fn remove_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command(state, home, id, &ops::OpHooks::real(), remove::remove)
 }
 
+/// What [`restore_all`] did: one result per item, and where content that
+/// could not go back to its original path was kept instead.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RestoreReport {
+    pub results: Vec<LocalResult>,
+    /// `~`-masked folders under `~/Scenery-restored` that hold Scenery's copy
+    /// of a skill whose original path now holds something else.
+    pub set_aside: Vec<String>,
+}
+
+/// Put back everything free mode changed: every managed, turned-off and
+/// removed skill goes back to its original paths with its current content
+/// (the backups are only the fallback), turned-off plugins are turned on
+/// again, and the rows, marker rows and sidecars go. Never overwrites what
+/// now sits at an original path. See `restore.rs`.
+pub fn restore_all(state: &AppState, home: &Path) -> RestoreReport {
+    restore::restore_all_with(state, home, &restore::RestoreHooks::real())
+}
+
 /// Turn a Claude Code plugin off (`enabled == false`) or back on. The id is
 /// `plugin:claude-code:<name>@<marketplace>`; the official marketplace is
 /// `Protected`, other clients `Unsupported`. Edits one key of
@@ -311,3 +331,6 @@ mod ops_tests;
 
 #[cfg(test)]
 mod plugins_tests;
+
+#[cfg(test)]
+mod restore_tests;

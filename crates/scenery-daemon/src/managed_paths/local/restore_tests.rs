@@ -1,0 +1,463 @@
+//! Tests for restore. Every test runs in a temporary HOME and data dir (the
+//! `Env` of `tests.rs`); nothing touches the real home.
+#![allow(clippy::unwrap_used)]
+
+use super::ops::{run_command, OpHooks, OpStage};
+use super::restore::{restore_all_with, RestoreHooks};
+use super::tests::{only, skill, snapshot, Env};
+use super::*;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+type Tree = BTreeMap<String, String>;
+
+fn pi(env: &Env, slug: &str) -> PathBuf {
+    env.home.join(".pi/agent/skills").join(slug)
+}
+
+fn id(slug: &str) -> String {
+    format!("skill:shared:{slug}")
+}
+
+/// The tree without Scenery's sidecar.
+fn plain(p: &Path) -> Tree {
+    let mut t = snapshot(p);
+    t.remove(SIDECAR);
+    t
+}
+
+fn manage(env: &Env, slug: &str, paths: &[PathBuf]) {
+    let sources: Vec<SkillSource> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| env.src(&format!("skill:src{i}:{slug}"), p))
+        .collect();
+    for r in manage_skill(&env.state, &env.home, slug, &sources, None) {
+        assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
+    }
+}
+
+/// A Claude-only skill, managed, then edited in its shared copy.
+fn managed_and_edited(env: &Env, slug: &str) -> Tree {
+    skill(&env.claude(slug), &format!("body of {slug}"));
+    fs::create_dir_all(env.claude(slug).join("scripts")).unwrap();
+    fs::write(env.claude(slug).join("scripts/run.sh"), "echo hi\n").unwrap();
+    manage(env, slug, &[env.claude(slug)]);
+    fs::write(env.agents(slug).join("notes.md"), format!("edited {slug}")).unwrap();
+    plain(&env.agents(slug))
+}
+
+fn restore(env: &Env) -> RestoreReport {
+    restore_all(&env.state, &env.home)
+}
+
+fn assert_all_restored(rep: &RestoreReport) {
+    for r in &rep.results {
+        assert_eq!(r.result, LocalOutcome::Restored, "{r:?}");
+    }
+}
+
+fn is_symlink(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn is_real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
+}
+
+fn rows(env: &Env) -> Vec<local_state::LocalItem> {
+    local_state::list(&env.conn()).unwrap()
+}
+
+fn local_markers(env: &Env) -> i64 {
+    env.conn()
+        .query_row(
+            "SELECT COUNT(*) FROM managed_path_markers WHERE origin = 'local_managed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Every file named like the sidecar under `dir`.
+fn sidecars(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if is_symlink(&p) {
+            continue;
+        }
+        if p.is_dir() {
+            out.extend(sidecars(&p));
+        } else if e.file_name() == SIDECAR {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Folders under `~/Scenery-restored` whose tree equals `tree`.
+fn kept_copies(env: &Env, tree: &Tree) -> usize {
+    fs::read_dir(env.home.join("Scenery-restored"))
+        .map(|rd| rd.flatten().filter(|e| &plain(&e.path()) == tree).count())
+        .unwrap_or(0)
+}
+
+/// Nothing of Scenery's is left: no rows, no marker rows, no sidecars, no
+/// turned-off copies, no asides.
+fn assert_clean(env: &Env) {
+    assert!(rows(env).is_empty(), "{:?}", rows(env));
+    assert_eq!(local_markers(env), 0);
+    assert!(sidecars(&env.home).is_empty(), "{:?}", sidecars(&env.home));
+    for d in ["disabled", "asides", "restore-staging"] {
+        let p = env.root().join(d);
+        let n = fs::read_dir(&p).map(|rd| rd.count()).unwrap_or(0);
+        assert_eq!(n, 0, "{d} is not empty");
+    }
+}
+
+// ── Behavior ────────────────────────────────────────────────────────────────
+
+#[test]
+fn restore_returns_edited_content_to_original_paths() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "b");
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 1, "{:?}", rep.results);
+    assert_all_restored(&rep);
+    assert!(!rep.results[0].message.contains(env.home.to_str().unwrap()));
+    assert!(is_real_dir(&env.claude("b")));
+    assert_eq!(snapshot(&env.claude("b")), edited);
+    assert!(fs::symlink_metadata(env.agents("b")).is_err());
+    assert!(rep.set_aside.is_empty());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_collapsed_skill_returns_to_both_paths() {
+    let env = Env::new();
+    skill(&env.claude("c"), "same");
+    skill(&pi(&env, "c"), "same");
+    manage(&env, "c", &[env.claude("c"), pi(&env, "c")]);
+    fs::write(env.agents("c").join("new.md"), "added later").unwrap();
+    let edited = plain(&env.agents("c"));
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("c")), edited);
+    assert_eq!(snapshot(&pi(&env, "c")), edited);
+    assert!(fs::symlink_metadata(env.agents("c")).is_err());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_in_place_skill_keeps_the_shared_copy_and_fills_the_claude_path() {
+    let env = Env::new();
+    skill(&env.agents("e"), "same");
+    skill(&env.claude("e"), "same");
+    manage(&env, "e", &[env.agents("e"), env.claude("e")]);
+    assert!(is_symlink(&env.claude("e")));
+    let tree = plain(&env.agents("e"));
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.agents("e")), tree);
+    assert!(is_real_dir(&env.claude("e")));
+    assert_eq!(snapshot(&env.claude("e")), tree);
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_disabled_skill() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "d");
+    let r = disable_skill(&env.state, &env.home, &id("d"));
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("d")), edited);
+    assert!(fs::symlink_metadata(env.agents("d")).is_err());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_removed_skill_from_backup() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "r");
+    let r = remove_skill(&env.state, &env.home, &id("r"));
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+    assert!(fs::symlink_metadata(env.claude("r")).is_err());
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    // The content as it was when it was removed, edits included.
+    assert_eq!(snapshot(&env.claude("r")), edited);
+    assert!(fs::symlink_metadata(env.agents("r")).is_err());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_only_acts_on_rows_not_stray_journal_entries() {
+    let env = Env::new();
+    managed_and_edited(&env, "s");
+    // A remove aborted as `Changed` leaves a backup and journal entry and
+    // no `removed` row.
+    let hooks = OpHooks {
+        after_backup: |p| fs::write(p.join("late.md"), "late").unwrap(),
+        ..OpHooks::real()
+    };
+    let r = run_command(&env.state, &env.home, &id("s"), &hooks, remove::remove);
+    assert_eq!(r.result, LocalOutcome::Changed, "{}", r.message);
+    let current = plain(&env.agents("s"));
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 1, "{:?}", rep.results);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("s")), current);
+    assert!(fs::read_dir(env.home.join("Scenery-restored")).is_err());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_turns_plugins_back_on() {
+    let env = Env::new();
+    let claude = env.home.join(".claude");
+    fs::create_dir_all(claude.join("plugins")).unwrap();
+    fs::write(
+        claude.join("plugins/installed_plugins.json"),
+        r#"{"version":2,"plugins":{"demo@acme":[{"scope":"user"}]}}"#,
+    )
+    .unwrap();
+    let original = "{\n  \"enabledPlugins\": {\n    \"demo@acme\": true\n  }\n}\n";
+    fs::write(claude.join("settings.json"), original).unwrap();
+    let r = set_plugin_enabled(&env.state, &env.home, "plugin:claude-code:demo@acme", false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 1, "{:?}", rep.results);
+    assert_all_restored(&rep);
+    assert_eq!(
+        fs::read_to_string(claude.join("settings.json")).unwrap(),
+        original
+    );
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_never_overwrites_a_recreated_original() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "n");
+    // The user made a new `n` in Claude Code's folder in place of the link.
+    fs::remove_file(env.claude("n")).unwrap();
+    skill(&env.claude("n"), "a brand new n");
+    let theirs = snapshot(&env.claude("n"));
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("n")), theirs);
+    assert_eq!(rep.set_aside, vec!["~/Scenery-restored/n".to_string()]);
+    assert_eq!(snapshot(&env.home.join("Scenery-restored/n")), edited);
+    assert!(rep.results[0].message.contains("~/Scenery-restored/n"));
+    assert!(fs::symlink_metadata(env.agents("n")).is_err());
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_leaves_unrelated_marker_dirs_alone() {
+    let env = Env::new();
+    // A skill that ships its own sidecar, never managed.
+    skill(&env.agents("u"), "unmanaged");
+    fs::write(
+        env.agents("u").join(SIDECAR),
+        r#"{"origin":"local_managed"}"#,
+    )
+    .unwrap();
+    skill(&env.claude("v"), "unmanaged too");
+    fs::write(env.claude("v").join(SIDECAR), "theirs").unwrap();
+    let before = snapshot(&env.home);
+    let rep = restore(&env);
+    assert!(rep.results.is_empty(), "{:?}", rep.results);
+    assert_eq!(snapshot(&env.home), before);
+}
+
+#[test]
+fn restore_falls_back_to_the_backup_when_the_current_copy_is_gone() {
+    let env = Env::new();
+    skill(&env.claude("g"), "original g");
+    let original = snapshot(&env.claude("g"));
+    manage(&env, "g", &[env.claude("g")]);
+    // The shared copy vanished (deleted by hand).
+    remove_tree(&env.agents("g")).unwrap();
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("g")), original);
+    assert_clean(&env);
+}
+
+#[test]
+fn an_unusable_row_is_failed_and_left_alone() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "x");
+    let mut item = local_state::get(&env.conn(), &id("x")).unwrap().unwrap();
+    item.original_paths = vec![env.home.join("code/x").to_string_lossy().to_string()];
+    local_state::upsert(&env.conn(), &item).unwrap();
+    let before = snapshot(&env.home);
+    let rep = restore(&env);
+    let r = only(rep.results);
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(!r.message.contains(env.home.to_str().unwrap()));
+    assert_eq!(snapshot(&env.home), before);
+    assert_eq!(plain(&env.agents("x")), edited);
+    assert_eq!(rows(&env).len(), 1);
+}
+
+#[test]
+fn a_stray_turned_off_copy_without_a_row_fails_the_restore() {
+    let env = Env::new();
+    let stray = env.root().join("disabled/z");
+    skill(&stray, "only copy");
+    let rep = restore(&env);
+    let r = only(rep.results);
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert_eq!(r.id, id("z"));
+    assert_eq!(fs::read(stray.join("SKILL.md")).unwrap(), b"only copy");
+}
+
+#[test]
+fn restore_first_finishes_an_interrupted_turn_off() {
+    let env = Env::new();
+    let edited = managed_and_edited(&env, "t");
+    let hooks = OpHooks {
+        crash: |st| st == OpStage::AfterMove,
+        ..OpHooks::real()
+    };
+    let r = run_command(&env.state, &env.home, &id("t"), &hooks, toggle::disable);
+    assert_eq!(r.message, "simulated crash");
+    let rep = restore(&env);
+    assert_all_restored(&rep);
+    assert_eq!(snapshot(&env.claude("t")), edited);
+    assert_clean(&env);
+}
+
+#[test]
+fn restore_refuses_while_another_command_holds_the_lock() {
+    let env = Env::new();
+    managed_and_edited(&env, "l");
+    let held = try_lock_skill_removal(env.state.db_path.as_std_path())
+        .unwrap()
+        .unwrap();
+    let before = snapshot(&env.home);
+    let rep = restore(&env);
+    assert_eq!(only(rep.results).result, LocalOutcome::Failed);
+    assert_eq!(snapshot(&env.home), before);
+    drop(held);
+}
+
+// ── Stop points ─────────────────────────────────────────────────────────────
+
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static STOP_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+fn crash_hooks() -> RestoreHooks {
+    RestoreHooks {
+        crash: |_| CALLS.fetch_add(1, Ordering::SeqCst) == STOP_AT.load(Ordering::SeqCst),
+        ..RestoreHooks::real()
+    }
+}
+
+/// Five skills in every shape restore handles. Returns what each original
+/// path must hold afterwards, and the trees that must be kept exactly once
+/// under `~/Scenery-restored`.
+fn scenario(env: &Env) -> (Vec<(PathBuf, Tree)>, Vec<Tree>) {
+    let a = managed_and_edited(env, "a");
+
+    // Collapsed from two folders; the second one recreated by the user.
+    skill(&env.claude("b"), "bee");
+    skill(&pi(env, "b"), "bee");
+    manage(env, "b", &[env.claude("b"), pi(env, "b")]);
+    fs::write(env.agents("b").join("notes.md"), "edited b").unwrap();
+    let b = plain(&env.agents("b"));
+    skill(&pi(env, "b"), "the user's new b");
+    let theirs_b = snapshot(&pi(env, "b"));
+
+    let c = managed_and_edited(env, "c");
+    disable_skill(&env.state, &env.home, &id("c"));
+
+    let d = managed_and_edited(env, "d");
+    remove_skill(&env.state, &env.home, &id("d"));
+
+    skill(&env.agents("e"), "e");
+    skill(&env.claude("e"), "e");
+    manage(env, "e", &[env.agents("e"), env.claude("e")]);
+    let e = plain(&env.agents("e"));
+
+    let expect = vec![
+        (env.claude("a"), a),
+        (env.claude("b"), b.clone()),
+        (pi(env, "b"), theirs_b),
+        (env.claude("c"), c),
+        (env.claude("d"), d),
+        (env.agents("e"), e.clone()),
+        (env.claude("e"), e),
+    ];
+    (expect, vec![b])
+}
+
+#[test]
+fn a_restore_stopped_at_any_step_finishes_on_the_next_run_with_nothing_lost() {
+    let mut stop = 0;
+    loop {
+        let env = Env::new();
+        let (expect, kept) = scenario(&env);
+        CALLS.store(0, Ordering::SeqCst);
+        STOP_AT.store(stop, Ordering::SeqCst);
+        let first = restore_all_with(&env.state, &env.home, &crash_hooks());
+        STOP_AT.store(usize::MAX, Ordering::SeqCst);
+        let crashed = first.results.iter().any(|r| r.message == "simulated crash");
+
+        let rep = restore(&env);
+        assert_all_restored(&rep);
+        for (path, tree) in &expect {
+            assert!(is_real_dir(path), "stop {stop}: {}", path.display());
+            assert_eq!(&snapshot(path), tree, "stop {stop}: {}", path.display());
+        }
+        for slug in ["a", "b", "c", "d"] {
+            assert!(
+                fs::symlink_metadata(env.agents(slug)).is_err(),
+                "stop {stop}"
+            );
+        }
+        for tree in &kept {
+            assert_eq!(kept_copies(&env, tree), 1, "stop {stop}");
+        }
+        let n = fs::read_dir(env.home.join("Scenery-restored"))
+            .unwrap()
+            .count();
+        assert_eq!(n, kept.len(), "stop {stop}");
+        assert_clean(&env);
+        if !crashed {
+            assert!(stop > 5, "the scenario has more than five stop points");
+            break;
+        }
+        stop += 1;
+    }
+}
+
+#[test]
+fn a_cross_device_restore_copies_and_verifies() {
+    let env = Env::new();
+    let (expect, kept) = scenario(&env);
+    let hooks = RestoreHooks {
+        base: Hooks {
+            rename: |_, _| Err(io::Error::from_raw_os_error(18)),
+            ..Hooks::real()
+        },
+        ..RestoreHooks::real()
+    };
+    let rep = restore_all_with(&env.state, &env.home, &hooks);
+    assert_all_restored(&rep);
+    for (path, tree) in &expect {
+        assert_eq!(&snapshot(path), tree, "{}", path.display());
+    }
+    for tree in &kept {
+        assert_eq!(kept_copies(&env, tree), 1);
+    }
+    assert_clean(&env);
+}

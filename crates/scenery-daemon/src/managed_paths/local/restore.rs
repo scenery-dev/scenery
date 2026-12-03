@@ -1,0 +1,716 @@
+//! Restore original setup (free mode): put back everything free mode changed.
+//!
+//! Acts only from `local_items` rows, never from journal entries alone, and
+//! re-validates every path a row names (rule D) before touching anything.
+//! Takes the command lock and first finishes or undoes whatever a crash left
+//! half done (`recover_interrupted`, `recover_pending`, `recover_ops`).
+//!
+//! # A `managed` or `disabled` skill
+//!
+//! The current tree (`~/.agents/skills/<slug>`, or `<data>/disabled/<slug>`)
+//! is the source: the user's edits since managing are kept, and the backups
+//! are only the fallback when the current tree is gone.
+//!
+//! 1. remove Scenery's Claude Code link (only a symlink to the canonical path);
+//! 2. remove Scenery's sidecar from the tree;
+//! 3. copy the tree to every free original path but one (built in
+//!    `<data>/restore-staging`, verified, then moved in under an exclusive
+//!    claim of the destination);
+//! 4. if an original path now holds something else, it is left as it is and
+//!    one copy goes to `~/Scenery-restored/<slug>[-N]` (unless an identical
+//!    copy is already there, from a run that was cut short);
+//! 5. move the tree to the remaining free original path (or, with none free,
+//!    to `~/Scenery-restored`); a tree already at an original path (managed
+//!    in place) stays;
+//! 6. delete the marker row (only a `local_managed` one), then the row.
+//!
+//! Every step is idempotent and decided from the disk, so a run cut short at
+//! any point is finished by the next one: an original that already holds the
+//! tree counts as done, a tree that is gone was moved by the earlier run.
+//!
+//! # A `removed` skill
+//!
+//! The backup of the removed tree (`removed_backup`) is copied to every free
+//! original path, with the same handling of taken paths; the backup itself
+//! is never touched.
+//!
+//! # Plugins
+//!
+//! Every `off` plugin row is turned on with [`super::set_plugin_enabled`]
+//! (after the lock is released: it takes the lock itself).
+//!
+//! # What is never deleted
+//!
+//! Only Scenery's own link, sidecar, staging copies, a remnant of the tree
+//! whose content is verified present elsewhere, and leftover manage asides
+//! equal to their backup. Anything left under `<data>/disabled` or
+//! `<data>/asides` after the run is reported `Failed`, so the caller keeps
+//! the data dir.
+
+use super::super::conversion::{recover_interrupted, remove_tree};
+use super::super::marker::{delete_marker_row, marker_provenance, ORIGIN_LOCAL_MANAGED};
+use super::compare::{has_our_sidecar, tree_equal};
+use super::fsops::{drop_aside, move_dir, set_aside_dir, sync_dir_modes};
+use super::lock::try_lock_commands;
+use super::ops::{is_real_dir, parse_record, points_at, recover_ops, validate_row, OpHooks};
+use super::paths::{
+    canonical_path, claude_link_path, exists_no_follow, inside, mask, same_path, skey, tilde,
+};
+use super::record::{validate_info, PendingInfo};
+use super::recover::recover_pending_locked;
+use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, SIDECAR};
+use anyhow::Context;
+use rusqlite::Connection;
+use scenery_core::{
+    local_state::{self, LocalItem},
+    restore_journal::RestoreJournal,
+    safe_copy::{copy_tree, unique_token},
+    safe_path::validate_single_component,
+    state::AppState,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// Scratch space for copies being built (never the only copy of anything).
+const STAGING: &str = "restore-staging";
+
+/// Points at which a test can simulate the process dying (no undo runs).
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestoreStage {
+    /// Scenery's Claude Code link is removed.
+    AfterUnlink,
+    /// The sidecar is removed from the tree.
+    AfterSidecar,
+    /// One copy is in place at an original path.
+    AfterCopy,
+    /// A copy is kept under `~/Scenery-restored`.
+    AfterAsideCopy,
+    /// The tree was moved to its original path (or set aside).
+    AfterMove,
+    /// The marker row is deleted; the row is not yet.
+    AfterMarker,
+}
+
+/// Injection points (tests only replace these).
+pub(super) struct RestoreHooks {
+    /// Moves (`rename`, `remove_dir`).
+    pub(super) base: Hooks,
+    /// `true` = pretend the process died here.
+    pub(super) crash: fn(RestoreStage) -> bool,
+}
+
+impl RestoreHooks {
+    pub(super) fn real() -> Self {
+        Self {
+            base: Hooks::real(),
+            crash: |_| false,
+        }
+    }
+}
+
+/// Why one item stopped.
+enum Stop {
+    /// A test pretends the process died: stop the whole run.
+    Crash,
+    /// This item failed; the message says why. Its row is kept.
+    Fail(String),
+}
+
+impl From<String> for Stop {
+    fn from(s: String) -> Self {
+        Stop::Fail(s)
+    }
+}
+
+type Step<T = ()> = Result<T, Stop>;
+
+/// Everything a skill restore needs.
+struct Ctx<'a> {
+    state: &'a AppState,
+    root: &'a Path,
+    home: &'a Path,
+    conn: &'a Connection,
+    hooks: &'a RestoreHooks,
+}
+
+impl Ctx<'_> {
+    fn crash(&self, st: RestoreStage) -> Step {
+        if (self.hooks.crash)(st) {
+            Err(Stop::Crash)
+        } else {
+            Ok(())
+        }
+    }
+    fn t(&self, p: &Path) -> String {
+        tilde(self.home, p)
+    }
+    fn m(&self, e: impl std::fmt::Display) -> String {
+        mask(self.home, &format!("{e:#}"))
+    }
+}
+
+/// See the module docs. One result per row acted on (plus `Failed` for
+/// anything left in the turned-off or aside folders without a row).
+pub(super) fn restore_all_with(
+    state: &AppState,
+    home: &Path,
+    hooks: &RestoreHooks,
+) -> RestoreReport {
+    let mut report = RestoreReport::default();
+    let fail_all = |report: &mut RestoreReport, m: String| {
+        report
+            .results
+            .push(LocalResult::new("skill:*", LocalOutcome::Failed, m));
+    };
+    let plugins: Vec<LocalItem>;
+    {
+        let _lock = match try_lock_commands(state) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                fail_all(&mut report, "Another Scenery command is changing skills right now. Nothing was changed; try again in a moment.".into());
+                return report;
+            }
+            Err(e) => {
+                fail_all(
+                    &mut report,
+                    format!(
+                        "Could not take the Scenery lock: {}. Nothing was changed.",
+                        mask(home, &format!("{e:#}"))
+                    ),
+                );
+                return report;
+            }
+        };
+        recover_interrupted(state);
+        let root = state.root_dir.as_std_path();
+        let conn = match Connection::open(&state.db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                fail_all(
+                    &mut report,
+                    format!(
+                        "Could not open Scenery's state: {}. Nothing was changed.",
+                        mask(home, &e.to_string())
+                    ),
+                );
+                return report;
+            }
+        };
+        let mut earlier: BTreeMap<String, String> = BTreeMap::new();
+        for r in recover_pending_locked(root, home, &conn)
+            .into_iter()
+            .chain(recover_ops(state, home, &conn, &OpHooks::real()))
+        {
+            if r.result == LocalOutcome::Failed {
+                earlier.insert(r.id, r.message);
+            }
+        }
+        let _ = remove_tree(&root.join(STAGING));
+        let rows = match local_state::list(&conn) {
+            Ok(r) => r,
+            Err(e) => {
+                fail_all(
+                    &mut report,
+                    format!(
+                        "Could not read Scenery's records: {}. Nothing was changed.",
+                        mask(home, &format!("{e:#}"))
+                    ),
+                );
+                return report;
+            }
+        };
+        let ctx = Ctx {
+            state,
+            root,
+            home,
+            conn: &conn,
+            hooks,
+        };
+        let (skills, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.kind == "skill");
+        let (plugin_rows, unknown): (Vec<_>, Vec<_>) =
+            rest.into_iter().partition(|r| r.kind == "plugin");
+        plugins = plugin_rows;
+        for row in &skills {
+            if let Some(why) = earlier.get(&row.id) {
+                report.results.push(LocalResult::new(
+                    &row.id,
+                    LocalOutcome::Failed,
+                    format!("Not restored: {why}"),
+                ));
+                continue;
+            }
+            match restore_skill(&ctx, row, &mut report.set_aside) {
+                Ok(msg) => {
+                    report
+                        .results
+                        .push(LocalResult::new(&row.id, LocalOutcome::Restored, msg))
+                }
+                Err(Stop::Crash) => {
+                    report.results.push(LocalResult::new(
+                        &row.id,
+                        LocalOutcome::Failed,
+                        "simulated crash",
+                    ));
+                    return report;
+                }
+                Err(Stop::Fail(why)) => report.results.push(LocalResult::new(
+                    &row.id,
+                    LocalOutcome::Failed,
+                    format!("Not restored: {why} It was left as it is; your backups are kept."),
+                )),
+            }
+        }
+        for row in &unknown {
+            report.results.push(LocalResult::new(
+                &row.id,
+                LocalOutcome::Failed,
+                "Not restored: this record is of a kind this version of Scenery does not know; it was left as it is.",
+            ));
+        }
+        report_leftovers(root, home, &mut report);
+        let _ = remove_tree(&root.join(STAGING));
+    }
+    for row in &plugins {
+        report.results.push(restore_plugin(state, home, row));
+    }
+    report
+}
+
+/// Turn an `off` plugin back on. Anything but `On` is a failed restore.
+fn restore_plugin(state: &AppState, home: &Path, row: &LocalItem) -> LocalResult {
+    if row.state != "off" {
+        return LocalResult::new(
+            &row.id,
+            LocalOutcome::Failed,
+            format!(
+                "Not restored: the plugin record is in an unknown state ({}).",
+                row.state
+            ),
+        );
+    }
+    let r = super::set_plugin_enabled(state, home, &row.id, true);
+    match r.result {
+        LocalOutcome::On => LocalResult::new(&row.id, LocalOutcome::Restored, r.message),
+        _ => LocalResult::new(
+            &row.id,
+            LocalOutcome::Failed,
+            format!("Not turned back on: {}", r.message),
+        ),
+    }
+}
+
+/// Anything still in `<data>/disabled` or `<data>/asides` may be the only
+/// copy of the user's content: report it `Failed` (unless its item already
+/// failed), so the data dir is kept. Empty aside token folders are removed.
+fn report_leftovers(root: &Path, home: &Path, report: &mut RestoreReport) {
+    let failed: Vec<String> = report
+        .results
+        .iter()
+        .filter(|r| r.result == LocalOutcome::Failed)
+        .map(|r| r.id.clone())
+        .collect();
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(root.join("disabled")) {
+        for e in rd.flatten() {
+            found.push((e.file_name().to_string_lossy().to_string(), e.path()));
+        }
+    }
+    if let Ok(rd) = fs::read_dir(root.join("asides")) {
+        for token in rd.flatten() {
+            let tp = token.path();
+            let _ = fs::remove_dir(&tp); // only if empty
+            if let Ok(inner) = fs::read_dir(&tp) {
+                for e in inner.flatten() {
+                    found.push((e.file_name().to_string_lossy().to_string(), e.path()));
+                }
+            } else if exists_no_follow(&tp) {
+                found.push((token.file_name().to_string_lossy().to_string(), tp));
+            }
+        }
+    }
+    for (name, path) in found {
+        let id = format!("skill:shared:{name}");
+        if failed.contains(&id) {
+            continue;
+        }
+        report.results.push(LocalResult::new(
+            &id,
+            LocalOutcome::Failed,
+            format!(
+                "A copy Scenery holds is still at {}; it was kept, with your backups.",
+                tilde(home, &path)
+            ),
+        ));
+    }
+}
+
+/// Restore one skill row. `Ok` carries the message of a `Restored` result.
+fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Step<String> {
+    let slug = row.slug.as_str();
+    validate_single_component("skill name", slug).map_err(|e| ctx.m(e))?;
+    validate_row(row, slug, ctx.root, ctx.home).map_err(|why| {
+        format!(
+            "the saved record for this skill is not usable ({}).",
+            mask(ctx.home, &why)
+        )
+    })?;
+    let rec = parse_record(row.prev_value.as_deref());
+    if rec.as_ref().is_some_and(|r| r.op.is_some()) || row.state == "pending" {
+        return Err(Stop::Fail(
+            "an earlier interrupted command on this skill could not be finished.".into(),
+        ));
+    }
+    let originals: Vec<PathBuf> = row.original_paths.iter().map(PathBuf::from).collect();
+    if originals.is_empty() {
+        return Err(Stop::Fail(
+            "no original location is recorded for it.".into(),
+        ));
+    }
+    let manage_record = match &rec {
+        Some(r) => r.manage_record.clone(),
+        None => row.prev_value.clone(),
+    };
+    let mut notes = keep_leftover_asides(ctx, slug, manage_record.as_deref(), set_aside)?;
+    let placed = match row.state.as_str() {
+        "managed" | "disabled" => restore_live(ctx, row, slug, &originals, set_aside, &mut notes)?,
+        "removed" => {
+            let backup = rec
+                .and_then(|r| r.removed_backup)
+                .map(PathBuf::from)
+                .filter(|b| is_real_dir(b))
+                .ok_or_else(|| "the backup of the removed skill is missing.".to_string())?;
+            restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?
+        }
+        other => {
+            return Err(Stop::Fail(format!(
+                "its record is in an unknown state ({other})."
+            )))
+        }
+    };
+    let canonical = canonical_path(ctx.home, slug);
+    let key = skey(&canonical);
+    if marker_provenance(ctx.conn, &key).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED) {
+        delete_marker_row(ctx.conn, &key).map_err(|e| ctx.m(e))?;
+    }
+    ctx.crash(RestoreStage::AfterMarker)?;
+    local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+    let mut msg = if placed.is_empty() {
+        "Restored.".to_string()
+    } else {
+        format!("Put back at {}.", placed.join(", "))
+    };
+    for n in notes {
+        msg.push(' ');
+        msg.push_str(&n);
+    }
+    Ok(msg)
+}
+
+/// Copies a manage moved aside and could not delete (they differ from their
+/// backup): kept under `~/Scenery-restored`. Those equal to their backup are
+/// deleted (rule F).
+fn keep_leftover_asides(
+    ctx: &Ctx,
+    slug: &str,
+    record: Option<&str>,
+    set_aside: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let mut notes = Vec::new();
+    let Some(info) = record.and_then(|s| serde_json::from_str::<PendingInfo>(s).ok()) else {
+        return Ok(notes);
+    };
+    validate_info(&info, slug, ctx.root, ctx.home).map_err(|why| {
+        format!(
+            "the saved record for this skill is not usable ({}).",
+            mask(ctx.home, &why)
+        )
+    })?;
+    for (orig, aside) in &info.asides {
+        let a = Path::new(aside);
+        if !exists_no_follow(a) {
+            continue;
+        }
+        let same = info
+            .backups
+            .get(orig)
+            .is_some_and(|b| tree_equal(a, Path::new(b), None, true));
+        if same {
+            drop_aside(a).map_err(|e| ctx.m(e))?;
+        } else {
+            let dest = set_aside_dir(ctx.home, slug, a).map_err(|e| ctx.m(e))?;
+            set_aside.push(ctx.t(&dest));
+            notes.push(format!(
+                "An older copy of {} was kept at {}.",
+                ctx.t(Path::new(orig)),
+                ctx.t(&dest)
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+/// A `managed` or `disabled` skill (steps 1 to 5 of the module docs).
+/// Returns the original paths that now hold the tree.
+fn restore_live(
+    ctx: &Ctx,
+    row: &LocalItem,
+    slug: &str,
+    originals: &[PathBuf],
+    set_aside: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let canonical = canonical_path(ctx.home, slug);
+    let managed = row.state == "managed";
+
+    // 1. The Claude Code link.
+    let claude_link = claude_link_path(ctx.home, slug);
+    if points_at(&claude_link, &canonical) {
+        fs::remove_file(&claude_link)
+            .map_err(|e| format!("could not remove the Claude Code link: {}.", ctx.m(e)))?;
+    }
+    ctx.crash(RestoreStage::AfterUnlink)?;
+
+    let src = if managed {
+        canonical.clone()
+    } else {
+        ctx.root.join("disabled").join(slug)
+    };
+    let ours = is_real_dir(&src)
+        && (!managed
+            || has_our_sidecar(&src)
+            || marker_provenance(ctx.conn, &skey(&canonical))
+                .origin
+                .as_deref()
+                == Some(ORIGIN_LOCAL_MANAGED));
+    if !ours {
+        // Moved by an earlier run cut short, or gone: fill what is missing
+        // from the backups.
+        if managed && exists_no_follow(&canonical) && !originals.iter().any(|o| o == &canonical) {
+            notes.push(format!(
+                "{} is not Scenery's copy, so it was left as it is.",
+                ctx.t(&canonical)
+            ));
+        }
+        return fill_from_backups(ctx, slug, originals);
+    }
+
+    // 2. The sidecar.
+    if has_our_sidecar(&src) {
+        fs::remove_file(src.join(SIDECAR))
+            .map_err(|e| format!("could not remove Scenery's marker file: {}.", ctx.m(e)))?;
+    }
+    ctx.crash(RestoreStage::AfterSidecar)?;
+
+    // 3 to 5.
+    let in_place = originals.iter().any(|o| same_path(o, &src));
+    let (done, free, taken) = classify(&src, originals);
+    let mut placed: Vec<String> = done.iter().map(|o| ctx.t(o)).collect();
+    let (move_to, copies) = match (in_place, free.split_first()) {
+        (false, Some((first, rest))) => (Some(first.clone()), rest.to_vec()),
+        _ => (None, free.clone()),
+    };
+    for o in &copies {
+        place_copy(ctx, slug, &src, o)?;
+        placed.push(ctx.t(o));
+        ctx.crash(RestoreStage::AfterCopy)?;
+    }
+    let tree_stays = in_place || move_to.is_some();
+    if !taken.is_empty() && tree_stays {
+        if let Some(dest) = keep_copy(ctx, slug, &src, true)? {
+            set_aside.push(ctx.t(&dest));
+        }
+        ctx.crash(RestoreStage::AfterAsideCopy)?;
+    }
+    if !in_place {
+        match &move_to {
+            Some(o) => {
+                if let Some(parent) = o.parent() {
+                    fs::create_dir_all(parent).map_err(|e| ctx.m(e))?;
+                }
+                move_dir(&ctx.hooks.base, &src, o)
+                    .map_err(|e| format!("could not move it to {}: {}.", ctx.t(o), ctx.m(e)))?;
+                placed.push(ctx.t(o));
+            }
+            None => {
+                if let Some(dest) = keep_copy(ctx, slug, &src, false)? {
+                    set_aside.push(ctx.t(&dest));
+                }
+            }
+        }
+        ctx.crash(RestoreStage::AfterMove)?;
+    }
+    if !taken.is_empty() {
+        let kept = set_aside.last().cloned().unwrap_or_default();
+        let names: Vec<String> = taken.iter().map(|o| ctx.t(o)).collect();
+        notes.push(format!(
+            "{} now holds something else, so it was left as it is; Scenery's copy is at {kept}.",
+            names.join(" and ")
+        ));
+    }
+    Ok(placed)
+}
+
+/// A `removed` skill: copy `backup` to every free original path; one copy
+/// under `~/Scenery-restored` if any is taken. Never touches `backup`.
+fn restore_from(
+    ctx: &Ctx,
+    slug: &str,
+    backup: &Path,
+    originals: &[PathBuf],
+    set_aside: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let (done, free, taken) = classify(backup, originals);
+    let mut placed: Vec<String> = done.iter().map(|o| ctx.t(o)).collect();
+    for o in &free {
+        place_copy(ctx, slug, backup, o)?;
+        placed.push(ctx.t(o));
+        ctx.crash(RestoreStage::AfterCopy)?;
+    }
+    if !taken.is_empty() {
+        let kept = keep_copy(ctx, slug, backup, true)?;
+        if let Some(dest) = &kept {
+            set_aside.push(ctx.t(dest));
+        }
+        ctx.crash(RestoreStage::AfterAsideCopy)?;
+        let names: Vec<String> = taken.iter().map(|o| ctx.t(o)).collect();
+        notes.push(format!(
+            "{} now holds something else, so it was left as it is; Scenery's copy is at {}.",
+            names.join(" and "),
+            set_aside.last().cloned().unwrap_or_default()
+        ));
+    }
+    Ok(placed)
+}
+
+/// The tree is gone (moved by an earlier run cut short, or deleted): every
+/// original that is missing is rebuilt from its newest manage backup.
+fn fill_from_backups(ctx: &Ctx, slug: &str, originals: &[PathBuf]) -> Step<Vec<String>> {
+    let missing: Vec<&PathBuf> = originals.iter().filter(|o| !exists_no_follow(o)).collect();
+    if missing.is_empty() {
+        return Ok(originals.iter().map(|o| ctx.t(o)).collect());
+    }
+    let entries = RestoreJournal::for_state(ctx.state)
+        .read_all()
+        .map_err(|e| format!("could not read the backup journal: {}.", ctx.m(e)))?;
+    let backups_root = ctx.root.join("restore-backups");
+    let mut placed = Vec::new();
+    for o in missing {
+        let key = skey(o);
+        let backup = entries
+            .iter()
+            .rev()
+            .filter(|e| e.target_path == key)
+            .filter_map(|e| e.backup_path.as_deref().map(PathBuf::from))
+            .find(|b| inside(&backups_root, b) && is_real_dir(b))
+            .ok_or_else(|| {
+                format!(
+                    "its current copy is gone and no backup of {} was found.",
+                    ctx.t(o)
+                )
+            })?;
+        place_copy(ctx, slug, &backup, o)?;
+        placed.push(ctx.t(o));
+        ctx.crash(RestoreStage::AfterCopy)?;
+    }
+    Ok(placed)
+}
+
+/// Split the original paths: already holding `tree` (or being it), free, and
+/// holding something else. Read-only.
+fn classify(tree: &Path, originals: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut done, mut free, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+    for o in originals {
+        if same_path(o, tree) || (is_real_dir(o) && tree_equal(o, tree, Some(SIDECAR), true)) {
+            done.push(o.clone());
+        } else if !exists_no_follow(o) {
+            free.push(o.clone());
+        } else {
+            taken.push(o.clone());
+        }
+    }
+    (done, free, taken)
+}
+
+/// Build a verified copy of `from` (without Scenery's sidecar) in the staging
+/// folder. Never touches `from`.
+fn stage_copy(ctx: &Ctx, slug: &str, from: &Path) -> Step<PathBuf> {
+    let token = ctx.root.join(STAGING).join(unique_token());
+    fs::create_dir_all(&token).map_err(|e| ctx.m(e))?;
+    let staged = token.join(slug);
+    let copied = copy_tree(from, &staged)
+        .context("could not copy it")
+        .map_err(|e| ctx.m(e))?;
+    if !copied.skipped_special.is_empty() {
+        return Err(Stop::Fail(
+            "a special file in it cannot be copied.".to_string(),
+        ));
+    }
+    sync_dir_modes(from, &staged);
+    if has_our_sidecar(&staged) {
+        fs::remove_file(staged.join(SIDECAR)).map_err(|e| ctx.m(e))?;
+    }
+    if !tree_equal(&staged, from, Some(SIDECAR), true) {
+        return Err(Stop::Fail(
+            "the copy did not match (it changed while being copied).".to_string(),
+        ));
+    }
+    Ok(staged)
+}
+
+/// Copy `from` to the free path `to` (claimed exclusively: nothing that
+/// appears there meanwhile is replaced).
+fn place_copy(ctx: &Ctx, slug: &str, from: &Path, to: &Path) -> Step {
+    let staged = stage_copy(ctx, slug, from)?;
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| ctx.m(e))?;
+    }
+    move_dir(&ctx.hooks.base, &staged, to)
+        .map_err(|e| format!("could not put it at {}: {}.", ctx.t(to), ctx.m(e)))?;
+    if let Some(token) = staged.parent() {
+        let _ = fs::remove_dir(token);
+    }
+    Ok(())
+}
+
+/// Keep `tree` under `~/Scenery-restored`: a copy (`copy`) or the tree
+/// itself. When an identical copy is already there (an earlier run cut
+/// short), nothing new is made and a moved tree, being Scenery's and present
+/// there, is deleted. Returns the new folder, if one was made.
+fn keep_copy(ctx: &Ctx, slug: &str, tree: &Path, copy: bool) -> Step<Option<PathBuf>> {
+    if let Some(existing) = already_kept(ctx.home, slug, tree) {
+        if !copy {
+            remove_tree(tree).map_err(|e| ctx.m(e))?;
+        }
+        return Ok(Some(existing));
+    }
+    let from = if copy {
+        stage_copy(ctx, slug, tree)?
+    } else {
+        tree.to_path_buf()
+    };
+    let dest = set_aside_dir(ctx.home, slug, &from).map_err(|e| ctx.m(e))?;
+    Ok(Some(dest))
+}
+
+/// A folder `~/Scenery-restored/<slug>[-N]` that already equals `tree`
+/// (sidecar ignored). Read-only.
+fn already_kept(home: &Path, slug: &str, tree: &Path) -> Option<PathBuf> {
+    let base = home.join("Scenery-restored");
+    if !is_real_dir(&base) {
+        return None;
+    }
+    fs::read_dir(&base).ok()?.flatten().find_map(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ours = name == slug
+            || name
+                .strip_prefix(&format!("{slug}-"))
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        let p = e.path();
+        (ours && is_real_dir(&p) && tree_equal(&p, tree, Some(SIDECAR), true)).then_some(p)
+    })
+}
