@@ -68,6 +68,15 @@ struct ResultsView: View {
                     }
                 }
             }
+            if model.restoreAvailable {
+                HStack {
+                    Spacer()
+                    Button(Copy.text(.restoreButton)) { model.requestRestore() }
+                        .buttonStyle(.borderless)
+                        .foregroundColor(Theme.textSupporting)
+                        .disabled(isBusy)
+                }
+            }
             Text(Copy.text(.basicCheckScope))
                 .font(Theme.mono)
                 .foregroundColor(Theme.textCaption)
@@ -116,6 +125,14 @@ struct ResultsView: View {
                   },
                   secondaryButton: .cancel(Text(Copy.text(.cancel))) { model.cancelRemove() })
         })
+        .background(Color.clear.alert(isPresented: restoreBinding) {
+            Alert(title: Text(Copy.text(.restoreConfirmTitle)),
+                  message: Text(Copy.text(.restoreConfirmBody)),
+                  primaryButton: .destructive(Text(Copy.text(.restoreConfirmButton))) {
+                      Task { await model.confirmPendingRestore() }
+                  },
+                  secondaryButton: .cancel(Text(Copy.text(.cancel))) { model.cancelRestore() })
+        })
         .background(Color.clear.sheet(item: conflictBinding) { group in
             ConflictSheet(
                 group: group, inventory: inventory,
@@ -138,6 +155,10 @@ struct ResultsView: View {
 
     private var removeBinding: Binding<Bool> {
         Binding(get: { model.pendingRemove != nil }, set: { if !$0 { model.dismissRemoveAlert() } })
+    }
+
+    private var restoreBinding: Binding<Bool> {
+        Binding(get: { model.pendingRestore }, set: { if !$0 { model.cancelRestore() } })
     }
 
     private var conflictBinding: Binding<ConflictGroup?> {

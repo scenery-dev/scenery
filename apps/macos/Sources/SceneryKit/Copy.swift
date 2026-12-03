@@ -39,6 +39,12 @@ public enum CopyKey: String, CaseIterable {
     case removeConfirmOne, removeConfirmMany, removeConfirmButton
     case upgradeMcp, upgradeShare, requestDemo, enableSync, close
 
+    // Restore original setup
+    case restoreButton, restoreConfirmTitle, restoreConfirmBody, restoreConfirmButton
+    case restoreRefused, restoreNothing, restoreExit1
+    case restoreTitleDone, restoreTitleSetAside, restoreTitleFailed, restoreBodyDone, restoreBodyFailed
+    case restoreSetAsideIntro, showInFinder, restoreBackToResults, restoreDone, restoreStatusTitle
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -161,6 +167,28 @@ public enum Copy {
         case .requestDemo: return "Request a demo"
         case .enableSync: return "Enable sync with Scenery"
         case .close: return "Close"
+
+        case .restoreButton: return "Restore original setup"
+        case .restoreConfirmTitle: return "Restore original setup?"
+        case .restoreConfirmBody:
+            return "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery's own files on this Mac are removed."
+        case .restoreConfirmButton: return "Restore"
+        case .restoreRefused: return "Scenery is managing this Mac through sync. Use Restore on the Status screen."
+        case .restoreNothing: return "There was nothing to restore."
+        case .restoreExit1: return "The runner reported a problem but did not say which item."
+        case .restoreTitleDone: return "Restore finished"
+        case .restoreTitleSetAside: return "Restore finished, with items set aside"
+        case .restoreTitleFailed: return "Restore did not finish"
+        case .restoreBodyDone:
+            return "The items below were put back with your latest edits, and Scenery's own files on this Mac were removed."
+        case .restoreBodyFailed:
+            return "Some items could not be put back. Scenery kept its backups and its saved scan. You can try again."
+        case .restoreSetAsideIntro:
+            return "Some original locations now hold something else, so Scenery's copy was put in ~/Scenery-restored instead:"
+        case .showInFinder: return "Show in Finder"
+        case .restoreBackToResults: return "Back to results"
+        case .restoreDone: return "Done"
+        case .restoreStatusTitle: return "Managed through sync"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

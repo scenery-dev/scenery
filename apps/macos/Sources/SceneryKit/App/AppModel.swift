@@ -27,6 +27,12 @@ public final class AppModel: ObservableObject {
     @Published public var upgradePrompt: UpgradeReason?
     /// Ids waiting for the user's yes to a Remove.
     @Published public private(set) var pendingRemove: [String]?
+    /// The report of the last restore, shown on the restore screen.
+    @Published public private(set) var restoreReport: RestoreReportModel?
+    /// Waiting for the user's yes to "Restore original setup".
+    @Published public private(set) var pendingRestore = false
+    /// Presence from the last `scenery local` report (or status, later).
+    private var lastPresence: Presence?
     private var conflictQueue: [ConflictGroup] = []
 
     private let runner: RunnerClient
@@ -243,6 +249,80 @@ public final class AppModel: ObservableObject {
 
     public func cancelRemove() { pendingRemove = nil }
 
+    // MARK: Restore original setup
+
+    /// Whether there is anything Scenery could put back: free-mode presence
+    /// from the last report, a managed or turned-off item, or a plugin that
+    /// is off in its client.
+    public var restoreAvailable: Bool {
+        if lastPresence == .freeMode { return true }
+        guard let items = saved?.snapshot.inventory.items else { return false }
+        return items.contains { $0.state == .managed || $0.state == .disabled || $0.enabled == false }
+    }
+
+    /// Restore always asks first: this only records that it is waiting.
+    public func requestRestore() {
+        guard !isBusy else { return }
+        pendingRestore = true
+    }
+
+    public func cancelRestore() { pendingRestore = false }
+
+    public func confirmPendingRestore() async {
+        pendingRestore = false
+        await restore()
+    }
+
+    /// `scenery local restore --json`, after the confirm dialog. A success
+    /// deletes the saved scan and the app's state (a pending lead stays); a
+    /// refusal, a failure or a thrown error deletes nothing.
+    public func restore() async {
+        guard !isBusy else { return }
+        isBusy = true
+        error = nil
+        actionMessage = nil
+        defer { isBusy = false }
+        let result: LocalCommandResult
+        do {
+            result = try await runner.restore()
+        } catch let e as RunnerError {
+            error = e
+            return
+        } catch {
+            self.error = .launchFailed(error.localizedDescription)
+            return
+        }
+        lastPresence = result.report.presence
+        if RestoreReportBuilder.isRefused(result) {
+            actionMessage = Copy.text(.restoreRefused)
+            route = .status
+            return
+        }
+        let report = RestoreReportBuilder.make(result)
+        restoreReport = report
+        route = .restoreReport
+        if report.failures.isEmpty {
+            try? scans.delete()
+            try? appState.delete()
+            saved = nil
+            saveFailed = false
+            questionAnswered = false
+            lastSummary = nil
+            lastPresence = nil
+        }
+    }
+
+    /// "Done" on the restore report: the next screen is Welcome.
+    public func finishRestore() {
+        restoreReport = nil
+        route = saved == nil ? .welcome : .results
+    }
+
+    /// Leaves the status screen (the refusal) for where the user was.
+    public func closeStatus() {
+        route = saved == nil ? .welcome : .results
+    }
+
     public func dismissSummary() {
         lastSummary = nil
         actionMessage = nil
@@ -274,6 +354,7 @@ public final class AppModel: ObservableObject {
             self.error = failure
             return
         }
+        lastPresence = result.report.presence
         let summary = ActionSummarizer.summarize(result)
         lastSummary = summary
         do {
