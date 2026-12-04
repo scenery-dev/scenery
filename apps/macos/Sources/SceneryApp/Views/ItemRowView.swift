@@ -15,23 +15,29 @@ struct ItemRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: TableColumns.gap) {
-            ZStack { checkboxCell }.frame(width: TableColumns.checkbox)
-            nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            VerdictChip(verdict: row.verdict).frame(width: TableColumns.check, alignment: .leading)
-            StateControlView(control: row.stateControl, isTeamsFeature: row.actions.contains(.teamsFeature),
-                             isBusy: isBusy, onAction: onAction)
-                .frame(width: TableColumns.state, alignment: .leading)
-            moreCell.frame(width: TableColumns.more, alignment: .trailing)
+            // The whole cell toggles the row's selection, never the detail page.
+            ZStack { checkboxCell }
+                .frame(width: TableColumns.checkbox)
+                .padding(.vertical, Theme.Metric.cellVertical)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { if selectable { onToggle() } }
+            Group {
+                nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                VerdictChip(verdict: row.verdict).frame(width: TableColumns.check, alignment: .leading)
+                StateControlView(control: row.stateControl, isTeamsFeature: row.actions.contains(.teamsFeature),
+                                 isBusy: isBusy, onAction: onAction)
+                    .frame(width: TableColumns.state, alignment: .leading)
+                moreCell.frame(width: TableColumns.more, alignment: .trailing)
+            }
+            .padding(.vertical, Theme.Metric.cellVertical)
         }
-        .padding(.vertical, Theme.Metric.cellVertical)
         .padding(.horizontal, TableColumns.inset)
         .background(hovering ? Theme.accentWash : Color.clear)
+        .overlay(PointingHandCursor())
         .contentShape(Rectangle())
         .onTapGesture { onAction(.details) }
-        .onHover { inside in
-            hovering = inside
-            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-        }
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
         .contextMenu {
@@ -82,7 +88,6 @@ struct ItemRowView: View {
                 .foregroundColor(Theme.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .textSelection(.enabled)
         }
         .help(row.path)
     }

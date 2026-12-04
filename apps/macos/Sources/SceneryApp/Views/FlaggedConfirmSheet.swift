@@ -35,9 +35,17 @@ struct FlaggedConfirmSheet: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
                 .stroke(contrast.scnBorder, lineWidth: Theme.Metric.borderWidth))
             HStack(spacing: Theme.Metric.gapSmall) {
+                // Escape: not drawn, only its shortcut.
+                Button(Copy.text(.cancel), action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
                 Spacer()
+                // Return cancels: confirming needs a deliberate click.
                 Button(Copy.text(.cancel), action: onCancel)
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.defaultAction)
                 Button(confirmTitle, action: onConfirm)
                     .buttonStyle(ScnButtonStyle(.primary))
             }

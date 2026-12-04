@@ -40,11 +40,15 @@ struct ResultsTable: View {
     private var header: some View {
         let state = model.selectionState
         return HStack(spacing: TableColumns.gap) {
-            TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll)) {
-                if state == .all { model.selectNone() } else { model.selectAll() }
+            ZStack {
+                if !model.selectableIDs.isEmpty {
+                    TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll)) {
+                        if state == .all { model.selectNone() } else { model.selectAll() }
+                    }
+                }
             }
             .frame(width: TableColumns.checkbox)
-            .disabled(model.selectableIDs.isEmpty)
+            .offset(x: 2)  // lines the bare NSButton up with the rows' Toggle
             label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             label(.columnCheck).frame(width: TableColumns.check, alignment: .leading)
             label(.columnState).frame(width: TableColumns.state, alignment: .leading)

@@ -58,6 +58,9 @@ public final class PresentationCoordinator {
     public private(set) var closingID: Int? { willSet { onChange?() } }
     /// Called before any change, so the owning model can publish it.
     var onChange: (() -> Void)?
+    /// Called whenever the current presentation ends by any path (the model
+    /// closed it, the system dismissed it, or it was never shown and timed out).
+    var onEnded: ((Presentation) -> Void)?
 
     private let isWindowVisible: @MainActor () -> Bool
     private let showTimeout: TimeInterval
@@ -111,6 +114,7 @@ public final class PresentationCoordinator {
         current = nil
         shownID = nil
         closingID = item.id
+        onEnded?(item.presentation)
         let id = item.id
         after(dismissTimeout) { [weak self] in
             guard let self, self.closingID == id else { return }
@@ -134,7 +138,8 @@ public final class PresentationCoordinator {
     public func didDismiss(_ id: Int) {
         if closingID == id {
             finishClosing()
-        } else if current?.id == id {
+        } else if let item = current, item.id == id {
+            onEnded?(item.presentation)
             current = nil
             shownID = nil
             closingID = id
@@ -199,6 +204,7 @@ public final class PresentationCoordinator {
         guard let item = current else { return }
         current = nil
         shownID = nil
+        onEnded?(item.presentation)
         if case .conflict = item.presentation { queue.insert(item.presentation, at: 0) }
         advance()
     }

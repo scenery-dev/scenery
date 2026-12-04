@@ -18,7 +18,7 @@ enum TableColumns {
     static let checkbox: CGFloat = 20
     static let check: CGFloat = 112
     static let state: CGFloat = 124
-    static let more: CGFloat = 32
+    static let more: CGFloat = 40
 }
 
 /// The user-facing title of a row action.
@@ -113,9 +113,25 @@ struct VerdictChip: View {
         switch verdict {
         case .none: EmptyView()
         case .fail(let severity):
-            ChipView(text: verdict.label, tone: severity == .critical ? .red : .orange)
+            ChipView(text: verdict.label, tone: severity == .critical ? .red : .orange,
+                     accessibilityText: verdict.accessibilityLabel)
         case .notChecked:
             ChipView(text: verdict.label, tone: .gray)
         }
     }
+}
+
+/// A pointing-hand cursor over its whole area through the view's cursor rects
+/// (AppKit resets them itself, so the cursor can never stay stuck). It is never
+/// hit-tested, so clicks pass through to what is under it.
+struct PointingHandCursor: NSViewRepresentable {
+    final class CursorView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ view: CursorView, context: Context) {}
 }

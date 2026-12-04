@@ -25,9 +25,9 @@ public enum CopyKey: String, CaseIterable {
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
     case checkChipCritical, checkChipWarning, checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
-    case verdictFail, verdictNotChecked
-    case detailBack, detailKind, detailClient, detailPath, detailCheck, detailFindings, detailRule, detailLocation, detailState
-    case detailNoFindings, detailSkippedFiles, detailNotChecked, detailActions
+    case verdictFail, verdictNotChecked, verdictFailCritical, verdictFailWarning
+    case detailBack, detailClient, detailPath, detailCheck, detailFindings, detailState
+    case detailNoFindings, detailSkippedFiles, detailNotChecked
     case selectAll, selectNone, selectRow, selectionCount, bulkTitle
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
@@ -151,19 +151,17 @@ public enum Copy {
         case .checkIncompleteSuffix: return "not fully checked"
         case .verdictFail: return "Fail"
         case .verdictNotChecked: return "Not checked"
+        case .verdictFailCritical: return "Fail, critical"
+        case .verdictFailWarning: return "Fail, warning"
         case .detailBack: return "Back to results"
-        case .detailKind: return "Kind"
         case .detailClient: return "Client"
         case .detailPath: return "Path"
         case .detailCheck: return "Basic check"
         case .detailFindings: return "Findings"
-        case .detailRule: return "Rule"
-        case .detailLocation: return "Location"
         case .detailState: return "State"
         case .detailNoFindings: return "The basic check found no known indicators."
         case .detailSkippedFiles: return "Not fully checked: %d of %d files were skipped."
         case .detailNotChecked: return "The basic check did not run on this item."
-        case .detailActions: return "Actions"
         case .selectAll: return "Select all"
         case .selectNone: return "Select none"
         case .selectRow: return "Select %@"

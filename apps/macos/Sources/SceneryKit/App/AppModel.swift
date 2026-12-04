@@ -72,7 +72,13 @@ public final class AppModel: ObservableObject {
     /// The user has answered the post-scan question (any answer); saved in app-state.json.
     @Published public private(set) var questionAnswered = false
     /// The sidebar row on the results screen. Not saved; every launch starts on All.
-    @Published public var sidebarSelection: SidebarCategory = .all { didSet { pruneSelection() } }
+    @Published public var sidebarSelection: SidebarCategory = .all {
+        didSet {
+            pruneSelection()
+            // Picking a category always shows the table of it.
+            detailItemID = nil
+        }
+    }
     /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
     /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
     @Published public private(set) var selection: Set<String> = []
@@ -80,6 +86,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var detailItemID: String?
     /// Set while the flagged confirm belongs to a bulk Manage: exactly the ids it will manage.
     public private(set) var pendingManageIDs: [String]?
+    /// The pending ids came from ticked rows (so a confirmed run clears the ticks).
+    private var pendingManageFromSelection = false
     private var pendingBulkRemove = false
     @Published public private(set) var lastSummary: ActionSummary?
     /// The one sheet on screen, and what waits to be shown next.
@@ -91,7 +99,7 @@ public final class AppModel: ObservableObject {
     /// The last restore threw (it may be partly done): the banner says so and retries Restore.
     @Published public private(set) var restoreInterrupted = false
     /// Presence from the last `scenery local` report (or status, later).
-    private var lastPresence: Presence?
+    private var lastPresence: Presence? { didSet { pruneSelection() } }
     private var conflictQueue: [ConflictGroup] = []
 
     private let runner: RunnerClient
@@ -112,15 +120,15 @@ public final class AppModel: ObservableObject {
     private let statusTimeout: UInt64
     /// The app's own agent from an unfinished sign-in could not be removed
     /// at launch: free mode carries on and the next launch tries again.
-    private var leftoverAgent = false
+    private var leftoverAgent = false { didSet { pruneSelection() } }
 
     /// One line shown at launch (an unfinished earlier sign-in).
     @Published public private(set) var launchNotice: String?
 
     /// The runner's status, read at launch (nil: free mode, or it could not be read).
-    @Published public private(set) var status: RunnerStatus?
+    @Published public private(set) var status: RunnerStatus? { didSet { pruneSelection() } }
     /// Sync was turned on in this session (management is then the runner's).
-    @Published public private(set) var handedOver = false
+    @Published public private(set) var handedOver = false { didSet { pruneSelection() } }
     /// Nothing is shown until the launch status check is done.
     @Published public private(set) var isStarting = true
     /// The Enable screen, while it is open.
@@ -157,6 +165,20 @@ public final class AppModel: ObservableObject {
         self.statusTimeout = statusTimeout
         self.presentations = presentations ?? PresentationCoordinator()
         self.presentations.onChange = { [weak self] in self?.objectWillChange.send() }
+        self.presentations.onEnded = { [weak self] p in self?.presentationEnded(p) }
+    }
+
+    /// A confirm sheet is gone by any path: what it was waiting for is forgotten.
+    private func presentationEnded(_ p: Presentation) {
+        switch p.kind {
+        case .flaggedConfirm:
+            pendingManageIDs = nil
+            pendingManageFromSelection = false
+        case .removeConfirm:
+            pendingBulkRemove = false
+        default:
+            break
+        }
     }
 
     // MARK: What is on screen (read from the coordinator)
@@ -447,22 +469,25 @@ public final class AppModel: ObservableObject {
             guard managementAllowed else { return }
             let flagged = allRows.filter { ids.contains($0.id) && $0.flagged }
             if flagged.isEmpty {
-                await manage(ids: ids)
-                selection = []
+                finishBulk(await manage(ids: ids))
             } else {
                 pendingManageIDs = ids
+                pendingManageFromSelection = true
                 presentations.present(.flaggedConfirm(flagged))
             }
         case .disable:
-            await perform(.turnOff, on: ids)
-            selection = []
+            finishBulk(await perform(.turnOff, on: ids))
         case .enable:
-            await perform(.turnOn, on: ids)
-            selection = []
+            finishBulk(await perform(.turnOn, on: ids))
         case .remove:
             pendingBulkRemove = true
             requestRemove(ids)
         }
+    }
+
+    /// The ticks go only when the action actually ran; otherwise they stay (pruned to what is listed).
+    private func finishBulk(_ ran: Bool) {
+        if ran { selection = [] } else { pruneSelection() }
     }
 
     // MARK: Detail page
@@ -590,6 +615,7 @@ public final class AppModel: ObservableObject {
 
     public func cancelFlagged() {
         pendingManageIDs = nil
+        pendingManageFromSelection = false
         presentations.dismiss(.flaggedConfirm)
     }
 
@@ -598,6 +624,7 @@ public final class AppModel: ObservableObject {
     public func requestManageAll() async {
         guard !isBusy, managementAllowed, saved?.snapshot.inventory != nil else { return }
         pendingManageIDs = nil
+        pendingManageFromSelection = false
         let flaggedRows = manageableRows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
@@ -610,10 +637,12 @@ public final class AppModel: ObservableObject {
     /// was asked for one, otherwise everything manageable.
     public func confirmFlaggedManage() async {
         guard let ids = pendingManageIDs else { return await manageAll() }
+        let fromSelection = pendingManageFromSelection
         pendingManageIDs = nil
+        pendingManageFromSelection = false
         presentations.dismiss(.flaggedConfirm)
-        await manage(ids: ids)
-        selection = []
+        let ran = await manage(ids: ids)
+        if fromSelection { finishBulk(ran) }
     }
 
     /// The flagged confirm's main button: "Manage all", or "Manage" for a ticked set.
@@ -627,15 +656,17 @@ public final class AppModel: ObservableObject {
     public func manageAll() async {
         presentations.dismiss(.flaggedConfirm)
         pendingManageIDs = nil
+        pendingManageFromSelection = false
         guard !isBusy, saved?.snapshot.inventory != nil else { return }
         // Always every manageable item, whatever the sidebar shows or is ticked.
         await manage(ids: manageableRows.map(\.id))
     }
 
     /// `scenery local manage --from <saved scan> --id ...`.
-    public func manage(ids: [String]) async {
-        guard !ids.isEmpty, managementAllowed else { return }
-        await run(markAnswered: true, needsFile: true) { runner, file in
+    @discardableResult
+    public func manage(ids: [String]) async -> Bool {
+        guard !ids.isEmpty, managementAllowed else { return false }
+        return await run(markAnswered: true, needsFile: true) { runner, file in
             try await runner.manage(from: file!, selection: .ids(ids), keep: [])
         }
     }
@@ -664,30 +695,51 @@ public final class AppModel: ObservableObject {
     /// One action on the rows the app shows as eligible for it. Ids the
     /// action does not apply to are dropped, so nothing the app does not
     /// offer ever reaches the runner (an `mcp:` id never does).
-    public func perform(_ action: RowAction, on ids: [String]) async {
-        guard !isBusy, saved?.snapshot.inventory != nil else { return }
+    /// Returns whether a runner command actually ran.
+    @discardableResult
+    public func perform(_ action: RowAction, on ids: [String]) async -> Bool {
+        // Opening a page runs nothing, so it works while busy.
+        if action == .details {
+            if let id = ids.first { showDetail(id) }
+            return false
+        }
+        guard !isBusy, saved?.snapshot.inventory != nil else { return false }
         let rows = allRows
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         switch action {
         case .details:
-            if let id = ids.first { showDetail(id) }
+            return false
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
                 presentations.present(.upgrade(.shareWithTeam(name: row.name)))
             }
+            return false
         case .teamsFeature:
             promptForMcp(ids.compactMap { byId[$0] })
+            return false
         case .manage:
             let eligible = ids.filter { byId[$0]?.actions.contains(.manage) == true }
-            if eligible.isEmpty { promptForMcp(ids.compactMap { byId[$0] }) } else { await manage(ids: eligible) }
+            if eligible.isEmpty {
+                promptForMcp(ids.compactMap { byId[$0] })
+                return false
+            }
+            // A flagged item asks first, exactly like a bulk Manage, with just these ids.
+            let flagged = eligible.compactMap { byId[$0] }.filter(\.flagged)
+            if !flagged.isEmpty {
+                pendingManageIDs = eligible
+                pendingManageFromSelection = false
+                presentations.present(.flaggedConfirm(flagged))
+                return false
+            }
+            return await manage(ids: eligible)
         case .turnOff, .turnOn, .remove:
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             guard !eligible.isEmpty else {
                 promptForMcp(ids.compactMap { byId[$0] })
-                return
+                return false
             }
             // Only manage (or "Not now") answers the post-scan question.
-            await run(markAnswered: false, needsFile: false) { runner, _ in
+            return await run(markAnswered: false, needsFile: false) { runner, _ in
                 switch action {
                 case .turnOff: return try await runner.disable(eligible)
                 case .turnOn: return try await runner.enable(eligible)
@@ -732,11 +784,11 @@ public final class AppModel: ObservableObject {
     /// Yes to the Remove confirmation. The view passes the ids it showed.
     public func confirmPendingRemove(_ shownIds: [String]? = nil) async {
         guard let ids = shownIds ?? pendingRemove else { return }
-        presentations.dismiss(.removeConfirm)
         let wasBulk = pendingBulkRemove
         pendingBulkRemove = false
-        await perform(.remove, on: ids)
-        if wasBulk { selection = [] }
+        presentations.dismiss(.removeConfirm)
+        let ran = await perform(.remove, on: ids)
+        if wasBulk { finishBulk(ran) }
     }
 
     public func cancelRemove() {
@@ -1002,9 +1054,11 @@ public final class AppModel: ObservableObject {
 
     /// One runner command at a time. Runs it, shows what happened, rescans
     /// and saves. A thrown `RunnerError` leaves the saved scan alone.
+    /// Returns whether the command ran (false: nothing was run, or the runner threw).
+    @discardableResult
     private func run(markAnswered mark: Bool, needsFile: Bool,
-                     _ command: (RunnerClient, URL?) async throws -> LocalCommandResult) async {
-        guard !isBusy else { return }
+                     _ command: (RunnerClient, URL?) async throws -> LocalCommandResult) async -> Bool {
+        guard !isBusy else { return false }
         isBusy = true
         error = nil
         restoreInterrupted = false
@@ -1013,7 +1067,7 @@ public final class AppModel: ObservableObject {
         if mark { markAnswered() }
         var file: URL?
         if needsFile {
-            guard let f = fileForManage() else { return }
+            guard let f = fileForManage() else { return false }
             file = f
         }
         let result: LocalCommandResult
@@ -1025,7 +1079,7 @@ public final class AppModel: ObservableObject {
             let failure = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
             if let fresh = try? await runner.inventory() { adopt(fresh) }
             self.error = failure
-            return
+            return false
         }
         lastPresence = result.report.presence
         let summary = ActionSummarizer.summarize(result)
@@ -1043,6 +1097,7 @@ public final class AppModel: ObservableObject {
         // Shown after whatever is up now (a form opened before the run).
         presentations.removeQueued(.conflict)
         if let next = conflictQueue.first { presentations.present(.conflict(next)) }
+        return true
     }
 
     /// The file to hand to `manage --from`. When the last save failed the

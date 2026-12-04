@@ -7,7 +7,7 @@ struct BulkBar: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        if !model.selection.isEmpty {
+        if !model.selection.isEmpty, !model.bulkActions.isEmpty {
             let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
             HStack(spacing: 12) {
                 Text(Copy.format(.selectionCount, model.selection.count))

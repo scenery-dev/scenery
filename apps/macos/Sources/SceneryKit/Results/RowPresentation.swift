@@ -22,6 +22,16 @@ public enum CheckVerdict: Equatable {
         }
     }
 
+    /// What VoiceOver says: "Fail, critical", "Fail, warning" or "Not checked"; empty for `.none`.
+    public var accessibilityLabel: String {
+        switch self {
+        case .none: return ""
+        case .fail(let severity):
+            return Copy.text(severity == .critical ? .verdictFailCritical : .verdictFailWarning)
+        case .notChecked: return Copy.text(.verdictNotChecked)
+        }
+    }
+
     /// "Fail" or "Not checked"; empty for `.none` (show nothing).
     public var label: String {
         switch self {
@@ -94,6 +104,10 @@ public enum RowPresenter {
     }
 
     static func check(_ check: CheckResult) -> (String, CheckTone) {
+        // Any finding is a Fail, whatever the status string says.
+        if !check.findings.isEmpty {
+            return findingsText(check, notFullyChecked: [.incomplete, .notChecked, .unknown].contains(check.status))
+        }
         switch check.status {
         case .noKnownIndicators:
             return (Copy.text(.checkNoIndicators), .neutral)

@@ -46,8 +46,8 @@ public enum ResultsSections {
     }
 
     /// What the app lists: Anthropic's official and built-in items and
-    /// Scenery's own entries (`protected`) are left out. Display only: the
-    /// saved scan, the runner and the HTML report still carry them.
+    /// Scenery's own entries (`protected`) are left out of the table, the
+    /// counts, the detail pages and the report. The saved scan and the runner still carry them.
     public static func visible(_ inventory: Inventory) -> Inventory {
         Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
                   scannedAt: inventory.scannedAt, items: inventory.items.filter { !$0.protected })

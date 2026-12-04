@@ -6,9 +6,11 @@ struct ChipView: View {
     let text: String
     let tone: ChipTone
     let lines: Int
+    let accessibilityText: String?
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(text: String, tone: ChipTone, lines: Int = 1) {
+    init(text: String, tone: ChipTone, lines: Int = 1, accessibilityText: String? = nil) {
+        self.accessibilityText = accessibilityText
         self.text = text
         self.tone = tone
         self.lines = lines
@@ -27,7 +29,7 @@ struct ChipView: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.chip)
                 .stroke(tone == .gray ? (contrast == .increased ? Theme.textMuted : Theme.border) : tone.stroke, lineWidth: Theme.Metric.hairline))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(text)
+            .accessibilityLabel(accessibilityText ?? text)
     }
 }
 

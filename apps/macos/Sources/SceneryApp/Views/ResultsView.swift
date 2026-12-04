@@ -64,6 +64,8 @@ struct ResultsView: View {
         { action in
             if action == .remove {
                 model.requestRemove([id])
+            } else if action == .details {
+                model.showDetail(id)
             } else {
                 Task { await model.perform(action, on: [id]) }
             }

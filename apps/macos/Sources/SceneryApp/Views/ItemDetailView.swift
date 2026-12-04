@@ -77,10 +77,13 @@ struct ItemDetailView: View {
             field(.detailCheck) {
                 VStack(alignment: .leading, spacing: 6) {
                     VerdictChip(verdict: detail.verdict)
-                    Text(detail.checkText)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // "Not checked" is the chip alone; the note below explains it.
+                    if detail.verdict != .notChecked {
+                        Text(detail.checkText)
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }

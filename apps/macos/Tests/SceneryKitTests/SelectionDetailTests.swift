@@ -77,6 +77,7 @@ struct SelectionTests {
                         items: inv.items.filter { $0.id != pdf })
         fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
         await m.perform(.manage, on: [fetcher])
+        await m.confirmFlaggedManage()  // flagged: asks first
         #expect(m.selection == [notes])
     }
 
@@ -368,5 +369,200 @@ struct StateControlTests {
         }
         #expect(Copy.text(.disable) == "Disable" && Copy.text(.enable) == "Enable")
         #expect(Copy.text(.refresh) == "Refresh" && Copy.text(.menuRefresh) == "Refresh")
+    }
+}
+
+/// Blocks `manage` until opened, so a test can look at the model while it is busy.
+private final class GatedRunner: RunnerClient, @unchecked Sendable {
+    let inner: FakeRunnerClient
+    private let lock = NSLock()
+    private var open = false
+    init(_ inner: FakeRunnerClient) { self.inner = inner }
+    func release() { lock.lock(); open = true; lock.unlock() }
+    private var isOpen: Bool { lock.lock(); defer { lock.unlock() }; return open }
+    func inventory() async throws -> InventorySnapshot { try await inner.inventory() }
+    func manage(from f: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult {
+        while !isOpen { try? await Task.sleep(nanoseconds: 2_000_000) }
+        return try await inner.manage(from: f, selection: selection, keep: keep)
+    }
+    func disable(_ ids: [String]) async throws -> LocalCommandResult { try await inner.disable(ids) }
+    func enable(_ ids: [String]) async throws -> LocalCommandResult { try await inner.enable(ids) }
+    func remove(_ ids: [String]) async throws -> LocalCommandResult { try await inner.remove(ids) }
+    func restore() async throws -> LocalCommandResult { try await inner.restore() }
+}
+
+@MainActor
+struct ReviewFixWaveTests {
+    private func scanned(_ folder: AppFolder, local: String = "local-manage-keep.json",
+                         inventory: String = "inventory-unmanaged.json") async throws -> (AppModel, FakeRunnerClient) {
+        let fake = try FakeRunnerClient(inventory: inventory, local: local)
+        let m = AppModel(runner: fake, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         presentations: steadyCoordinator())
+        await m.start()
+        await m.scan()
+        return (m, fake)
+    }
+
+    private func manageCalls(_ f: FakeRunnerClient) -> [FakeRunnerClient.Call] {
+        f.calls.filter { if case .manage = $0 { return true } else { return false } }
+    }
+
+    @Test func picking_a_sidebar_category_returns_to_the_table() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder)
+        m.showDetail(notes)
+        #expect(m.detailItemID == notes)
+        m.sidebarSelection = .skills
+        #expect(m.detailItemID == nil && m.detail == nil)
+    }
+
+    @Test func single_flagged_manage_asks_first_with_exactly_that_id() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        await m.perform(.manage, on: [fetcher])
+        #expect(m.confirmFlagged?.map(\.id) == [fetcher])
+        #expect(m.pendingManageIDs == [fetcher])
+        #expect(m.flaggedConfirmButtonTitle == "Manage")
+        #expect(manageCalls(fake).isEmpty)
+        m.cancelFlagged()
+        #expect(manageCalls(fake).isEmpty && m.pendingManageIDs == nil)
+        await m.perform(.manage, on: [fetcher])
+        await m.confirmFlaggedManage()
+        let file = ScanStore(folder: folder).fileURL
+        #expect(manageCalls(fake) == [.manage(file, .ids([fetcher]), [])])
+    }
+
+    @Test func single_flagged_manage_keeps_other_ticks_and_unflagged_manage_is_immediate() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(pdf)
+        await m.perform(.manage, on: [fetcher])
+        await m.confirmFlaggedManage()
+        #expect(m.selection == [pdf])
+        await m.perform(.manage, on: [notes])
+        #expect(m.confirmFlagged == nil)
+        let file = ScanStore(folder: folder).fileURL
+        #expect(manageCalls(fake).last == .manage(file, .ids([notes]), []))
+    }
+
+    @Test func a_failed_or_thrown_bulk_action_keeps_the_ticks() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(notes); m.toggleSelection(pdf)
+        fake.localResult = .failure(.helperMissing)
+        await m.performBulk(.manage)
+        #expect(m.selection == [notes, pdf])
+        // Flagged path: confirm, runner throws, ticks stay.
+        m.toggleSelection(fetcher)
+        await m.performBulk(.manage)
+        await m.confirmFlaggedManage()
+        #expect(m.selection == [notes, pdf, fetcher])
+        // The next scan's rescan drops a vanished row from the ticks.
+        var inv = try Fixtures.inventory("inventory-unmanaged.json")
+        inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
+                        items: inv.items.filter { $0.id != pdf })
+        fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
+        await m.performBulk(.manage)
+        await m.confirmFlaggedManage()
+        #expect(m.selection == [notes, fetcher])
+    }
+
+    @Test func a_thrown_bulk_disable_keeps_the_ticks() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder, local: "local-disable.json", inventory: "inventory-managed.json")
+        let notesShared = "skill:shared:notes"
+        m.toggleSelection(notesShared)
+        fake.localResult = .failure(.helperMissing)
+        await m.performBulk(.disable)
+        #expect(m.selection == [notesShared])
+    }
+
+    @Test func a_flagged_confirm_dismissed_by_the_system_forgets_the_pending_ids() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(fetcher); m.toggleSelection(notes)
+        await m.performBulk(.manage)
+        #expect(m.pendingManageIDs == [fetcher, notes])
+        let id = try #require(m.presentations.current?.id)
+        m.presentations.didDismiss(id)  // not cancelFlagged
+        #expect(m.pendingManageIDs == nil)
+        await m.requestManageAll()
+        #expect(m.flaggedConfirmButtonTitle == "Manage all")
+        await m.confirmFlaggedManage()
+        let all = ResultsSections.make(try #require(m.saved).snapshot.inventory, managementAllowed: true)
+            .flatMap(\.rows).filter { $0.actions.contains(.manage) }.map(\.id)
+        let file = ScanStore(folder: folder).fileURL
+        #expect(manageCalls(fake) == [.manage(file, .ids(all), [])])
+    }
+
+    @Test func a_dismissed_remove_confirm_is_not_remembered_as_bulk() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder, local: "local-remove.json", inventory: "inventory-managed.json")
+        m.toggleSelection("skill:shared:notes"); m.toggleSelection(acme)
+        await m.performBulk(.remove)
+        let id = try #require(m.presentations.current?.id)
+        m.presentations.didDismiss(id)
+        #expect(m.pendingRemove == nil)
+        let ticked = m.selection
+        m.requestRemove([acme])  // a single remove from a row
+        await m.confirmPendingRemove()
+        #expect(m.selection == ticked)  // not treated as the dismissed bulk remove
+    }
+
+    @Test func bulk_manage_with_a_conflict_opens_the_conflict_sheet() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder, local: "local-manage-conflict.json")
+        m.toggleSelection(notes)
+        await m.performBulk(.manage)
+        let group = try #require(m.pendingConflict)
+        #expect(group.candidates == ["skill:claude-code:notes", "skill:shared:notes"])
+    }
+
+    @Test func the_bulk_bar_has_nothing_to_show_without_bulk_actions() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder, local: "local-manage-refused.json")
+        m.toggleSelection(notes)
+        await m.performBulk(.manage)  // the full-runner refusal turns management off
+        #expect(m.selection.isEmpty || m.bulkActions.isEmpty)
+        #expect(m.selection.isSubset(of: Set(m.selectableIDs)))
+    }
+
+    @Test func any_finding_is_a_fail_whatever_the_status() {
+        let high = [makeFinding("x", severity: .high)]
+        let crit = [makeFinding("x"), makeFinding("y", severity: .high)]
+        let cases: [(CheckStatus, [Finding], CheckVerdict)] = [
+            (.noKnownIndicators, high, .fail(.warning)), (.notChecked, crit, .fail(.critical)),
+            (.unknown, high, .fail(.warning)), (.incomplete, crit, .fail(.critical)),
+        ]
+        for (status, findings, expected) in cases {
+            let r = RowPresenter.make(makeItem(status: status, findings: findings), managementAllowed: true)
+            #expect(r.verdict == expected && r.flagged, "\(status)")
+        }
+    }
+
+    @Test func the_verdict_chip_says_severity_to_assistive_technology() {
+        #expect(CheckVerdict.fail(.critical).accessibilityLabel == "Fail, critical")
+        #expect(CheckVerdict.fail(.warning).accessibilityLabel == "Fail, warning")
+        #expect(CheckVerdict.notChecked.accessibilityLabel == "Not checked")
+        #expect(CheckVerdict.none.accessibilityLabel == "")
+    }
+
+    @Test func opening_a_detail_page_works_while_busy() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        let gate = GatedRunner(fake)
+        let m = AppModel(runner: gate, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         presentations: steadyCoordinator())
+        await m.start()
+        await m.scan()
+        let busy = Task { await m.manage(ids: [notes]) }
+        while !m.isBusy { await Task.yield() }
+        m.showDetail(pdf)
+        #expect(m.detailItemID == pdf)
+        m.closeDetail()
+        await m.perform(.details, on: [notes])
+        #expect(m.detailItemID == notes)
+        gate.release()
+        await busy.value
     }
 }
