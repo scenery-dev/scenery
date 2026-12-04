@@ -17,17 +17,26 @@ struct ResultsView: View {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                    titleRow(inventory)
-                    Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
-                    if model.lastSummary != nil || model.actionMessage != nil {
-                        ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
-                                         onDismiss: model.dismissSummary)
+                    if let detail = model.detail {
+                        if model.lastSummary != nil || model.actionMessage != nil {
+                            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                                             onDismiss: model.dismissSummary)
+                        }
+                        ItemDetailView(detail: detail, isBusy: isBusy, onBack: model.closeDetail, onAction: perform(detail.id))
+                    } else {
+                        titleRow(inventory)
+                        Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.textMuted)
+                        if model.lastSummary != nil || model.actionMessage != nil {
+                            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                                             onDismiss: model.dismissSummary)
+                        }
+                        QuestionBar(model: model)
+                        BulkBar(model: model)
+                        content(inventory, sections, contentWidth)
+                        footer
                     }
-                    QuestionBar(model: model)
-                    content(inventory, sections, contentWidth)
-                    footer
                 }
                 .padding(Theme.Metric.pagePadding)
                 .frame(width: geo.size.width, alignment: .topLeading)
@@ -44,12 +53,19 @@ struct ResultsView: View {
                                line: Copy.format(.sidebarEmpty, model.sidebarSelection.title))
             }
         } else {
-            ResultsTable(sections: sections, width: width, isBusy: isBusy) { action, row in
-                if action == .remove {
-                    model.requestRemove([row.id])
-                } else {
-                    Task { await model.perform(action, on: [row.id]) }
-                }
+            ResultsTable(model: model, sections: sections, width: width, isBusy: isBusy) { action, row in
+                perform(row.id)(action)
+            }
+        }
+    }
+
+    /// The same model calls for a row's buttons, its menus and the detail page.
+    private func perform(_ id: String) -> (RowAction) -> Void {
+        { action in
+            if action == .remove {
+                model.requestRemove([id])
+            } else {
+                Task { await model.perform(action, on: [id]) }
             }
         }
     }
@@ -75,9 +91,14 @@ struct ResultsView: View {
                     .foregroundColor(Theme.textMuted)
             }
             CollapsedManageButton(model: model)
-            Button(Copy.text(.refresh), action: onScanAgain)
-                .buttonStyle(ScnButtonStyle(.secondary))
-                .disabled(isBusy)
+            Button(action: onScanAgain) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                    Text(Copy.text(.refresh))
+                }
+            }
+            .buttonStyle(ScnButtonStyle(.secondary))
+            .disabled(isBusy)
         }
     }
 

@@ -246,6 +246,55 @@ enum SnapshotRenderer {
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
+            Scenario(name: "results-selected") {
+                let m = try await c.model()
+                m.toggleSelection("skill:claude-code:fetcher")
+                m.toggleSelection("skill:claude-code:notes")
+                return root(m)
+            },
+            Scenario(name: "results-selected-managed") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.toggleSelection("skill:shared:notes")
+                m.toggleSelection("skill:shared:pdf-tools")
+                return root(m)
+            },
+            Scenario(name: "results-all-selected") {
+                let m = try await c.model()
+                m.selectAll()
+                return root(m)
+            },
+            Scenario(name: "detail-flagged") {
+                let m = try await c.model()
+                m.showDetail("skill:claude-code:fetcher")
+                return root(m)
+            },
+            Scenario(name: "detail-flagged-managed") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.showDetail("skill:shared:fetcher")
+                return root(m)
+            },
+            Scenario(name: "detail-no-findings") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.showDetail("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "detail-not-checked") {
+                var object = try JSONSerialization.jsonObject(with: fixtureData("inventory-unmanaged.json")) as? [String: Any] ?? [:]
+                var items = object["items"] as? [[String: Any]] ?? []
+                if let i = items.firstIndex(where: { $0["id"] as? String == "skill:claude-code:pdf-tools" }),
+                   var check = items[i]["check"] as? [String: Any] {
+                    check["status"] = "not_checked"
+                    check["findings"] = [[String: Any]]()
+                    items[i]["check"] = check
+                }
+                object["items"] = items
+                let file = c.scratch.appendingPathComponent("not-checked.json")
+                try FileManager.default.createDirectory(at: c.scratch, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: object).write(to: file)
+                let m = try await c.model(inventory: file.path)
+                m.showDetail("skill:claude-code:pdf-tools")
+                return root(m)
+            },
             Scenario(name: "results-disabled") { root(try await c.model(inventory: "inventory-disabled.json")) },
             Scenario(name: "results-filter-plugins") {
                 let m = try await c.model(inventory: "inventory-managed.json")

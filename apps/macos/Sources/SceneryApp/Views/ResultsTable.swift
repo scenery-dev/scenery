@@ -4,6 +4,7 @@ import SwiftUI
 /// The portal-style table: a bordered card with a header row, one band per
 /// client and the rows under it. Custom layout in a lazy stack.
 struct ResultsTable: View {
+    @ObservedObject var model: AppModel
     let sections: [ClientSection]
     let width: CGFloat
     let isBusy: Bool
@@ -11,40 +12,43 @@ struct ResultsTable: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let inner = width
-        let actionsWidth = max(
-            72,
-            sections.flatMap(\.rows).map(RowActionButtons.width).max() ?? 0)
-        let columns = TableColumns.make(width: inner, actions: actionsWidth)
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
+        let selectable = Set(model.selectableIDs)
         VStack(spacing: 0) {
-            header(columns)
+            header
             ScnRowDivider()
             LazyVStack(spacing: 0) {
                 ForEach(sections) { section in
                     band(section)
                     ForEach(Array(section.rows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 { ScnRowDivider() }
-                        ItemRowView(row: row, client: section.title, columns: columns, isBusy: isBusy) { action in
+                        ItemRowView(row: row, selectable: selectable.contains(row.id),
+                                    selected: model.selection.contains(row.id), isBusy: isBusy,
+                                    onToggle: { model.toggleSelection(row.id) }) { action in
                             onAction(action, row)
                         }
                     }
                 }
             }
         }
-        .frame(width: inner)
+        .frame(width: width)
         .background(Theme.card)
         .clipShape(shape)
         .overlay(shape.strokeBorder(contrast == .increased ? Theme.textMuted : Theme.border, lineWidth: Theme.Metric.borderWidth))
     }
 
-    private func header(_ columns: TableColumns) -> some View {
-        HStack(spacing: TableColumns.gap) {
+    private var header: some View {
+        let state = model.selectionState
+        return HStack(spacing: TableColumns.gap) {
+            TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll)) {
+                if state == .all { model.selectNone() } else { model.selectAll() }
+            }
+            .frame(width: TableColumns.checkbox)
+            .disabled(model.selectableIDs.isEmpty)
             label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            if columns.showsClient { label(.columnClient).frame(width: TableColumns.clientWidth, alignment: .leading) }
-            if !columns.mergesCheck { label(.columnCheck).frame(width: columns.check, alignment: .leading) }
-            if !columns.mergesState { label(.columnState).frame(width: TableColumns.stateWidth, alignment: .leading) }
-            label(.columnActions).frame(width: columns.actions, alignment: .trailing)
+            label(.columnCheck).frame(width: TableColumns.check, alignment: .leading)
+            label(.columnState).frame(width: TableColumns.state, alignment: .leading)
+            Color.clear.frame(width: TableColumns.more, height: 1)
         }
         .padding(.vertical, Theme.Metric.cellVertical)
         .padding(.horizontal, TableColumns.inset)

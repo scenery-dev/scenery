@@ -26,8 +26,9 @@ struct SelectionTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         let ids = Set(m.selectableIDs)
-        #expect(ids.contains(fetcher) && ids.contains(acme) && ids.contains(github))
+        #expect(ids.contains(fetcher) && ids.contains(acme))
         #expect(!ids.contains(userOff))  // no action
+        #expect(!ids.contains(github))  // only the Teams upgrade: not selectable
         #expect(!ids.contains(official))  // protected, not listed
     }
 

@@ -373,9 +373,11 @@ public final class AppModel: ObservableObject {
 
     // MARK: Selection and bulk actions
 
-    /// Ids of the listed rows (under the sidebar filter) that offer at least one action.
+    /// Ids of the listed rows (under the sidebar filter) that support at least one bulk
+    /// action (manage, disable, enable, remove). Rows that only offer the Teams upgrade are not selectable.
     public var selectableIDs: [String] {
-        visibleRows.filter { !$0.actions.isEmpty }.map(\.id)
+        let bulk: [RowAction] = BulkAction.Kind.allCases.map(\.rowAction)
+        return visibleRows.filter { row in row.actions.contains(where: bulk.contains) }.map(\.id)
     }
 
     private var visibleRows: [RowPresentation] {
