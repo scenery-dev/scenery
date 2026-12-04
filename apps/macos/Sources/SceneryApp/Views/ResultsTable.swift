@@ -1,11 +1,10 @@
 import SceneryKit
 import SwiftUI
 
-/// The portal-style table: a bordered card with a header row, one band per
-/// client and the rows under it. Custom layout in a lazy stack.
+/// The portal-style table: a bordered card with a header row and one row per tool. Custom layout in a lazy stack.
 struct ResultsTable: View {
     @ObservedObject var model: AppModel
-    let sections: [ClientSection]
+    let rows: [RowPresentation]
     let width: CGFloat
     let isBusy: Bool
     let onAction: (RowAction, RowPresentation) -> Void
@@ -18,15 +17,12 @@ struct ResultsTable: View {
             header
             ScnRowDivider()
             LazyVStack(spacing: 0) {
-                ForEach(sections) { section in
-                    band(section)
-                    ForEach(Array(section.rows.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 { ScnRowDivider() }
-                        ItemRowView(row: row, selectable: selectable.contains(row.id),
-                                    selected: model.selection.contains(row.id), isBusy: isBusy,
-                                    onToggle: { model.toggleSelection(row.id) }) { action in
-                            onAction(action, row)
-                        }
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 { ScnRowDivider() }
+                    ItemRowView(row: row, selectable: selectable.contains(row.id),
+                                selected: model.selection.contains(row.id), isBusy: isBusy,
+                                onToggle: { model.toggleSelection(row.id) }) { action in
+                        onAction(action, row)
                     }
                 }
             }
@@ -50,7 +46,6 @@ struct ResultsTable: View {
             .frame(width: TableColumns.checkbox)
             .offset(x: 2)  // lines the bare NSButton up with the rows' Toggle
             label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            label(.columnCheck).frame(width: TableColumns.check, alignment: .leading)
             label(.columnState).frame(width: TableColumns.state, alignment: .leading)
             Color.clear.frame(width: TableColumns.more, height: 1)
         }
@@ -65,30 +60,6 @@ struct ResultsTable: View {
             .kerning(Theme.Metric.microTracking)
             .foregroundColor(Theme.textMuted)
             .lineLimit(1)
-    }
-
-    private func band(_ section: ClientSection) -> some View {
-        HStack(spacing: 8) {
-            Text(section.title)
-                .font(Theme.Font.buttonSm)
-                .foregroundColor(Theme.text)
-            Text("\(section.rows.count)")
-                .font(Theme.Font.note)
-                .monospacedDigit()
-                .foregroundColor(Theme.textMuted)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 1)
-                .background(Capsule().fill(Theme.borderSubtle))
-                .accessibilityLabel(section.rows.count == 1 ? Copy.text(.sidebarCountOne)
-                                    : Copy.format(.sidebarCountMany, section.rows.count))
-            Spacer()
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, TableColumns.inset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.sectionHeaderBackground)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 

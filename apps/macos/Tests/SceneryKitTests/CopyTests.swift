@@ -11,10 +11,14 @@ struct CopyTests {
     }
 
     @Test func welcome_strings() {
-        #expect(Copy.text(.welcomeTitle) == "See the AI tools on this Mac.")
-        #expect(Copy.text(.welcomeBody)
-            == "Scenery lists your skills, plugins and MCP servers. The scan runs on this Mac and nothing is sent.")
-        #expect(Copy.text(.scanButton) == "Scan this Mac")
+        #expect(Copy.text(.welcomeTitle) == "Take charge of the AI tools on this Mac.")
+        #expect(Copy.text(.getStartedButton) == "Get started")
+        // The one click is informed: it says what will happen.
+        let body = Copy.text(.welcomeBody)
+        for part in ["scans this Mac", "takes over managing the skills", "backed up and can be restored",
+                     "fails the basic check is turned off", "MCP servers are only listed", "nothing is sent"] {
+            #expect(body.contains(part), "\(part)")
+        }
     }
 
     @Test func no_overclaiming_words() throws {

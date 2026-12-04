@@ -7,11 +7,9 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error = model.error {
-                ErrorBanner(error: error,
-                            message: model.restoreInterrupted ? Copy.text(.restoreInterrupted) : nil,
-                            onRetry: model.restoreInterrupted ? { Task { await model.restore() } } : startScan,
-                            retryDisabled: model.isBusy)
+            // On a detail page the banner sits under the page title instead.
+            if let error = model.error, !model.detailPageShowing {
+                Self.errorBanner(model, error)
                     .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
             if let notice = model.launchNotice {
@@ -56,13 +54,13 @@ struct RootView: View {
             if let scan = model.saved {
                 ResultsView(model: model, scan: scan, onScanAgain: startScan)
             } else {
-                WelcomeView(isBusy: model.isBusy, onScan: startScan)
+                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
             }
         case .restoreReport:
             if let report = model.restoreReport {
                 RestoreReportView(model: model, report: report)
             } else {
-                WelcomeView(isBusy: model.isBusy, onScan: startScan)
+                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
             }
         case .status:
             StatusView(model: model)
@@ -70,12 +68,20 @@ struct RootView: View {
             if let enable = model.enable {
                 EnableSyncView(model: model, enable: enable)
             } else {
-                WelcomeView(isBusy: model.isBusy, onScan: startScan)
+                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
             }
         case .welcome:
-            WelcomeView(isBusy: model.isBusy, onScan: startScan)
+            WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
         }
     }
 
-    private func startScan() { Task { await model.scan() } }
+    /// Retry is the model's call: the failed adoption run, an interrupted restore, or else a plain scan.
+    static func errorBanner(_ model: AppModel, _ error: RunnerError) -> some View {
+        ErrorBanner(error: error,
+                    message: model.restoreInterrupted ? Copy.text(.restoreInterrupted) : nil,
+                    onRetry: { Task { await model.retry() } },
+                    retryDisabled: model.isBusy)
+    }
+
+    private func startScan() { Task { await model.adoptAll() } }
 }

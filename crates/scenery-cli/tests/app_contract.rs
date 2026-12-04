@@ -483,6 +483,13 @@ fn app_fixtures_match_the_runner() {
         item(&v, "skill:claude-code:fetcher")["check"]["status"],
         "findings"
     );
+    let fetcher = item(&v, "skill:claude-code:fetcher");
+    for f in fetcher["check"]["findings"].as_array().unwrap() {
+        assert!(
+            !f["remediation"].as_str().unwrap_or("").is_empty(),
+            "every finding carries a remediation: {f}"
+        );
+    }
     let v = rec.capture(
         &home,
         "local-manage-conflict.json",

@@ -20,7 +20,7 @@ use scenery_daemon::managed_paths::local::{
     SkillSource,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 const FULL_RUNNER_MSG: &str = "Scenery is already managing this Mac";
@@ -571,6 +571,30 @@ fn select<'a>(inv: &'a InvFile, args: &ManageArgs) -> Vec<(String, Option<&'a In
     }
 }
 
+/// Managing a skill makes one shared copy linked from every client, so every
+/// other unmanaged, unprotected copy of a requested skill's name belongs to
+/// the same request (one result each, in inventory order after the requested).
+fn with_siblings<'a>(
+    inv: &'a InvFile,
+    mut requested: Vec<(String, Option<&'a InvItem>)>,
+) -> Vec<(String, Option<&'a InvItem>)> {
+    let names: BTreeSet<&str> = requested
+        .iter()
+        .filter_map(|(_, i)| i.filter(|i| manageable_skill(i)).map(|i| i.name.as_str()))
+        .collect();
+    let asked: BTreeSet<String> = requested.iter().map(|(id, _)| id.clone()).collect();
+    for i in &inv.items {
+        if manageable_skill(i) && names.contains(i.name.as_str()) && !asked.contains(&i.id) {
+            requested.push((i.id.clone(), Some(i)));
+        }
+    }
+    requested
+}
+
+fn manageable_skill(i: &InvItem) -> bool {
+    i.kind == "skill" && i.state == "unmanaged" && !i.protected && !i.paid_only
+}
+
 fn plan_manage(requested: &[(String, Option<&InvItem>)], home: &Path) -> ManagePlan {
     let mut plan = ManagePlan {
         results: Vec::new(),
@@ -619,7 +643,7 @@ fn plan_manage(requested: &[(String, Option<&InvItem>)], home: &Path) -> ManageP
 
 fn manage(args: &ManageArgs, env: &LocalEnv) -> std::result::Result<Done, Usage> {
     let inv = read_inventory(&args.from)?;
-    let requested = select(&inv, args);
+    let requested = with_siblings(&inv, select(&inv, args));
     if env.presence == RunnerPresence::FullRunner {
         let mut d = Done::new(
             "manage",

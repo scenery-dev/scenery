@@ -216,6 +216,7 @@ mod tests {
             severity: sev,
             message: msg.into(),
             location: loc.into(),
+            remediation: "fix it".into(),
         }
     }
 

@@ -3,7 +3,7 @@ import SceneryKit
 import SwiftUI
 
 /// One skill, plugin or MCP server as a table row:
-/// [checkbox] Name · Check · State · [more]. Clicking the row opens its detail page.
+/// [checkbox] Name · State · [more]. Clicking the row opens its detail page.
 struct ItemRowView: View {
     let row: RowPresentation
     let selectable: Bool
@@ -24,7 +24,6 @@ struct ItemRowView: View {
                 .onTapGesture { if selectable { onToggle() } }
             Group {
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                VerdictChip(verdict: row.verdict).frame(width: TableColumns.check, alignment: .leading)
                 StateControlView(control: row.stateControl, isTeamsFeature: row.actions.contains(.teamsFeature),
                                  isBusy: isBusy, onAction: onAction)
                     .frame(width: TableColumns.state, alignment: .leading)
@@ -66,30 +65,24 @@ struct ItemRowView: View {
     }
 
     private var nameCell: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { onAction(.details) } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(row.name)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(row.kindLabel)
-                        .font(Theme.Font.note)
-                        .foregroundColor(Theme.textMuted)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
+        Button { onAction(.details) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // A failing tool carries a warning icon; when it is turned off the name is dimmed.
+                Text(row.name)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(row.dimmed ? Theme.textMuted : Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                FailIcon(verdict: row.verdict)
+                Text(row.kindLabel)
+                    .font(Theme.Font.note)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(row.name)
-            Text(row.path)
-                .font(Theme.Font.mono)
-                .foregroundColor(Theme.textMuted)
-                .lineLimit(1)
-                .truncationMode(.middle)
         }
-        .help(row.path)
+        .buttonStyle(.plain)
+        .accessibilityLabel(row.failing ? "\(row.name), \(Copy.text(.failedCheckLabel))" : row.name)
     }
 
     private var moreCell: some View {

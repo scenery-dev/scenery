@@ -33,9 +33,8 @@ struct ChipView: View {
     }
 }
 
-/// The Check column's content: a short severity chip (red or orange only,
-/// none for "no findings" or "not checked") and the existing check sentence
-/// as ordinary text under the chip's side, up to three lines in sheets.
+/// A check result in a sheet: a short severity chip (red or orange only, none for
+/// "no findings" or "not checked") and the check sentence as ordinary text, up to three lines.
 struct CheckCell: View {
     let text: String
     let tone: CheckTone

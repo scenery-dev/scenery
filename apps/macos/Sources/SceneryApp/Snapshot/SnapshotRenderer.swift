@@ -167,19 +167,41 @@ enum SnapshotRenderer {
         return InventorySnapshot(inventory: try decode(Inventory.self, file), raw: raw)
     }
 
-    private struct FixtureRunner: RunnerClient {
+    /// Answers from fixtures. `later` inventories are handed out after the first, one per scan, the last one repeating.
+    private final class FixtureRunner: RunnerClient, @unchecked Sendable {
         let inventoryFile: String
         let localFile: String
+        let disableFile: String?
+        let later: [String]
+        private let lock = NSLock()
+        private var scans = 0
 
-        func inventory() async throws -> InventorySnapshot { try SnapshotRenderer.snapshot(inventoryFile) }
-        private func local() throws -> LocalCommandResult {
-            LocalCommandResult(report: try SnapshotRenderer.decode(LocalReport.self, localFile), exitCode: 0)
+        init(inventoryFile: String, localFile: String, disableFile: String? = nil, later: [String] = []) {
+            self.inventoryFile = inventoryFile
+            self.localFile = localFile
+            self.disableFile = disableFile
+            self.later = later
         }
-        func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult { try local() }
-        func disable(_ ids: [String]) async throws -> LocalCommandResult { try local() }
-        func enable(_ ids: [String]) async throws -> LocalCommandResult { try local() }
-        func remove(_ ids: [String]) async throws -> LocalCommandResult { try local() }
-        func restore() async throws -> LocalCommandResult { try local() }
+
+        private func nextScan() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            scans += 1
+            return scans - 1
+        }
+
+        func inventory() async throws -> InventorySnapshot {
+            let n = nextScan()
+            return try SnapshotRenderer.snapshot(n == 0 || later.isEmpty ? inventoryFile : later[min(n - 1, later.count - 1)])
+        }
+        private func local(_ file: String) throws -> LocalCommandResult {
+            LocalCommandResult(report: try SnapshotRenderer.decode(LocalReport.self, file), exitCode: 0)
+        }
+        func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult { try local(localFile) }
+        func disable(_ ids: [String]) async throws -> LocalCommandResult { try local(disableFile ?? localFile) }
+        func enable(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
+        func remove(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
+        func restore() async throws -> LocalCommandResult { try local(localFile) }
     }
 
     private struct FixtureHandover: HandoverClient {
@@ -214,17 +236,77 @@ enum SnapshotRenderer {
         private var counter = 0
         init(scratch: URL) { self.scratch = scratch }
 
+        /// A copy of a fixture where one skill (by id, or the first one Scenery turned off) also has a high finding.
+        func inventoryWithFinding(_ fixture: String, id: String?, onlyDisabledSkill: Bool, name: String) throws -> String {
+            var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData(fixture)) as? [String: Any] ?? [:]
+            var items = object["items"] as? [[String: Any]] ?? []
+            let index = items.firstIndex { item in
+                onlyDisabledSkill ? (item["kind"] as? String == "skill" && item["state"] as? String == "disabled")
+                    : item["id"] as? String == id
+            }
+            if let i = index, var check = items[i]["check"] as? [String: Any] {
+                check["status"] = "findings"
+                check["worst"] = "high"
+                check["findings"] = [[
+                    "rule_id": "skill.env_dump", "severity": "high",
+                    "message": "serializes the entire process environment",
+                    "location": "scripts/sync.sh:12",
+                    "remediation": "Remove the code that copies the whole environment. Read only the specific variables the tool needs, by name.",
+                ]]
+                items[i]["check"] = check
+            }
+            object["items"] = items
+            let file = scratch.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
+        /// The scan after a run that turned `fetcher` off and left the two `notes` copies unmanaged, and the report of that turn-off.
+        func adoptedFiles() throws -> (inventory: String, disable: String) {
+            var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData("inventory-managed.json")) as? [String: Any] ?? [:]
+            var items = object["items"] as? [[String: Any]] ?? []
+            for i in items.indices {
+                if items[i]["id"] as? String == "skill:shared:fetcher" { items[i]["state"] = "disabled" }
+                if items[i]["id"] as? String == "skill:shared:notes" {
+                    items[i]["state"] = "unmanaged"
+                    var copy = items[i]
+                    copy["id"] = "skill:claude-code:notes"
+                    copy["client"] = "claude-code"
+                    items.append(copy)
+                }
+            }
+            object["items"] = items
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let after = scratch.appendingPathComponent("adopted-after.json")
+            try JSONSerialization.data(withJSONObject: object).write(to: after)
+            let report: [String: Any] = [
+                "schema": 1, "command": "disable", "presence": "free_mode",
+                "results": [["id": "skill:shared:fetcher", "result": "disabled", "candidates": [String](),
+                             "message": "Turned off. No AI client sees it now."]],
+            ]
+            let off = scratch.appendingPathComponent("adopted-disable.json")
+            try JSONSerialization.data(withJSONObject: report).write(to: off)
+            return (after.path, off.path)
+        }
+
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
-                   status: String? = nil, started: Bool = true,
-                   handover: ((FixtureHandover) -> FixtureHandover)? = nil) async throws -> AppModel {
+                   status: String? = nil, started: Bool = true, disable: String? = nil, later: [String] = [],
+                   makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
             if let inventory { _ = try scans.save(try SnapshotRenderer.snapshot(inventory)) }
             let home = scratch.appendingPathComponent("home\(counter)", isDirectory: true)
+            if makeBackups {
+                try FileManager.default.createDirectory(
+                    at: home.appendingPathComponent("Library/Application Support/Scenery/restore-backups/TS/adopted"),
+                    withIntermediateDirectories: true)
+            }
             let model = AppModel(
-                runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local),
+                runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local,
+                                      disableFile: disable, later: later),
                 scans: scans, appState: AppStateStore(folder: folder),
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
@@ -245,6 +327,14 @@ enum SnapshotRenderer {
         return [
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
+            Scenario(name: "results-adopted") {
+                // Get started on a Mac with skills: manage, turn off the one that failed, one pair of copies left to choose.
+                let (after, off) = try c.adoptedFiles()
+                let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", disable: off,
+                                          later: ["inventory-managed.json", after], makeBackups: true)
+                await m.adoptAll()
+                return root(m)
+            },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
             Scenario(name: "results-selected") {
                 let m = try await c.model()
@@ -293,6 +383,18 @@ enum SnapshotRenderer {
                 try JSONSerialization.data(withJSONObject: object).write(to: file)
                 let m = try await c.model(inventory: file.path)
                 m.showDetail("skill:claude-code:pdf-tools")
+                return root(m)
+            },
+            Scenario(name: "results-failing-disabled") {
+                // A skill Scenery turned off that also failed the check: warning icon, dimmed name.
+                let file = try c.inventoryWithFinding("inventory-disabled.json", id: nil, onlyDisabledSkill: true, name: "failing-disabled.json")
+                return root(try await c.model(inventory: file))
+            },
+            Scenario(name: "detail-merged-flagged") {
+                // The same skill in two clients, flagged in only one: findings per client.
+                let file = try c.inventoryWithFinding("inventory-unmanaged.json", id: "skill:claude-code:notes", onlyDisabledSkill: false, name: "merged.json")
+                let m = try await c.model(inventory: file)
+                m.showDetail("skill:claude-code:notes")
                 return root(m)
             },
             Scenario(name: "results-disabled") { root(try await c.model(inventory: "inventory-disabled.json")) },
@@ -379,10 +481,12 @@ enum SnapshotRenderer {
                 await m.restore()
                 return root(m)
             },
-            Scenario(name: "sheet-flagged-confirm", fit: true) {
+            Scenario(name: "sheet-enable-failing", fit: true) {
                 let inv = try inventory("inventory-unmanaged.json")
                 let rows = inv.items.map { RowPresenter.make($0, managementAllowed: true) }.filter(\.flagged)
-                return sheet(FlaggedConfirmSheet(rows: rows, confirmTitle: Copy.text(.manageAll), onConfirm: {}, onCancel: {}))
+                let m = try await c.model()
+                let texts = m.enableFailingTexts(for: rows)
+                return sheet(EnableFailingSheet(rows: rows, title: texts.title, message: texts.body, onConfirm: {}, onCancel: {}))
             },
             Scenario(name: "sheet-upgrade", fit: true) {
                 sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))

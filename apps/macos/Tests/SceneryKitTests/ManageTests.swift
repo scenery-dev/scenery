@@ -38,7 +38,7 @@ final class SuspendingRunner: RunnerClient, @unchecked Sendable {
 }
 
 @MainActor
-struct QuestionAndManageTests {
+struct ManageTests {
     private func model(_ runner: RunnerClient, _ folder: AppFolder) -> AppModel {
         AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                  presentations: steadyCoordinator())
@@ -85,93 +85,15 @@ struct QuestionAndManageTests {
         await task.value
     }
 
-    @Test func question_shows_after_first_scan() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let m = model(try FakeRunnerClient(), folder)
-        await m.start()
-        #expect(m.question == .collapsed)  // nothing saved yet
-        await m.scan()
-        #expect(m.question == .asking)
-    }
-
-    @Test func question_hidden_when_nothing_is_manageable() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let m = await scanned(try FakeRunnerClient(inventory: "inventory-managed.json"), folder)
-        let hasRows = m.hasManageableRows
-        #expect((m.question == .asking) == hasRows)
-    }
-
-    @Test func not_now_changes_nothing() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let fake = try FakeRunnerClient()
-        let m = await scanned(fake, folder)
-        m.notNow()
-        #expect(fake.calls == [.inventory])
-        #expect(m.questionAnswered)
-        #expect(m.question == .collapsed)
-        #expect(files(folder) == ["app-state.json", "last-inventory.json"])
-        #expect(AppStateStore(folder: folder).load().questionAnswered)
-    }
-
-    @Test func question_not_asked_after_relaunch_or_rescan() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let fake = try FakeRunnerClient()
-        let m = await scanned(fake, folder)
-        m.notNow()
-        await m.scan()
-        #expect(m.question == .collapsed)
-        let relaunched = model(try FakeRunnerClient(), folder)
-        await relaunched.start()
-        #expect(relaunched.saved != nil)
-        #expect(relaunched.question == .collapsed)
-    }
-
     @Test func manage_all_passes_saved_file_and_the_shown_ids() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
         let m = await scanned(fake, folder)
         let file = ScanStore(folder: folder).fileURL
-        let shown = ResultsSections.make(try #require(m.saved?.snapshot.inventory), managementAllowed: true)
-            .flatMap(\.rows).filter { $0.actions.contains(.manage) }.map(\.id)
+        let shown = ResultsSections.rows(try #require(m.saved?.snapshot.inventory), managementAllowed: true).filter { $0.actions.contains(.manage) }.flatMap(\.ids)
         await m.manageAll()
         #expect(fake.calls == [.inventory, .manage(file, .ids(shown), []), .inventory])
-        #expect(m.questionAnswered)
-        #expect(m.question == .collapsed)
-    }
-
-    @Test func manage_all_with_flagged_items_asks_first() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let fake = try FakeRunnerClient()
-        let m = await scanned(fake, folder)
-        await m.requestManageAll()
-        let flagged = try #require(m.confirmFlagged)
-        #expect(!flagged.isEmpty)
-        #expect(flagged.allSatisfy { $0.actions.contains(.manage) && $0.checkText.hasPrefix("⚑") })
-        #expect(fake.calls == [.inventory])  // nothing ran yet
-        #expect(!m.questionAnswered)
-        await m.manageAll()  // the sheet's "Manage all"
-        #expect(m.confirmFlagged == nil)
-        #expect(fake.calls.count == 3)
-    }
-
-    @Test func manage_all_without_flagged_items_runs_directly() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let clean = makeItem(name: "tidy")
-        let inv = Inventory(schema: 1, runnerVersion: "2", scannedAt: "2026-12-02T10:00:00Z", items: [clean])
-        let fake = try FakeRunnerClient()
-        fake.inventoryResult = .success(InventorySnapshot(
-            inventory: inv, raw: try JSONEncoder().encode(inv)))
-        let m = await scanned(fake, folder)
-        await m.requestManageAll()
-        #expect(m.confirmFlagged == nil)
-        #expect(fake.calls.contains { if case .manage = $0 { return true } else { return false } })
     }
 
     @Test func manage_rescans_after_success() async throws {
@@ -294,20 +216,6 @@ struct QuestionAndManageTests {
         #expect(!m.saveFailed)
     }
 
-    @Test func incomplete_with_findings_is_confirmed_before_manage_all() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let item = makeItem(name: "half", status: .incomplete, worst: .high, findings: [makeFinding("bad", severity: .high)])
-        let inv = Inventory(schema: 1, runnerVersion: "2", scannedAt: "2026-12-02T10:00:00Z", items: [item])
-        let fake = try FakeRunnerClient()
-        fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
-        let m = await scanned(fake, folder)
-        await m.requestManageAll()
-        #expect(m.confirmFlagged?.map(\.id) == [item.id])
-        #expect(RowPresenter.make(item, managementAllowed: true).flagged)
-        #expect(!RowPresenter.make(makeItem(name: "ok"), managementAllowed: true).flagged)
-    }
-
     private func twoGroups() -> LocalCommandResult {
         func r(_ id: String, _ c: [String]) -> LocalItemResult {
             LocalItemResult(id: id, result: .conflict, message: "differ", candidates: c)
@@ -317,6 +225,66 @@ struct QuestionAndManageTests {
             report: LocalReport(schema: 1, command: "manage", presence: .freeMode,
                                 results: [r(a[0], a), r(a[1], a), r(b[0], b), r(b[1], b)], setAside: nil),
             exitCode: 3)
+    }
+
+    private func report(_ results: [LocalItemResult], exit: Int32) -> LocalCommandResult {
+        LocalCommandResult(
+            report: LocalReport(schema: 1, command: "manage", presence: .freeMode, results: results, setAside: nil),
+            exitCode: exit)
+    }
+
+    /// Regression: the runner reports `conflict` with no candidates when something
+    /// else is in the way (here a linked Claude copy). The app used to invent a
+    /// one-option sheet from the item id; "Keep this one" re-ran the same manage
+    /// and the same sheet came back forever.
+    @Test func conflict_without_candidates_is_a_notice_not_a_sheet() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        fake.localResult = .success(report([
+            LocalItemResult(id: "skill:shared:meeting-summary", result: .conflict,
+                            message: "Something else is already at ~/.claude/skills/meeting-summary. Nothing was changed.",
+                            candidates: [])], exit: 3))
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        #expect(m.pendingConflict == nil)
+        let s = try #require(m.lastSummary)
+        #expect(s.conflicts.isEmpty && s.changed.isEmpty)
+        #expect(ActionSummarizer.lines(s) == [
+            "meeting-summary: Something else is already at ~/.claude/skills/meeting-summary. Nothing was changed."])
+    }
+
+    @Test func conflict_with_one_candidate_never_shows_a_sheet() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        fake.localResult = .success(report([
+            LocalItemResult(id: "skill:claude-code:a", result: .conflict, message: "differs from the managed copy",
+                            candidates: ["skill:claude-code:a"])], exit: 3))
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        #expect(m.pendingConflict == nil)
+        #expect(m.lastSummary?.notices.map(\.text) == ["differs from the managed copy"])
+    }
+
+    /// If the runner reports the group the user just resolved again, the app says so
+    /// instead of presenting the same sheet again.
+    @Test func resolved_group_reported_again_is_a_notice_not_a_loop() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        let a = ["skill:claude-code:a", "skill:shared:a"]
+        let again = report(a.map { LocalItemResult(id: $0, result: .conflict, message: "differ", candidates: a) }, exit: 3)
+        fake.localResult = .success(again)
+        let m = await scanned(fake, folder)
+        await m.manageAll()
+        let group = try #require(m.pendingConflict)
+        await m.resolveConflict(group, keep: "skill:shared:a")
+        viewReportsDismissed(m.presentations)
+        #expect(m.pendingConflict == nil)
+        let s = try #require(m.lastSummary)
+        #expect(s.conflicts.isEmpty)
+        #expect(ActionSummarizer.lines(s).count == 1)
     }
 
     @Test func resolving_a_conflict_presents_the_next_group() async throws {

@@ -107,12 +107,15 @@ public struct Finding: Codable, Equatable {
     public let severity: Severity
     public let message: String
     public let location: String
+    /// Plain-language steps to fix it. Added after schema 1 shipped: nil from an older runner.
+    public let remediation: String?
 
-    public init(ruleId: String, severity: Severity, message: String, location: String) {
+    public init(ruleId: String, severity: Severity, message: String, location: String, remediation: String? = nil) {
         self.ruleId = ruleId
         self.severity = severity
         self.message = message
         self.location = location
+        self.remediation = remediation
     }
 }
 

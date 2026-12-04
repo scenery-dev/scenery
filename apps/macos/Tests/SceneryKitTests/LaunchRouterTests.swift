@@ -105,8 +105,6 @@ struct HandoverAppModelTests {
         #expect(m.status?.user == "ada@example.com")
         #expect(!m.managementAllowed)
         #expect(!m.enableVisible)
-        #expect(m.question == .collapsed)
-        #expect(!m.hasManageableRows)
         #expect(!m.restoreAvailable)
     }
 
@@ -119,7 +117,6 @@ struct HandoverAppModelTests {
         #expect(m.route == .results)
         #expect(m.status == nil)
         #expect(m.managementAllowed && m.enableVisible)
-        #expect(m.question == .asking)
     }
 
     @Test func full_runner_blocks_skill_actions() async throws {
@@ -135,10 +132,11 @@ struct HandoverAppModelTests {
         await m.perform(.manage, on: skills)
         await m.perform(.remove, on: skills)
         await m.manage(ids: skills)
-        await m.requestManageAll()
-        #expect(!m.hasManageableRows)
+        await m.adoptAll()  // under a full runner Refresh is only a scan
+        #expect(runner.calls == [.inventory])
         #expect(!runner.calls.contains { if case .manage = $0 { return true } else { return false } })
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
+        #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
     @Test func success_routes_to_status() async throws {
@@ -200,7 +198,7 @@ struct HandoverAppModelTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         try saveScan(folder)
-        try AppStateStore(folder: folder).save(AppState(questionAnswered: true))
+        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:claude-code:fetcher": "h"]))
         let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
         let runner = try FakeRunnerClient()
         let m = model(runner, h, folder)

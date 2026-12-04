@@ -5,11 +5,12 @@ import Foundation
 func makeItem(
     id: String? = nil, kind: ItemKind = .skill, client: String = "claude-code", name: String = "thing",
     state: ItemState = .unmanaged, enabled: Bool? = nil, isProtected: Bool = false, paidOnly: Bool = false,
-    status: CheckStatus = .noKnownIndicators, worst: Severity? = nil, findings: [Finding] = []
+    status: CheckStatus = .noKnownIndicators, worst: Severity? = nil, findings: [Finding] = [],
+    hash: String? = nil
 ) -> InventoryItem {
     InventoryItem(
         id: id ?? "\(kind.rawValue):\(client):\(name)", kind: kind, client: client, name: name,
-        path: "~/x/\(name)", contentHash: nil, state: state, enabled: enabled, marketplace: nil,
+        path: "~/x/\(name)", contentHash: hash, state: state, enabled: enabled, marketplace: nil,
         protected: isProtected, paidOnly: paidOnly,
         check: CheckResult(
             rulesetVersion: "1", status: status, worst: worst, findings: findings,

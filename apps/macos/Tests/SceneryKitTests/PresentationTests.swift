@@ -477,7 +477,7 @@ struct ConfirmationTests {
             #expect(c.choice(for: .returnKey) == .cancel)
             #expect(c.choice(for: .escape) == .cancel)
         }
-        #expect(m.confirmation(for: .flaggedConfirm([])) == nil)
+        #expect(m.confirmation(for: .enableFailing([])) == nil)
     }
 
     @Test func return_on_remove_does_not_remove() async throws {

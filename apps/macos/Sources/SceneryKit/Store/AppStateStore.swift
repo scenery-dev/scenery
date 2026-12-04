@@ -1,13 +1,25 @@
 import Foundation
 
 /// The app's own small state (`app-state.json`). Absent until first saved.
+/// Written only after a user action (never at launch).
 public struct AppState: Codable, Equatable {
     public var schema = 1
-    public var questionAnswered = false
+    /// Failing tools the user chose to turn on: item id -> content hash at that time
+    /// (empty when the runner gave none). A Refresh leaves such a tool on until its content changes.
+    public var acceptedFailing: [String: String] = [:]
 
-    public init(schema: Int = 1, questionAnswered: Bool = false) {
+    public init(schema: Int = 1, acceptedFailing: [String: String] = [:]) {
         self.schema = schema
-        self.questionAnswered = questionAnswered
+        self.acceptedFailing = acceptedFailing
+    }
+
+    private enum CodingKeys: String, CodingKey { case schema, acceptedFailing }
+
+    /// Tolerant: a file from an older app (with keys this app no longer uses) still decodes.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? 1
+        acceptedFailing = try c.decodeIfPresent([String: String].self, forKey: .acceptedFailing) ?? [:]
     }
 }
 

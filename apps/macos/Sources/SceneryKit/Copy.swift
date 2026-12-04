@@ -11,12 +11,12 @@ public enum CopyKey: String, CaseIterable {
 
     // Window shell
     case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
-    case columnName, columnCheck, columnState, moreActions
+    case columnName, columnState, moreActions
 
     // Welcome
     case welcomeTitle
     case welcomeBody
-    case scanButton, scanning
+    case getStartedButton, scanning, progressManagingOne, progressManagingMany, progressTurningOffOne, progressTurningOffMany
 
     // Results
     case resultsTitle, refresh, scannedAt
@@ -25,19 +25,23 @@ public enum CopyKey: String, CaseIterable {
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
     case checkChipCritical, checkChipWarning, checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
-    case verdictFail, verdictNotChecked, verdictFailCritical, verdictFailWarning
-    case detailBack, detailClient, detailPath, detailCheck, detailFindings, detailState
-    case detailNoFindings, detailSkippedFiles, detailNotChecked
+    case failedCheckLabel, failedCheckHelp
+    case back, detailInstalledIn, detailNotManagedClient, detailCheck, detailState, detailHowToFix
+    case detailNoFindings, detailSkippedFiles, detailNotChecked, detailNextSteps
+    case findingWhat, findingReason, findingReasonNoLocation, findingRemediationFallback
     case selectAll, selectNone, selectRow, selectionCount, bulkTitle
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
-    // Question, manage
-    case questionTitle, questionBody, manageAll, notNow
-    case confirmTitle, confirmBody, cancel
+    // Adoption report, enable-failing confirm, manage
+    case reportCardTitleOne, reportCardTitleMany, reportCardTitleNone, reportBackupIntro
+    case reportTurnedOffOne, reportTurnedOffMany, reportNeedsChoiceOne, reportNeedsChoiceMany
+    case reportMcpListedOnly, reportRestoreHint, reportShowList, reportHideList
+    case enableFailingTitleOne, enableFailingTitleMany, enableFailingBodyOne, enableFailingBodyMany
+    case cancel
     case conflictTitle, conflictKeep
     case noticeProtected, noticePaidOnly, noticeUnsupported, noticeNotFound, noticeUnknownOutcome, noticeExit1
-    case noticeChanged, noticeFullRunner
+    case noticeChanged, noticeFullRunner, noticeConflictAgain
     case summaryDoneOne, summaryDoneMany, summaryConflict, dismiss
     case actionNoFile, actionNoFileSave
 
@@ -109,19 +113,22 @@ public enum Copy {
         case .sidebarEmpty: return "Nothing under %@ on this Mac."
         case .sidebarEmptyHint: return "Refresh after you add something."
         case .columnName: return "Name"
-        case .columnCheck: return "Check"
         case .columnState: return "State"
         case .moreActions: return "More actions"
         case .sidebarCountOne: return "1 item"
         case .sidebarCountMany: return "%d items"
 
         case .welcomeTitle:
-            return "See the AI tools on this Mac."
+            return "Take charge of the AI tools on this Mac."
         case .welcomeBody:
-            return "Scenery lists your skills, plugins and MCP servers. The scan runs on this Mac and nothing is sent."
-        case .scanButton:
-            return "Scan this Mac"
+            return "Scenery scans this Mac and takes over managing the skills it finds. Originals are backed up and can be restored. Anything that fails the basic check is turned off. MCP servers are only listed. The scan runs on this Mac and nothing is sent."
+        case .getStartedButton:
+            return "Get started"
         case .scanning: return "Scanning this Mac…"
+        case .progressManagingOne: return "Taking over 1 skill…"
+        case .progressManagingMany: return "Taking over %d skills…"
+        case .progressTurningOffOne: return "Turning off 1 tool that failed the check…"
+        case .progressTurningOffMany: return "Turning off %d tools that failed the check…"
 
         case .resultsTitle: return "Found on this Mac"
         case .refresh: return "Refresh"
@@ -136,7 +143,7 @@ public enum Copy {
             return "The basic check looks for dangerous commands and data exfiltration only. The full scan is part of Scenery for teams."
         case .saveFailedNote:
             return "This scan could not be saved, so it will not be here next time you open Scenery."
-        case .clientShared: return "Shared · ~/.agents/skills"
+        case .clientShared: return "Shared"
         case .kindSkill: return "skill"
         case .kindPlugin: return "plugin"
         case .kindMcp: return "MCP server"
@@ -149,19 +156,24 @@ public enum Copy {
         case .checkFinding: return "finding"
         case .checkMore: return " (+%d more)"
         case .checkIncompleteSuffix: return "not fully checked"
-        case .verdictFail: return "Fail"
-        case .verdictNotChecked: return "Not checked"
-        case .verdictFailCritical: return "Fail, critical"
-        case .verdictFailWarning: return "Fail, warning"
-        case .detailBack: return "Back to results"
-        case .detailClient: return "Client"
-        case .detailPath: return "Path"
+        case .back: return "Back"
+        case .detailInstalledIn: return "Installed in"
+        case .detailNotManagedClient: return "Scenery does not manage this client's folder yet."
         case .detailCheck: return "Basic check"
-        case .detailFindings: return "Findings"
+        case .detailHowToFix: return "How to fix"
         case .detailState: return "State"
         case .detailNoFindings: return "The basic check found no known indicators."
         case .detailSkippedFiles: return "Not fully checked: %d of %d files were skipped."
         case .detailNotChecked: return "The basic check did not run on this item."
+        case .failedCheckLabel: return "Failed the basic check"
+        case .failedCheckHelp: return "Failed the basic check. Open it to see why and how to fix it."
+        case .detailNextSteps:
+            return "Review the file at that location. If you do not trust this tool, remove it. If you have fixed it, Refresh checks it again."
+        case .findingWhat: return "%@."
+        case .findingReason: return "Rule %@ matched at %@."
+        case .findingReasonNoLocation: return "Rule %@ matched."
+        case .findingRemediationFallback:
+            return "Open the file at that location, remove or rewrite what the rule flags, then Refresh to check again."
         case .selectAll: return "Select all"
         case .selectNone: return "Select none"
         case .selectRow: return "Select %@"
@@ -178,14 +190,26 @@ public enum Copy {
         case .stateListedOnly: return "listed only"
         case .stateTeamsFeature: return "Teams feature"
 
-        case .questionTitle: return "What would you like to do?"
-        case .questionBody:
-            return "Scenery can manage your skills and plugins. Originals are backed up first, and one click restores them."
-        case .manageAll: return "Manage all"
-        case .notNow: return "Not now"
-        case .confirmTitle: return "Some of these were flagged by the basic check"
-        case .confirmBody:
-            return "Review the findings before they are managed. Managing keeps a backup of each original."
+        case .reportCardTitleOne: return "Scenery now manages 1 skill"
+        case .reportCardTitleMany: return "Scenery now manages %d skills"
+        case .reportCardTitleNone: return "Scenery checked this Mac"
+        case .reportBackupIntro: return "Originals are backed up in"
+        case .reportTurnedOffOne: return "1 tool was turned off because it failed the basic check:"
+        case .reportTurnedOffMany: return "%d tools were turned off because they failed the basic check:"
+        case .reportNeedsChoiceOne:
+            return "1 tool needs your choice because its copies differ. Use its Manage button to pick the one to keep:"
+        case .reportNeedsChoiceMany:
+            return "%d tools need your choice because their copies differ. Use each Manage button to pick the one to keep:"
+        case .reportMcpListedOnly: return "MCP servers are listed only. Managing them is a Teams feature."
+        case .reportRestoreHint: return "To undo all of this, use Restore original setup at the bottom of this page."
+        case .reportShowList: return "Show the list"
+        case .reportHideList: return "Hide the list"
+        case .enableFailingTitleOne: return "Enable %@? It failed the basic check."
+        case .enableFailingTitleMany: return "Enable %d tools that failed the basic check?"
+        case .enableFailingBodyOne:
+            return "Scenery turned it off because of what the check found. If you enable it, Scenery leaves it on until its content changes."
+        case .enableFailingBodyMany:
+            return "Scenery turned them off because of what the check found. If you enable them, Scenery leaves them on until their content changes."
         case .cancel: return "Cancel"
         case .conflictTitle: return "These copies of %@ differ. Choose the one to keep. The other is backed up, not merged."
         case .conflictKeep: return "Keep this one"
@@ -199,6 +223,8 @@ public enum Copy {
             return "Something changed since the scan, so it was left alone. The list is updated; check it and try again."
         case .noticeFullRunner:
             return "Scenery is already managing this Mac through sync. Manage it from Status."
+        case .noticeConflictAgain:
+            return "%@ still could not be managed. Scenery did not change anything. Refresh and try again."
         case .summaryDoneOne: return "Done: 1 item."
         case .summaryDoneMany: return "Done: %d items."
         case .summaryConflict: return "Not managed yet: copies of %@ differ"
@@ -280,7 +306,7 @@ public enum Copy {
         case .restoreSetAsideIntro:
             return "Some original locations now hold something else, so Scenery's copy was put in ~/Scenery-restored instead:"
         case .showInFinder: return "Show in Finder"
-        case .restoreBackToResults: return "Back to results"
+        case .restoreBackToResults: return "Close"
         case .restoreDone: return "Done"
 
         case .enableLine1: return "Scenery signs you in, then manages the AI tools listed above."

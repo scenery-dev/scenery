@@ -23,6 +23,7 @@ enum MainMenu {
         ]))
         let view = submenu(Copy.text(.menuView), [
             item(.menuRefresh, #selector(AppDelegate.scanAgain), "r", target: target),
+            item(.back, #selector(AppDelegate.goBack), "[", target: target),
             .separator(),
             item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
             .separator(),

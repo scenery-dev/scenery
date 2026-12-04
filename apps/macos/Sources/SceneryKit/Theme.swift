@@ -144,7 +144,7 @@ public enum Theme {
 
         // Spacing
         public static let pagePadding: CGFloat = 32
-        public static let cellVertical: CGFloat = 10
+        public static let cellVertical: CGFloat = 8
         public static let cellHorizontal: CGFloat = 16
         public static let cardVertical: CGFloat = 16
         public static let cardHorizontal: CGFloat = 18

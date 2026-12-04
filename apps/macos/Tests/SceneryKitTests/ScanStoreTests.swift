@@ -84,7 +84,7 @@ struct ScanStoreTests {
         let state = AppStateStore(folder: folder)
         _ = try scans.save(try snapshot())
         var s = AppState()
-        s.questionAnswered = true
+        s.acceptedFailing = ["skill:shared:fetcher": "abc"]
         try state.save(s)
         #expect(state.load() == s)
         try scans.delete()
@@ -101,10 +101,22 @@ struct ScanStoreTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let state = AppStateStore(folder: folder)
-        #expect(state.load() == AppState(schema: 1, questionAnswered: false))
+        #expect(state.load() == AppState(schema: 1, acceptedFailing: [:]))
         try state.save(AppState())
         try Data("not json".utf8).write(to: folder.url.appendingPathComponent("app-state.json"))
         #expect(state.load() == AppState())
+    }
+
+    @Test func old_state_file_with_the_question_key_still_decodes() throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        try Data(#"{"schema":1,"questionAnswered":true}"#.utf8)
+            .write(to: folder.url.appendingPathComponent("app-state.json"))
+        #expect(AppStateStore(folder: folder).load() == AppState())
+        try Data(#"{"schema":1,"questionAnswered":true,"acceptedFailing":{"a":"b"}}"#.utf8)
+            .write(to: folder.url.appendingPathComponent("app-state.json"))
+        #expect(AppStateStore(folder: folder).load().acceptedFailing == ["a": "b"])
     }
 
     @Test func standard_folder_is_under_application_support() {

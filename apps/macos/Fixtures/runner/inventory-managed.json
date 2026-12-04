@@ -92,6 +92,7 @@
           {
             "location": "SKILL.md:5",
             "message": "downloads content and pipes it to a shell or interpreter",
+            "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
             "rule_id": "skill.download_and_execute",
             "severity": "critical"
           }

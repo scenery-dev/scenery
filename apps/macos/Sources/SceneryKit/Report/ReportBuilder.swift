@@ -21,21 +21,31 @@ public enum ReportBuilder {
         }
         out += "\n<p class=\"counts\">\(escape(ResultsModel.countsLine(counts)))</p>"
         out += "\n<p>\(escape(Copy.text(.reportMeaning)))</p>"
-        let sections = ResultsSections.make(inventory, managementAllowed: false)
-        if sections.isEmpty {
+        // The report stays per client (one table each); the app's table is per tool.
+        let byClient = Dictionary(grouping: inventory.items, by: \.client)
+        let clients = byClient.keys.sorted { a, b in
+            if (a == "shared") != (b == "shared") { return a == "shared" }
+            let c = ResultsSections.clientTitle(a).localizedCaseInsensitiveCompare(ResultsSections.clientTitle(b))
+            return c == .orderedSame ? a < b : c == .orderedAscending
+        }
+        if clients.isEmpty {
             out += "\n<p class=\"meta\">\(escape(Copy.text(.emptyInventory)))</p>"
         }
-        for section in sections {
-            out += "\n<h2>\(escape(section.title))</h2>\n<table><thead><tr>"
+        for client in clients {
+            out += "\n<h2>\(escape(ResultsSections.clientTitle(client)))</h2>\n<table><thead><tr>"
             for key in [CopyKey.reportColName, .reportColKind, .reportColPath, .reportColCheck, .reportColState] {
                 out += "<th>\(escape(Copy.text(key)))</th>"
             }
             out += "</tr></thead><tbody>"
-            for row in section.rows {
+            for item in (byClient[client] ?? []).sorted(by: order) {
+                let row = RowPresenter.make(item, managementAllowed: false)
                 out += "\n<tr><td>\(escape(row.name))</td><td>\(escape(row.kindLabel))</td>"
                 out += "<td class=\"mono\">\(escape(row.path))</td>"
-                out += "<td class=\"\(tone(row.checkTone))\">\(escape(row.checkText))</td>"
-                out += "<td>\(escape(row.stateText))</td></tr>"
+                out += "<td class=\"\(tone(row.checkTone))\">\(escape(row.checkText))"
+                for f in DetailPresenter.make(item, managementAllowed: false).findings {
+                    out += "<div class=\"fix\">\(escape(f.reason)) \(escape(Copy.text(.detailHowToFix))): \(escape(f.remediation))</div>"
+                }
+                out += "</td><td>\(escape(row.stateText))</td></tr>"
             }
             out += "</tbody></table>"
         }
@@ -68,6 +78,14 @@ public enum ReportBuilder {
         return String(out)
     }
 
+    private static func order(_ a: InventoryItem, _ b: InventoryItem) -> Bool {
+        if ResultsSections.rank(a.kind) != ResultsSections.rank(b.kind) {
+            return ResultsSections.rank(a.kind) < ResultsSections.rank(b.kind)
+        }
+        let c = a.name.localizedCaseInsensitiveCompare(b.name)
+        return c == .orderedSame ? a.id < b.id : c == .orderedAscending
+    }
+
     private static func tone(_ t: CheckTone) -> String {
         switch t {
         case .critical: return "critical"
@@ -98,6 +116,7 @@ public enum ReportBuilder {
     th{color:#a9a39a;font-weight:400}\
     .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#a9a39a;word-break:break-all}\
     .warning{color:#f5a623}.critical{color:#ef4444}.muted{color:#8a8a8a}\
+    .fix{color:#a9a39a;font-size:12px;margin-top:4px}\
     .foot{margin-top:32px}a{color:#f5a623}
     """
 }

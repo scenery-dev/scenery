@@ -3,18 +3,15 @@ import Testing
 @testable import SceneryKit
 
 struct ResultsSectionsTests {
-    @Test func shared_first_then_by_title() {
+    @Test func copies_in_every_client_are_one_row_with_every_id() {
         let inv = Inventory(schema: 1, runnerVersion: "2", scannedAt: "2026-12-02T14:02:00Z", items: [
             makeItem(client: "vscode", name: "a"), makeItem(client: "cursor", name: "a"),
             makeItem(client: "claude-code", name: "a"), makeItem(client: "shared", name: "a"),
-            makeItem(client: "codex", name: "a"), makeItem(client: "gemini-cli", name: "a"),
-            makeItem(client: "windsurf", name: "a"),
         ])
-        let sections = ResultsSections.make(inv, managementAllowed: true)
-        #expect(sections.map(\.title) == [
-            "Shared · ~/.agents/skills", "Claude Code", "Codex", "Cursor", "Gemini CLI", "VS Code", "Windsurf",
-        ])
-        #expect(sections.map(\.id) == ["shared", "claude-code", "codex", "cursor", "gemini-cli", "vscode", "windsurf"])
+        let rows = ResultsSections.rows(inv, managementAllowed: true)
+        #expect(rows.count == 1)
+        #expect(rows[0].ids == ["skill:claude-code:a", "skill:cursor:a", "skill:shared:a", "skill:vscode:a"])
+        #expect(rows[0].id == "skill:claude-code:a")
     }
 
     @Test func rows_sort_by_kind_then_name() {
@@ -22,26 +19,29 @@ struct ResultsSectionsTests {
             makeItem(kind: .mcp, name: "a"), makeItem(kind: .plugin, name: "z"),
             makeItem(kind: .skill, name: "b"), makeItem(kind: .skill, name: "A"), makeItem(kind: .plugin, name: "y"),
         ])
-        let names = ResultsSections.make(inv, managementAllowed: true).flatMap(\.rows).map { "\($0.kindLabel):\($0.name)" }
+        let names = ResultsSections.rows(inv, managementAllowed: true).map { "\($0.kindLabel):\($0.name)" }
         #expect(names == ["skill:A", "skill:b", "plugin:y", "plugin:z", "MCP server:a"])
     }
 
     @Test func counts_from_unmanaged_fixture() throws {
         let counts = ResultsSections.counts(try Fixtures.inventory("inventory-unmanaged.json"))
-        #expect(counts == Counts(skills: 4, plugins: 3, mcpServers: 1, clients: 2))
+        #expect(counts == Counts(skills: 3, plugins: 3, mcpServers: 1, clients: 2))
     }
 
     @Test func unknown_client_uses_raw_id() {
         #expect(ResultsSections.clientTitle("zed") == "zed")
         #expect(ResultsSections.clientTitle("claude-code") == "Claude Code")
-        #expect(ResultsSections.clientTitle("shared") == "Shared · ~/.agents/skills")
+        #expect(ResultsSections.clientTitle("shared") == "Shared")
     }
 
-    @Test func fixture_sections() throws {
-        let sections = ResultsSections.make(try Fixtures.inventory("inventory-unmanaged.json"), managementAllowed: true)
-        #expect(sections.map(\.id) == ["shared", "claude-code"])
-        #expect(sections[0].rows.map(\.id) == ["skill:shared:notes"])
-        #expect(sections[1].rows.count == 7)
+    @Test func fixture_rows_merge_the_two_notes_copies() throws {
+        let rows = ResultsSections.rows(try Fixtures.inventory("inventory-unmanaged.json"), managementAllowed: true)
+        #expect(rows.count == 7)
+        let notes = try #require(rows.first { $0.name == "notes" })
+        #expect(notes.ids == ["skill:claude-code:notes", "skill:shared:notes"])
+        let skillNames = rows.filter { $0.kindLabel == "skill" }.map(\.name)
+        #expect(skillNames == skillNames.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
+        #expect(rows.prefix(3).allSatisfy { $0.kindLabel == "skill" })
     }
 
     @Test func counts_line_wording() {

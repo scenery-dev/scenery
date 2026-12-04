@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WelcomeView: View {
     let isBusy: Bool
+    let progress: String?
     let onScan: () -> Void
 
     var body: some View {
@@ -17,13 +18,13 @@ struct WelcomeView: View {
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
-                Button(Copy.text(.scanButton), action: onScan)
+                Button(Copy.text(.getStartedButton), action: onScan)
                     .buttonStyle(ScnButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(isBusy)
                 if isBusy {
                     ProgressView().controlSize(.small)
-                    Text(Copy.text(.scanning))
+                    Text(progress ?? Copy.text(.scanning))
                         .font(Theme.Font.small)
                         .foregroundColor(Theme.textMuted)
                 }

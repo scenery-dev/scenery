@@ -4,6 +4,8 @@ import Testing
 
 private let fetcher = "skill:claude-code:fetcher"
 private let notes = "skill:claude-code:notes"
+/// The same skill in the shared folder: the table shows both as one row.
+private let notesCopy = "skill:shared:notes"
 private let pdf = "skill:claude-code:pdf-tools"
 private let acme = "plugin:claude-code:acme-toolkit@acme"
 private let userOff = "plugin:claude-code:user-off@acme"
@@ -77,7 +79,6 @@ struct SelectionTests {
                         items: inv.items.filter { $0.id != pdf })
         fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
         await m.perform(.manage, on: [fetcher])
-        await m.confirmFlaggedManage()  // flagged: asks first
         #expect(m.selection == [notes])
     }
 
@@ -121,32 +122,19 @@ struct SelectionTests {
         m.toggleSelection(notes); m.toggleSelection(pdf); m.toggleSelection(acme)
         await m.performBulk(.manage)
         let file = ScanStore(folder: folder).fileURL
-        #expect(fake.calls.contains(.manage(file, .ids([notes, pdf]), [])))
+        #expect(fake.calls.contains(.manage(file, .ids([notes, notesCopy, pdf]), [])))
         #expect(m.selection.isEmpty)
     }
 
-    @Test func bulk_manage_of_flagged_rows_asks_first_for_the_selected_ids_only() async throws {
+    @Test func bulk_manage_of_flagged_rows_runs_without_asking() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
         m.toggleSelection(fetcher); m.toggleSelection(notes)
         await m.performBulk(.manage)
-        #expect(m.confirmFlagged?.map(\.id) == [fetcher])
-        #expect(m.pendingManageIDs == [fetcher, notes])
-        #expect(m.flaggedConfirmButtonTitle == "Manage")
-        #expect(!fake.calls.contains { if case .manage = $0 { return true } else { return false } })
-        await m.confirmFlaggedManage()
+        #expect(m.presentations.current == nil)
         let file = ScanStore(folder: folder).fileURL
-        #expect(fake.calls.contains(.manage(file, .ids([fetcher, notes]), [])))
-        #expect(m.selection.isEmpty && m.pendingManageIDs == nil)
-    }
-
-    @Test func cancelling_the_flagged_confirm_keeps_the_selection() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, _) = try await scanned(folder)
-        m.toggleSelection(fetcher)
-        await m.performBulk(.manage)
-        m.cancelFlagged()
-        #expect(m.pendingManageIDs == nil && m.selection == [fetcher])
+        #expect(fake.calls.contains(.manage(file, .ids([fetcher, notes, notesCopy]), [])))
+        #expect(m.selection.isEmpty)
     }
 
     @Test func bulk_remove_goes_through_the_confirmation() async throws {
@@ -178,8 +166,7 @@ struct SelectionTests {
         m.toggleSelection(acme)
         await m.manageAll()
         let file = ScanStore(folder: folder).fileURL
-        let all = ResultsSections.make(try #require(m.saved).snapshot.inventory, managementAllowed: true)
-            .flatMap(\.rows).filter { $0.actions.contains(.manage) }.map(\.id)
+        let all = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: true).filter { $0.actions.contains(.manage) }.flatMap(\.ids)
         #expect(all.count > 1)
         #expect(fake.calls.contains(.manage(file, .ids(all), [])))
     }
@@ -196,18 +183,32 @@ struct DetailAndHiddenTests {
         return (m, fake)
     }
 
+    @Test func back_is_available_only_on_a_detail_page() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder)
+        #expect(!m.canGoBack && !m.canGoBackFromMenu)
+        m.showDetail(fetcher)
+        #expect(m.canGoBack && m.canGoBackFromMenu && m.detailPageShowing)
+        m.closeDetail()
+        #expect(!m.canGoBack)
+    }
+
     @Test func detail_of_a_flagged_skill() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         m.showDetail(fetcher)
         let d = try #require(m.detail)
-        #expect(d.name == "fetcher" && d.kindLabel == "skill" && d.clientLabel == "Claude Code")
-        #expect(d.path == "~/.claude/skills/fetcher")
-        #expect(d.verdict == .fail(.critical))
-        #expect(d.checkText == "⚑ critical: downloads content and pipes it to a shell or interpreter")
-        #expect(d.findings == [DetailFinding(
-            ruleId: "skill.download_and_execute", severity: .critical, severityLabel: "critical",
-            message: "downloads content and pipes it to a shell or interpreter", location: "SKILL.md:5")])
+        #expect(d.name == "fetcher" && d.kindLabel == "skill")
+        #expect(d.installedIn == [InstalledCopy(id: fetcher, clientLabel: "Claude Code", path: "~/.claude/skills/fetcher")])
+        #expect(d.verdict == .fail(.critical) && d.failing)
+        let f = try #require(d.findings.first)
+        #expect(d.findings.count == 1 && d.findingGroups.first?.clientLabel == nil)
+        #expect(f.ruleId == "skill.download_and_execute" && f.severityLabel == "critical" && f.location == "SKILL.md:5")
+        #expect(f.message == "downloads content and pipes it to a shell or interpreter")
+        #expect(f.what == "Downloads content and pipes it to a shell or interpreter.")
+        #expect(f.reason == "Rule skill.download_and_execute matched at SKILL.md:5.")
+        #expect(f.remediation.hasPrefix("Remove the command that downloads and runs a script"))
+        #expect(d.nextSteps == Copy.text(.detailNextSteps))
         #expect(d.notFullyCheckedNote == nil)
         #expect(d.scopeNote == Copy.text(.basicCheckScope))
         #expect(d.stateControl == .manage)
@@ -218,7 +219,7 @@ struct DetailAndHiddenTests {
         let item = try #require(try Fixtures.inventory("inventory-managed.json").items.first { $0.id == "skill:shared:notes" })
         let d = DetailPresenter.make(item, managementAllowed: true)
         #expect(d.verdict == .none && d.findings.isEmpty && d.notFullyCheckedNote == nil)
-        #expect(d.checkText == "Basic check: no known indicators")
+        #expect(!d.failing && d.nextSteps.isEmpty)
         #expect(d.stateText == "managed · all clients")
         #expect(d.stateControl == .disable)
         #expect(d.moreActions == [.details, .shareWithTeam, .remove])
@@ -254,7 +255,7 @@ struct DetailAndHiddenTests {
         m.showDetail(notes)
         var inv = try Fixtures.inventory("inventory-unmanaged.json")
         inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
-                        items: inv.items.filter { $0.id != notes })
+                        items: inv.items.filter { $0.name != "notes" })
         fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
         await m.scan()
         #expect(m.detailItemID == nil)
@@ -269,15 +270,15 @@ struct DetailAndHiddenTests {
 
     @Test func protected_items_are_hidden_from_sections_and_counts() throws {
         let inv = try Fixtures.inventory("inventory-unmanaged.json")
-        let listed = ResultsSections.make(inv, category: .all, managementAllowed: true).flatMap(\.rows).map(\.id)
+        let listed = ResultsSections.rows(inv, category: .all, managementAllowed: true).map(\.id)
         #expect(!listed.contains(official))
-        #expect(listed.count == inv.items.count - 1)
+        #expect(listed.count == inv.items.count - 2)  // one protected, two copies of notes in one row
         let counts = ResultsSections.displayCounts(inv)
-        #expect(counts.plugins == 2 && counts.skills == 4 && counts.mcpServers == 1)
+        #expect(counts.plugins == 2 && counts.skills == 3 && counts.mcpServers == 1)
         #expect(ResultsSections.counts(inv).plugins == 3)
         let side = ResultsSections.categoryCounts(inv)
-        #expect(side[.all] == inv.items.count - 1 && side[.plugins] == 2)
-        #expect(ResultsSections.make(inv, category: .plugins, managementAllowed: true).flatMap(\.rows).map(\.id)
+        #expect(side[.all] == inv.items.count - 2 && side[.plugins] == 2)
+        #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id)
             == [acme, userOff])
     }
 
@@ -343,8 +344,6 @@ struct StateControlTests {
         #expect(CheckVerdict(.warning) == .fail(.warning))
         #expect(CheckVerdict(.critical) == .fail(.critical))
         #expect(CheckVerdict(.muted) == .notChecked)
-        #expect(CheckVerdict.none.label == "" && CheckVerdict.notChecked.label == "Not checked")
-        #expect(CheckVerdict.fail(.critical).label == "Fail" && CheckVerdict.fail(.warning).label == "Fail")
         #expect(ChipTone(for: CheckVerdict.fail(.critical)) == .red)
         #expect(ChipTone(for: CheckVerdict.fail(.warning)) == .orange)
         #expect(ChipTone(for: CheckVerdict.none) == .gray && ChipTone(for: CheckVerdict.notChecked) == .gray)
@@ -416,33 +415,15 @@ struct ReviewFixWaveTests {
         #expect(m.detailItemID == nil && m.detail == nil)
     }
 
-    @Test func single_flagged_manage_asks_first_with_exactly_that_id() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
-        await m.perform(.manage, on: [fetcher])
-        #expect(m.confirmFlagged?.map(\.id) == [fetcher])
-        #expect(m.pendingManageIDs == [fetcher])
-        #expect(m.flaggedConfirmButtonTitle == "Manage")
-        #expect(manageCalls(fake).isEmpty)
-        m.cancelFlagged()
-        #expect(manageCalls(fake).isEmpty && m.pendingManageIDs == nil)
-        await m.perform(.manage, on: [fetcher])
-        await m.confirmFlaggedManage()
-        let file = ScanStore(folder: folder).fileURL
-        #expect(manageCalls(fake) == [.manage(file, .ids([fetcher]), [])])
-    }
-
-    @Test func single_flagged_manage_keeps_other_ticks_and_unflagged_manage_is_immediate() async throws {
+    @Test func single_flagged_manage_runs_with_exactly_that_id_and_keeps_other_ticks() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
         m.toggleSelection(pdf)
         await m.perform(.manage, on: [fetcher])
-        await m.confirmFlaggedManage()
-        #expect(m.selection == [pdf])
-        await m.perform(.manage, on: [notes])
-        #expect(m.confirmFlagged == nil)
+        #expect(m.presentations.current == nil)
         let file = ScanStore(folder: folder).fileURL
-        #expect(manageCalls(fake).last == .manage(file, .ids([notes]), []))
+        #expect(manageCalls(fake) == [.manage(file, .ids([fetcher]), [])])
+        #expect(m.selection == [pdf])
     }
 
     @Test func a_failed_or_thrown_bulk_action_keeps_the_ticks() async throws {
@@ -452,10 +433,9 @@ struct ReviewFixWaveTests {
         fake.localResult = .failure(.helperMissing)
         await m.performBulk(.manage)
         #expect(m.selection == [notes, pdf])
-        // Flagged path: confirm, runner throws, ticks stay.
+        // A flagged row too: the runner throws, ticks stay.
         m.toggleSelection(fetcher)
         await m.performBulk(.manage)
-        await m.confirmFlaggedManage()
         #expect(m.selection == [notes, pdf, fetcher])
         // The next scan's rescan drops a vanished row from the ticks.
         var inv = try Fixtures.inventory("inventory-unmanaged.json")
@@ -463,7 +443,6 @@ struct ReviewFixWaveTests {
                         items: inv.items.filter { $0.id != pdf })
         fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
         await m.performBulk(.manage)
-        await m.confirmFlaggedManage()
         #expect(m.selection == [notes, fetcher])
     }
 
@@ -475,24 +454,6 @@ struct ReviewFixWaveTests {
         fake.localResult = .failure(.helperMissing)
         await m.performBulk(.disable)
         #expect(m.selection == [notesShared])
-    }
-
-    @Test func a_flagged_confirm_dismissed_by_the_system_forgets_the_pending_ids() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
-        m.toggleSelection(fetcher); m.toggleSelection(notes)
-        await m.performBulk(.manage)
-        #expect(m.pendingManageIDs == [fetcher, notes])
-        let id = try #require(m.presentations.current?.id)
-        m.presentations.didDismiss(id)  // not cancelFlagged
-        #expect(m.pendingManageIDs == nil)
-        await m.requestManageAll()
-        #expect(m.flaggedConfirmButtonTitle == "Manage all")
-        await m.confirmFlaggedManage()
-        let all = ResultsSections.make(try #require(m.saved).snapshot.inventory, managementAllowed: true)
-            .flatMap(\.rows).filter { $0.actions.contains(.manage) }.map(\.id)
-        let file = ScanStore(folder: folder).fileURL
-        #expect(manageCalls(fake) == [.manage(file, .ids(all), [])])
     }
 
     @Test func a_dismissed_remove_confirm_is_not_remembered_as_bulk() async throws {
@@ -540,11 +501,9 @@ struct ReviewFixWaveTests {
         }
     }
 
-    @Test func the_verdict_chip_says_severity_to_assistive_technology() {
-        #expect(CheckVerdict.fail(.critical).accessibilityLabel == "Fail, critical")
-        #expect(CheckVerdict.fail(.warning).accessibilityLabel == "Fail, warning")
-        #expect(CheckVerdict.notChecked.accessibilityLabel == "Not checked")
-        #expect(CheckVerdict.none.accessibilityLabel == "")
+    @Test func the_warning_icon_has_words_for_assistive_technology() {
+        #expect(Copy.text(.failedCheckLabel) == "Failed the basic check")
+        #expect(Copy.text(.failedCheckHelp).hasPrefix("Failed the basic check"))
     }
 
     @Test func opening_a_detail_page_works_while_busy() async throws {

@@ -6,25 +6,50 @@ public struct DetailFinding: Equatable {
     public let severity: Severity
     /// "critical", "high" or "finding" (an unknown severity).
     public let severityLabel: String
+    /// The matched rule's description (the runner's `message`).
     public let message: String
     /// The runner's `location` (for example `SKILL.md:5`); empty when it gave none.
     public let location: String
+    /// What failed, in plain words.
+    public let what: String
+    /// Why: the rule that matched and where.
+    public let reason: String
+    /// How to fix it: the runner's `remediation`, or a generic line when it sent none.
+    public let remediation: String
 }
 
-/// Everything the detail page of one item shows.
+/// The findings of one client's copy of a tool; `clientLabel` is nil when every copy has the same findings.
+public struct DetailFindingGroup: Equatable {
+    public let clientLabel: String?
+    public let findings: [DetailFinding]
+}
+
+/// One place a tool was found: a client and the (`~`-masked) path.
+public struct InstalledCopy: Equatable {
+    public let id: String
+    public let clientLabel: String
+    public let path: String
+    /// Said plainly under the copy when Scenery does not manage that client's folder; nil otherwise.
+    public var note: String? = nil
+}
+
+/// Everything the detail page of one tool shows.
 public struct DetailPresentation: Equatable, Identifiable {
     public let id: String
+    /// Every copy of the tool; actions on the page apply to all of them.
+    public let ids: [String]
     public let name: String
     public let kindLabel: String
-    public let clientLabel: String
-    /// `~`-masked.
-    public let path: String
+    public let installedIn: [InstalledCopy]
     public let verdict: CheckVerdict
     public let checkTone: CheckTone
-    /// The same sentence the row used to show.
-    public let checkText: String
-    /// Highest severity first, the runner's order within a severity.
-    public let findings: [DetailFinding]
+    /// Any copy failed the basic check: the title shows a warning icon.
+    public var failing: Bool { if case .fail = verdict { return true } else { return false } }
+    /// Highest severity first within a group, the runner's order within a severity.
+    public let findingGroups: [DetailFindingGroup]
+    public var findings: [DetailFinding] { findingGroups.flatMap(\.findings) }
+    /// What to do after reading the findings; empty when the tool did not fail.
+    public let nextSteps: String
     /// Why the item was not fully checked, or not checked at all; nil when it was.
     public let notFullyCheckedNote: String?
     /// The basic check's scope disclaimer.
@@ -37,33 +62,71 @@ public struct DetailPresentation: Equatable, Identifiable {
 
 public enum DetailPresenter {
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true) -> DetailPresentation {
-        let row = RowPresenter.make(item, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed)
-        func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
-        let findings = item.check.findings.enumerated()
-            .sorted { rank($0.element.severity) != rank($1.element.severity)
-                ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }
-            .map { pair -> DetailFinding in
-                let f = pair.element
-                return DetailFinding(
-                    ruleId: f.ruleId, severity: f.severity,
-                    severityLabel: f.severity == .unknown ? Copy.text(.checkFinding) : f.severity.rawValue,
-                    message: f.message, location: f.location)
-            }
-        var note: String?
-        switch item.check.status {
-        case .incomplete:
-            note = item.check.filesSkipped > 0
-                ? Copy.format(.detailSkippedFiles, item.check.filesSkipped, item.check.filesChecked + item.check.filesSkipped)
-                : Copy.text(.checkIncomplete)
-        case .notChecked, .unknown:
-            note = Copy.text(.detailNotChecked)
-        case .noKnownIndicators, .findings:
-            note = nil
+        make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed)!
+    }
+
+    /// The page of one tool from all its copies (non-empty; nil when empty).
+    public static func make(copies items: [InventoryItem], managementAllowed: Bool, actionsAllowed: Bool = true,
+                            unmanageable: Set<String> = []) -> DetailPresentation? {
+        let items = items.sorted { $0.id < $1.id }
+        guard let first = items.first else { return nil }
+        let row = RowPresenter.merge(items.map {
+            RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
+                              unmanageable: unmanageable.contains($0.id))
+        })
+        let installed = items.map {
+            InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: $0.path,
+                          note: unmanageable.contains($0.id) ? Copy.text(.detailNotManagedClient) : nil)
         }
+        let groups = findingGroups(items)
+        var note: String?
+        let statuses = items.map(\.check)
+        if statuses.contains(where: { $0.status == .incomplete }) {
+            let skipped = statuses.filter { $0.status == .incomplete }.map(\.filesSkipped).reduce(0, +)
+            let total = statuses.filter { $0.status == .incomplete }.map { $0.filesChecked + $0.filesSkipped }.reduce(0, +)
+            note = skipped > 0 ? Copy.format(.detailSkippedFiles, skipped, total) : Copy.text(.checkIncomplete)
+        } else if statuses.contains(where: { $0.status == .notChecked || $0.status == .unknown }) {
+            note = Copy.text(.detailNotChecked)
+        }
+        let failing: Bool = { if case .fail = row.verdict { return true } else { return false } }()
         return DetailPresentation(
-            id: item.id, name: item.name, kindLabel: row.kindLabel, clientLabel: ResultsSections.clientTitle(item.client),
-            path: item.path, verdict: row.verdict, checkTone: row.checkTone, checkText: row.checkText,
-            findings: findings, notFullyCheckedNote: note, scopeNote: Copy.text(.basicCheckScope),
+            id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
+            verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
+            nextSteps: failing ? Copy.text(.detailNextSteps) : "",
+            notFullyCheckedNote: note, scopeNote: Copy.text(.basicCheckScope),
             stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions)
+    }
+
+    private static func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
+
+    private static func present(_ f: Finding) -> DetailFinding {
+        let label = f.severity == .unknown ? Copy.text(.checkFinding) : f.severity.rawValue
+        let reason = f.location.isEmpty
+            ? Copy.format(.findingReasonNoLocation, f.ruleId)
+            : Copy.format(.findingReason, f.ruleId, f.location)
+        let fix = f.remediation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return DetailFinding(
+            ruleId: f.ruleId, severity: f.severity, severityLabel: label, message: f.message, location: f.location,
+            what: Copy.format(.findingWhat, f.message.prefix(1).uppercased() + f.message.dropFirst()), reason: reason,
+            remediation: fix.isEmpty ? Copy.text(.findingRemediationFallback) : fix)
+    }
+
+    /// Per client copy only when the copies' findings differ.
+    private static func findingGroups(_ items: [InventoryItem]) -> [DetailFindingGroup] {
+        func sorted(_ item: InventoryItem) -> [DetailFinding] {
+            item.check.findings.enumerated()
+                .sorted { rank($0.element.severity) != rank($1.element.severity)
+                    ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }
+                .map { present($0.element) }
+        }
+        let perCopy = items.map { ($0, sorted($0)) }
+        let withFindings = perCopy.filter { !$0.1.isEmpty }
+        guard let firstSet = withFindings.first?.1 else { return [] }
+        func key(_ fs: [DetailFinding]) -> [String] { fs.map { $0.ruleId + "|" + $0.location } }
+        let same = withFindings.count == items.count && withFindings.allSatisfy { key($0.1) == key(firstSet) }
+        if same { return [DetailFindingGroup(clientLabel: nil, findings: firstSet)] }
+        return withFindings.map {
+            DetailFindingGroup(clientLabel: ResultsSections.clientTitle($0.0.client), findings: $0.1)
+        }
     }
 }

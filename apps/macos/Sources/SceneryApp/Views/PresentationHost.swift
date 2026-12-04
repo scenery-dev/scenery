@@ -32,12 +32,12 @@ struct PresentationHost: ViewModifier {
 
     @ViewBuilder private func sheet(_ p: Presentation) -> some View {
         switch p {
-        case .flaggedConfirm(let rows):
-            FlaggedConfirmSheet(
-                rows: rows,
-                confirmTitle: model.flaggedConfirmButtonTitle,
-                onConfirm: { Task { await model.confirmFlaggedManage() } },
-                onCancel: { model.cancelFlagged() })
+        case .enableFailing(let rows):
+            let texts = model.enableFailingTexts(for: rows)
+            EnableFailingSheet(
+                rows: rows, title: texts.title, message: texts.body,
+                onConfirm: { Task { await model.confirmEnableFailing() } },
+                onCancel: { model.cancelEnableFailing() })
         case .upgrade(let reason):
             UpgradeSheet(reason: reason,
                          onRequestDemo: { model.requestDemoFromUpgrade() },

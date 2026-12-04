@@ -1,20 +1,23 @@
 import SceneryKit
 import SwiftUI
 
-/// Shown before "Manage all" (or a bulk Manage) when the basic check flagged something.
-struct FlaggedConfirmSheet: View {
+/// Shown before a tool that failed the basic check is turned on. Return and
+/// Escape cancel: turning it on needs a deliberate click.
+struct EnableFailingSheet: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let rows: [RowPresentation]
-    let confirmTitle: String
+    let title: String
+    let message: String
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScnDialogTitle(Copy.text(.confirmTitle))
-            Text(Copy.text(.confirmBody))
+            ScnDialogTitle(title)
+            Text(message)
                 .font(Theme.Font.small)
                 .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -46,11 +49,11 @@ struct FlaggedConfirmSheet: View {
                 Button(Copy.text(.cancel), action: onCancel)
                     .buttonStyle(ScnButtonStyle(.secondary))
                     .keyboardShortcut(.defaultAction)
-                Button(confirmTitle, action: onConfirm)
+                Button(Copy.text(.enable), action: onConfirm)
                     .buttonStyle(ScnButtonStyle(.primary))
             }
         }
         .scnSheet()
-        .frame(minWidth: 520, minHeight: 360)
+        .frame(minWidth: 520, minHeight: 300)
     }
 }

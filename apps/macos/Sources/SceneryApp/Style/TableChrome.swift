@@ -11,12 +11,11 @@ struct ScnRowDivider: View {
     }
 }
 
-/// Fixed column widths: [checkbox] Name (the rest) Check State [more].
+/// Fixed column widths: [checkbox] Name (the rest) State [more].
 enum TableColumns {
     static let gap: CGFloat = 12
     static let inset: CGFloat = Theme.Metric.cellHorizontal
     static let checkbox: CGFloat = 20
-    static let check: CGFloat = 112
     static let state: CGFloat = 124
     static let more: CGFloat = 40
 }
@@ -105,18 +104,18 @@ struct StateControlView: View {
     }
 }
 
-/// The Check column's chip: Fail (red or orange), Not checked (gray), nothing for no findings.
-struct VerdictChip: View {
+/// The warning icon beside a failing tool's name: red for critical, orange for
+/// a warning, with a VoiceOver label and a tooltip. Nothing for any other verdict.
+struct FailIcon: View {
     let verdict: CheckVerdict
 
     var body: some View {
-        switch verdict {
-        case .none: EmptyView()
-        case .fail(let severity):
-            ChipView(text: verdict.label, tone: severity == .critical ? .red : .orange,
-                     accessibilityText: verdict.accessibilityLabel)
-        case .notChecked:
-            ChipView(text: verdict.label, tone: .gray)
+        if case .fail = verdict {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundColor(ChipTone(for: verdict).foreground)
+                .help(Copy.text(.failedCheckHelp))
+                .accessibilityLabel(Copy.text(.failedCheckLabel))
         }
     }
 }

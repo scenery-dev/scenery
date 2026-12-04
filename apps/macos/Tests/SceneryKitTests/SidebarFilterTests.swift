@@ -12,8 +12,6 @@ struct SidebarFilterTests {
         makeItem(kind: .mcp, client: "shared", name: "srv2"),
     ])
 
-    private func ids(_ sections: [ClientSection]) -> [[String]] { sections.map { $0.rows.map(\.id) } }
-
     @Test func counts_per_category() {
         let c = ResultsSections.categoryCounts(inventory)
         #expect(c[.all] == 5)
@@ -23,23 +21,22 @@ struct SidebarFilterTests {
     }
 
     @Test func all_equals_todays_sections() {
-        let today = ResultsSections.make(inventory, managementAllowed: true)
-        let all = ResultsSections.make(inventory, category: .all, managementAllowed: true)
+        let today = ResultsSections.rows(inventory, managementAllowed: true)
+        let all = ResultsSections.rows(inventory, category: .all, managementAllowed: true)
         #expect(all == today)
     }
 
-    @Test func filter_keeps_client_grouping_and_order() {
-        let sections = ResultsSections.make(inventory, category: .mcp, managementAllowed: true)
-        #expect(sections.map(\.id) == ["shared", "claude-code"])
-        #expect(ids(sections) == [["mcp:shared:srv2"], ["mcp:claude-code:srv"]])
-        let skills = ResultsSections.make(inventory, category: .skills, managementAllowed: true)
-        #expect(skills.map(\.id) == ["claude-code", "cursor"])
+    @Test func filter_lists_one_flat_name_ordered_list() {
+        let mcp = ResultsSections.rows(inventory, category: .mcp, managementAllowed: true)
+        #expect(mcp.map(\.id) == ["mcp:claude-code:srv", "mcp:shared:srv2"])
+        let skills = ResultsSections.rows(inventory, category: .skills, managementAllowed: true)
+        #expect(skills.map(\.id) == ["skill:cursor:a-skill", "skill:claude-code:b-skill"])
     }
 
     @Test func empty_category_yields_no_sections() {
         let only = Inventory(schema: 1, runnerVersion: "2.8.3", scannedAt: "x",
                              items: [makeItem(kind: .skill, name: "s")])
-        #expect(ResultsSections.make(only, category: .plugins, managementAllowed: true).isEmpty)
+        #expect(ResultsSections.rows(only, category: .plugins, managementAllowed: true).isEmpty)
         #expect(ResultsSections.categoryCounts(only)[.plugins] == 0)
     }
 
@@ -70,7 +67,7 @@ struct SidebarFilterTests {
         #expect(manageableIDs(ResultsSections.filtered(inventory, by: .mcp)).isEmpty)
     }
 
-    /// The sidebar only filters the table: Manage all sends every manageable item under any filter.
+    /// The sidebar only filters the table: Manage all (the test helper) sends every manageable item under any filter.
     @Test func manage_all_ignores_the_sidebar_filter() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -100,6 +97,6 @@ struct SidebarFilterTests {
 }
 
 private func manageableIDs(_ inventory: Inventory) -> [String] {
-    ResultsSections.make(inventory, managementAllowed: true).flatMap(\.rows)
-        .filter { $0.actions.contains(.manage) }.map(\.id)
+    ResultsSections.rows(inventory, managementAllowed: true)
+        .filter { $0.actions.contains(.manage) }.flatMap(\.ids)
 }

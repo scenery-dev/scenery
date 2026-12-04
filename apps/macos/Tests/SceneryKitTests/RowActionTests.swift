@@ -51,17 +51,15 @@ struct RowActionTests {
         return InventorySnapshot(inventory: inv, raw: try Fixtures.data("inventory-disabled.json"))
     }
 
-    @Test func turn_off_on_remove_do_not_answer_the_question() async throws {
+    @Test func turn_off_and_remove_write_no_app_state() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-disable.json")
         let m = await scanned(f, folder)
-        #expect(!m.questionAnswered)
         await m.perform(.turnOff, on: ["skill:shared:notes"])
         m.requestRemove(["skill:shared:fetcher"])
         await m.confirmPendingRemove()
-        #expect(!m.questionAnswered)
-        #expect(!AppStateStore(folder: folder).load().questionAnswered)
+        #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }
 
 

@@ -14,35 +14,62 @@ public struct Counts: Equatable {
     }
 }
 
-public struct ClientSection: Equatable, Identifiable {
-    public let id: String
-    public let title: String
-    public let rows: [RowPresentation]
-}
-
 public enum ResultsSections {
-    /// One section per client: `shared` first, then by title. Rows sort by
-    /// kind (skill, plugin, MCP server), then name.
-    public static func make(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true) -> [ClientSection] {
-        let byClient = Dictionary(grouping: inventory.items, by: \.client)
-        let sections = byClient.map { client, items in
-            ClientSection(
-                id: client, title: clientTitle(client),
-                rows: items.sorted(by: order).map { RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed) })
-        }
-        return sections.sorted { a, b in
-            if (a.id == "shared") != (b.id == "shared") { return a.id == "shared" }
-            let c = a.title.localizedCaseInsensitiveCompare(b.title)
-            return c == .orderedSame ? a.id < b.id : c == .orderedAscending
+    /// One row per tool: copies of a skill (same name) found in several clients,
+    /// an MCP server of the same name, a plugin of the same name and marketplace
+    /// merge into one row. Rows sort by kind (skill, plugin, MCP server), then
+    /// name (case-insensitive), so a single-kind category is just by name.
+    public static func rows(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true,
+                            unmanageable: Set<String> = []) -> [RowPresentation] {
+        groups(inventory.items).map { group in
+            RowPresenter.merge(group.map {
+                RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
+                                  unmanageable: unmanageable.contains($0.id))
+            })
         }
     }
 
+    /// The same, for what the app lists (protected items left out) under one sidebar category.
+    public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
+                            actionsAllowed: Bool = true, unmanageable: Set<String> = []) -> [RowPresentation] {
+        rows(filtered(visible(inventory), by: category), managementAllowed: managementAllowed,
+             actionsAllowed: actionsAllowed, unmanageable: unmanageable)
+    }
+
+    /// The items grouped into tools, each group sorted by id, the groups in row order.
+    static func groups(_ items: [InventoryItem]) -> [[InventoryItem]] {
+        let byTool = Dictionary(grouping: items, by: toolKey)
+        return byTool.values.map { $0.sorted { $0.id < $1.id } }.sorted { a, b in
+            let (x, y) = (a[0], b[0])
+            if rank(x.kind) != rank(y.kind) { return rank(x.kind) < rank(y.kind) }
+            let c = x.name.localizedCaseInsensitiveCompare(y.name)
+            return c == .orderedSame ? x.id < y.id : c == .orderedAscending
+        }
+    }
+
+    /// What makes two copies one tool.
+    static func toolKey(_ item: InventoryItem) -> String {
+        [item.kind.rawValue, item.name, item.marketplace ?? ""].joined(separator: "\u{1F}")
+    }
+
+    /// Every copy of the tool that `id` belongs to (protected items left out), sorted by id; empty when it is not listed.
+    public static func copies(of id: String, in inventory: Inventory) -> [InventoryItem] {
+        let items = visible(inventory).items
+        guard let item = items.first(where: { $0.id == id }) else { return [] }
+        return items.filter { toolKey($0) == toolKey(item) }.sorted { $0.id < $1.id }
+    }
+
+    /// How many tools (rows) `ids` stand for.
+    public static func toolCount(_ ids: [String], in inventory: Inventory) -> Int {
+        let byId = Dictionary(inventory.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return Set(ids.map { byId[$0].map(toolKey) ?? $0 }).count
+    }
+
+    /// Counts of tools (merged rows) per kind; `clients` counts distinct clients.
     public static func counts(_ inventory: Inventory) -> Counts {
-        Counts(
-            skills: inventory.items.filter { $0.kind == .skill }.count,
-            plugins: inventory.items.filter { $0.kind == .plugin }.count,
-            mcpServers: inventory.items.filter { $0.kind == .mcp }.count,
-            clients: Set(inventory.items.map(\.client)).count)
+        func n(_ kind: ItemKind) -> Int { Set(inventory.items.filter { $0.kind == kind }.map(toolKey)).count }
+        return Counts(skills: n(.skill), plugins: n(.plugin), mcpServers: n(.mcp),
+                      clients: Set(inventory.items.map(\.client)).count)
     }
 
     /// What the app lists: Anthropic's official and built-in items and
@@ -69,18 +96,12 @@ public enum ResultsSections {
         }
     }
 
-    private static func rank(_ kind: ItemKind) -> Int {
+    static func rank(_ kind: ItemKind) -> Int {
         switch kind {
         case .skill: return 0
         case .plugin: return 1
         case .mcp: return 2
         case .unknown: return 3
         }
-    }
-
-    private static func order(_ a: InventoryItem, _ b: InventoryItem) -> Bool {
-        if rank(a.kind) != rank(b.kind) { return rank(a.kind) < rank(b.kind) }
-        let c = a.name.localizedCaseInsensitiveCompare(b.name)
-        return c == .orderedSame ? a.id < b.id : c == .orderedAscending
     }
 }

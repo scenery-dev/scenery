@@ -78,7 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func scanAgain() {
         guard let model, model.canScanAgain else { return }
-        Task { @MainActor in await model.scan() }
+        Task { @MainActor in await model.adoptAll() }
+    }
+
+    @objc func goBack() {
+        guard let model, model.canGoBackFromMenu else { return }
+        model.closeDetail()
     }
 
     @objc func toggleSidebar() { shell?.toggleSidebar() }
@@ -97,6 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(scanAgain):
             return model?.canScanAgain ?? false
+        case #selector(goBack):
+            return model?.canGoBackFromMenu ?? false
         case #selector(showStatus):
             return model?.canUse(.status) ?? false
         case #selector(openEnableSync):

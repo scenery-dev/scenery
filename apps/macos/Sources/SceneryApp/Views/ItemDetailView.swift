@@ -1,25 +1,21 @@
 import SceneryKit
 import SwiftUI
 
-/// One item's page, shown in place of the table: what it is, where it is, its
-/// state and every finding of the basic check. Says nothing that implies the item is fine.
-struct ItemDetailView: View {
+/// One item's page, shown in place of the table: what it is, every client it is installed in,
+/// its state and every finding of the basic check with how to fix it. Says nothing that implies the item is fine.
+struct ItemDetailView<Banners: View>: View {
     let detail: DetailPresentation
     let isBusy: Bool
+    /// Escape. The visible Back control is the window toolbar's (and View > Back).
     let onBack: () -> Void
     let onAction: (RowAction) -> Void
+    /// The action notice and error banner: always below the title, never above it.
+    @ViewBuilder let banners: () -> Banners
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            Button(action: onBack) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").accessibilityHidden(true)
-                    Text(Copy.text(.detailBack))
-                }
-            }
-            .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
-            .keyboardShortcut(.cancelAction)
             titleRow
+            banners()
             detailsCard
             if !detail.findings.isEmpty || detail.verdict == .none { findingsCard }
             if let note = detail.notFullyCheckedNote {
@@ -36,6 +32,12 @@ struct ItemDetailView: View {
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        // Escape returns to the table; zero size and hidden from VoiceOver.
+        .background(
+            Button("", action: onBack)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0).frame(width: 0, height: 0)
+                .accessibilityHidden(true))
     }
 
     private var titleRow: some View {
@@ -46,6 +48,7 @@ struct ItemDetailView: View {
                 .foregroundColor(Theme.text)
                 .lineLimit(2)
                 .truncationMode(.middle)
+            FailIcon(verdict: detail.verdict).font(.system(size: 20))
             ChipView(text: detail.kindLabel, tone: .gray)
             Spacer(minLength: 0)
         }
@@ -55,15 +58,26 @@ struct ItemDetailView: View {
 
     private var detailsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            field(.detailClient) {
-                Text(detail.clientLabel).font(Theme.Font.small).foregroundColor(Theme.text)
-            }
-            field(.detailPath) {
-                Text(detail.path)
-                    .font(Theme.Font.mono)
-                    .foregroundColor(Theme.text)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            field(.detailInstalledIn) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(detail.installedIn, id: \.id) { copy in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(copy.clientLabel).font(Theme.Font.small).foregroundColor(Theme.text)
+                                Text(copy.path)
+                                    .font(Theme.Font.mono)
+                                    .foregroundColor(Theme.textMuted)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if let note = copy.note {
+                                Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
             }
             field(.detailState) {
                 HStack(spacing: 10) {
@@ -72,18 +86,6 @@ struct ItemDetailView: View {
                     }
                     StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
                                      isBusy: isBusy, onAction: onAction)
-                }
-            }
-            field(.detailCheck) {
-                VStack(alignment: .leading, spacing: 6) {
-                    VerdictChip(verdict: detail.verdict)
-                    // "Not checked" is the chip alone; the note below explains it.
-                    if detail.verdict != .notChecked {
-                        Text(detail.checkText)
-                            .font(Theme.Font.small)
-                            .foregroundColor(Theme.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
         }
@@ -105,39 +107,70 @@ struct ItemDetailView: View {
     }
 
     private var findingsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(Copy.text(.detailFindings))
+        VStack(alignment: .leading, spacing: 14) {
+            Text(Copy.text(.detailCheck))
                 .font(Theme.Font.sectionTitle)
                 .foregroundColor(Theme.text)
-            if detail.findings.isEmpty {
+            if detail.findingGroups.isEmpty {
                 Text(Copy.text(.detailNoFindings))
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ForEach(Array(detail.findings.enumerated()), id: \.offset) { index, finding in
-                    if index > 0 { ScnRowDivider() }
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        ChipView(text: finding.severityLabel, tone: finding.severity == .critical ? .red : .orange)
-                            .frame(width: 84, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(finding.message)
-                                .font(Theme.Font.small)
+                ForEach(Array(detail.findingGroups.enumerated()), id: \.offset) { _, group in
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let client = group.clientLabel {
+                            Text(client)
+                                .font(Theme.Font.buttonSm)
                                 .foregroundColor(Theme.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text([finding.ruleId, finding.location].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(Theme.Font.mono)
-                                .foregroundColor(Theme.textMuted)
-                                .textSelection(.enabled)
                         }
-                        Spacer(minLength: 0)
+                        ForEach(Array(group.findings.enumerated()), id: \.offset) { index, finding in
+                            if index > 0 { ScnRowDivider() }
+                            findingView(finding)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
+                }
+                if !detail.nextSteps.isEmpty {
+                    ScnRowDivider()
+                    Text(detail.nextSteps)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .scnCard()
+    }
+
+    private func findingView(_ finding: DetailFinding) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            ChipView(text: finding.severityLabel, tone: finding.severity == .critical ? .red : .orange)
+                .frame(width: 84, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(finding.what)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(finding.reason)
+                    .font(Theme.Font.mono)
+                    .foregroundColor(Theme.textMuted)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Copy.text(.detailHowToFix).uppercased())
+                        .font(Theme.Font.micro)
+                        .kerning(Theme.Metric.microTracking)
+                        .foregroundColor(Theme.textMuted)
+                    Text(finding.remediation)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var actionsRow: some View {

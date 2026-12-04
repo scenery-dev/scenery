@@ -551,3 +551,141 @@ fn restore_json_always_has_data_kept() {
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["data_kept"], "~/Library/Application Support/Scenery");
 }
+
+/// Two client folders, each with a copy of skill `a`; the inventory lists
+/// both (a third client's copy goes in `extra`).
+fn two_copy_fixture(
+    claude_body: &str,
+    shared_body: &str,
+    extra: Option<(&str, &str)>,
+) -> (tempfile::TempDir, LocalEnv, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::None, tmp.path());
+    let mut items = vec![];
+    let mut dirs = vec![
+        ("claude-code", ".claude/skills", claude_body),
+        ("shared", ".agents/skills", shared_body),
+    ];
+    if let Some((client, body)) = extra {
+        dirs.push((client, ".pi/skills", body));
+    }
+    for (client, dir, body) in dirs {
+        let p = env.home.join(dir).join("a");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("SKILL.md"), format!("---\nname: a\n---\n{body}\n")).unwrap();
+        items.push(format!(
+            r#"{{"id":"skill:{client}:a","kind":"skill","name":"a","path":"~/{dir}/a","state":"unmanaged"}}"#
+        ));
+    }
+    let inv = tmp.path().join("inv.json");
+    std::fs::write(
+        &inv,
+        format!(r#"{{"schema":1,"items":[{}]}}"#, items.join(",")),
+    )
+    .unwrap();
+    (tmp, env, inv)
+}
+
+fn manage_ids(env: &LocalEnv, inv: &Path, id: &str, keep: &[&str]) -> serde_json::Value {
+    let args = LocalArgs {
+        command: LocalCommand::Manage(ManageArgs {
+            from: inv.to_path_buf(),
+            all: false,
+            id: vec![id.to_string()],
+            keep: keep.iter().map(|s| s.to_string()).collect(),
+            json: true,
+        }),
+    };
+    let mut out = Vec::new();
+    run_to(args, env, &mut out).unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+
+fn outcomes(v: &serde_json::Value) -> Vec<(String, String)> {
+    v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_string(),
+                r["result"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn single_id_manage_pulls_in_identical_siblings() {
+    let (_t, env, inv) = two_copy_fixture("same", "same", Some(("pi", "same")));
+    let v = manage_ids(&env, &inv, "skill:shared:a", &[]);
+    assert_eq!(
+        outcomes(&v),
+        [
+            ("skill:shared:a".to_string(), "managed".to_string()),
+            ("skill:claude-code:a".to_string(), "managed".to_string()),
+            // A client Scenery does not manage yet is left as it is, as with `--all`.
+            ("skill:pi:a".to_string(), "unsupported".to_string()),
+        ],
+        "{v}"
+    );
+}
+
+#[test]
+fn single_id_manage_with_differing_sibling_conflicts_listing_every_copy() {
+    let (_t, env, inv) = two_copy_fixture("one", "two", Some(("pi", "three")));
+    let v = manage_ids(&env, &inv, "skill:claude-code:a", &[]);
+    let rs: Vec<_> = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["result"] == "conflict")
+        .collect();
+    assert_eq!(rs.len(), 2, "{v}");
+    for r in rs {
+        assert_eq!(r["candidates"].as_array().unwrap().len(), 2, "{v}");
+    }
+    // Nothing changed.
+    assert!(!env
+        .home
+        .join(".agents/skills/a/.scenery-managed.json")
+        .exists());
+}
+
+#[test]
+fn single_id_manage_with_keep_keeps_that_copy_and_backs_up_the_rest() {
+    let (_t, env, inv) = two_copy_fixture("one", "two", None);
+    let v = manage_ids(&env, &inv, "skill:claude-code:a", &["skill:claude-code:a"]);
+    assert!(outcomes(&v).iter().all(|(_, r)| r == "managed"), "{v}");
+    let kept = std::fs::read_to_string(env.home.join(".agents/skills/a/SKILL.md")).unwrap();
+    assert!(kept.contains("one"), "{kept}");
+    let msgs = v.to_string();
+    assert!(msgs.contains("backed up"), "{msgs}");
+}
+
+#[test]
+fn single_id_manage_does_not_pull_in_protected_or_paid_only_copies() {
+    let (_t, env, inv) = two_copy_fixture("same", "same", None);
+    // The inventory also lists a protected and a paid-only copy of the same name.
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&inv).unwrap()).unwrap();
+    let items = file["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({
+        "id": "skill:cursor:a", "kind": "skill", "name": "a", "path": "~/.cursor/skills/a",
+        "state": "unmanaged", "protected": true
+    }));
+    items.push(serde_json::json!({
+        "id": "skill:windsurf:a", "kind": "skill", "name": "a", "path": "~/.windsurf/skills/a",
+        "state": "unmanaged", "paid_only": true
+    }));
+    std::fs::write(&inv, file.to_string()).unwrap();
+    let v = manage_ids(&env, &inv, "skill:shared:a", &[]);
+    assert_eq!(
+        outcomes(&v),
+        [
+            ("skill:shared:a".to_string(), "managed".to_string()),
+            ("skill:claude-code:a".to_string(), "managed".to_string()),
+        ],
+        "{v}"
+    );
+}

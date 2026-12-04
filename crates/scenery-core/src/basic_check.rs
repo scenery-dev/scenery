@@ -41,6 +41,9 @@ pub struct Finding {
     pub severity: CheckSeverity,
     pub message: String,
     pub location: String,
+    /// Plain-language steps to fix what the rule flagged. Additive in the
+    /// inventory JSON; never empty for a finding the rules produce.
+    pub remediation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,7 +69,23 @@ struct Rule {
     id: &'static str,
     severity: CheckSeverity,
     message: &'static str,
+    remediation: &'static str,
     pattern: Regex,
+}
+
+/// The fix for each rule, in plain words: what to remove or change.
+fn remediation_for(id: &str) -> &'static str {
+    match id {
+        "skill.download_and_execute" => "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+        "skill.reverse_shell" => "Remove the command that opens a remote shell. Nothing in a skill should connect your machine to another one this way. If you did not write it, remove the tool.",
+        "skill.eval_decoded" => "Replace the code that decodes text and then runs it with plain, readable code, or delete it. Code that hides what it runs cannot be reviewed.",
+        "skill.credential_file_read" => "Remove the lines that read SSH keys, cloud credentials, browser data or the keychain. A tool should only read the files it was given to work on.",
+        "skill.env_dump" => "Remove the code that copies the whole environment. Read only the specific variables the tool needs, by name.",
+        "skill.exfil_command_substitution" => "Remove the command that sends command output or file contents to a web address. If a network call is needed, send fixed, documented data only.",
+        "skill.inline_interpreter_exec" => "Move the one-line script into a reviewed file in the tool, or remove it. Inline commands that run system commands are hard to audit.",
+        "mcp_tool.exfiltration_language" => "Ask the server's publisher to correct the tool description, or remove the server. A description that talks about sending credentials or local files to a host is a warning sign.",
+        _ => "",
+    }
 }
 
 /// Python's `\s` (str patterns) also matches U+001C..U+001F; Rust's does not.
@@ -80,6 +99,7 @@ fn rule(id: &'static str, severity: CheckSeverity, message: &'static str, pat: &
         id,
         severity,
         message,
+        remediation: remediation_for(id),
         // Patterns are compile-time constants covered by the golden test.
         #[allow(clippy::expect_used)]
         pattern: Regex::new(&python_whitespace(pat)).expect("basic_check pattern compiles"),
@@ -173,6 +193,16 @@ fn text_rules() -> &'static [Rule] {
     })
 }
 
+/// Every rule the check can apply, for tests that must cover all of them.
+#[cfg(test)]
+pub fn all_rule_remediations() -> Vec<(&'static str, &'static str)> {
+    text_rules()
+        .iter()
+        .chain(std::iter::once(tool_rule()))
+        .map(|r| (r.id, r.remediation))
+        .collect()
+}
+
 fn tool_rule() -> &'static Rule {
     static RULE: OnceLock<Rule> = OnceLock::new();
     RULE.get_or_init(|| {
@@ -219,6 +249,7 @@ fn apply(rule: &Rule, text: &str, location_prefix: &str, line: bool, out: &mut V
             severity: rule.severity.clone(),
             message: rule.message.to_string(),
             location,
+            remediation: rule.remediation.to_string(),
         });
     }
 }

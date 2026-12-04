@@ -23,7 +23,7 @@ struct PluginTurnOnTests {
             #expect(r.actions == [.turnOn], "managementAllowed \(allowed)")
             #expect(r.stateText == Copy.text(.stateOff))
         }
-        let rows = ResultsSections.make(try Fixtures.inventory("inventory-disabled.json"), managementAllowed: true).flatMap(\.rows)
+        let rows = ResultsSections.rows(try Fixtures.inventory("inventory-disabled.json"), managementAllowed: true)
         #expect(rows.first { $0.id == acme }?.actions == [.turnOn])
         #expect(rows.first { $0.id == userOff }?.actions.contains(.turnOn) == false)
 
@@ -102,8 +102,7 @@ struct OldDaemonGuardTests {
         let p = StatusPresentation.make(try #require(m.status), bundledRunnerVersion: m.bundledRunnerVersion)
         #expect(p.notice == "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to manage your AI tools.")
         let inventory = try #require(m.saved).snapshot.inventory
-        let rows = ResultsSections.make(inventory, managementAllowed: m.managementAllowed, actionsAllowed: m.rowActionsAllowed)
-            .flatMap(\.rows)
+        let rows = ResultsSections.rows(inventory, managementAllowed: m.managementAllowed, actionsAllowed: m.rowActionsAllowed)
         #expect(rows.allSatisfy { $0.actions.isEmpty })
         m.selectAll()
         #expect(m.selectableIDs.isEmpty && m.selection.isEmpty && m.bulkActions.isEmpty)
@@ -119,8 +118,8 @@ struct OldDaemonGuardTests {
         let m = try model(try Fixtures.status("status-user-agent-signed-in.json"), folder, appVersion: "2.9.0")
         await m.start()
         #expect(!m.runnerOutdated && m.rowActionsAllowed)
-        let rows = ResultsSections.make(try #require(m.saved).snapshot.inventory, managementAllowed: m.managementAllowed,
-                                        actionsAllowed: m.rowActionsAllowed).flatMap(\.rows)
+        let rows = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: m.managementAllowed,
+                                        actionsAllowed: m.rowActionsAllowed)
         #expect(rows.first { $0.id == acme }?.actions == [.turnOn])
     }
 }

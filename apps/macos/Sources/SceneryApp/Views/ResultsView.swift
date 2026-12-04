@@ -10,19 +10,22 @@ struct ResultsView: View {
 
     var body: some View {
         let inventory = scan.snapshot.inventory
-        let sections = ResultsSections.make(inventory, category: model.sidebarSelection,
-                                            managementAllowed: model.managementAllowed,
-                                            actionsAllowed: model.rowActionsAllowed)
+        let rows = ResultsSections.rows(inventory, category: model.sidebarSelection,
+                                        managementAllowed: model.managementAllowed,
+                                        actionsAllowed: model.rowActionsAllowed)
         GeometryReader { geo in
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
                     if let detail = model.detail {
-                        if model.lastSummary != nil || model.actionMessage != nil {
-                            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
-                                             onDismiss: model.dismissSummary)
+                        ItemDetailView(detail: detail, isBusy: isBusy, onBack: model.closeDetail,
+                                       onAction: perform(detail.ids)) {
+                            if let error = model.error { RootView.errorBanner(model, error) }
+                            if model.lastSummary != nil || model.actionMessage != nil {
+                                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                                                 onDismiss: model.dismissSummary)
+                            }
                         }
-                        ItemDetailView(detail: detail, isBusy: isBusy, onBack: model.closeDetail, onAction: perform(detail.id))
                     } else {
                         titleRow(inventory)
                         Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
@@ -32,9 +35,9 @@ struct ResultsView: View {
                             ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                              onDismiss: model.dismissSummary)
                         }
-                        QuestionBar(model: model)
+                        AdoptionReportCard(model: model)
                         BulkBar(model: model)
-                        content(inventory, sections, contentWidth)
+                        content(inventory, rows, contentWidth)
                         footer
                     }
                 }
@@ -44,8 +47,8 @@ struct ResultsView: View {
         }
     }
 
-    @ViewBuilder private func content(_ inventory: Inventory, _ sections: [ClientSection], _ width: CGFloat) -> some View {
-        if sections.isEmpty {
+    @ViewBuilder private func content(_ inventory: Inventory, _ rows: [RowPresentation], _ width: CGFloat) -> some View {
+        if rows.isEmpty {
             if ResultsSections.visible(inventory).items.isEmpty {
                 EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
             } else {
@@ -53,21 +56,21 @@ struct ResultsView: View {
                                line: Copy.format(.sidebarEmpty, model.sidebarSelection.title))
             }
         } else {
-            ResultsTable(model: model, sections: sections, width: width, isBusy: isBusy) { action, row in
-                perform(row.id)(action)
+            ResultsTable(model: model, rows: rows, width: width, isBusy: isBusy) { action, row in
+                perform(row.ids)(action)
             }
         }
     }
 
-    /// The same model calls for a row's buttons, its menus and the detail page.
-    private func perform(_ id: String) -> (RowAction) -> Void {
+    /// The same model calls for a row's buttons, its menus and the detail page; `ids` are every copy of the tool.
+    private func perform(_ ids: [String]) -> (RowAction) -> Void {
         { action in
             if action == .remove {
-                model.requestRemove([id])
+                model.requestRemove(ids)
             } else if action == .details {
-                model.showDetail(id)
+                if let id = ids.first { model.showDetail(id) }
             } else {
-                Task { await model.perform(action, on: [id]) }
+                Task { await model.perform(action, on: ids) }
             }
         }
     }
@@ -88,11 +91,10 @@ struct ResultsView: View {
             Spacer(minLength: 12)
             if isBusy {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.scanning))
+                Text(model.progress ?? Copy.text(.scanning))
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
             }
-            CollapsedManageButton(model: model)
             Button(action: onScanAgain) {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.clockwise").accessibilityHidden(true)

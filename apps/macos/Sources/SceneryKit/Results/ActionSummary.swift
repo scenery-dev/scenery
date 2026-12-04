@@ -10,6 +10,9 @@ public struct ConflictGroup: Equatable, Identifiable {
         self.candidates = sorted
         self.id = sorted.joined(separator: "|")
     }
+
+    /// A "keep this one" choice needs at least two copies to choose between.
+    public var isChoosable: Bool { candidates.count >= 2 }
 }
 
 public struct ItemNotice: Equatable {
@@ -55,14 +58,24 @@ public enum ActionSummarizer {
         var refused = false
         var notices: [ItemNotice] = []
         var failures: [ItemNotice] = []
+        var sawConflict = false
 
         for item in r.report.results {
             switch item.result {
             case .managed, .disabled, .enabled, .removed, .off, .on, .restored:
                 succeeded.append(item.id)
             case .conflict:
-                let group = ConflictGroup(candidates: item.candidates.isEmpty ? [item.id] : item.candidates)
-                if !groups.contains(group) { groups.append(group) }
+                sawConflict = true
+                // Only copies that differ can be chosen between. Any other
+                // conflict (something else is in the way, the managed copy
+                // differs) has nothing to keep, so it is shown as the runner
+                // worded it and never as a sheet.
+                let group = ConflictGroup(candidates: item.candidates)
+                if group.isChoosable {
+                    if !groups.contains(group) { groups.append(group) }
+                } else {
+                    notices.append(ItemNotice(id: item.id, text: item.message))
+                }
             case .changed:
                 changed.append(item.id)
             case .refused:
@@ -94,7 +107,7 @@ public enum ActionSummarizer {
         if r.exitCode == 1 && failures.isEmpty {
             failures.append(ItemNotice(id: "", text: Copy.text(.noticeExit1)))
         }
-        if r.exitCode == 3 && changed.isEmpty && groups.isEmpty {
+        if r.exitCode == 3 && changed.isEmpty && groups.isEmpty && !sawConflict {
             // Exit 3 means "rescan": treat every item as changed. With no
             // results at all, one empty id still triggers the notice.
             let ids = r.report.results.map(\.id)
@@ -103,6 +116,17 @@ public enum ActionSummarizer {
         return ActionSummary(
             succeeded: succeeded, conflicts: groups, changed: changed, fullRunnerRefused: refused,
             notices: notices, failures: failures)
+    }
+
+    /// `group` was just resolved and the runner still reports it: say so as a
+    /// notice instead of asking again.
+    public static func settingAside(_ group: ConflictGroup, in s: ActionSummary) -> ActionSummary {
+        let name = displayName(group.candidates.first ?? "")
+        return ActionSummary(
+            succeeded: s.succeeded, conflicts: s.conflicts.filter { $0 != group }, changed: s.changed,
+            fullRunnerRefused: s.fullRunnerRefused,
+            notices: s.notices + [ItemNotice(id: group.candidates.first ?? "", text: Copy.format(.noticeConflictAgain, name))],
+            failures: s.failures)
     }
 
     /// The item's name from its id (`kind:client:name`).

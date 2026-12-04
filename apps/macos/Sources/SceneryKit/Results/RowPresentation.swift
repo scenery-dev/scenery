@@ -6,9 +6,9 @@ public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWi
 
 public enum VerdictSeverity: Equatable { case warning, critical }
 
-/// The Check column: a short verdict. The sentence lives on the detail page.
+/// A short verdict on the basic check: any finding is a Fail. The sentence lives on the detail page.
 public enum CheckVerdict: Equatable {
-    /// No findings: nothing is shown in the Check column.
+    /// No findings.
     case none
     case fail(VerdictSeverity)
     case notChecked
@@ -19,25 +19,6 @@ public enum CheckVerdict: Equatable {
         case .warning: self = .fail(.warning)
         case .critical: self = .fail(.critical)
         case .muted: self = .notChecked
-        }
-    }
-
-    /// What VoiceOver says: "Fail, critical", "Fail, warning" or "Not checked"; empty for `.none`.
-    public var accessibilityLabel: String {
-        switch self {
-        case .none: return ""
-        case .fail(let severity):
-            return Copy.text(severity == .critical ? .verdictFailCritical : .verdictFailWarning)
-        case .notChecked: return Copy.text(.verdictNotChecked)
-        }
-    }
-
-    /// "Fail" or "Not checked"; empty for `.none` (show nothing).
-    public var label: String {
-        switch self {
-        case .none: return ""
-        case .fail: return Copy.text(.verdictFail)
-        case .notChecked: return Copy.text(.verdictNotChecked)
         }
     }
 }
@@ -56,7 +37,11 @@ public enum CheckTone: Equatable { case neutral, warning, critical, muted }
 
 /// One row of the results list, as text and the actions that may be offered.
 public struct RowPresentation: Equatable, Identifiable {
+    /// The first (sorted) id of `ids`.
     public let id: String
+    /// Every inventory item this row stands for: the copies of one tool found in
+    /// several clients. Actions on the row apply to all of them.
+    public let ids: [String]
     public let name: String
     public let kindLabel: String
     public let path: String
@@ -70,25 +55,70 @@ public struct RowPresentation: Equatable, Identifiable {
     public let moreActions: [RowAction]
     /// The row is shown with findings (also when the check was incomplete).
     public var flagged: Bool { checkTone == .warning || checkTone == .critical }
+    /// Any copy has a check finding (the Fail verdict): the table shows a warning icon by the name.
+    public var failing: Bool { if case .fail = verdict { return true } else { return false } }
+    /// A failing tool that is turned off reads as disabled: its name is dimmed.
+    public var dimmed: Bool { failing && stateControl == .enable }
 }
 
 public enum RowPresenter {
     /// `actionsAllowed` false offers nothing at all (an outdated runner on this Mac).
-    public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true) -> RowPresentation {
+    /// `unmanageable` is set for a copy the runner turned down when asked to manage it (a client it
+    /// does not manage, a link to elsewhere): it offers no Manage and never pins its row on Manage.
+    public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
+                            unmanageable: Bool = false) -> RowPresentation {
         let (checkText, tone) = check(item.check)
-        let acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed) : []
+        var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed) : []
+        if unmanageable { acts.removeAll { $0 == .manage } }
         let text = stateText(item)
         return RowPresentation(
-            id: item.id, name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
+            id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
-            verdict: CheckVerdict(tone), stateControl: stateControl(item, text: text, actions: acts),
-            moreActions: [.details] + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove })
+            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts),
+            moreActions: more(acts))
     }
 
-    private static func stateControl(_ item: InventoryItem, text: String, actions: [RowAction]) -> StateControl {
+    private static func more(_ acts: [RowAction]) -> [RowAction] {
+        [.details] + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove }
+    }
+
+    /// One row for the copies of one tool (same kind and name, in any clients).
+    /// State: Manage when any copy the runner can manage is unmanaged, else Enable when Scenery turned
+    /// a copy off, else Disable. Remove and Share are offered when any copy offers them.
+    /// The check shown is the worst of the copies. `rows` must not be empty.
+    public static func merge(_ rows: [RowPresentation]) -> RowPresentation {
+        let rows = rows.sorted { $0.id < $1.id }
+        guard let first = rows.first, rows.count > 1 else { return rows[0] }
+        let all = rows.flatMap(\.actions)
+        let primary: RowAction? = [RowAction.manage, .turnOn, .turnOff, .teamsFeature].first { all.contains($0) }
+        var acts: [RowAction] = []
+        if let primary { acts.append(primary) }
+        // Enable must stay reachable for a tool Scenery turned off, even beside a copy that offers Manage.
+        if primary == .manage, all.contains(.turnOn) { acts.append(.turnOn) }
+        if all.contains(.remove) { acts.append(.remove) }
+        if all.contains(.shareWithTeam) { acts.append(.shareWithTeam) }
+        // The state text of a copy that offers the primary action, else the first copy's.
+        let source = primary.flatMap { p in rows.first { $0.actions.contains(p) } } ?? first
+        func rank(_ v: CheckVerdict) -> Int {
+            switch v {
+            case .fail(.critical): return 4
+            case .fail(.warning): return 3
+            case .notChecked: return 2
+            case .none: return 1
+            }
+        }
+        let worst = rows.reduce(first) { rank($1.verdict) > rank($0.verdict) ? $1 : $0 }
+        return RowPresentation(
+            id: first.id, ids: rows.map(\.id), name: first.name, kindLabel: first.kindLabel, path: first.path,
+            checkText: worst.checkText, checkTone: worst.checkTone, stateText: source.stateText, actions: acts,
+            verdict: worst.verdict, stateControl: stateControl(text: source.stateText, actions: acts),
+            moreActions: more(acts))
+    }
+
+    private static func stateControl(text: String, actions: [RowAction]) -> StateControl {
         if actions.contains(.manage) { return .manage }
-        if actions.contains(.turnOff) { return .disable }
         if actions.contains(.turnOn) { return .enable }
+        if actions.contains(.turnOff) { return .disable }
         if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
         let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
         return .label(text, ChipTone(for: managed.contains(text) ? RowChipState.managed : RowChipState.off))

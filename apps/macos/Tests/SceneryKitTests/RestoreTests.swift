@@ -47,7 +47,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore-nothing.json")
         let m = await scanned(f, folder)
-        m.notNow()
+        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
         await m.restore()
         #expect(m.restoreReport == nil)
         #expect(m.route == .results)
@@ -81,7 +81,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = await scanned(f, folder)
-        m.notNow()
+        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
         let lead = folder.url.appendingPathComponent("pending-leads.json")
         try Data("{}".utf8).write(to: lead)
         let fm = FileManager.default
@@ -100,7 +100,6 @@ struct RestoreTests {
         m.finishRestore()
         #expect(m.route == .welcome)
         #expect(m.restoreReport == nil)
-        #expect(!m.questionAnswered)
         // A fresh launch starts at Welcome.
         let (s, a) = parts(folder)
         let again = AppModel(runner: f, scans: s, appState: a)
@@ -113,7 +112,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = await scanned(f, folder)
-        m.notNow()
+        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
         f.localResult = .success(try failedResult())
         await m.restore()
         #expect(m.route == .restoreReport)
@@ -177,7 +176,7 @@ struct RestoreTests {
         f.localResult = .failure(.timedOut(command: "restore"))
         await m.restore()
         #expect(f.calls.suffix(2) == [.restore, .inventory])
-        #expect(m.route == .results)
+        #expect(m.route == .welcome)
         #expect(m.restoreInterrupted)
         #expect(m.error == .timedOut(command: "restore"))
         #expect(Copy.text(.restoreInterrupted).contains("Restore"))
@@ -197,7 +196,8 @@ struct RestoreTests {
         f.localResult = .failure(.timedOut(command: "restore"))
         await m.restore()
         #expect(m.restoreReport == nil)
-        #expect(m.route == .results)
+        // Even a thrown restore leaves nothing adopting until Get started is pressed again.
+        #expect(m.route == .welcome)
     }
 
     @Test func back_to_results_rescans() async throws {
@@ -209,7 +209,7 @@ struct RestoreTests {
         await m.restore()
         await m.backToResults()
         #expect(f.calls.last == .inventory)
-        #expect(m.route == .results)
+        #expect(m.route == .welcome)
         #expect(m.restoreReport == nil)
     }
 
