@@ -10,7 +10,8 @@ public enum CopyKey: String, CaseIterable {
     case menuView, menuScanAgain, menuShowSidebar, menuHideSidebar
 
     // Window shell
-    case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty
+    case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
+    case columnName, columnClient, columnCheck, columnState, columnActions
 
     // Welcome
     case welcomeTitle
@@ -104,6 +105,12 @@ public enum Copy {
         case .sidebarMcp: return "MCP Servers"
         case .sidebarLabel: return "Categories"
         case .sidebarEmpty: return "Nothing under %@ on this Mac."
+        case .sidebarEmptyHint: return "Scan again after you add something."
+        case .columnName: return "Name"
+        case .columnClient: return "Client"
+        case .columnCheck: return "Check"
+        case .columnState: return "State"
+        case .columnActions: return "Actions"
         case .sidebarCountOne: return "1 item"
         case .sidebarCountMany: return "%d items"
 

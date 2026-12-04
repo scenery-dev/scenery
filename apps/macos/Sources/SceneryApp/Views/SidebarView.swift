@@ -7,7 +7,7 @@ import SwiftUI
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
-    private static let symbols: [SidebarCategory: String] = [
+    static let symbols: [SidebarCategory: String] = [
         .all: "square.grid.2x2", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
     ]
 

@@ -5,10 +5,12 @@ import SwiftUI
 struct ChipView: View {
     let text: String
     let tone: ChipTone
+    let lines: Int
 
-    init(text: String, tone: ChipTone) {
+    init(text: String, tone: ChipTone, lines: Int = 1) {
         self.text = text
         self.tone = tone
+        self.lines = lines
     }
 
     var body: some View {
@@ -16,7 +18,8 @@ struct ChipView: View {
             .font(Theme.Font.micro)
             .kerning(Theme.Metric.microTracking)
             .foregroundColor(tone.foreground)
-            .lineLimit(1)
+            .lineLimit(lines)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 1)
             .padding(.horizontal, 7)
             .background(RoundedRectangle(cornerRadius: Theme.Metric.chip).fill(tone.fill))

@@ -17,12 +17,11 @@ struct ErrorBanner: View {
             Spacer(minLength: 12)
             if error.isRetryable {
                 Button(Copy.text(.tryAgain), action: onRetry)
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     .disabled(retryDisabled)
             }
         }
-        .padding(12)
-        .background(Theme.card)
-        .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.border))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnNotice(tone: .red)
     }
 }

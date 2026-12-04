@@ -70,8 +70,8 @@ struct SidebarFilterTests {
         #expect(PickerModel.make(.manage, inventory: ResultsSections.filtered(inventory, by: .mcp)).rows.isEmpty)
     }
 
-    /// Manage all sends the list shown on screen: under a filter, only that filter's manageable items.
-    @Test func manage_all_sends_what_is_visible_under_the_filter() async throws {
+    /// The sidebar only filters the table: Manage all sends every manageable item under any filter.
+    @Test func manage_all_ignores_the_sidebar_filter() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let fake = try FakeRunnerClient()
@@ -80,19 +80,21 @@ struct SidebarFilterTests {
         await m.start()
         await m.scan()
         let inv = try #require(m.saved?.snapshot.inventory)
-        let all = PickerModel.make(.manage, inventory: inv).rows
+        let all = PickerModel.make(.manage, inventory: inv).rows.map(\.id)
         #expect(!all.isEmpty)
 
-        m.sidebarSelection = .skills
-        let shown = PickerModel.make(.manage, inventory: ResultsSections.filtered(inv, by: .skills)).rows.map(\.id)
-        #expect(shown.allSatisfy { id in inv.items.first { $0.id == id }?.kind == .skill })
-        await m.manageAll()
-        guard case .manage(_, let selection, _) = fake.calls.last(where: {
-            if case .manage = $0 { return true } else { return false }
-        }) ?? .restore else {
-            Issue.record("manage was not called")
-            return
+        func sentIds() -> [String]? {
+            guard case .manage(_, let selection, _)? = fake.calls.last(where: {
+                if case .manage = $0 { return true } else { return false }
+            }), case .ids(let ids) = selection else { return nil }
+            return ids
         }
-        #expect(selection == .ids(shown))
+        var perFilter: [[String]] = []
+        for category in [SidebarCategory.all, .skills, .plugins, .mcp] {
+            m.sidebarSelection = category
+            await m.manageAll()
+            perFilter.append(sentIds() ?? [])
+        }
+        #expect(perFilter.allSatisfy { $0 == all })
     }
 }

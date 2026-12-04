@@ -435,8 +435,8 @@ public final class AppModel: ObservableObject {
     /// item was flagged, otherwise runs.
     public func requestManageAll() async {
         guard !isBusy, managementAllowed, let inventory = saved?.snapshot.inventory else { return }
-        // What is shown under the sidebar row, not the whole scan.
-        let rows = picker(.manage, ResultsSections.filtered(inventory, by: sidebarSelection)).rows
+        // Every manageable item on this Mac; the sidebar only filters the table.
+        let rows = picker(.manage, inventory).rows
         let flaggedRows = rows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
@@ -452,8 +452,8 @@ public final class AppModel: ObservableObject {
         presentations.dismiss(.flaggedConfirm)
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         // The ids the app shows as manageable, so what the user saw is what is managed.
-        // Under a sidebar row that is only that row's items.
-        let ids = picker(.manage, ResultsSections.filtered(inventory, by: sidebarSelection)).rows.map(\.id)
+        // Always every manageable item, whatever the sidebar shows.
+        let ids = picker(.manage, inventory).rows.map(\.id)
         await manage(ids: ids)
     }
 

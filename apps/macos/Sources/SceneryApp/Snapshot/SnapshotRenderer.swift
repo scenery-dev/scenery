@@ -138,7 +138,8 @@ enum SnapshotRenderer {
         .appendingPathComponent("Fixtures/runner")
 
     private nonisolated static func fixtureData(_ file: String) throws -> Data {
-        guard let data = FileManager.default.contents(atPath: fixtures.appendingPathComponent(file).path) else {
+        let path = file.hasPrefix("/") ? file : fixtures.appendingPathComponent(file).path
+        guard let data = FileManager.default.contents(atPath: path) else {
             throw CocoaError(.fileReadNoSuchFile)
         }
         return data
@@ -225,6 +226,31 @@ enum SnapshotRenderer {
             Scenario(name: "results-filter-plugins") {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 m.sidebarSelection = .plugins
+                return root(m)
+            },
+            Scenario(name: "results-long-names") {
+                // The managed fixture with one skill given a very long name and path.
+                var object = try JSONSerialization.jsonObject(with: fixtureData("inventory-managed.json")) as? [String: Any] ?? [:]
+                var items = object["items"] as? [[String: Any]] ?? []
+                if let i = items.firstIndex(where: { $0["kind"] as? String == "skill" }) {
+                    items[i]["name"] = "a-skill-with-a-really-long-name-that-keeps-going-and-going-until-the-column-runs-out"
+                    items[i]["path"] = "~/.claude/skills/some/deeply/nested/folder/structure/that/is/very/long/indeed/a-skill-with-a-really-long-name"
+                }
+                object["items"] = items
+                let file = c.scratch.appendingPathComponent("long-names.json")
+                try FileManager.default.createDirectory(at: c.scratch, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: object).write(to: file)
+                return root(try await c.model(inventory: file.path))
+            },
+            Scenario(name: "results-empty-category") {
+                // The disabled fixture without its MCP server, viewed under MCP Servers.
+                var object = try JSONSerialization.jsonObject(with: fixtureData("inventory-disabled.json")) as? [String: Any] ?? [:]
+                object["items"] = (object["items"] as? [[String: Any]] ?? []).filter { $0["kind"] as? String != "mcp" }
+                let file = c.scratch.appendingPathComponent("no-mcp.json")
+                try FileManager.default.createDirectory(at: c.scratch, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: object).write(to: file)
+                let m = try await c.model(inventory: file.path)
+                m.sidebarSelection = .mcp
                 return root(m)
             },
             Scenario(name: "results-error") {

@@ -10,6 +10,7 @@ struct ActionNoticeView: View {
     var body: some View {
         let lines = (summary.map(ActionSummarizer.lines) ?? []) + (message.map { [$0] } ?? [])
         if !lines.isEmpty {
+            let hasFailures = !(summary?.failures.isEmpty ?? true)
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
@@ -21,12 +22,10 @@ struct ActionNoticeView: View {
                 }
                 Spacer(minLength: 12)
                 Button(Copy.text(.dismiss), action: onDismiss)
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
-            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card)
-            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.border))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+            .scnNotice(tone: hasFailures ? .orange : .blue)
         }
     }
 }

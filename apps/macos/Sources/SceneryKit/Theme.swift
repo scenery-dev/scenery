@@ -118,6 +118,8 @@ public enum Theme {
         public static let dialogTitle = SwiftUI.Font.system(size: 20, weight: .heavy)
         public static let pageTitle = SwiftUI.Font.system(size: 28, weight: .regular)
         public static let stat = SwiftUI.Font.system(size: 24, weight: .semibold)
+        /// Footnotes and small captions.
+        public static let note = SwiftUI.Font.system(size: 12, weight: .regular)
         public static let mono = SwiftUI.Font.system(size: 12, design: .monospaced)
         /// Button label sizes.
         public static let buttonMd = SwiftUI.Font.system(size: 14, weight: .semibold)

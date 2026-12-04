@@ -1,0 +1,72 @@
+import AppKit
+import SceneryKit
+import SwiftUI
+
+/// A button drawn with `ScnButtonStyle` that opens a standard menu under
+/// itself. Works with the keyboard (Space / Return on the focused button).
+struct PopUpMenuButton: View {
+    struct Item {
+        let title: String
+        let isEnabled: Bool
+        let action: () -> Void
+    }
+
+    let title: String
+    let variant: ScnButtonStyle.Variant
+    let items: [Item]
+    @StateObject private var presenter = MenuPresenter()
+
+    var body: some View {
+        Button {
+            presenter.show(items)
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(ScnButtonStyle(variant))
+        .background(MenuAnchor(presenter: presenter))
+        .accessibilityHint(title)
+    }
+}
+
+@MainActor
+final class MenuPresenter: NSObject, ObservableObject {
+    weak var anchor: NSView?
+    private var actions: [() -> Void] = []
+
+    func show(_ items: [PopUpMenuButton.Item]) {
+        guard let anchor else { return }
+        actions = items.map(\.action)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (index, item) in items.enumerated() {
+            let entry = NSMenuItem(title: item.title, action: #selector(pick(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = index
+            entry.isEnabled = item.isEnabled
+            menu.addItem(entry)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.height + 4 : -4), in: anchor)
+    }
+
+    @objc private func pick(_ sender: NSMenuItem) {
+        guard actions.indices.contains(sender.tag) else { return }
+        actions[sender.tag]()
+    }
+}
+
+private struct MenuAnchor: NSViewRepresentable {
+    let presenter: MenuPresenter
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        presenter.anchor = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { presenter.anchor = view }
+}

@@ -1,70 +1,171 @@
+import AppKit
 import SceneryKit
 import SwiftUI
 
-/// One skill, plugin or MCP server, with the actions its row offers.
+/// The table's column widths for one available width. The Client column
+/// hides first; below that the State chip moves under the name.
+struct TableColumns: Equatable {
+    enum Mode { case full, noClient, compact }
+
+    static let gap: CGFloat = 16
+    static let inset: CGFloat = Theme.Metric.cellHorizontal
+    static let clientWidth: CGFloat = 110
+    static let stateWidth: CGFloat = 112
+
+    let mode: Mode
+    let actions: CGFloat
+    let check: CGFloat
+
+    var showsClient: Bool { mode == .full }
+    var mergesState: Bool { mode == .compact }
+    var mergesCheck: Bool { mode == .compact }
+
+    /// `width` is the card's inner width. `actions` is the widest action group.
+    static func make(width: CGFloat, actions: CGFloat) -> TableColumns {
+        let usable = width - 2 * inset
+        // Each mode: the width its fixed columns take, and the least the check column may have.
+        let tries: [(Mode, CGFloat, CGFloat)] = [
+            (.full, clientWidth + stateWidth + actions + 4 * gap, 190),
+            (.noClient, stateWidth + actions + 3 * gap, 170),
+        ]
+        let nameMin: CGFloat = 150
+        for (mode, fixed, checkMin) in tries where usable - fixed >= nameMin + checkMin {
+            let check = min(280, max(checkMin, usable - fixed - 210))
+            return TableColumns(mode: mode, actions: actions, check: check)
+        }
+        // Compact: State and Check chips sit under the name, which takes the rest.
+        return TableColumns(mode: .compact, actions: actions, check: 0)
+    }
+}
+
+/// The buttons a row offers, in order, from its action list.
+enum RowActionButtons {
+    static func items(_ row: RowPresentation) -> [(action: RowAction, title: String)] {
+        let order: [(RowAction, CopyKey)] = [
+            (.manage, .pickerManageButton), (.turnOff, .turnOff), (.turnOn, .turnOn),
+            (.shareWithTeam, .shareWithTeam), (.remove, .remove),
+        ]
+        return order.filter { row.actions.contains($0.0) }.map { ($0.0, Copy.text($0.1)) }
+    }
+
+    static func color(_ action: RowAction) -> Color {
+        switch action {
+        case .turnOff: return Theme.textMuted
+        case .remove: return Theme.red
+        default: return Theme.accent
+        }
+    }
+
+    /// The width the row's buttons need (labels at 13pt semibold, 12pt padding each side).
+    static func width(_ row: RowPresentation) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let widths = items(row).map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) + 28 }
+        return widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * 8
+    }
+}
+
+/// One skill, plugin or MCP server as a table row.
 struct ItemRowView: View {
     let row: RowPresentation
+    let client: String
+    let columns: TableColumns
     let isBusy: Bool
     let onAction: (RowAction) -> Void
+    @State private var hovering = false
 
     var body: some View {
+        HStack(alignment: .center, spacing: TableColumns.gap) {
+            nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            if columns.showsClient {
+                Text(client)
+                    .font(Theme.Font.meta)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                    .frame(width: TableColumns.clientWidth, alignment: .leading)
+            }
+            if !columns.mergesCheck { checkChip.frame(width: columns.check, alignment: .leading) }
+            if !columns.mergesState {
+                stateCell.frame(width: TableColumns.stateWidth, alignment: .leading)
+            }
+            actionsCell.frame(width: columns.actions, alignment: .trailing)
+        }
+        .padding(.vertical, Theme.Metric.cellVertical)
+        .padding(.horizontal, TableColumns.inset)
+        .background(hovering ? Theme.accentWash : Color.clear)
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(row.name)
+        .contextMenu {
+            if row.actions.contains(.teamsFeature) {
+                Button(Copy.text(.stateTeamsFeature)) { onAction(.teamsFeature) }.disabled(isBusy)
+            }
+            ForEach(RowActionButtons.items(row), id: \.title) { item in
+                Button(item.title) { onAction(item.action) }.disabled(isBusy)
+            }
+        }
+    }
+
+    private var nameCell: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(row.name)
-                    .font(Theme.Font.body)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(row.kindLabel)
-                    .font(Theme.Font.mono)
+                    .font(Theme.Font.note)
                     .foregroundColor(Theme.textMuted)
-                Spacer(minLength: 8)
-                if row.actions.contains(.teamsFeature) {
-                    Button(Copy.text(.stateTeamsFeature)) { onAction(.teamsFeature) }
-                        .buttonStyle(.borderless)
-                        .font(Theme.Font.mono)
-                        .foregroundColor(Theme.accent)
-                        .disabled(isBusy)
-                } else if !row.stateText.isEmpty {
-                    Text(row.stateText)
-                        .font(Theme.Font.mono)
-                        .foregroundColor(Theme.textMuted)
-                }
-                if row.actions.contains(.manage) {
-                    Button(Copy.text(.pickerManageButton)) { onAction(.manage) }.disabled(isBusy)
-                }
-                if row.actions.contains(.turnOff) {
-                    Button(Copy.text(.turnOff)) { onAction(.turnOff) }.disabled(isBusy)
-                }
-                if row.actions.contains(.turnOn) {
-                    Button(Copy.text(.turnOn)) { onAction(.turnOn) }.disabled(isBusy)
-                }
-                if row.actions.contains(.shareWithTeam) {
-                    Button(Copy.text(.shareWithTeam)) { onAction(.shareWithTeam) }
-                        .buttonStyle(.borderless)
-                        .disabled(isBusy)
-                }
-                if row.actions.contains(.remove) {
-                    Button(Copy.text(.remove)) { onAction(.remove) }.disabled(isBusy)
-                }
+                    .lineLimit(1)
+                    .fixedSize()
             }
             Text(row.path)
                 .font(Theme.Font.mono)
                 .foregroundColor(Theme.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text(row.checkText)
-                .font(Theme.Font.mono)
-                .foregroundColor(color(row.checkTone))
-                .fixedSize(horizontal: false, vertical: true)
+            if columns.mergesState { stateCell }
+            if columns.mergesCheck { checkChip }
         }
-        .padding(.vertical, 4)
+        .help(row.path)
     }
 
-    private func color(_ tone: CheckTone) -> Color {
-        switch tone {
-        case .neutral: return Theme.textMuted
-        case .warning: return Theme.orange
-        case .critical: return Theme.red
-        case .muted: return Theme.textMuted
+    private var checkChip: some View {
+        ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 3)
+            .help(row.checkText)
+    }
+
+    private var stateCell: some View {
+        // A container, so an empty state still keeps its column.
+        ZStack(alignment: .leading) { stateContent }
+    }
+
+    @ViewBuilder private var stateContent: some View {
+        if row.actions.contains(.teamsFeature) {
+            Button { onAction(.teamsFeature) } label: {
+                ChipView(text: Copy.text(.stateTeamsFeature), tone: ChipTone(for: RowChipState.teamsFeature))
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+        } else if !row.stateText.isEmpty {
+            ChipView(text: row.stateText, tone: stateTone, lines: 2)
+        }
+    }
+
+    private var stateTone: ChipTone {
+        let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
+        return ChipTone(for: managed.contains(row.stateText) ? RowChipState.managed : RowChipState.off)
+    }
+
+    private var actionsCell: some View {
+        HStack(spacing: 8) {
+            ForEach(RowActionButtons.items(row), id: \.title) { item in
+                Button(item.title) { onAction(item.action) }
+                    .buttonStyle(ScnButtonStyle(.outline(RowActionButtons.color(item.action))))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .disabled(isBusy)
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ struct RootView: View {
                             message: model.restoreInterrupted ? Copy.text(.restoreInterrupted) : nil,
                             onRetry: model.restoreInterrupted ? { Task { await model.restore() } } : startScan,
                             retryDisabled: model.isBusy)
-                    .padding([.horizontal, .top], 24)
+                    .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
             if let notice = model.launchNotice {
                 HStack(alignment: .firstTextBaseline) {
@@ -26,7 +26,7 @@ struct RootView: View {
                 .padding(12)
                 .background(Theme.card)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
-                .padding([.horizontal, .top], 24)
+                .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
             screen
         }
