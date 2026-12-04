@@ -3,7 +3,9 @@ import Foundation
 /// The shareable report: one self-contained HTML file, no scripts and no
 /// outside resources. Every inserted value is escaped.
 public enum ReportBuilder {
-    public static func html(inventory: Inventory, generatedAt: Date, machineName: String?) -> String {
+    /// Protected (official, built-in, Scenery's own) items are left out, as in the app's table.
+    public static func html(inventory full: Inventory, generatedAt: Date, machineName: String?) -> String {
+        let inventory = ResultsSections.visible(full)
         let counts = ResultsSections.counts(inventory)
         var out = """
         <!doctype html>

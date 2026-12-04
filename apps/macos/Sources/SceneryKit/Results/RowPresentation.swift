@@ -1,6 +1,46 @@
 import Foundation
 
-public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature }
+/// `turnOff` / `turnOn` are the user-facing Disable / Enable (identifiers kept).
+/// `details` is never in `RowPresentation.actions`; it only heads `moreActions`.
+public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature, details }
+
+public enum VerdictSeverity: Equatable { case warning, critical }
+
+/// The Check column: a short verdict. The sentence lives on the detail page.
+public enum CheckVerdict: Equatable {
+    /// No findings: nothing is shown in the Check column.
+    case none
+    case fail(VerdictSeverity)
+    case notChecked
+
+    public init(_ tone: CheckTone) {
+        switch tone {
+        case .neutral: self = .none
+        case .warning: self = .fail(.warning)
+        case .critical: self = .fail(.critical)
+        case .muted: self = .notChecked
+        }
+    }
+
+    /// "Fail" or "Not checked"; empty for `.none` (show nothing).
+    public var label: String {
+        switch self {
+        case .none: return ""
+        case .fail: return Copy.text(.verdictFail)
+        case .notChecked: return Copy.text(.verdictNotChecked)
+        }
+    }
+}
+
+/// The per-row state control: a button for what can be done, or a label.
+public enum StateControl: Equatable {
+    case manage
+    case disable
+    case enable
+    /// No toggle. The text may be empty (nothing to say); the tone is for the chip.
+    /// An MCP row's "Teams feature" label stays a clickable upgrade control (`RowAction.teamsFeature`).
+    case label(String, ChipTone)
+}
 
 public enum CheckTone: Equatable { case neutral, warning, critical, muted }
 
@@ -14,6 +54,10 @@ public struct RowPresentation: Equatable, Identifiable {
     public let checkTone: CheckTone
     public let stateText: String
     public let actions: [RowAction]
+    public let verdict: CheckVerdict
+    public let stateControl: StateControl
+    /// For the "..." menu: always `.details` first, then `.shareWithTeam` (when offered), then `.remove` last (when offered).
+    public let moreActions: [RowAction]
     /// The row is shown with findings (also when the check was incomplete).
     public var flagged: Bool { checkTone == .warning || checkTone == .critical }
 }
@@ -22,10 +66,22 @@ public enum RowPresenter {
     /// `actionsAllowed` false offers nothing at all (an outdated runner on this Mac).
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true) -> RowPresentation {
         let (checkText, tone) = check(item.check)
+        let acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed) : []
+        let text = stateText(item)
         return RowPresentation(
             id: item.id, name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
-            checkText: checkText, checkTone: tone, stateText: stateText(item),
-            actions: actionsAllowed ? actions(item, managementAllowed: managementAllowed) : [])
+            checkText: checkText, checkTone: tone, stateText: text, actions: acts,
+            verdict: CheckVerdict(tone), stateControl: stateControl(item, text: text, actions: acts),
+            moreActions: [.details] + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove })
+    }
+
+    private static func stateControl(_ item: InventoryItem, text: String, actions: [RowAction]) -> StateControl {
+        if actions.contains(.manage) { return .manage }
+        if actions.contains(.turnOff) { return .disable }
+        if actions.contains(.turnOn) { return .enable }
+        if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
+        let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
+        return .label(text, ChipTone(for: managed.contains(text) ? RowChipState.managed : RowChipState.off))
     }
 
     private static func kindLabel(_ kind: ItemKind) -> String {
@@ -37,7 +93,7 @@ public enum RowPresenter {
         }
     }
 
-    private static func check(_ check: CheckResult) -> (String, CheckTone) {
+    static func check(_ check: CheckResult) -> (String, CheckTone) {
         switch check.status {
         case .noKnownIndicators:
             return (Copy.text(.checkNoIndicators), .neutral)
@@ -53,7 +109,7 @@ public enum RowPresenter {
         }
     }
 
-    private static func findingsText(_ check: CheckResult, notFullyChecked: Bool) -> (String, CheckTone) {
+    static func findingsText(_ check: CheckResult, notFullyChecked: Bool) -> (String, CheckTone) {
         func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
         // Highest severity first; the sort is stable.
         let sorted = check.findings.enumerated()
@@ -104,7 +160,7 @@ public enum RowPresenter {
         if isTeamsFeature(item) { return [.teamsFeature] }
         switch item.kind {
         case .skill:
-            // Under a full runner only Turn on (the runner's `enable`) is
+            // Under a full runner only Enable (the runner's `enable`) is
             // left: Manage, Turn off, Remove and Share belong to sync.
             guard managementAllowed else { return item.state == .disabled ? [.turnOn] : [] }
             switch item.state {

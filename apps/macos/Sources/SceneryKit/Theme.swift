@@ -202,6 +202,16 @@ public enum ChipTone: Equatable, CaseIterable {
         }
     }
 
+    /// A failing check is red (critical) or orange (warning); no findings and "not
+    /// checked" are gray. Never green.
+    public init(for verdict: CheckVerdict) {
+        switch verdict {
+        case .fail(.critical): self = .red
+        case .fail(.warning): self = .orange
+        case .none, .notChecked: self = .gray
+        }
+    }
+
     public init(for state: RowChipState) {
         switch state {
         case .managed, .teamsFeature: self = .blue

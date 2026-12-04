@@ -1,5 +1,37 @@
 import Foundation
 
+public enum SelectionState: Equatable { case none, some, all }
+
+/// One bulk action on the ticked rows: what it is and how many ticked rows it applies to.
+public struct BulkAction: Equatable, Identifiable {
+    public enum Kind: CaseIterable, Equatable {
+        case manage, disable, enable, remove
+
+        var rowAction: RowAction {
+            switch self {
+            case .manage: return .manage
+            case .disable: return .turnOff
+            case .enable: return .turnOn
+            case .remove: return .remove
+            }
+        }
+    }
+    public let kind: Kind
+    public let count: Int
+    public var id: Kind { kind }
+    /// "Manage", "Disable", "Enable" or "Remove".
+    public var label: String {
+        switch kind {
+        case .manage: return Copy.text(.manage)
+        case .disable: return Copy.text(.disable)
+        case .enable: return Copy.text(.enable)
+        case .remove: return Copy.text(.remove)
+        }
+    }
+    /// With the count, for the button: "Disable (2)".
+    public var title: String { Copy.format(.bulkTitle, label, count) }
+}
+
 public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
 
 public struct LeadFlow: Equatable {
@@ -32,7 +64,7 @@ public struct UninstallOutcome: Equatable {
 @MainActor
 public final class AppModel: ObservableObject {
     @Published public private(set) var route: Route = .welcome
-    @Published public private(set) var saved: SavedScan?
+    @Published public private(set) var saved: SavedScan? { didSet { pruneToCurrentScan() } }
     @Published public private(set) var isBusy = false
     /// The last scan is on screen but could not be written to disk.
     @Published public private(set) var saveFailed = false
@@ -40,7 +72,15 @@ public final class AppModel: ObservableObject {
     /// The user has answered the post-scan question (any answer); saved in app-state.json.
     @Published public private(set) var questionAnswered = false
     /// The sidebar row on the results screen. Not saved; every launch starts on All.
-    @Published public var sidebarSelection: SidebarCategory = .all
+    @Published public var sidebarSelection: SidebarCategory = .all { didSet { pruneSelection() } }
+    /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
+    /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
+    @Published public private(set) var selection: Set<String> = []
+    /// The item whose detail page is open (a page, not a sheet). Not saved.
+    @Published public private(set) var detailItemID: String?
+    /// Set while the flagged confirm belongs to a bulk Manage: exactly the ids it will manage.
+    public private(set) var pendingManageIDs: [String]?
+    private var pendingBulkRemove = false
     @Published public private(set) var lastSummary: ActionSummary?
     /// The one sheet on screen, and what waits to be shown next.
     public let presentations: PresentationCoordinator
@@ -126,10 +166,6 @@ public final class AppModel: ObservableObject {
     /// The flagged-items confirm before "Manage all".
     public var confirmFlagged: [RowPresentation]? {
         if case .flaggedConfirm(let rows) = shown { return rows } else { return nil }
-    }
-
-    public var picker: PickerModel? {
-        if case .picker(let p) = shown { return p } else { return nil }
     }
 
     /// The "part of Scenery for teams" sheet.
@@ -252,7 +288,7 @@ public final class AppModel: ObservableObject {
 
     // MARK: Existing installs
 
-    /// Free-mode Manage, skill Turn off and Remove, and the post-scan
+    /// Free-mode Manage, skill Disable and Remove, and the post-scan
     /// question. Off under a full runner (from status or the last report).
     public var managementAllowed: Bool {
         (leftoverAgent || LaunchRouter.managementAllowed(status)) && !handedOver && lastPresence != .fullRunner
@@ -266,7 +302,7 @@ public final class AppModel: ObservableObject {
         !leftoverAgent && LaunchRouter.runnerOutdated(status, bundledVersion: appVersion)
     }
 
-    /// Row actions (Turn on/off included); off while the runner is outdated.
+    /// Row actions (Enable/Disable included); off while the runner is outdated.
     public var rowActionsAllowed: Bool { !runnerOutdated }
 
     /// The runner version this app bundles (the app and its helper share it), for the Status screen.
@@ -279,7 +315,7 @@ public final class AppModel: ObservableObject {
     /// A sheet or alert is on screen, closing or about to show.
     public var presentationActive: Bool { !presentations.isIdle }
 
-    /// Scan again (button and menu item): on the results screen, nothing running, no sheet showing.
+    /// Refresh (button and menu item): on the results screen, nothing running, no sheet showing.
     public var canScanAgain: Bool { resultsShowing && !isBusy && !presentationActive }
 
     /// The toolbar's trailing button: Enable sync when it is offered, else Status when management is off.
@@ -316,6 +352,7 @@ public final class AppModel: ObservableObject {
         defer { isBusy = false }
         do {
             adopt(try await runner.inventory())
+            selection = []
             route = .results
         } catch let e as RunnerError {
             error = e
@@ -332,6 +369,116 @@ public final class AppModel: ObservableObject {
             saved = SavedScan(snapshot: snapshot, fileURL: scans.fileURL)
             saveFailed = true
         }
+    }
+
+    // MARK: Selection and bulk actions
+
+    /// Ids of the listed rows (under the sidebar filter) that offer at least one action.
+    public var selectableIDs: [String] {
+        visibleRows.filter { !$0.actions.isEmpty }.map(\.id)
+    }
+
+    private var visibleRows: [RowPresentation] {
+        guard let inventory = saved?.snapshot.inventory else { return [] }
+        return ResultsSections.make(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
+                                    actionsAllowed: rowActionsAllowed).flatMap(\.rows)
+    }
+
+    /// For the header checkbox: none, some (a mix) or all selectable rows ticked.
+    public var selectionState: SelectionState {
+        let selectable = Set(selectableIDs)
+        let n = selection.intersection(selectable).count
+        if n == 0 { return .none }
+        return n == selectable.count ? .all : .some
+    }
+
+    /// Ticks or unticks a row that offers an action; any other id is ignored.
+    public func toggleSelection(_ id: String) {
+        if selection.contains(id) { selection.remove(id) }
+        else if selectableIDs.contains(id) { selection.insert(id) }
+    }
+
+    /// Ticks every selectable row listed under the current sidebar filter.
+    public func selectAll() { selection.formUnion(selectableIDs) }
+
+    public func selectNone() { selection = [] }
+
+    private func pruneSelection() {
+        guard !selection.isEmpty else { return }
+        let keep = Set(selectableIDs)
+        let pruned = selection.intersection(keep)
+        if pruned != selection { selection = pruned }
+    }
+
+    private func pruneToCurrentScan() {
+        pruneSelection()
+        if let id = detailItemID, ResultsSections.visible(saved?.snapshot.inventory ?? Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: []))
+            .items.contains(where: { $0.id == id }) == false {
+            detailItemID = nil
+        }
+    }
+
+    /// The bulk actions that apply to the ticked rows, in the order Manage,
+    /// Disable, Enable, Remove, each with how many ticked rows support it.
+    /// An action no ticked row supports is not listed.
+    public var bulkActions: [BulkAction] {
+        BulkAction.Kind.allCases.compactMap { kind in
+            let n = bulkIDs(kind).count
+            return n == 0 ? nil : BulkAction(kind: kind, count: n)
+        }
+    }
+
+    private func bulkIDs(_ kind: BulkAction.Kind) -> [String] {
+        let wanted = kind.rowAction
+        return allRows.filter { selection.contains($0.id) && $0.actions.contains(wanted) }.map(\.id)
+    }
+
+    /// Runs one bulk action on the ticked rows that support it; the others are
+    /// skipped silently. Manage of flagged items asks first (exactly those ids),
+    /// Remove always asks. The selection is cleared when the action is done.
+    public func performBulk(_ kind: BulkAction.Kind) async {
+        guard !isBusy else { return }
+        let ids = bulkIDs(kind)
+        guard !ids.isEmpty else { return }
+        switch kind {
+        case .manage:
+            guard managementAllowed else { return }
+            let flagged = allRows.filter { ids.contains($0.id) && $0.flagged }
+            if flagged.isEmpty {
+                await manage(ids: ids)
+                selection = []
+            } else {
+                pendingManageIDs = ids
+                presentations.present(.flaggedConfirm(flagged))
+            }
+        case .disable:
+            await perform(.turnOff, on: ids)
+            selection = []
+        case .enable:
+            await perform(.turnOn, on: ids)
+            selection = []
+        case .remove:
+            pendingBulkRemove = true
+            requestRemove(ids)
+        }
+    }
+
+    // MARK: Detail page
+
+    /// Opens the detail page of a listed item (anything else is ignored).
+    public func showDetail(_ id: String) {
+        guard let inventory = saved?.snapshot.inventory,
+              ResultsSections.visible(inventory).items.contains(where: { $0.id == id }) else { return }
+        detailItemID = id
+    }
+
+    public func closeDetail() { detailItemID = nil }
+
+    /// The open detail page's content, or nil when none is open or the item is gone.
+    public var detail: DetailPresentation? {
+        guard let id = detailItemID, let inventory = saved?.snapshot.inventory,
+              let item = ResultsSections.visible(inventory).items.first(where: { $0.id == id }) else { return nil }
+        return DetailPresenter.make(item, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
     }
 
     // MARK: Report and lead
@@ -361,7 +508,7 @@ public final class AppModel: ObservableObject {
         isSubmittingLead = true
         defer { isSubmittingLead = false }
         let inventory = saved?.snapshot.inventory
-        let payload = form.payload(summary: inventory.map { ScanSummary(ResultsSections.counts($0)) }, appVersion: appVersion)
+        let payload = form.payload(summary: inventory.map { ScanSummary(ResultsSections.displayCounts($0)) }, appVersion: appVersion)
         // On disk before the send starts, so an app quit mid-send still retries.
         try? pendingLeads?.add(payload)
         let sender = leads
@@ -408,19 +555,24 @@ public final class AppModel: ObservableObject {
     // MARK: The post-scan question
 
     /// The question shows only with a saved scan, while unanswered, and
-    /// when something can be managed. Otherwise it is the "Manage..." button.
+    /// when something can be managed. Otherwise it is the "Manage all" button.
     public var question: QuestionState {
         saved != nil && !questionAnswered && managementAllowed && hasManageableRows ? .asking : .collapsed
     }
 
-    /// Whether the "Manage..." button has anything to open.
-    public var hasManageableRows: Bool {
-        guard let inventory = saved?.snapshot.inventory else { return false }
-        return !picker(.manage, inventory).rows.isEmpty
+    /// Whether "Manage all" has anything to manage.
+    public var hasManageableRows: Bool { !manageableRows.isEmpty }
+
+    /// Every manageable item on this Mac, whatever the sidebar shows or the user ticked.
+    private var manageableRows: [RowPresentation] {
+        allRows.filter { $0.actions.contains(.manage) }
     }
 
-    private func picker(_ mode: PickerMode, _ inventory: Inventory) -> PickerModel {
-        PickerModel.make(mode, inventory: inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
+    /// Every row of the saved scan (protected ones included; they offer nothing).
+    private var allRows: [RowPresentation] {
+        guard let inventory = saved?.snapshot.inventory else { return [] }
+        return ResultsSections.make(inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
+            .flatMap(\.rows)
     }
 
     /// "Not now": remembers the answer and changes nothing else.
@@ -434,26 +586,17 @@ public final class AppModel: ObservableObject {
         try? appState.save(AppState(questionAnswered: true))
     }
 
-    public func openPicker(_ mode: PickerMode) {
-        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        presentations.present(.picker(picker(mode, inventory)))
-    }
-
-    /// "Choose..." on the flagged confirm: the picker opens once the confirm has closed.
-    public func chooseFromFlagged() {
+    public func cancelFlagged() {
+        pendingManageIDs = nil
         presentations.dismiss(.flaggedConfirm)
-        openPicker(.manage)
     }
-
-    public func cancelFlagged() { presentations.dismiss(.flaggedConfirm) }
 
     /// "Manage all" as the button does it: asks first when any manageable
-    /// item was flagged, otherwise runs.
+    /// item was flagged, otherwise runs. Ignores the sidebar filter and the selection.
     public func requestManageAll() async {
-        guard !isBusy, managementAllowed, let inventory = saved?.snapshot.inventory else { return }
-        // Every manageable item on this Mac; the sidebar only filters the table.
-        let rows = picker(.manage, inventory).rows
-        let flaggedRows = rows.filter(\.flagged)
+        guard !isBusy, managementAllowed, saved?.snapshot.inventory != nil else { return }
+        pendingManageIDs = nil
+        let flaggedRows = manageableRows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
         } else {
@@ -461,22 +604,35 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// The confirm sheet's Manage button: the ids of a bulk Manage when it
+    /// was asked for one, otherwise everything manageable.
+    public func confirmFlaggedManage() async {
+        guard let ids = pendingManageIDs else { return await manageAll() }
+        pendingManageIDs = nil
+        presentations.dismiss(.flaggedConfirm)
+        await manage(ids: ids)
+        selection = []
+    }
+
+    /// The flagged confirm's main button: "Manage all", or "Manage" for a ticked set.
+    public var flaggedConfirmButtonTitle: String {
+        Copy.text(pendingManageIDs == nil ? .manageAll : .manage)
+    }
+
     // MARK: Manage
 
     /// `scenery local manage --from <saved scan> --all`.
     public func manageAll() async {
         presentations.dismiss(.flaggedConfirm)
-        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        // The ids the app shows as manageable, so what the user saw is what is managed.
-        // Always every manageable item, whatever the sidebar shows.
-        let ids = picker(.manage, inventory).rows.map(\.id)
-        await manage(ids: ids)
+        pendingManageIDs = nil
+        guard !isBusy, saved?.snapshot.inventory != nil else { return }
+        // Always every manageable item, whatever the sidebar shows or is ticked.
+        await manage(ids: manageableRows.map(\.id))
     }
 
     /// `scenery local manage --from <saved scan> --id ...`.
     public func manage(ids: [String]) async {
         guard !ids.isEmpty, managementAllowed else { return }
-        presentations.dismiss(.picker)
         await run(markAnswered: true, needsFile: true) { runner, file in
             try await runner.manage(from: file!, selection: .ids(ids), keep: [])
         }
@@ -501,21 +657,18 @@ public final class AppModel: ObservableObject {
 
     public var pendingConflictCount: Int { conflictQueue.count }
 
-    public func cancelPicker() {
-        presentations.dismiss(.picker)
-    }
-
-    // MARK: Turn off, turn on, remove, and the teams prompts
+    // MARK: Disable, enable, remove, and the teams prompts
 
     /// One action on the rows the app shows as eligible for it. Ids the
     /// action does not apply to are dropped, so nothing the app does not
     /// offer ever reaches the runner (an `mcp:` id never does).
     public func perform(_ action: RowAction, on ids: [String]) async {
-        guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
-        let rows = ResultsSections.make(inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed)
-            .flatMap(\.rows)
+        guard !isBusy, saved?.snapshot.inventory != nil else { return }
+        let rows = allRows
         let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         switch action {
+        case .details:
+            if let id = ids.first { showDetail(id) }
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
                 presentations.present(.upgrade(.shareWithTeam(name: row.name)))
@@ -571,7 +724,6 @@ public final class AppModel: ObservableObject {
     /// Remove always asks first: this only records what is waiting.
     public func requestRemove(_ ids: [String]) {
         guard !isBusy, !ids.isEmpty else { return }
-        presentations.dismiss(.picker)
         presentations.present(.removeConfirm(ids))
     }
 
@@ -579,16 +731,16 @@ public final class AppModel: ObservableObject {
     public func confirmPendingRemove(_ shownIds: [String]? = nil) async {
         guard let ids = shownIds ?? pendingRemove else { return }
         presentations.dismiss(.removeConfirm)
+        let wasBulk = pendingBulkRemove
+        pendingBulkRemove = false
         await perform(.remove, on: ids)
+        if wasBulk { selection = [] }
     }
 
-    /// Whether a picker in this mode would have any rows.
-    public func hasRows(for mode: PickerMode) -> Bool {
-        guard let inventory = saved?.snapshot.inventory else { return false }
-        return !picker(mode, inventory).rows.isEmpty
+    public func cancelRemove() {
+        pendingBulkRemove = false
+        presentations.dismiss(.removeConfirm)
     }
-
-    public func cancelRemove() { presentations.dismiss(.removeConfirm) }
 
     // MARK: Confirmations (Remove, Restore, Status-screen restore)
 

@@ -1,0 +1,48 @@
+import SceneryKit
+import SwiftUI
+
+/// Shown before "Manage all" (or a bulk Manage) when the basic check flagged something.
+struct FlaggedConfirmSheet: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let rows: [RowPresentation]
+    let confirmTitle: String
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScnDialogTitle(Copy.text(.confirmTitle))
+            Text(Copy.text(.confirmBody))
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.textMuted)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 { Divider().background(Theme.borderSubtle) }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            CheckCell(text: row.checkText, tone: row.checkTone)
+                                .frame(maxWidth: 260, alignment: .leading)
+                        }
+                        .padding(.vertical, Theme.Metric.cellVertical)
+                        .padding(.horizontal, Theme.Metric.cellHorizontal)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
+                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.borderWidth))
+            HStack(spacing: Theme.Metric.gapSmall) {
+                Spacer()
+                Button(Copy.text(.cancel), action: onCancel)
+                    .buttonStyle(ScnButtonStyle(.secondary))
+                Button(confirmTitle, action: onConfirm)
+                    .buttonStyle(ScnButtonStyle(.primary))
+            }
+        }
+        .scnSheet()
+        .frame(minWidth: 520, minHeight: 360)
+    }
+}

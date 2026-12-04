@@ -7,7 +7,7 @@ public enum CopyKey: String, CaseIterable {
     case menuHide, menuHideOthers, menuShowAll, menuQuit
     case menuEdit, menuUndo, menuRedo, menuCut, menuCopy, menuPaste, menuSelectAll
     case menuWindow, menuMinimize, menuClose
-    case menuView, menuScanAgain, menuShowSidebar, menuHideSidebar
+    case menuView, menuRefresh, menuShowSidebar, menuHideSidebar
 
     // Window shell
     case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
@@ -19,28 +19,30 @@ public enum CopyKey: String, CaseIterable {
     case scanButton, scanning
 
     // Results
-    case resultsTitle, scanAgain, scannedAt
+    case resultsTitle, refresh, scannedAt
     case countSkillOne, countSkillMany, countPluginOne, countPluginMany, countMcpOne, countMcpMany
     case basicCheckScope, saveFailedNote
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
     case checkChipCritical, checkChipWarning, checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
+    case verdictFail, verdictNotChecked
+    case detailBack, detailKind, detailClient, detailPath, detailCheck, detailFindings, detailRule, detailLocation, detailState
+    case detailNoFindings, detailSkippedFiles, detailNotChecked, detailActions
+    case selectAll, selectNone, selectRow, selectionCount, bulkTitle
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
-    // Question, picker, manage
-    case questionTitle, questionBody, manageAll, choose, notNow, manageMenu
+    // Question, manage
+    case questionTitle, questionBody, manageAll, notNow
     case confirmTitle, confirmBody, cancel
-    case pickerManageTitle, pickerManageButton, pickerEmpty, pickerEmptyTurnOff, pickerEmptyTurnOn, pickerEmptyRemove
     case conflictTitle, conflictKeep
     case noticeProtected, noticePaidOnly, noticeUnsupported, noticeNotFound, noticeUnknownOutcome, noticeExit1
     case noticeChanged, noticeFullRunner
     case summaryDoneOne, summaryDoneMany, summaryConflict, dismiss
     case actionNoFile, actionNoFileSave
 
-    // Turn off, turn on, remove, teams prompts
-    case turnOff, turnOn, remove, shareWithTeam, selectMenu
-    case pickerTurnOffTitle, pickerTurnOnTitle, pickerRemoveTitle
+    // Manage, disable, enable, remove, details, teams prompts
+    case manage, disable, enable, remove, details, shareWithTeam
     case removeConfirmOne, removeConfirmMany, removeConfirmButton
     case upgradeMcp, upgradeShare, requestDemo, enableSync, close
 
@@ -95,7 +97,7 @@ public enum Copy {
         case .menuMinimize: return "Minimize"
         case .menuClose: return "Close"
         case .menuView: return "View"
-        case .menuScanAgain: return "Scan Again"
+        case .menuRefresh: return "Refresh"
         case .menuShowSidebar: return "Show Sidebar"
         case .menuHideSidebar: return "Hide Sidebar"
         case .brandName: return "Scenery"
@@ -105,7 +107,7 @@ public enum Copy {
         case .sidebarMcp: return "MCP Servers"
         case .sidebarLabel: return "Categories"
         case .sidebarEmpty: return "Nothing under %@ on this Mac."
-        case .sidebarEmptyHint: return "Scan again after you add something."
+        case .sidebarEmptyHint: return "Refresh after you add something."
         case .columnName: return "Name"
         case .columnClient: return "Client"
         case .columnCheck: return "Check"
@@ -124,7 +126,7 @@ public enum Copy {
         case .scanning: return "Scanning this Mac…"
 
         case .resultsTitle: return "Found on this Mac"
-        case .scanAgain: return "Scan again"
+        case .refresh: return "Refresh"
         case .scannedAt: return "scanned %@"
         case .countSkillOne: return "1 skill"
         case .countSkillMany: return "%d skills"
@@ -149,13 +151,33 @@ public enum Copy {
         case .checkFinding: return "finding"
         case .checkMore: return " (+%d more)"
         case .checkIncompleteSuffix: return "not fully checked"
+        case .verdictFail: return "Fail"
+        case .verdictNotChecked: return "Not checked"
+        case .detailBack: return "Back to results"
+        case .detailKind: return "Kind"
+        case .detailClient: return "Client"
+        case .detailPath: return "Path"
+        case .detailCheck: return "Basic check"
+        case .detailFindings: return "Findings"
+        case .detailRule: return "Rule"
+        case .detailLocation: return "Location"
+        case .detailState: return "State"
+        case .detailNoFindings: return "The basic check found no known indicators."
+        case .detailSkippedFiles: return "Not fully checked: %d of %d files were skipped."
+        case .detailNotChecked: return "The basic check did not run on this item."
+        case .detailActions: return "Actions"
+        case .selectAll: return "Select all"
+        case .selectNone: return "Select none"
+        case .selectRow: return "Select %@"
+        case .selectionCount: return "%d selected"
+        case .bulkTitle: return "%@ (%d)"
         case .emptyInventory:
             return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
         case .stateManaged: return "managed · all clients"
         case .stateSynced: return "managed by Scenery sync"
-        case .stateOff: return "off"
-        case .stateOffInClient: return "off · turned off in Claude Code"
-        case .stateOn: return "on"
+        case .stateOff: return "disabled"
+        case .stateOffInClient: return "disabled in Claude Code"
+        case .stateOn: return "enabled"
         case .stateProtected: return "built in · left alone"
         case .stateListedOnly: return "listed only"
         case .stateTeamsFeature: return "Teams feature"
@@ -164,19 +186,11 @@ public enum Copy {
         case .questionBody:
             return "Scenery can manage your skills and plugins. Originals are backed up first, and one click restores them."
         case .manageAll: return "Manage all"
-        case .choose: return "Choose..."
         case .notNow: return "Not now"
-        case .manageMenu: return "Manage..."
         case .confirmTitle: return "Some of these were flagged by the basic check"
         case .confirmBody:
             return "Review the findings before they are managed. Managing keeps a backup of each original."
         case .cancel: return "Cancel"
-        case .pickerManageTitle: return "Choose what to manage"
-        case .pickerManageButton: return "Manage"
-        case .pickerEmpty: return "Nothing here can be managed right now."
-        case .pickerEmptyTurnOff: return "Nothing here can be turned off."
-        case .pickerEmptyTurnOn: return "Nothing here can be turned on."
-        case .pickerEmptyRemove: return "Nothing here can be removed."
         case .conflictTitle: return "These copies of %@ differ. Choose the one to keep. The other is backed up, not merged."
         case .conflictKeep: return "Keep this one"
         case .noticeProtected: return "Built in. Scenery leaves it alone."
@@ -193,17 +207,15 @@ public enum Copy {
         case .summaryDoneMany: return "Done: %d items."
         case .summaryConflict: return "Not managed yet: copies of %@ differ"
         case .dismiss: return "Dismiss"
-        case .actionNoFile: return "The saved scan is missing, so nothing was changed. Scan again."
-        case .actionNoFileSave: return "Scenery could not save the scan to its folder, so nothing was changed. Scan again."
+        case .actionNoFile: return "The saved scan is missing, so nothing was changed. Refresh and try again."
+        case .actionNoFileSave: return "Scenery could not save the scan to its folder, so nothing was changed. Refresh and try again."
 
-        case .turnOff: return "Turn off"
-        case .turnOn: return "Turn on"
+        case .manage: return "Manage"
+        case .disable: return "Disable"
+        case .enable: return "Enable"
         case .remove: return "Remove"
+        case .details: return "Details"
         case .shareWithTeam: return "Share with your team"
-        case .selectMenu: return "Select..."
-        case .pickerTurnOffTitle: return "Choose what to turn off"
-        case .pickerTurnOnTitle: return "Choose what to turn on"
-        case .pickerRemoveTitle: return "Choose what to remove"
         case .removeConfirmOne:
             return "Remove %@? It disappears from every AI client. A backup is kept, and Restore original setup brings it back."
         case .removeConfirmMany:
@@ -368,16 +380,6 @@ extension RunnerError {
 }
 
 extension Copy {
-    /// The empty-picker text for one picker mode.
-    public static func pickerEmpty(for mode: PickerMode) -> String {
-        switch mode {
-        case .manage: return text(.pickerEmpty)
-        case .turnOff: return text(.pickerEmptyTurnOff)
-        case .turnOn: return text(.pickerEmptyTurnOn)
-        case .remove: return text(.pickerEmptyRemove)
-        }
-    }
-
     /// Plain text for a runner failure.
     public static func message(for error: RunnerError) -> String {
         switch error {

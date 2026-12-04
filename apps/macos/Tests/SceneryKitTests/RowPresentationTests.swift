@@ -36,6 +36,7 @@ struct RowPresentationTests {
         let ok = try row("inventory-unmanaged.json", "skill:claude-code:notes")
         #expect(ok.checkText == "Basic check: no known indicators")
         #expect(ok.checkTone == .neutral)
+        #expect(ok.verdict == .none)
         let notChecked = try row("inventory-unmanaged.json", "plugin:claude-code:github@claude-plugins-official")
         #expect(notChecked.checkText == "Not checked")
         #expect(notChecked.checkTone == .muted)
@@ -62,26 +63,26 @@ struct RowPresentationTests {
     @Test func disabled_skill_actions() throws {
         let r = try row("inventory-disabled.json", "skill:shared:pdf-tools")
         #expect(r.actions == [.turnOn, .remove])
-        #expect(r.stateText == "off")
+        #expect(r.stateText == "disabled")
     }
 
     @Test func plugin_on_shows_turn_off() throws {
         let r = try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme")
         #expect(r.actions == [.turnOff])
-        #expect(r.stateText == "on")
+        #expect(r.stateText == "enabled")
     }
 
     @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
         let r = try row("inventory-disabled.json", "plugin:claude-code:user-off@acme")
         #expect(r.actions.isEmpty)
-        #expect(r.stateText == "off · turned off in Claude Code")
+        #expect(r.stateText == "disabled in Claude Code")
     }
 
     @Test func plugin_scenery_turned_off_shows_turn_on() {
         let r = RowPresenter.make(
             makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: true)
         #expect(r.actions == [.turnOn])
-        #expect(r.stateText == "off")
+        #expect(r.stateText == "disabled")
     }
 
     @Test func plugin_with_unknown_enabled_state() {
@@ -99,7 +100,7 @@ struct RowPresentationTests {
     @Test func other_clients_plugins_are_listed_only() {
         let on = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: true), managementAllowed: true)
         #expect(on.actions.isEmpty)
-        #expect(on.stateText == "on · listed only")
+        #expect(on.stateText == "enabled · listed only")
         let unknown = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: nil), managementAllowed: true)
         #expect(unknown.stateText == "listed only")
     }

@@ -61,13 +61,13 @@ struct SidebarFilterTests {
     }
 
     @Test func filtering_narrows_the_manageable_list() {
-        let all = PickerModel.make(.manage, inventory: inventory).rows.map(\.id)
-        let skills = PickerModel.make(.manage, inventory: ResultsSections.filtered(inventory, by: .skills)).rows.map(\.id)
-        let plugins = PickerModel.make(.manage, inventory: ResultsSections.filtered(inventory, by: .plugins)).rows.map(\.id)
+        let all = manageableIDs(inventory)
+        let skills = manageableIDs(ResultsSections.filtered(inventory, by: .skills))
+        let plugins = manageableIDs(ResultsSections.filtered(inventory, by: .plugins))
         // Only skills can be managed here: under Plugins or MCP Servers nothing is on screen to manage.
         #expect(skills == all)
         #expect(plugins.isEmpty)
-        #expect(PickerModel.make(.manage, inventory: ResultsSections.filtered(inventory, by: .mcp)).rows.isEmpty)
+        #expect(manageableIDs(ResultsSections.filtered(inventory, by: .mcp)).isEmpty)
     }
 
     /// The sidebar only filters the table: Manage all sends every manageable item under any filter.
@@ -80,7 +80,7 @@ struct SidebarFilterTests {
         await m.start()
         await m.scan()
         let inv = try #require(m.saved?.snapshot.inventory)
-        let all = PickerModel.make(.manage, inventory: inv).rows.map(\.id)
+        let all = manageableIDs(inv)
         #expect(!all.isEmpty)
 
         func sentIds() -> [String]? {
@@ -97,4 +97,9 @@ struct SidebarFilterTests {
         }
         #expect(perFilter.allSatisfy { $0 == all })
     }
+}
+
+private func manageableIDs(_ inventory: Inventory) -> [String] {
+    ResultsSections.make(inventory, managementAllowed: true).flatMap(\.rows)
+        .filter { $0.actions.contains(.manage) }.map(\.id)
 }

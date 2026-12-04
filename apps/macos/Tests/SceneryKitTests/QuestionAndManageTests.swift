@@ -136,7 +136,8 @@ struct QuestionAndManageTests {
         let fake = try FakeRunnerClient()
         let m = await scanned(fake, folder)
         let file = ScanStore(folder: folder).fileURL
-        let shown = PickerModel.make(.manage, inventory: try #require(m.saved?.snapshot.inventory)).rows.map(\.id)
+        let shown = ResultsSections.make(try #require(m.saved?.snapshot.inventory), managementAllowed: true)
+            .flatMap(\.rows).filter { $0.actions.contains(.manage) }.map(\.id)
         await m.manageAll()
         #expect(fake.calls == [.inventory, .manage(file, .ids(shown), []), .inventory])
         #expect(m.questionAnswered)
@@ -269,16 +270,6 @@ struct QuestionAndManageTests {
         #expect(!m.isBusy)
     }
 
-    @Test func picker_lists_only_manageable_rows() throws {
-        let inv = try Fixtures.inventory("inventory-unmanaged.json")
-        let p = PickerModel.make(.manage, inventory: inv)
-        #expect(!p.rows.isEmpty)
-        #expect(p.rows.allSatisfy { $0.actions.contains(.manage) })
-        #expect(p.selected.isEmpty)
-        let off = PickerModel.make(.turnOff, inventory: try Fixtures.inventory("inventory-managed.json"))
-        #expect(off.rows.allSatisfy { $0.actions.contains(.turnOff) })
-    }
-
     @Test func failed_save_rewrites_scan_before_manage() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -381,19 +372,5 @@ struct QuestionAndManageTests {
         #expect(s.failures == [ItemNotice(id: "skill:claude-code:bad", text: "msg-skill:claude-code:bad")])
         #expect(m.pendingConflict == s.conflicts.first)
         #expect(fake.calls.last == .inventory)
-    }
-
-    @Test func cancelling_the_picker_leaves_the_question_unanswered() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let fake = try FakeRunnerClient()
-        let m = await scanned(fake, folder)
-        m.openPicker(.manage)
-        #expect(m.picker != nil)
-        m.cancelPicker()
-        #expect(m.picker == nil)
-        #expect(!m.questionAnswered)
-        #expect(m.question == .asking)
-        #expect(fake.calls == [.inventory])
     }
 }

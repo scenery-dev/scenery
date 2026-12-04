@@ -2,7 +2,7 @@ import SceneryKit
 import SwiftUI
 
 /// The post-scan question: a card with a 2pt accent border. "Manage all" is
-/// primary, the other two answers are secondary. None is the default button.
+/// primary, "Not now" is secondary. None is the default button.
 struct QuestionBar: View {
     @ObservedObject var model: AppModel
 
@@ -20,8 +20,6 @@ struct QuestionBar: View {
                 HStack(spacing: 12) {
                     Button(Copy.text(.manageAll)) { Task { await model.requestManageAll() } }
                         .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                    Button(Copy.text(.choose)) { model.openPicker(.manage) }
-                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     Button(Copy.text(.notNow)) { model.notNow() }
                         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 }
@@ -37,13 +35,13 @@ struct QuestionBar: View {
     }
 }
 
-/// After the question was answered: one "Manage..." button in the title row.
+/// After the question was answered: one "Manage all" button in the title row.
 struct CollapsedManageButton: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         if case .collapsed = model.question, model.hasManageableRows {
-            Button(Copy.text(.manageMenu)) { model.openPicker(.manage) }
+            Button(Copy.text(.manageAll)) { Task { await model.requestManageAll() } }
                 .buttonStyle(ScnButtonStyle(.secondary))
                 .disabled(model.isBusy)
         }

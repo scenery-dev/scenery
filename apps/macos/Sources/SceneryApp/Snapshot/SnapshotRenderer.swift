@@ -333,17 +333,7 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-flagged-confirm", fit: true) {
                 let inv = try inventory("inventory-unmanaged.json")
                 let rows = inv.items.map { RowPresenter.make($0, managementAllowed: true) }.filter(\.flagged)
-                return sheet(FlaggedConfirmSheet(rows: rows, onManageAll: {}, onChoose: {}, onCancel: {}))
-            },
-            Scenario(name: "sheet-picker-manage", fit: true) {
-                let inv = try inventory("inventory-unmanaged.json")
-                return sheet(PickerSheet(picker: PickerModel.make(.manage, inventory: inv), isBusy: false,
-                                         onConfirm: { _ in }, onCancel: {}))
-            },
-            Scenario(name: "sheet-picker-turn-off", fit: true) {
-                let inv = try inventory("inventory-managed.json")
-                return sheet(PickerSheet(picker: PickerModel.make(.turnOff, inventory: inv), isBusy: false,
-                                         onConfirm: { _ in }, onCancel: {}))
+                return sheet(FlaggedConfirmSheet(rows: rows, confirmTitle: Copy.text(.manageAll), onConfirm: {}, onCancel: {}))
             },
             Scenario(name: "sheet-upgrade", fit: true) {
                 sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))

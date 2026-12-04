@@ -15,7 +15,7 @@ struct EnableSyncView: View {
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             if let inventory = model.saved?.snapshot.inventory {
-                Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
+                Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
             }

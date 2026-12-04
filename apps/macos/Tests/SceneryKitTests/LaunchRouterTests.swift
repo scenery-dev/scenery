@@ -136,8 +136,7 @@ struct HandoverAppModelTests {
         await m.perform(.remove, on: skills)
         await m.manage(ids: skills)
         await m.requestManageAll()
-        m.openPicker(.manage)
-        #expect(m.picker?.rows.isEmpty ?? true)
+        #expect(!m.hasManageableRows)
         #expect(!runner.calls.contains { if case .manage = $0 { return true } else { return false } })
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
     }

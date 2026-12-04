@@ -338,7 +338,7 @@ struct LeadModelTests {
         #expect(html.contains("Scenery"))
         #expect(m.leadOutcome?.reportURL == out)
         #expect(store.all().count == 1)
-        let expected = ScanSummary(ResultsSections.counts(try Fixtures.inventory("inventory-managed.json")))
+        let expected = ScanSummary(ResultsSections.displayCounts(try Fixtures.inventory("inventory-managed.json")))
         #expect(store.all().first?.scanSummary == expected)
         #expect(expected.skills + expected.plugins + expected.mcpServers > 0)
         #expect(dest.asked.count == 1 && dest.asked[0].hasPrefix("Scenery report "))

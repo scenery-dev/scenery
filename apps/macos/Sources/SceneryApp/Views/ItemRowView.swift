@@ -42,7 +42,7 @@ struct TableColumns: Equatable {
 enum RowActionButtons {
     static func items(_ row: RowPresentation) -> [(action: RowAction, title: String)] {
         let order: [(RowAction, CopyKey)] = [
-            (.manage, .pickerManageButton), (.turnOff, .turnOff), (.turnOn, .turnOn),
+            (.manage, .manage), (.turnOff, .disable), (.turnOn, .enable),
             (.shareWithTeam, .shareWithTeam), (.remove, .remove),
         ]
         return order.filter { row.actions.contains($0.0) }.map { ($0.0, Copy.text($0.1)) }

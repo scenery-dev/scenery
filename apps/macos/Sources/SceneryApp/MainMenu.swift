@@ -22,7 +22,7 @@ enum MainMenu {
             item(.menuSelectAll, #selector(NSText.selectAll(_:)), "a"),
         ]))
         let view = submenu(Copy.text(.menuView), [
-            item(.menuScanAgain, #selector(AppDelegate.scanAgain), "r", target: target),
+            item(.menuRefresh, #selector(AppDelegate.scanAgain), "r", target: target),
             .separator(),
             item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
             .separator(),

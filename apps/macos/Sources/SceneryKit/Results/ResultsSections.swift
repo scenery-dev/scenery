@@ -45,6 +45,17 @@ public enum ResultsSections {
             clients: Set(inventory.items.map(\.client)).count)
     }
 
+    /// What the app lists: Anthropic's official and built-in items and
+    /// Scenery's own entries (`protected`) are left out. Display only: the
+    /// saved scan, the runner and the HTML report still carry them.
+    public static func visible(_ inventory: Inventory) -> Inventory {
+        Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
+                  scannedAt: inventory.scannedAt, items: inventory.items.filter { !$0.protected })
+    }
+
+    /// The counts line's numbers for what the table lists.
+    public static func displayCounts(_ inventory: Inventory) -> Counts { counts(visible(inventory)) }
+
     public static func clientTitle(_ client: String) -> String {
         switch client {
         case "shared": return Copy.text(.clientShared)

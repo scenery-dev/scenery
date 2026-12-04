@@ -115,7 +115,7 @@ struct PresentationCoordinatorTests {
     @Test func dismissing_another_kind_does_nothing() {
         let c = steadyCoordinator()
         c.present(.restoreConfirm)
-        c.dismiss(.picker)
+        c.dismiss(.upgrade)
         #expect(c.current?.presentation == .restoreConfirm)
         #expect(c.closingID == nil)
     }
@@ -222,47 +222,6 @@ struct PresentationChainTests {
         return fake
     }
 
-    @Test func flagged_confirm_choose_opens_the_picker_after_it_closes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = model(try flaggedFake(), folder)
-        await m.start(); await m.scan()
-        await m.requestManageAll()
-        #expect(m.confirmFlagged != nil)
-        m.chooseFromFlagged()
-        #expect(m.confirmFlagged == nil)
-        #expect(m.picker == nil)  // not while the confirm sheet is still closing
-        viewReportsDismissed(m.presentations)
-        #expect(m.picker?.mode == .manage)
-        // Cancel, and Choose... opens it again.
-        m.cancelPicker()
-        viewReportsDismissed(m.presentations)
-        #expect(m.picker == nil)
-        m.openPicker(.manage)
-        #expect(m.picker?.mode == .manage)
-    }
-
-    @Test func picker_remove_asks_after_the_picker_closes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
-        let m = model(f, folder)
-        await m.start(); await m.scan()
-        m.openPicker(.remove)
-        #expect(m.picker != nil)
-        m.requestRemove(["skill:shared:fetcher"])
-        #expect(m.picker == nil)
-        #expect(m.pendingRemove == nil)
-        viewReportsDismissed(m.presentations)
-        #expect(m.pendingRemove == ["skill:shared:fetcher"])
-        // Cancel, then a row's Remove still asks.
-        m.cancelRemove()
-        viewReportsDismissed(m.presentations)
-        #expect(m.pendingRemove == nil)
-        m.requestRemove(["skill:shared:fetcher"])
-        #expect(m.pendingRemove == ["skill:shared:fetcher"])
-        await m.confirmPendingRemove(["skill:shared:fetcher"])
-        #expect(f.calls.contains(.remove(["skill:shared:fetcher"])))
-    }
-
     @Test func thanks_sheet_follows_the_form_once_it_is_gone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = model(try FakeRunnerClient(), folder, leads: FakeLeads([.sent]))
@@ -344,20 +303,6 @@ struct PresentationChainTests {
         #expect(m.pendingConflict?.candidates.first == "skill:claude-code:b")
     }
 
-    @Test func manage_from_the_picker_shows_its_conflict_after_the_picker_closes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let fake = try FakeRunnerClient()
-        fake.localResult = .success(twoGroups())
-        let m = model(fake, folder)
-        await m.start(); await m.scan()
-        m.openPicker(.manage)
-        let ids = try #require(m.picker).rows.map(\.id)
-        await m.manage(ids: ids)
-        #expect(m.picker == nil && m.pendingConflict == nil)
-        viewReportsDismissed(m.presentations)
-        #expect(m.pendingConflict?.candidates.first == "skill:claude-code:a")
-    }
-
     @Test func conflict_during_an_open_form_waits_for_the_form() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let inner = try FakeRunnerClient()
@@ -411,19 +356,6 @@ struct PresentationChainTests {
         #expect(f.calls.contains(.restore))
     }
 
-    @Test func a_dropped_picker_times_out_and_manage_opens_again() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
-        let m = model(try FakeRunnerClient(), folder, c)
-        await m.start(); await m.scan()
-        m.openPicker(.manage)
-        #expect(m.picker != nil)
-        try await waitUntil { m.picker == nil }
-        #expect(m.picker == nil)
-        m.openPicker(.manage)
-        #expect(m.picker != nil)
-    }
-
     /// The host reports "shown" only from the confirmation sheet's
     /// onAppear, which never runs for a dropped sheet: so no didShow here.
     @Test func a_dropped_remove_confirmation_times_out_cancels_and_remove_asks_again() async throws {
@@ -458,17 +390,6 @@ struct PresentationChainTests {
         #expect(m.pendingRestore)
     }
 
-    @Test func cancel_picker_leaves_no_stale_state() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = model(try FakeRunnerClient(), folder)
-        await m.start(); await m.scan()
-        m.openPicker(.manage)
-        m.cancelPicker()
-        viewReportsDismissed(m.presentations)
-        #expect(m.presentations.isIdle)
-        #expect(m.presentations.queue.isEmpty)
-        #expect(m.picker == nil && m.pendingRemove == nil && m.confirmFlagged == nil)
-    }
 }
 
 /// I2: the form and teams buttons do nothing while a runner command runs.
@@ -556,7 +477,7 @@ struct ConfirmationTests {
             #expect(c.choice(for: .returnKey) == .cancel)
             #expect(c.choice(for: .escape) == .cancel)
         }
-        #expect(m.confirmation(for: .picker(PickerModel(mode: .manage, rows: []))) == nil)
+        #expect(m.confirmation(for: .flaggedConfirm([])) == nil)
     }
 
     @Test func return_on_remove_does_not_remove() async throws {

@@ -35,20 +35,9 @@ struct PresentationHost: ViewModifier {
         case .flaggedConfirm(let rows):
             FlaggedConfirmSheet(
                 rows: rows,
-                onManageAll: { Task { await model.manageAll() } },
-                onChoose: { model.chooseFromFlagged() },
+                confirmTitle: model.flaggedConfirmButtonTitle,
+                onConfirm: { Task { await model.confirmFlaggedManage() } },
                 onCancel: { model.cancelFlagged() })
-        case .picker(let picker):
-            PickerSheet(picker: picker, isBusy: model.isBusy,
-                        onConfirm: { ids in
-                            switch picker.mode {
-                            case .manage: Task { await model.manage(ids: ids) }
-                            case .turnOff: Task { await model.perform(.turnOff, on: ids) }
-                            case .turnOn: Task { await model.perform(.turnOn, on: ids) }
-                            case .remove: model.requestRemove(ids)
-                            }
-                        },
-                        onCancel: { model.cancelPicker() })
         case .upgrade(let reason):
             UpgradeSheet(reason: reason,
                          onRequestDemo: { model.requestDemoFromUpgrade() },

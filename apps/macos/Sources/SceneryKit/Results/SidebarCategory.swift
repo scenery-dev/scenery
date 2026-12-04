@@ -34,15 +34,16 @@ extension ResultsSections {
                          items: inventory.items.filter { category.includes($0.kind) })
     }
 
-    /// The per-client sections of one category, grouped and ordered as `make`.
+    /// The per-client sections of one category (protected items left out), grouped and ordered as `make`.
     public static func make(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true) -> [ClientSection] {
-        make(filtered(inventory, by: category), managementAllowed: managementAllowed, actionsAllowed: actionsAllowed)
+        make(filtered(visible(inventory), by: category), managementAllowed: managementAllowed, actionsAllowed: actionsAllowed)
     }
 
-    /// The count beside each sidebar row; `.all` is every item.
-    public static func categoryCounts(_ inventory: Inventory) -> [SidebarCategory: Int] {
-        Dictionary(uniqueKeysWithValues: SidebarCategory.allCases.map { category in
+    /// The count beside each sidebar row; `.all` is every listed item (protected ones are not listed).
+    public static func categoryCounts(_ full: Inventory) -> [SidebarCategory: Int] {
+        let inventory = visible(full)
+        return Dictionary(uniqueKeysWithValues: SidebarCategory.allCases.map { category in
             (category, inventory.items.filter { category.includes($0.kind) }.count)
         })
     }

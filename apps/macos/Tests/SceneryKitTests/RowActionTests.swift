@@ -64,20 +64,6 @@ struct RowActionTests {
         #expect(!AppStateStore(folder: folder).load().questionAnswered)
     }
 
-    @Test func picker_menu_entries_follow_what_qualifies() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let m = await scanned(try fake(local: "local-disable.json"), folder)
-        #expect(m.hasRows(for: .turnOff))
-        #expect(m.hasRows(for: .remove))
-        #expect(!m.hasRows(for: .turnOn))  // nothing was turned off by Scenery
-    }
-
-    @Test func empty_picker_texts_are_per_mode() {
-        let texts = [PickerMode.manage, .turnOff, .turnOn, .remove].map { Copy.pickerEmpty(for: $0) }
-        #expect(Set(texts).count == 4)
-        #expect(Copy.pickerEmpty(for: .turnOn) == "Nothing here can be turned on.")
-    }
 
     @Test func dismissing_the_alert_by_any_route_clears_the_pending_remove() async throws {
         let folder = tempFolder()

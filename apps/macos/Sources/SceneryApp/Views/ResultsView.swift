@@ -18,7 +18,7 @@ struct ResultsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
                     titleRow(inventory)
-                    Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
+                    Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
                         .font(Theme.Font.small)
                         .foregroundColor(Theme.textMuted)
                     if model.lastSummary != nil || model.actionMessage != nil {
@@ -37,7 +37,7 @@ struct ResultsView: View {
 
     @ViewBuilder private func content(_ inventory: Inventory, _ sections: [ClientSection], _ width: CGFloat) -> some View {
         if sections.isEmpty {
-            if inventory.items.isEmpty {
+            if ResultsSections.visible(inventory).items.isEmpty {
                 EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
             } else {
                 EmptyStateCard(symbol: SidebarView.symbols[model.sidebarSelection] ?? "tray",
@@ -75,20 +75,10 @@ struct ResultsView: View {
                     .foregroundColor(Theme.textMuted)
             }
             CollapsedManageButton(model: model)
-            selectMenu
-            Button(Copy.text(.scanAgain), action: onScanAgain)
+            Button(Copy.text(.refresh), action: onScanAgain)
                 .buttonStyle(ScnButtonStyle(.secondary))
                 .disabled(isBusy)
         }
-    }
-
-    private var selectMenu: some View {
-        PopUpMenuButton(title: Copy.text(.selectMenu), variant: .secondary, items: [
-            .init(title: Copy.text(.turnOff), isEnabled: model.hasRows(for: .turnOff)) { model.openPicker(.turnOff) },
-            .init(title: Copy.text(.turnOn), isEnabled: model.hasRows(for: .turnOn)) { model.openPicker(.turnOn) },
-            .init(title: Copy.text(.remove), isEnabled: model.hasRows(for: .remove)) { model.openPicker(.remove) },
-        ])
-        .disabled(isBusy)
     }
 
     private var footer: some View {

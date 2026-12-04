@@ -23,9 +23,9 @@ struct PluginTurnOnTests {
             #expect(r.actions == [.turnOn], "managementAllowed \(allowed)")
             #expect(r.stateText == Copy.text(.stateOff))
         }
-        let turnOn = PickerModel.make(.turnOn, inventory: try Fixtures.inventory("inventory-disabled.json"))
-        #expect(turnOn.rows.map(\.id).contains(acme))
-        #expect(!turnOn.rows.map(\.id).contains(userOff))
+        let rows = ResultsSections.make(try Fixtures.inventory("inventory-disabled.json"), managementAllowed: true).flatMap(\.rows)
+        #expect(rows.first { $0.id == acme }?.actions == [.turnOn])
+        #expect(rows.first { $0.id == userOff }?.actions.contains(.turnOn) == false)
 
         let back = try item("inventory-unmanaged.json", acme)
         #expect(back.state == .unmanaged)
@@ -105,11 +105,8 @@ struct OldDaemonGuardTests {
         let rows = ResultsSections.make(inventory, managementAllowed: m.managementAllowed, actionsAllowed: m.rowActionsAllowed)
             .flatMap(\.rows)
         #expect(rows.allSatisfy { $0.actions.isEmpty })
-        for mode in [PickerMode.manage, .turnOff, .turnOn, .remove] {
-            m.openPicker(mode)
-            #expect(m.picker?.rows.isEmpty ?? true, "\(mode)")
-            m.cancelPicker()
-        }
+        m.selectAll()
+        #expect(m.selectableIDs.isEmpty && m.selection.isEmpty && m.bulkActions.isEmpty)
         await m.perform(.turnOn, on: [acme])
         #expect(m.lastSummary == nil)
     }
