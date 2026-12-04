@@ -5,6 +5,7 @@ import SwiftUI
 /// registry, and "Restore original setup" (`scenery uninstall --yes`,
 /// hidden when MDM manages Scenery) with the runner's plain output.
 struct StatusView: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: AppModel
 
     var body: some View {
@@ -88,7 +89,7 @@ struct StatusView: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.theadBackground))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
-                .stroke(Theme.border, lineWidth: Theme.Metric.hairline))
+                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.hairline))
         }
     }
 }

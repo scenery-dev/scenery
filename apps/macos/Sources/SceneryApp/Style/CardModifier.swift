@@ -1,6 +1,11 @@
 import SceneryKit
 import SwiftUI
 
+extension ColorSchemeContrast {
+    /// Increase Contrast: borders use the muted text colour.
+    var scnBorder: Color { self == .increased ? Theme.textMuted : Theme.border }
+}
+
 private struct ScnCard: ViewModifier {
     let padding: EdgeInsets
     @Environment(\.colorSchemeContrast) private var contrast
@@ -17,6 +22,7 @@ private struct ScnCard: ViewModifier {
 
 private struct ScnNotice: ViewModifier {
     let tone: ChipTone
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
@@ -24,7 +30,7 @@ private struct ScnNotice: ViewModifier {
             .padding(.vertical, Theme.Metric.gapMedium)
             .padding(.horizontal, Theme.Metric.gapLarge)
             .background(shape.fill(tone.fill))
-            .overlay(shape.stroke(tone == .gray ? Theme.border : tone.foreground, lineWidth: Theme.Metric.borderWidth))
+            .overlay(shape.stroke(tone == .gray ? (contrast == .increased ? Theme.textMuted : Theme.border) : tone.foreground, lineWidth: Theme.Metric.borderWidth))
     }
 }
 

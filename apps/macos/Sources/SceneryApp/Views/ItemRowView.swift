@@ -131,8 +131,7 @@ struct ItemRowView: View {
     }
 
     private var checkChip: some View {
-        ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 3)
-            .help(row.checkText)
+        CheckCell(text: row.checkText, tone: row.checkTone)
     }
 
     private var stateCell: some View {

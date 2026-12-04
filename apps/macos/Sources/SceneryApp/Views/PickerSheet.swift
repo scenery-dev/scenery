@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Tick the items to act on. Flagged rows show their findings inline.
 struct PickerSheet: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     @State var picker: PickerModel
     let isBusy: Bool
     let onConfirm: ([String]) -> Void
@@ -25,8 +26,8 @@ struct PickerSheet: View {
                                 Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
                                     .lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 8)
-                                ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 2)
-                                    .help(row.checkText)
+                                CheckCell(text: row.checkText, tone: row.checkTone)
+                                    .frame(maxWidth: 260, alignment: .leading)
                             }
                         }
                         .padding(.vertical, Theme.Metric.cellVertical)
@@ -36,7 +37,7 @@ struct PickerSheet: View {
             }
             .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
-                .stroke(Theme.border, lineWidth: Theme.Metric.borderWidth))
+                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.borderWidth))
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
                 Button(Copy.text(.cancel), action: onCancel)
@@ -79,6 +80,7 @@ struct PickerSheet: View {
 
 /// Shown before "Manage all" when the basic check flagged something.
 struct FlaggedConfirmSheet: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let rows: [RowPresentation]
     let onManageAll: () -> Void
     let onChoose: () -> Void
@@ -98,8 +100,8 @@ struct FlaggedConfirmSheet: View {
                             Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
                                 .lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 8)
-                            ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 2)
-                                .help(row.checkText)
+                            CheckCell(text: row.checkText, tone: row.checkTone)
+                                .frame(maxWidth: 260, alignment: .leading)
                         }
                         .padding(.vertical, Theme.Metric.cellVertical)
                         .padding(.horizontal, Theme.Metric.cellHorizontal)
@@ -108,7 +110,7 @@ struct FlaggedConfirmSheet: View {
             }
             .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
-                .stroke(Theme.border, lineWidth: Theme.Metric.borderWidth))
+                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.borderWidth))
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
                 Button(Copy.text(.cancel), action: onCancel)

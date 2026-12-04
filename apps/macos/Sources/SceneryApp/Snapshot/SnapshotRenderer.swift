@@ -26,6 +26,8 @@ enum SnapshotRenderer {
 
     private struct Scenario {
         let name: String
+        /// Sheets are drawn at their own fitted size (as a window sheet is), not stretched to the window.
+        var fit = false
         let make: () async throws -> AnyView
     }
 
@@ -52,9 +54,11 @@ enum SnapshotRenderer {
             // Let the model's own tasks settle before drawing.
             await settle(0.3)
             for dark in [false, true] {
-                for (suffix, size) in sizes {
+                for (suffix, size) in sizes where !(scenario.fit && !suffix.isEmpty) {
                     let file = directory.appendingPathComponent("\(scenario.name)-\(dark ? "dark" : "light")\(suffix).png")
-                    do { try await draw(view, size: size, dark: dark, to: file) } catch {
+                    do {
+                        try await draw(view, size: scenario.fit ? nil : size, dark: dark, to: file)
+                    } catch {
                         FileHandle.standardError.write(Data("failed \(file.lastPathComponent): \(error)\n".utf8))
                         failures += 1
                     }
@@ -105,8 +109,15 @@ enum SnapshotRenderer {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
-    private static func draw(_ view: AnyView, size: CGSize, dark: Bool, to file: URL) async throws {
+    private static func draw(_ view: AnyView, size fixed: CGSize?, dark: Bool, to file: URL) async throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        var size = fixed ?? CGSize(width: 520, height: 360)
+        if fixed == nil {
+            let probe = NSHostingView(rootView: view)
+            probe.appearance = appearance
+            let fit = probe.fittingSize
+            size = CGSize(width: max(fit.width, 100), height: max(fit.height, 100))
+        }
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = appearance
@@ -173,16 +184,28 @@ enum SnapshotRenderer {
 
     private struct FixtureHandover: HandoverClient {
         let statusFile: String
+        /// Canned answers for the states that need a runner reply (nothing here runs a real command).
+        var installFailure: String?
+        var signInWaitsForever = false
+        var uninstallOutput: String?
+        private struct Waiting: SignInHandle {
+            func wait() async -> Int32 { try? await Task.sleep(nanoseconds: 3_600_000_000_000); return 1 }
+            func cancel() {}
+        }
         func status() async throws -> RunnerStatus { try SnapshotRenderer.decode(RunnerStatus.self, statusFile) }
         func installAgent() async throws -> CommandOutput {
-            CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: Data(), stderr: Data())
+            CommandOutput(exitCode: installFailure == nil ? 0 : 1, terminatedBySignal: false, stdout: Data(),
+                          stderr: Data((installFailure ?? "").utf8))
         }
-        func signIn() throws -> SignInHandle { throw RunnerError.launchFailed("snapshot") }
+        func signIn() throws -> SignInHandle {
+            if signInWaitsForever { return Waiting() }
+            throw RunnerError.launchFailed("snapshot")
+        }
         func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
             AgentRemoval(schema: 1, removed: false, presence: .none, message: "")
         }
         func fullUninstall() async throws -> CommandOutput {
-            CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: Data(), stderr: Data())
+            CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: Data((uninstallOutput ?? "").utf8), stderr: Data())
         }
     }
 
@@ -193,7 +216,8 @@ enum SnapshotRenderer {
 
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
-                   status: String? = nil, started: Bool = true) async throws -> AppModel {
+                   status: String? = nil, started: Bool = true,
+                   handover: ((FixtureHandover) -> FixtureHandover)? = nil) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -203,7 +227,7 @@ enum SnapshotRenderer {
                 runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local),
                 scans: scans, appState: AppStateStore(folder: folder),
                 appVersion: "2.8.3", machineName: { nil },
-                handover: status.map { FixtureHandover(statusFile: $0) },
+                handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
                 bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home)
             if started { await model.start() }
             return model
@@ -213,7 +237,7 @@ enum SnapshotRenderer {
     private static func inventory(_ file: String) throws -> Inventory { try decode(Inventory.self, file) }
 
     private static func sheet<V: View>(_ v: V) -> AnyView {
-        AnyView(ZStack { Theme.chrome; v })
+        AnyView(v)
     }
 
     private static func scenarios(_ c: Context) -> [Scenario] {
@@ -268,6 +292,34 @@ enum SnapshotRenderer {
                 m.showStatus()
                 return root(m)
             },
+            Scenario(name: "enable-sync-waiting") {
+                let m = try await c.model(status: "status-none.json") { var h = $0; h.signInWaitsForever = true; return h }
+                m.openEnable()
+                Task { await m.signInForSync() }
+                await settle(0.5)
+                return root(m)
+            },
+            Scenario(name: "enable-sync-failed") {
+                let m = try await c.model(status: "status-none.json") {
+                    var h = $0
+                    h.installFailure = "daemon install: could not write the launch agent (permission denied)."
+                    return h
+                }
+                m.openEnable()
+                await m.signInForSync()
+                return root(m)
+            },
+            Scenario(name: "status-uninstall-output") {
+                let m = try await c.model(status: "status-user-agent-signed-in.json") {
+                    var h = $0
+                    h.uninstallOutput = "Restoring skills...\n  restored 3 skills\nRemoved the launch agent.\nDone."
+                    return h
+                }
+                m.showStatus()
+                await settle(0.3)
+                await m.runStatusRestore()
+                return root(m)
+            },
             Scenario(name: "enable-sync") {
                 let m = try await c.model(status: "status-none.json")
                 m.openEnable()
@@ -278,53 +330,53 @@ enum SnapshotRenderer {
                 await m.restore()
                 return root(m)
             },
-            Scenario(name: "sheet-flagged-confirm") {
+            Scenario(name: "sheet-flagged-confirm", fit: true) {
                 let inv = try inventory("inventory-unmanaged.json")
                 let rows = inv.items.map { RowPresenter.make($0, managementAllowed: true) }.filter(\.flagged)
                 return sheet(FlaggedConfirmSheet(rows: rows, onManageAll: {}, onChoose: {}, onCancel: {}))
             },
-            Scenario(name: "sheet-picker-manage") {
+            Scenario(name: "sheet-picker-manage", fit: true) {
                 let inv = try inventory("inventory-unmanaged.json")
                 return sheet(PickerSheet(picker: PickerModel.make(.manage, inventory: inv), isBusy: false,
                                          onConfirm: { _ in }, onCancel: {}))
             },
-            Scenario(name: "sheet-picker-turn-off") {
+            Scenario(name: "sheet-picker-turn-off", fit: true) {
                 let inv = try inventory("inventory-managed.json")
                 return sheet(PickerSheet(picker: PickerModel.make(.turnOff, inventory: inv), isBusy: false,
                                          onConfirm: { _ in }, onCancel: {}))
             },
-            Scenario(name: "sheet-upgrade") {
+            Scenario(name: "sheet-upgrade", fit: true) {
                 sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))
             },
-            Scenario(name: "sheet-lead-form") {
+            Scenario(name: "sheet-lead-form", fit: true) {
                 let m = try await c.model()
                 m.openLeadForm(demo: false)
                 return sheet(LeadFormView(model: m))
             },
-            Scenario(name: "sheet-lead-form-errors") {
+            Scenario(name: "sheet-lead-form-errors", fit: true) {
                 let m = try await c.model()
                 m.openLeadForm(demo: false)
                 return sheet(LeadFormView(model: m, showErrors: true))
             },
-            Scenario(name: "sheet-report-saved") {
+            Scenario(name: "sheet-report-saved", fit: true) {
                 sheet(ReportSavedView(
                     outcome: LeadOutcome(reportURL: URL(fileURLWithPath: "/Users/you/Downloads/Scenery-report.html"),
                                          reportFailed: false), onClose: {}))
             },
-            Scenario(name: "sheet-conflict") {
+            Scenario(name: "sheet-conflict", fit: true) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 return sheet(ConflictSheet(
                     group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
                     onKeep: { _ in }, onCancel: {}))
             },
-            Scenario(name: "sheet-confirm-remove") {
+            Scenario(name: "sheet-confirm-remove", fit: true) {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 let id = try inventory("inventory-managed.json").items.first?.id ?? ""
                 guard let confirmation = m.confirmation(for: .removeConfirm([id])) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
-            Scenario(name: "sheet-confirm-restore") {
+            Scenario(name: "sheet-confirm-restore", fit: true) {
                 let m = try await c.model()
                 guard let confirmation = m.confirmation(for: .restoreConfirm) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))

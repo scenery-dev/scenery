@@ -24,7 +24,7 @@ public enum CopyKey: String, CaseIterable {
     case basicCheckScope, saveFailedNote
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
-    case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
+    case checkChipCritical, checkChipWarning, checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
@@ -140,6 +140,8 @@ public enum Copy {
         case .kindPlugin: return "plugin"
         case .kindMcp: return "MCP server"
         case .kindUnknown: return "other"
+        case .checkChipCritical: return "Critical"
+        case .checkChipWarning: return "Warning"
         case .checkNoIndicators: return "Basic check: no known indicators"
         case .checkIncomplete: return "Not fully checked"
         case .checkNotChecked: return "Not checked"
