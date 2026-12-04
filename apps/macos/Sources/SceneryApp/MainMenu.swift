@@ -25,6 +25,9 @@ enum MainMenu {
             item(.menuScanAgain, #selector(AppDelegate.scanAgain), "r", target: target),
             .separator(),
             item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
+            .separator(),
+            item(.statusButton, #selector(AppDelegate.showStatus), "", target: target),
+            item(.enableSync, #selector(AppDelegate.openEnableSync), "", target: target),
         ])
         bar.addItem(view)
         let window = submenu(Copy.text(.menuWindow), [

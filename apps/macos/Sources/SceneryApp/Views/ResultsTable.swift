@@ -101,7 +101,7 @@ struct EmptyStateCard: View {
                 .multilineTextAlignment(.center)
             Text(Copy.text(.sidebarEmptyHint))
                 .font(Theme.Font.meta)
-                .foregroundColor(Theme.textFaint)
+                .foregroundColor(Theme.textMuted)
         }
         .padding(.vertical, 40)
         .frame(maxWidth: .infinity)

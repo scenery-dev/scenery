@@ -27,7 +27,7 @@ struct ConflictSheet: View {
                                 Text(item.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                                     .lineLimit(1).truncationMode(.middle)
                                 let row = RowPresenter.make(item, managementAllowed: true)
-                                ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 2)
+                                CheckCell(text: row.checkText, tone: row.checkTone)
                             }
                         }
                         Spacer()

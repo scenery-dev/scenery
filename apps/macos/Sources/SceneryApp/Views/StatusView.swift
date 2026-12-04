@@ -78,6 +78,7 @@ struct StatusView: View {
             Text(Copy.format(.statusExitCode, Int(outcome.exitCode)))
                 .font(Theme.Font.mono)
                 .foregroundColor(outcome.exitCode == 0 ? Theme.textMuted : Theme.red)
+                .textSelection(.enabled)
             ScrollView {
                 Text(outcome.text)
                     .font(Theme.Font.mono)

@@ -61,6 +61,7 @@ struct RestoreReportView: View {
                 HStack {
                     Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
                         .lineLimit(1).truncationMode(.middle)
+                        .help(path).textSelection(.enabled)
                     Spacer(minLength: 12)
                     switch target {
                     case .url(let url), .nearestParent(let url):

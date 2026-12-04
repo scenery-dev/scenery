@@ -11,18 +11,20 @@ struct ScnTextFieldStyle: TextFieldStyle {
         let content: Content
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.colorSchemeContrast) private var contrast
+        @FocusState private var focused: Bool
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Theme.Metric.input)
             content
                 .textFieldStyle(.plain)
+                .focused($focused)
                 .font(Theme.Font.small)
                 .foregroundColor(Theme.text)
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)
                 .background(shape.fill(Theme.background))
-                .overlay(shape.stroke(contrast == .increased ? Theme.textMuted : Theme.border,
+                .overlay(shape.stroke(focused ? Theme.accent : (contrast == .increased ? Theme.textMuted : Theme.border),
                                       lineWidth: Theme.Metric.borderWidth))
                 .opacity(isEnabled ? 1 : Theme.Metric.disabledOpacity)
         }

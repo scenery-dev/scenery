@@ -2,8 +2,8 @@ import SceneryKit
 import SwiftUI
 
 /// The results screen's category list: a native source-list `List` with
-/// single selection and arrow-key navigation. Selected row: accent-dim fill,
-/// accent text, weight 600.
+/// single selection and arrow-key navigation. The list draws the selection
+/// itself, with the default foreground colours.
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
@@ -33,18 +33,16 @@ struct SidebarView: View {
                 .frame(width: 18)
                 .accessibilityHidden(true)
             Text(category.title)
-                .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                .font(.system(size: 14))
                 .lineLimit(1)
             Spacer(minLength: 4)
             Text("\(count)")
                 .font(Theme.Font.meta)
                 .monospacedDigit()
-                .foregroundColor(selected ? Theme.accent : Theme.textFaint)
+                .foregroundColor(selected ? nil : Theme.textMuted)
         }
-        .foregroundColor(selected ? Theme.accent : Theme.text)
         .padding(.vertical, 3)
         .padding(.horizontal, 6)
-        .background(RoundedRectangle(cornerRadius: Theme.Metric.control).fill(selected ? Theme.accentDim : Color.clear))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(category.title), \(count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count))")
@@ -52,6 +50,7 @@ struct SidebarView: View {
     }
 }
 
+#if DEBUG
 /// The sidebar and the screen side by side. The real window builds the same
 /// split with an `NSSplitViewController`; this is what the snapshot tool draws.
 struct ShellPreview: View {
@@ -67,3 +66,4 @@ struct ShellPreview: View {
         }
     }
 }
+#endif

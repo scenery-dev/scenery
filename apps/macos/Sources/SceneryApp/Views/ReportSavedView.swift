@@ -15,6 +15,7 @@ struct ReportSavedView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(url.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                     .lineLimit(1).truncationMode(.middle)
+                    .help(url.path).textSelection(.enabled)
                 HStack(spacing: Theme.Metric.gapSmall) {
                     Button(Copy.text(.reportOpen)) { ExternalLinks.openReport(url) }
                         .buttonStyle(ScnButtonStyle(.primary))

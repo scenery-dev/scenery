@@ -9,27 +9,38 @@ struct PopUpMenuButton: View {
         let title: String
         let isEnabled: Bool
         let action: () -> Void
+        /// Drawn in red (Remove).
+        var isDestructive = false
     }
 
     let title: String
     let variant: ScnButtonStyle.Variant
     let items: [Item]
+    /// An SF Symbol label instead of the title and chevron; the title stays its accessibility label and tooltip.
+    var symbol: String?
+    var size: ScnButtonStyle.Size = .md
     @StateObject private var presenter = MenuPresenter()
 
     var body: some View {
         Button {
             presenter.show(items)
         } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .accessibilityHidden(true)
+            if let symbol {
+                Image(systemName: symbol)
+                    .accessibilityLabel(title)
+                    .help(title)
+            } else {
+                HStack(spacing: 6) {
+                    Text(title)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
             }
         }
-        .buttonStyle(ScnButtonStyle(variant))
+        .buttonStyle(ScnButtonStyle(variant, size: size))
         .background(MenuAnchor(presenter: presenter))
-        .accessibilityHint(title)
+
     }
 }
 
@@ -48,6 +59,10 @@ final class MenuPresenter: NSObject, ObservableObject {
             entry.target = self
             entry.tag = index
             entry.isEnabled = item.isEnabled
+            if item.isDestructive {
+                entry.attributedTitle = NSAttributedString(
+                    string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
+            }
             menu.addItem(entry)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.height + 4 : -4), in: anchor)

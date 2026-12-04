@@ -13,12 +13,14 @@ enum SceneryApp {
         let app = NSApplication.shared
         // Hidden developer tool: draws every screen to PNGs and exits. Handled
         // before any window or delegate exists; nothing else reaches it.
+        #if DEBUG
         if let directory = SnapshotRenderer.requestedDirectory(CommandLine.arguments) {
             app.setActivationPolicy(.prohibited)
             Task { @MainActor in exit(await SnapshotRenderer.run(into: directory)) }
             app.run()
             return
         }
+        #endif
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -27,7 +29,7 @@ enum SceneryApp {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var shell: WindowShell?
     private var model: AppModel?
 
@@ -75,22 +77,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: View menu
 
     @objc func scanAgain() {
-        guard let model, canScanAgain else { return }
+        guard let model, model.canScanAgain else { return }
         Task { @MainActor in await model.scan() }
     }
 
     @objc func toggleSidebar() { shell?.toggleSidebar() }
 
-    /// Scan Again is on exactly when the results screen's Scan again button is.
-    private var canScanAgain: Bool {
-        guard let model else { return false }
-        return model.resultsShowing && !model.isBusy
+    @objc func showStatus() {
+        guard let model, model.canUse(.status) else { return }
+        model.showStatus()
+    }
+
+    @objc func openEnableSync() {
+        guard let model, model.canUse(.enableSync) else { return }
+        model.openEnable()
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(scanAgain):
-            return canScanAgain
+            return model?.canScanAgain ?? false
+        case #selector(showStatus):
+            return model?.canUse(.status) ?? false
+        case #selector(openEnableSync):
+            return model?.canUse(.enableSync) ?? false
         case #selector(toggleSidebar):
             item.title = Copy.text(shell?.sidebarCollapsed == false ? .menuHideSidebar : .menuShowSidebar)
             return shell?.sidebarAvailable ?? false

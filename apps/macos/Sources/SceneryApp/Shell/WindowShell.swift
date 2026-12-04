@@ -30,6 +30,8 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private var enableButton: NSButton?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
+    /// What the shell last set the sidebar to; a difference means the user dragged the divider.
+    private var appliedCollapsed = true
 
     override init() {
         window = NSWindow(
@@ -76,6 +78,7 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             DispatchQueue.main.async { self?.syncChrome() }
         }
         sidebar.isCollapsed = true
+        appliedCollapsed = true
         syncChrome()
     }
 
@@ -87,6 +90,7 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     func toggleSidebar() {
         guard sidebarAvailable, let item = sidebarItem else { return }
         item.isCollapsed.toggle()
+        appliedCollapsed = item.isCollapsed
         userCollapsed = item.isCollapsed
     }
 
@@ -95,17 +99,21 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     func syncChrome() {
         guard let model, let item = sidebarItem else { return }
         let show = model.resultsShowing
+        // Dragged shut (or open) by the user since the last sync: remember it.
+        if show, item.isCollapsed != appliedCollapsed { userCollapsed = item.isCollapsed }
         if !show, !item.isCollapsed { item.isCollapsed = true }
         if show, item.isCollapsed, !userCollapsed { item.isCollapsed = false }
+        appliedCollapsed = item.isCollapsed
         syncToolbarItems()
     }
 
     /// The trailing button the results header used to show: Enable sync, else Status.
     private var wantedTrailing: NSToolbarItem.Identifier? {
-        guard let model, model.resultsShowing else { return nil }
-        if model.enableVisible { return Item.enable }
-        if !model.managementAllowed { return Item.status }
-        return nil
+        switch model?.toolbarTrailing {
+        case .enableSync: return Item.enable
+        case .status: return Item.status
+        case nil: return nil
+        }
     }
 
     private func syncToolbarItems() {

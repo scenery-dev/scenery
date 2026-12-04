@@ -56,6 +56,35 @@ struct QuestionAndManageTests {
         return m
     }
 
+    @Test func can_scan_again_only_on_idle_results_with_no_sheet() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = model(try FakeRunnerClient(), folder)
+        await m.start()
+        #expect(!m.canScanAgain)  // welcome
+        await m.scan()
+        #expect(m.canScanAgain)  // idle results
+        m.presentations.present(.restoreConfirm)
+        #expect(!m.canScanAgain)  // a sheet is showing
+    }
+
+    @Test func can_scan_again_is_off_while_busy() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let fake = try FakeRunnerClient()
+        let suspending = SuspendingRunner(fake)
+        let m = model(suspending, folder)
+        await m.start()
+        await m.scan()
+        #expect(m.canScanAgain)
+        let task = Task { await m.manageAll() }
+        try await waitUntil { suspending.manageStarted }
+        #expect(m.isBusy)
+        #expect(!m.canScanAgain)
+        suspending.resume()
+        await task.value
+    }
+
     @Test func question_shows_after_first_scan() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }

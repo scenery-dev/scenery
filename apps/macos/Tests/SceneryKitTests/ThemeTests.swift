@@ -34,6 +34,7 @@ struct ThemeTests {
         expect(T.red, 0xDC2626, 0xFF4444)
         expect(T.redDim, 0xDC2626, 0.10, 0xFF4444, 0.12)
         expect(T.orange, 0xD97706, 0xF5A623)
+        expect(T.orangeText, 0xB45309, 0xF5A623)
         expect(T.orangeDim, 0xD97706, 0.10, 0xF5A623, 0.12)
     }
 

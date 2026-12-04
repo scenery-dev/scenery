@@ -25,7 +25,7 @@ struct ChipView: View {
             .padding(.horizontal, 7)
             .background(RoundedRectangle(cornerRadius: Theme.Metric.chip).fill(tone.fill))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.chip)
-                .stroke(tone == .gray ? (contrast == .increased ? Theme.textMuted : Theme.border) : tone.foreground, lineWidth: Theme.Metric.hairline))
+                .stroke(tone == .gray ? (contrast == .increased ? Theme.textMuted : Theme.border) : tone.stroke, lineWidth: Theme.Metric.hairline))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
     }
@@ -33,11 +33,12 @@ struct ChipView: View {
 
 /// The Check column's content: a short severity chip (red or orange only,
 /// none for "no findings" or "not checked") and the existing check sentence
-/// as ordinary text under the chip's side, up to three lines.
+/// as ordinary text under the chip's side, up to three lines in sheets.
 struct CheckCell: View {
     let text: String
     let tone: CheckTone
-    var lines: Int = 3
+    /// Sheets cap the sentence; the results table lets rows grow (`nil`).
+    var lines: Int? = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

@@ -18,6 +18,8 @@ public struct LeadOutcome: Equatable {
     }
 }
 
+public enum ToolbarTrailing: Equatable { case status, enableSync }
+
 public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
 
 /// What `scenery uninstall --yes` printed (it has no `--json`).
@@ -274,9 +276,23 @@ public final class AppModel: ObservableObject {
     /// sidebar and the toolbar's Status / Enable sync buttons show only then.
     public var resultsShowing: Bool { !isStarting && route == .results && saved != nil }
 
-    /// The inventory narrowed to the selected sidebar row (what the table shows).
-    public var visibleInventory: Inventory? {
-        saved.map { ResultsSections.filtered($0.snapshot.inventory, by: sidebarSelection) }
+    /// A sheet or alert is on screen, closing or about to show.
+    public var presentationActive: Bool { !presentations.isIdle }
+
+    /// Scan again (button and menu item): on the results screen, nothing running, no sheet showing.
+    public var canScanAgain: Bool { resultsShowing && !isBusy && !presentationActive }
+
+    /// The toolbar's trailing button: Enable sync when it is offered, else Status when management is off.
+    public var toolbarTrailing: ToolbarTrailing? {
+        guard resultsShowing else { return nil }
+        if enableVisible { return .enableSync }
+        if !managementAllowed { return .status }
+        return nil
+    }
+
+    /// The View menu items for those buttons: the same rule, and nothing running, no sheet showing.
+    public func canUse(_ trailing: ToolbarTrailing) -> Bool {
+        toolbarTrailing == trailing && !isBusy && !presentationActive
     }
 
     /// "Enable sync with Scenery" (otherwise the Status button).

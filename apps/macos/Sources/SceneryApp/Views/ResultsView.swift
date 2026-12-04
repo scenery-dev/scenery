@@ -109,12 +109,12 @@ struct ResultsView: View {
             }
             Text(Copy.text(.basicCheckScope))
                 .font(Theme.Font.note)
-                .foregroundColor(Theme.textFaint)
+                .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             if saveFailed {
                 Text(Copy.text(.saveFailedNote))
                     .font(Theme.Font.note)
-                    .foregroundColor(Theme.textFaint)
+                    .foregroundColor(Theme.textMuted)
             }
         }
     }

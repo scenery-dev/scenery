@@ -66,6 +66,8 @@ public enum Theme {
         public static let redDim = ThemeToken(
             light: ThemeShade(0xDC2626, alpha: 0.10), dark: ThemeShade(0xFF4444, alpha: 0.12))
         public static let orange = ThemeToken(light: ThemeShade(0xD97706), dark: ThemeShade(0xF5A623))
+        /// Orange as text: darker in light mode for contrast on the tinted fill.
+        public static let orangeText = ThemeToken(light: ThemeShade(0xB45309), dark: ThemeShade(0xF5A623))
         public static let orangeDim = ThemeToken(
             light: ThemeShade(0xD97706, alpha: 0.10), dark: ThemeShade(0xF5A623, alpha: 0.12))
         public static let text = ThemeToken(light: ThemeShade(0x0F172A), dark: ThemeShade(0xFAFAFA))
@@ -94,6 +96,7 @@ public enum Theme {
     public static let red = Tokens.red.color
     public static let redDim = Tokens.redDim.color
     public static let orange = Tokens.orange.color
+    public static let orangeText = Tokens.orangeText.color
     public static let orangeDim = Tokens.orangeDim.color
 
     // Text
@@ -169,12 +172,15 @@ public enum ChipTone: Equatable, CaseIterable {
     public var foreground: Color {
         switch self {
         case .green: return Theme.green
-        case .orange: return Theme.orange
+        case .orange: return Theme.orangeText
         case .red: return Theme.red
         case .blue: return Theme.accent
         case .gray: return Theme.textMuted
         }
     }
+
+    /// The chip's border: the tone's own colour (orange keeps its lighter border).
+    public var stroke: Color { self == .orange ? Theme.orange : foreground }
 
     public var fill: Color {
         switch self {

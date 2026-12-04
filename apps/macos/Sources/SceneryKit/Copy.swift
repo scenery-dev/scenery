@@ -11,7 +11,7 @@ public enum CopyKey: String, CaseIterable {
 
     // Window shell
     case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
-    case columnName, columnClient, columnCheck, columnState, columnActions
+    case columnName, columnClient, columnCheck, columnState, columnActions, moreActions
 
     // Welcome
     case welcomeTitle
@@ -111,6 +111,7 @@ public enum Copy {
         case .columnCheck: return "Check"
         case .columnState: return "State"
         case .columnActions: return "Actions"
+        case .moreActions: return "More actions"
         case .sidebarCountOne: return "1 item"
         case .sidebarCountMany: return "%d items"
 

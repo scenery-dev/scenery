@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SceneryKit
 import SwiftUI
@@ -95,7 +96,6 @@ enum SnapshotRenderer {
         guard let frameView = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
         frameView.layoutSubtreeIfNeeded()
         await settle(0.2)
-        func dump(_ v: NSView, _ d: Int) { print(String(repeating: " ", count: d), type(of: v), v.frame, v.isHidden); v.subviews.forEach { dump($0, d + 1) } }
         guard let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -384,3 +384,4 @@ enum SnapshotRenderer {
         ]
     }
 }
+#endif

@@ -25,8 +25,8 @@ struct TableColumns: Equatable {
         let usable = width - 2 * inset
         // Each mode: the width its fixed columns take, and the least the check column may have.
         let tries: [(Mode, CGFloat, CGFloat)] = [
-            (.full, clientWidth + stateWidth + actions + 4 * gap, 190),
-            (.noClient, stateWidth + actions + 3 * gap, 170),
+            (.full, clientWidth + stateWidth + actions + 4 * gap, 170),
+            (.noClient, stateWidth + actions + 3 * gap, 160),
         ]
         let nameMin: CGFloat = 150
         for (mode, fixed, checkMin) in tries where usable - fixed >= nameMin + checkMin {
@@ -56,11 +56,23 @@ enum RowActionButtons {
         }
     }
 
-    /// The width the row's buttons need (labels at 13pt semibold, 12pt padding each side).
+    /// The row's primary action, shown inline.
+    static func primary(_ row: RowPresentation) -> (action: RowAction, title: String)? { items(row).first }
+
+    /// The actions behind the row's More button.
+    static func overflow(_ row: RowPresentation) -> [(action: RowAction, title: String)] {
+        Array(items(row).dropFirst())
+    }
+
+    static let moreWidth: CGFloat = 36
+
+    /// The width the row's inline buttons need (labels at 13pt semibold, 12pt padding each
+    /// side): the primary action, then the More button when there are other actions.
     static func width(_ row: RowPresentation) -> CGFloat {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let widths = items(row).map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) + 28 }
-        return widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * 8
+        let primary = primary(row).map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) + 28 } ?? 0
+        guard !overflow(row).isEmpty else { return primary }
+        return primary + (primary > 0 ? 8 : 0) + moreWidth
     }
 }
 
@@ -124,6 +136,7 @@ struct ItemRowView: View {
                 .foregroundColor(Theme.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .textSelection(.enabled)
             if columns.mergesState { stateCell }
             if columns.mergesCheck { checkChip }
         }
@@ -131,7 +144,7 @@ struct ItemRowView: View {
     }
 
     private var checkChip: some View {
-        CheckCell(text: row.checkText, tone: row.checkTone)
+        CheckCell(text: row.checkText, tone: row.checkTone, lines: nil)
     }
 
     private var stateCell: some View {
@@ -143,6 +156,8 @@ struct ItemRowView: View {
         if row.actions.contains(.teamsFeature) {
             Button { onAction(.teamsFeature) } label: {
                 ChipView(text: Copy.text(.stateTeamsFeature), tone: ChipTone(for: RowChipState.teamsFeature))
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isBusy)
@@ -158,10 +173,22 @@ struct ItemRowView: View {
 
     private var actionsCell: some View {
         HStack(spacing: 8) {
-            ForEach(RowActionButtons.items(row), id: \.title) { item in
-                Button(item.title) { onAction(item.action) }
-                    .buttonStyle(ScnButtonStyle(.outline(RowActionButtons.color(item.action))))
+            if let primary = RowActionButtons.primary(row) {
+                Button(primary.title) { onAction(primary.action) }
+                    .buttonStyle(ScnButtonStyle(.outline(RowActionButtons.color(primary.action))))
                     .lineLimit(1)
+                    .fixedSize()
+                    .disabled(isBusy)
+            }
+            let more = RowActionButtons.overflow(row)
+            if !more.isEmpty {
+                PopUpMenuButton(
+                    title: Copy.text(.moreActions), variant: .secondary,
+                    items: more.map { item in
+                        PopUpMenuButton.Item(title: item.title, isEnabled: !isBusy,
+                                             action: { onAction(item.action) }, isDestructive: item.action == .remove)
+                    },
+                    symbol: "ellipsis", size: .sm)
                     .fixedSize()
                     .disabled(isBusy)
             }
