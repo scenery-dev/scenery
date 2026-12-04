@@ -1,0 +1,261 @@
+import AppKit
+import SceneryKit
+import SwiftUI
+
+/// Developer tool, reachable only through the hidden launch argument
+/// `--render-snapshots <dir>` (see `SceneryApp.main`). Renders every screen
+/// and sheet from the package's runner fixtures, off-screen, in light and
+/// dark at 1000x640 and at the minimum window size, and writes one PNG each
+/// into `<dir>`. Needs no screen-recording or accessibility permission (it
+/// draws views into bitmaps, never captures the screen). Its only writes
+/// are the PNGs and a scratch folder inside `<dir>` that is removed at the end.
+@MainActor
+enum SnapshotRenderer {
+    static let argument = "--render-snapshots"
+
+    /// The directory after the argument, or nil when the argument is absent.
+    static func requestedDirectory(_ arguments: [String]) -> URL? {
+        guard let i = arguments.firstIndex(of: argument), arguments.indices.contains(i + 1) else { return nil }
+        return URL(fileURLWithPath: arguments[i + 1], isDirectory: true)
+    }
+
+    private static let sizes: [(suffix: String, size: CGSize)] = [
+        ("", CGSize(width: 1000, height: 640)),
+        ("-min", CGSize(width: 720, height: 480)),
+    ]
+
+    private struct Scenario {
+        let name: String
+        let make: () async throws -> AnyView
+    }
+
+    /// Returns the exit code.
+    static func run(into directory: URL) async -> Int32 {
+        let fm = FileManager.default
+        let scratch = directory.appendingPathComponent(".snapshot-scratch", isDirectory: true)
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            FileHandle.standardError.write(Data("cannot create \(directory.path): \(error)\n".utf8))
+            return 1
+        }
+        defer { try? fm.removeItem(at: scratch) }
+        let context = Context(scratch: scratch)
+        var failures = 0
+        for scenario in scenarios(context) {
+            let view: AnyView
+            do { view = try await scenario.make() } catch {
+                FileHandle.standardError.write(Data("skipped \(scenario.name): \(error)\n".utf8))
+                failures += 1
+                continue
+            }
+            // Let the model's own tasks settle before drawing.
+            await settle(0.3)
+            for dark in [false, true] {
+                for (suffix, size) in sizes {
+                    let file = directory.appendingPathComponent("\(scenario.name)-\(dark ? "dark" : "light")\(suffix).png")
+                    do { try await draw(view, size: size, dark: dark, to: file) } catch {
+                        FileHandle.standardError.write(Data("failed \(file.lastPathComponent): \(error)\n".utf8))
+                        failures += 1
+                    }
+                }
+            }
+        }
+        return failures == 0 ? 0 : 1
+    }
+
+    private static func settle(_ seconds: TimeInterval) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private static func draw(_ view: AnyView, size: CGSize, dark: Bool, to file: URL) async throws {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = appearance
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: AnyView(view.frame(width: size.width, height: size.height)))
+        hosting.appearance = appearance
+        hosting.frame = NSRect(origin: .zero, size: size)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        await settle(0.2)
+        hosting.layoutSubtreeIfNeeded()
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: file, options: .atomic)
+        window.contentView = nil
+    }
+
+    // MARK: Fixtures and models
+
+    /// `apps/macos/`, found from this source file (the tool runs from a package build).
+    private nonisolated static let fixtures: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // Snapshot
+        .deletingLastPathComponent()  // SceneryApp
+        .deletingLastPathComponent()  // Sources
+        .deletingLastPathComponent()  // apps/macos
+        .appendingPathComponent("Fixtures/runner")
+
+    private nonisolated static func fixtureData(_ file: String) throws -> Data {
+        guard let data = FileManager.default.contents(atPath: fixtures.appendingPathComponent(file).path) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return data
+    }
+
+    private nonisolated static func decode<T: Decodable>(_ type: T.Type, _ file: String) throws -> T {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try d.decode(type, from: fixtureData(file))
+    }
+
+    private nonisolated static func snapshot(_ file: String) throws -> InventorySnapshot {
+        let raw = try fixtureData(file)
+        return InventorySnapshot(inventory: try decode(Inventory.self, file), raw: raw)
+    }
+
+    private struct FixtureRunner: RunnerClient {
+        let inventoryFile: String
+        let localFile: String
+
+        func inventory() async throws -> InventorySnapshot { try SnapshotRenderer.snapshot(inventoryFile) }
+        private func local() throws -> LocalCommandResult {
+            LocalCommandResult(report: try SnapshotRenderer.decode(LocalReport.self, localFile), exitCode: 0)
+        }
+        func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult { try local() }
+        func disable(_ ids: [String]) async throws -> LocalCommandResult { try local() }
+        func enable(_ ids: [String]) async throws -> LocalCommandResult { try local() }
+        func remove(_ ids: [String]) async throws -> LocalCommandResult { try local() }
+        func restore() async throws -> LocalCommandResult { try local() }
+    }
+
+    private struct FixtureHandover: HandoverClient {
+        let statusFile: String
+        func status() async throws -> RunnerStatus { try SnapshotRenderer.decode(RunnerStatus.self, statusFile) }
+        func installAgent() async throws -> CommandOutput {
+            CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: Data(), stderr: Data())
+        }
+        func signIn() throws -> SignInHandle { throw RunnerError.launchFailed("snapshot") }
+        func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
+            AgentRemoval(schema: 1, removed: false, presence: .none, message: "")
+        }
+        func fullUninstall() async throws -> CommandOutput {
+            CommandOutput(exitCode: 0, terminatedBySignal: false, stdout: Data(), stderr: Data())
+        }
+    }
+
+    @MainActor private final class Context {
+        let scratch: URL
+        private var counter = 0
+        init(scratch: URL) { self.scratch = scratch }
+
+        /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
+        func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
+                   status: String? = nil, started: Bool = true) async throws -> AppModel {
+            counter += 1
+            let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
+            let scans = ScanStore(folder: folder)
+            if let inventory { _ = try scans.save(try SnapshotRenderer.snapshot(inventory)) }
+            let home = scratch.appendingPathComponent("home\(counter)", isDirectory: true)
+            let model = AppModel(
+                runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local),
+                scans: scans, appState: AppStateStore(folder: folder),
+                appVersion: "2.8.3", machineName: { nil },
+                handover: status.map { FixtureHandover(statusFile: $0) },
+                bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home)
+            if started { await model.start() }
+            return model
+        }
+    }
+
+    private static func inventory(_ file: String) throws -> Inventory { try decode(Inventory.self, file) }
+
+    private static func sheet<V: View>(_ v: V) -> AnyView {
+        AnyView(ZStack { Theme.chrome; v })
+    }
+
+    private static func scenarios(_ c: Context) -> [Scenario] {
+        func root(_ model: AppModel) -> AnyView { AnyView(RootView(model: model)) }
+        return [
+            Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
+            Scenario(name: "results-unmanaged") { root(try await c.model()) },
+            Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
+            Scenario(name: "results-disabled") { root(try await c.model(inventory: "inventory-disabled.json")) },
+            Scenario(name: "results-error") {
+                let m = try await c.model()
+                m.error = .timedOut(command: "inventory")
+                return root(m)
+            },
+            Scenario(name: "status-signed-in") {
+                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                m.showStatus()
+                return root(m)
+            },
+            Scenario(name: "status-old-daemon") {
+                let m = try await c.model(status: "status-brew-old-daemon.json")
+                m.showStatus()
+                return root(m)
+            },
+            Scenario(name: "enable-sync") {
+                let m = try await c.model(status: "status-none.json")
+                m.openEnable()
+                return root(m)
+            },
+            Scenario(name: "restore-report") {
+                let m = try await c.model(inventory: "inventory-managed.json", local: "local-restore.json")
+                await m.restore()
+                return root(m)
+            },
+            Scenario(name: "sheet-flagged-confirm") {
+                let inv = try inventory("inventory-unmanaged.json")
+                let rows = inv.items.map { RowPresenter.make($0, managementAllowed: true) }.filter(\.flagged)
+                return sheet(FlaggedConfirmSheet(rows: rows, onManageAll: {}, onChoose: {}, onCancel: {}))
+            },
+            Scenario(name: "sheet-picker-manage") {
+                let inv = try inventory("inventory-unmanaged.json")
+                return sheet(PickerSheet(picker: PickerModel.make(.manage, inventory: inv), isBusy: false,
+                                         onConfirm: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-picker-turn-off") {
+                let inv = try inventory("inventory-managed.json")
+                return sheet(PickerSheet(picker: PickerModel.make(.turnOff, inventory: inv), isBusy: false,
+                                         onConfirm: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-upgrade") {
+                sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))
+            },
+            Scenario(name: "sheet-lead-form") {
+                let m = try await c.model()
+                m.openLeadForm(demo: false)
+                return sheet(LeadFormView(model: m))
+            },
+            Scenario(name: "sheet-report-saved") {
+                sheet(ReportSavedView(
+                    outcome: LeadOutcome(reportURL: URL(fileURLWithPath: "/Users/you/Downloads/Scenery-report.html"),
+                                         reportFailed: false), onClose: {}))
+            },
+            Scenario(name: "sheet-conflict") {
+                let report = try decode(LocalReport.self, "local-manage-conflict.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
+                    onKeep: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-confirm-remove") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                let id = try inventory("inventory-managed.json").items.first?.id ?? ""
+                guard let confirmation = m.confirmation(for: .removeConfirm([id])) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-restore") {
+                let m = try await c.model()
+                guard let confirmation = m.confirmation(for: .restoreConfirm) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+        ]
+    }
+}

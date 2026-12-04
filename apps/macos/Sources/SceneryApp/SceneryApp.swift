@@ -11,6 +11,14 @@ import SwiftUI
 enum SceneryApp {
     static func main() {
         let app = NSApplication.shared
+        // Hidden developer tool: draws every screen to PNGs and exits. Handled
+        // before any window or delegate exists; nothing else reaches it.
+        if let directory = SnapshotRenderer.requestedDirectory(CommandLine.arguments) {
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in exit(await SnapshotRenderer.run(into: directory)) }
+            app.run()
+            return
+        }
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -23,7 +31,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = MainMenu.make()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
@@ -32,7 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = Copy.text(.appName)
         window.isRestorable = false
         window.isReleasedWhenClosed = false
-        window.backgroundColor = NSColor(Theme.background)
         let folder = AppFolder.standard()
         // Read once, here; every client gets the same registry.
         let registry = AppConfig.registry()
@@ -63,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }))
         Task { @MainActor in await model.start() }
         self.model = model
-        window.contentView = NSHostingView(rootView: RootView(model: model).preferredColorScheme(.dark))
+        window.contentView = NSHostingView(rootView: RootView(model: model))
         window.center()
         window.makeKeyAndOrderFront(nil)
         self.window = window

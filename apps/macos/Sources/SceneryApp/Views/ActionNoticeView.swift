@@ -14,7 +14,7 @@ struct ActionNoticeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line)
-                            .font(Theme.small)
+                            .font(Theme.Font.small)
                             .foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -25,8 +25,8 @@ struct ActionNoticeView: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.card)
-            .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard).stroke(Theme.divider))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.border))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
         }
     }
 }

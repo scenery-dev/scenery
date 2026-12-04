@@ -13,18 +13,18 @@ struct ResultsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(Copy.text(.resultsTitle))
-                    .font(Theme.heading(28))
+                    .font(Theme.Font.pageTitle)
                     .foregroundColor(Theme.text)
                 Text(ResultsModel.scannedText(inventory))
-                    .font(Theme.mono)
-                    .foregroundColor(Theme.textCaption)
+                    .font(Theme.Font.mono)
+                    .foregroundColor(Theme.textMuted)
                     .help(ResultsModel.scannedAbsolute(inventory))
                 Spacer()
                 if isBusy {
                     ProgressView().controlSize(.small)
                     Text(Copy.text(.scanning))
-                        .font(Theme.mono)
-                        .foregroundColor(Theme.textCaption)
+                        .font(Theme.Font.mono)
+                        .foregroundColor(Theme.textMuted)
                 }
                 Menu(Copy.text(.selectMenu)) {
                     Button(Copy.text(.turnOff)) { model.openPicker(.turnOff) }
@@ -47,8 +47,8 @@ struct ResultsView: View {
                 }
             }
             Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
-                .font(Theme.mono)
-                .foregroundColor(Theme.textSupporting)
+                .font(Theme.Font.mono)
+                .foregroundColor(Theme.textMuted)
             if model.lastSummary != nil || model.actionMessage != nil {
                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                  onDismiss: model.dismissSummary)
@@ -56,8 +56,8 @@ struct ResultsView: View {
             QuestionBar(model: model)
             if inventory.items.isEmpty {
                 Text(Copy.text(.emptyInventory))
-                    .font(Theme.small)
-                    .foregroundColor(Theme.textSupporting)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.textMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             List {
@@ -85,18 +85,18 @@ struct ResultsView: View {
                 if model.restoreAvailable {
                     Button(Copy.text(.restoreButton)) { model.requestRestore() }
                         .buttonStyle(.borderless)
-                        .foregroundColor(Theme.textSupporting)
+                        .foregroundColor(Theme.textMuted)
                         .disabled(isBusy)
                 }
             }
             Text(Copy.text(.basicCheckScope))
-                .font(Theme.mono)
-                .foregroundColor(Theme.textCaption)
+                .font(Theme.Font.mono)
+                .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             if saveFailed {
                 Text(Copy.text(.saveFailedNote))
-                    .font(Theme.mono)
-                    .foregroundColor(Theme.textCaption)
+                    .font(Theme.Font.mono)
+                    .foregroundColor(Theme.textMuted)
             }
         }
         .padding(24)

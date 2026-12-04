@@ -11,17 +11,17 @@ struct RestoreReportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title)
-                .font(Theme.heading(28))
+                .font(Theme.Font.pageTitle)
                 .foregroundColor(Theme.text)
             Text(RestoreReportBuilder.body(report))
-                .font(Theme.body)
-                .foregroundColor(Theme.textSupporting)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if !report.setAside.isEmpty { setAsideBlock }
-                    if !report.failures.isEmpty { noticeList(report.failures, color: Theme.critical) }
-                    if !report.lines.isEmpty { noticeList(report.lines, color: Theme.textSecondary) }
+                    if !report.failures.isEmpty { noticeList(report.failures, color: Theme.red) }
+                    if !report.lines.isEmpty { noticeList(report.lines, color: Theme.text) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -48,20 +48,20 @@ struct RestoreReportView: View {
     private var setAsideBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Copy.text(.restoreSetAsideIntro))
-                .font(Theme.small)
+                .font(Theme.Font.small)
                 .foregroundColor(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(report.setAside, id: \.self) { path in
                 let target = RestoreReportBuilder.revealTarget(
                     path, home: FileManager.default.homeDirectoryForCurrentUser)
                 HStack {
-                    Text(path).font(Theme.mono).foregroundColor(Theme.text)
+                    Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
                     Spacer(minLength: 12)
                     switch target {
                     case .url(let url), .nearestParent(let url):
                         Button(Copy.text(.showInFinder)) { ExternalLinks.revealInFinder(url) }
                     case .missing:
-                        Text(Copy.text(.restoreNotThere)).font(Theme.mono).foregroundColor(Theme.textCaption)
+                        Text(Copy.text(.restoreNotThere)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                     case .none:
                         EmptyView()
                     }
@@ -71,8 +71,8 @@ struct RestoreReportView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card)
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard).stroke(Theme.accent.opacity(0.6)))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.accent.opacity(0.6)))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
     }
 
     private func noticeList(_ notices: [ItemNotice], color: Color) -> some View {
@@ -80,9 +80,9 @@ struct RestoreReportView: View {
             ForEach(Array(notices.enumerated()), id: \.offset) { _, n in
                 VStack(alignment: .leading, spacing: 2) {
                     if !n.id.isEmpty {
-                        Text(ActionSummarizer.displayName(n.id)).font(Theme.small).foregroundColor(Theme.text)
+                        Text(ActionSummarizer.displayName(n.id)).font(Theme.Font.small).foregroundColor(Theme.text)
                     }
-                    Text(n.text).font(Theme.mono).foregroundColor(color)
+                    Text(n.text).font(Theme.Font.mono).foregroundColor(color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

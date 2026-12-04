@@ -17,15 +17,15 @@ struct RootView: View {
             if let notice = model.launchNotice {
                 HStack(alignment: .firstTextBaseline) {
                     Text(notice)
-                        .font(Theme.small)
-                        .foregroundColor(Theme.textSecondary)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
                 }
                 .padding(12)
                 .background(Theme.card)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
                 .padding([.horizontal, .top], 24)
             }
             screen
@@ -41,7 +41,7 @@ struct RootView: View {
             VStack(spacing: 12) {
                 Spacer()
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.checkingThisMac)).font(Theme.mono).foregroundColor(Theme.textCaption)
+                Text(Copy.text(.checkingThisMac)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                 Spacer()
             }
             .frame(maxWidth: .infinity)

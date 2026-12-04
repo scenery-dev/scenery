@@ -10,30 +10,30 @@ struct EnableSyncView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(Copy.text(.enableSync))
-                .font(Theme.heading(28))
+                .font(Theme.Font.pageTitle)
                 .foregroundColor(Theme.text)
             if let inventory = model.saved?.snapshot.inventory {
                 Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
-                    .font(Theme.mono)
-                    .foregroundColor(Theme.textSupporting)
+                    .font(Theme.Font.mono)
+                    .foregroundColor(Theme.textMuted)
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach([CopyKey.enableLine1, .enableLine2, .enableLine3], id: \.self) { key in
                     Text(Copy.text(key))
-                        .font(Theme.body)
-                        .foregroundColor(Theme.textSecondary)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(Copy.text(.enableLine4))
-                    .font(Theme.small)
-                    .foregroundColor(Theme.textSupporting)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Button(Copy.text(.requestDemo)) { model.requestDemoFromEnable() }
                 .buttonStyle(.link)
                 .disabled(enable.isRunning)
             }
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.mono).foregroundColor(Theme.textCaption)
+                Text(notice).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
             }
             outcome
             Spacer()
@@ -63,17 +63,17 @@ struct EnableSyncView: View {
         case .waitingForBrowser:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.enableWaiting)).font(Theme.body).foregroundColor(Theme.accent)
+                Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.accent)
             }
         case .failed(let text):
             Text(text)
-                .font(Theme.body)
-                .foregroundColor(Theme.textSecondary)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
         case .cancelled:
             Text(enable.failureText ?? Copy.text(.enableSignInFailed))
-                .font(Theme.body)
-                .foregroundColor(Theme.textSecondary)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
         case .explaining, .done:
             EmptyView()

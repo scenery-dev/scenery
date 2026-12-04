@@ -11,7 +11,7 @@ struct UpgradeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(headline)
-                .font(Theme.heading(20))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

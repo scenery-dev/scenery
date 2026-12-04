@@ -10,7 +10,7 @@ struct LeadFormView: View {
         let flow = model.leadFlow
         VStack(alignment: .leading, spacing: 12) {
             Text(Copy.text(flow?.savesReport == true ? .leadTitleReport : .leadTitleDemo))
-                .font(Theme.heading(20))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
             TextField(Copy.text(.leadName), text: binding(\.name))
             TextField(Copy.text(.leadEmail), text: binding(\.email))
@@ -21,14 +21,14 @@ struct LeadFormView: View {
                 Toggle(Copy.text(.leadMachineName), isOn: binding(\.includeMachineName))
             }
             if showErrors, let errors = flow?.form.errors, !errors.isEmpty {
-                ForEach(errors, id: \.self) { Text($0).font(Theme.small).foregroundColor(Theme.critical) }
+                ForEach(errors, id: \.self) { Text($0).font(Theme.Font.small).foregroundColor(Theme.red) }
             }
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.mono).foregroundColor(Theme.textCaption)
+                Text(notice).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
             }
             Text(Copy.text(.leadSmallPrint))
-                .font(Theme.mono)
-                .foregroundColor(Theme.textCaption)
+                .font(Theme.Font.mono)
+                .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

@@ -11,22 +11,22 @@ struct PickerSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(Theme.heading(24))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
             if picker.rows.isEmpty {
                 Text(Copy.pickerEmpty(for: picker.mode))
-                    .font(Theme.small)
-                    .foregroundColor(Theme.textSupporting)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.textMuted)
             }
             List {
                 ForEach(picker.rows) { row in
                     Toggle(isOn: binding(row.id)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(row.name).font(Theme.body).foregroundColor(Theme.text)
+                            Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
                             Text(row.checkText)
-                                .font(Theme.mono)
-                                .foregroundColor(row.checkTone == .critical ? Theme.critical
-                                    : (row.checkTone == .warning ? Theme.accent : Theme.textCaption))
+                                .font(Theme.Font.mono)
+                                .foregroundColor(row.checkTone == .critical ? Theme.red
+                                    : (row.checkTone == .warning ? Theme.orange : Theme.textMuted))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -81,18 +81,18 @@ struct FlaggedConfirmSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(Copy.text(.confirmTitle))
-                .font(Theme.heading(24))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
             Text(Copy.text(.confirmBody))
-                .font(Theme.small)
-                .foregroundColor(Theme.textSupporting)
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.textMuted)
             List {
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(row.name).font(Theme.body).foregroundColor(Theme.text)
+                        Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
                         Text(row.checkText)
-                            .font(Theme.mono)
-                            .foregroundColor(row.checkTone == .critical ? Theme.critical : Theme.accent)
+                            .font(Theme.Font.mono)
+                            .foregroundColor(row.checkTone == .critical ? Theme.red : Theme.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

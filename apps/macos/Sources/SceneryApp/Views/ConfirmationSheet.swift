@@ -12,11 +12,11 @@ struct ConfirmationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(confirmation.title)
-                .font(Theme.heading(20))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
             Text(confirmation.message)
-                .font(Theme.body)
-                .foregroundColor(Theme.textSecondary)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 // Escape: not drawn, only its shortcut.
@@ -27,7 +27,7 @@ struct ConfirmationSheet: View {
                     .accessibilityHidden(true)
                 Spacer()
                 Button(confirmation.confirmLabel, role: .destructive) { onAnswer(.confirm) }
-                    .foregroundColor(Theme.critical)
+                    .foregroundColor(Theme.red)
                 // Return.
                 Button(confirmation.cancelLabel) { onAnswer(confirmation.choice(for: .returnKey)) }
                     .keyboardShortcut(.defaultAction)

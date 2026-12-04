@@ -12,7 +12,7 @@ struct ConflictSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(Copy.format(.conflictTitle, ActionSummarizer.displayName(group.candidates.first ?? "")))
-                .font(Theme.heading(22))
+                .font(Theme.Font.dialogTitle)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(group.candidates, id: \.self) { id in
@@ -20,15 +20,15 @@ struct ConflictSheet: View {
                 Button(action: { choice = id }) {
                     HStack(alignment: .top, spacing: 8) {
                         Text(choice == id ? "✓" : "→")
-                            .font(Theme.mono)
-                            .foregroundColor(choice == id ? Theme.accent : Theme.textCaption)
+                            .font(Theme.Font.mono)
+                            .foregroundColor(choice == id ? Theme.accent : Theme.textMuted)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.map { ResultsSections.clientTitle($0.client) } ?? id)
-                                .font(Theme.body).foregroundColor(Theme.text)
+                                .font(Theme.Font.body).foregroundColor(Theme.text)
                             if let item = item {
-                                Text(item.path).font(Theme.mono).foregroundColor(Theme.textCaption)
+                                Text(item.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                                 Text(RowPresenter.make(item, managementAllowed: true).checkText)
-                                    .font(Theme.mono).foregroundColor(Theme.textSupporting)
+                                    .font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -37,8 +37,8 @@ struct ConflictSheet: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.card)
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard)
-                        .stroke(choice == id ? Theme.accent : Theme.divider))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card)
+                        .stroke(choice == id ? Theme.accent : Theme.border))
                 }
                 .buttonStyle(.plain)
             }

@@ -11,6 +11,11 @@ public struct LeadOutcome: Equatable {
     public var reportURL: URL?
     /// The user picked a file but writing it failed.
     public var reportFailed: Bool
+
+    public init(reportURL: URL? = nil, reportFailed: Bool) {
+        self.reportURL = reportURL
+        self.reportFailed = reportFailed
+    }
 }
 
 public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }

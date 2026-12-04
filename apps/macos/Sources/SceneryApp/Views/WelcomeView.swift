@@ -8,11 +8,11 @@ struct WelcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text(Copy.text(.welcomeTitle))
-                .font(Theme.heading(40))
+                .font(Theme.Font.pageTitle)
                 .foregroundColor(Theme.text)
             Text(Copy.text(.welcomeBody))
-                .font(Theme.bodyLarge)
-                .foregroundColor(Theme.textSupporting)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(Copy.text(.scanButton), action: onScan)
@@ -22,8 +22,8 @@ struct WelcomeView: View {
                 if isBusy {
                     ProgressView().controlSize(.small)
                     Text(Copy.text(.scanning))
-                        .font(Theme.mono)
-                        .foregroundColor(Theme.textCaption)
+                        .font(Theme.Font.mono)
+                        .foregroundColor(Theme.textMuted)
                 }
             }
             .padding(.top, 8)

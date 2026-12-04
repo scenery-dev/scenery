@@ -11,7 +11,7 @@ struct ErrorBanner: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(message ?? Copy.message(for: error))
-                .font(Theme.small)
+                .font(Theme.Font.small)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -22,7 +22,7 @@ struct ErrorBanner: View {
         }
         .padding(12)
         .background(Theme.card)
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard).stroke(Theme.divider))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.border))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
     }
 }

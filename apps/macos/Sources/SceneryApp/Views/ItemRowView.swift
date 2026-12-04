@@ -11,22 +11,22 @@ struct ItemRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(row.name)
-                    .font(Theme.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                 Text(row.kindLabel)
-                    .font(Theme.mono)
-                    .foregroundColor(Theme.textCaption)
+                    .font(Theme.Font.mono)
+                    .foregroundColor(Theme.textMuted)
                 Spacer(minLength: 8)
                 if row.actions.contains(.teamsFeature) {
                     Button(Copy.text(.stateTeamsFeature)) { onAction(.teamsFeature) }
                         .buttonStyle(.borderless)
-                        .font(Theme.mono)
+                        .font(Theme.Font.mono)
                         .foregroundColor(Theme.accent)
                         .disabled(isBusy)
                 } else if !row.stateText.isEmpty {
                     Text(row.stateText)
-                        .font(Theme.mono)
-                        .foregroundColor(Theme.textSupporting)
+                        .font(Theme.Font.mono)
+                        .foregroundColor(Theme.textMuted)
                 }
                 if row.actions.contains(.manage) {
                     Button(Copy.text(.pickerManageButton)) { onAction(.manage) }.disabled(isBusy)
@@ -47,12 +47,12 @@ struct ItemRowView: View {
                 }
             }
             Text(row.path)
-                .font(Theme.mono)
-                .foregroundColor(Theme.textCaption)
+                .font(Theme.Font.mono)
+                .foregroundColor(Theme.textMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(row.checkText)
-                .font(Theme.mono)
+                .font(Theme.Font.mono)
                 .foregroundColor(color(row.checkTone))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -61,10 +61,10 @@ struct ItemRowView: View {
 
     private func color(_ tone: CheckTone) -> Color {
         switch tone {
-        case .neutral: return Theme.textSupporting
-        case .warning: return Theme.accent
-        case .critical: return Theme.critical
-        case .muted: return Theme.textCaption
+        case .neutral: return Theme.textMuted
+        case .warning: return Theme.orange
+        case .critical: return Theme.red
+        case .muted: return Theme.textMuted
         }
     }
 }
