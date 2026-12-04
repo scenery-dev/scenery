@@ -15,17 +15,17 @@ struct RootView: View {
                     .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
             if let notice = model.launchNotice {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(notice)
                         .font(Theme.Font.small)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
+                    Spacer(minLength: 12)
                     Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 }
-                .padding(12)
-                .background(Theme.card)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .blue)
                 .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
             screen

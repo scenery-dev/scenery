@@ -10,20 +10,19 @@ struct UpgradeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(headline)
-                .font(Theme.Font.dialogTitle)
-                .foregroundColor(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            ScnDialogTitle(headline)
+            HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
                 Button(Copy.text(.close), action: onClose)
+                    .buttonStyle(ScnButtonStyle(.secondary))
                 Button(Copy.text(.enableSync), action: onEnableSync)
+                    .buttonStyle(ScnButtonStyle(.secondary))
                 Button(Copy.text(.requestDemo), action: onRequestDemo)
+                    .buttonStyle(ScnButtonStyle(.primary))
             }
         }
-        .padding(24)
+        .scnSheet()
         .frame(minWidth: 460)
-        .background(Theme.background)
     }
 
     private var headline: String {

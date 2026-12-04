@@ -8,9 +8,11 @@ struct StatusView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        ScnCardScreen {
+        VStack(alignment: .leading, spacing: 16) {
             Text(Copy.text(.statusTitle))
                 .font(Theme.Font.pageTitle)
+                .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             if let message = model.actionMessage {
                 Text(message).font(Theme.Font.body).foregroundColor(Theme.textMuted)
@@ -23,13 +25,14 @@ struct StatusView: View {
             } else if model.handedOver {
                 Text(Copy.text(.statusSignedIn)).font(Theme.Font.body).foregroundColor(Theme.text)
             }
-            Spacer()
             HStack {
                 if model.uninstallOutcome != nil {
                     Spacer()
                     Button(Copy.text(.restoreDone)) { model.closeUninstallOutcome() }
+                        .buttonStyle(ScnButtonStyle(.primary))
                 } else {
                     Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
+                        .buttonStyle(ScnButtonStyle(.secondary))
                         .disabled(model.isBusy)
                     Spacer()
                     if model.isBusy { ProgressView().controlSize(.small) }
@@ -38,23 +41,23 @@ struct StatusView: View {
                     }
                     if model.restoreOnStatusVisible && (model.status?.hasRunner == true || model.handedOver) {
                         Button(Copy.text(.restoreButton)) { model.requestStatusRestore() }
-                            .buttonStyle(.borderless)
-                            .foregroundColor(Theme.textMuted)
+                            .buttonStyle(ScnButtonStyle(.danger))
                             .disabled(model.isBusy)
                     }
                 }
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func details(_ p: StatusPresentation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(p.account).font(Theme.Font.body).foregroundColor(Theme.text)
             if let notice = p.notice {
-                Text(notice).font(Theme.Font.body).foregroundColor(Theme.accent)
+                Text(notice).font(Theme.Font.small).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scnNotice(tone: .blue)
             }
             ForEach([p.sync, p.managed, p.lastSync].compactMap { $0 }, id: \.self) { line in
                 Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
@@ -70,7 +73,7 @@ struct StatusView: View {
 
     private func uninstallBlock(_ outcome: UninstallOutcome) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(Copy.text(.statusUninstallTitle)).font(Theme.Font.dialogTitle).foregroundColor(Theme.text)
+            ScnDialogTitle(Copy.text(.statusUninstallTitle))
             Text(Copy.format(.statusExitCode, Int(outcome.exitCode)))
                 .font(Theme.Font.mono)
                 .foregroundColor(outcome.exitCode == 0 ? Theme.textMuted : Theme.red)
@@ -81,9 +84,11 @@ struct StatusView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: 280)
             .padding(12)
-            .background(Theme.card)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.theadBackground))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
+                .stroke(Theme.border, lineWidth: Theme.Metric.hairline))
         }
     }
 }

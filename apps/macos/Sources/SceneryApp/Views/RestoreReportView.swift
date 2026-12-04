@@ -9,35 +9,39 @@ struct RestoreReportView: View {
     let report: RestoreReportModel
 
     var body: some View {
+        ScnCardScreen(maxWidth: 640) {
         VStack(alignment: .leading, spacing: 16) {
             Text(title)
                 .font(Theme.Font.pageTitle)
+                .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             Text(RestoreReportBuilder.body(report))
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if !report.setAside.isEmpty { setAsideBlock }
-                    if !report.failures.isEmpty { noticeList(report.failures, color: Theme.red) }
-                    if !report.lines.isEmpty { noticeList(report.lines, color: Theme.text) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // The card screen scrolls as a whole when the report is long.
+            VStack(alignment: .leading, spacing: 16) {
+                if !report.setAside.isEmpty { setAsideBlock }
+                if !report.failures.isEmpty { noticeList(report.failures, color: Theme.red) }
+                if !report.lines.isEmpty { noticeList(report.lines, color: Theme.text) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Spacer()
                 if report.failures.isEmpty {
                     Button(Copy.text(.restoreDone)) { model.finishRestore() }
+                        .buttonStyle(ScnButtonStyle(.primary))
                 } else {
                     Button(Copy.text(.restoreBackToResults)) { Task { await model.backToResults() } }
+                        .buttonStyle(ScnButtonStyle(.secondary))
                         .disabled(model.isBusy)
                     Button(Copy.text(.tryAgain)) { Task { await model.restore() } }
+                        .buttonStyle(ScnButtonStyle(.primary))
                         .disabled(model.isBusy)
                 }
             }
         }
-        .padding(24)
+        }
     }
 
     private var title: String {
@@ -49,17 +53,19 @@ struct RestoreReportView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Copy.text(.restoreSetAsideIntro))
                 .font(Theme.Font.small)
-                .foregroundColor(Theme.accent)
+                .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(report.setAside, id: \.self) { path in
                 let target = RestoreReportBuilder.revealTarget(
                     path, home: FileManager.default.homeDirectoryForCurrentUser)
                 HStack {
                     Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                        .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 12)
                     switch target {
                     case .url(let url), .nearestParent(let url):
                         Button(Copy.text(.showInFinder)) { ExternalLinks.revealInFinder(url) }
+                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     case .missing:
                         Text(Copy.text(.restoreNotThere)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
                     case .none:
@@ -68,15 +74,12 @@ struct RestoreReportView: View {
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card)
-        .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.accent.opacity(0.6)))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+        .scnNotice(tone: .blue)
     }
 
     private func noticeList(_ notices: [ItemNotice], color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(notices.enumerated()), id: \.offset) { _, n in
                 VStack(alignment: .leading, spacing: 2) {
                     if !n.id.isEmpty {

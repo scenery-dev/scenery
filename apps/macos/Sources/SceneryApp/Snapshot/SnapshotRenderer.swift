@@ -301,6 +301,11 @@ enum SnapshotRenderer {
                 m.openLeadForm(demo: false)
                 return sheet(LeadFormView(model: m))
             },
+            Scenario(name: "sheet-lead-form-errors") {
+                let m = try await c.model()
+                m.openLeadForm(demo: false)
+                return sheet(LeadFormView(model: m, showErrors: true))
+            },
             Scenario(name: "sheet-report-saved") {
                 sheet(ReportSavedView(
                     outcome: LeadOutcome(reportURL: URL(fileURLWithPath: "/Users/you/Downloads/Scenery-report.html"),

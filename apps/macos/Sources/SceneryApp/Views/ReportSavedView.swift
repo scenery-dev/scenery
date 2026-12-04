@@ -8,32 +8,34 @@ struct ReportSavedView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(Copy.text(.leadThanks))
-                .font(Theme.Font.dialogTitle)
-                .foregroundColor(Theme.text)
+            ScnDialogTitle(Copy.text(.leadThanks))
             if let url = outcome.reportURL {
                 Text(Copy.text(.reportSavedTitle)).font(Theme.Font.body).foregroundColor(Theme.text)
                 Text(Copy.text(.reportSavedBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(url.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
-                HStack {
+                    .lineLimit(1).truncationMode(.middle)
+                HStack(spacing: Theme.Metric.gapSmall) {
                     Button(Copy.text(.reportOpen)) { ExternalLinks.openReport(url) }
+                        .buttonStyle(ScnButtonStyle(.primary))
                     Button(Copy.text(.showInFinder)) { ExternalLinks.revealInFinder(url) }
+                        .buttonStyle(ScnButtonStyle(.secondary))
                     SharePicker(file: url).fixedSize()
                 }
             } else if outcome.reportFailed {
-                Text(Copy.text(.reportSaveFailed)).font(Theme.Font.small).foregroundColor(Theme.red)
+                Text(Copy.text(.reportSaveFailed)).font(Theme.Font.small).foregroundColor(Theme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scnNotice(tone: .red)
             }
             HStack {
                 Button(Copy.text(.reportSiteLink)) { ExternalLinks.openScenerySite() }
-                    .buttonStyle(.borderless)
-                    .foregroundColor(Theme.accent)
+                    .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
                 Spacer()
                 Button(Copy.text(.close), action: onClose)
+                    .buttonStyle(ScnButtonStyle(.secondary))
             }
         }
-        .padding(24)
+        .scnSheet()
         .frame(minWidth: 460)
-        .background(Theme.background)
     }
 }

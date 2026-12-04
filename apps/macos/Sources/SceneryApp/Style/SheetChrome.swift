@@ -1,0 +1,72 @@
+import SceneryKit
+import SwiftUI
+
+/// Sheet surface: card background, 24pt padding. Sheets draw their own
+/// buttons; the keyboard shortcuts stay on the buttons themselves.
+private struct ScnSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(24)
+            .background(Theme.card)
+    }
+}
+
+extension View {
+    func scnSheet() -> some View { modifier(ScnSheet()) }
+}
+
+/// A sheet's or card's dialog title (20pt heavy).
+struct ScnDialogTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text)
+            .font(Theme.Font.dialogTitle)
+            .foregroundColor(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Micro uppercase label above a form field.
+struct ScnFieldLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased())
+            .font(Theme.Font.micro)
+            .kerning(Theme.Metric.microTracking)
+            .foregroundColor(Theme.textMuted)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A full-window screen: one centred card on the page background.
+struct ScnCardScreen<Content: View>: View {
+    let maxWidth: CGFloat
+    let content: Content
+
+    init(maxWidth: CGFloat = 560, @ViewBuilder content: () -> Content) {
+        self.maxWidth = maxWidth
+        self.content = content()
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    content
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .scnCard(padding: EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24))
+                        .frame(maxWidth: maxWidth)
+                    Spacer(minLength: 0)
+                }
+                .padding(Theme.Metric.pagePadding)
+                .frame(width: geo.size.width, alignment: .center)
+                .frame(minHeight: geo.size.height)
+            }
+        }
+        .background(Theme.background)
+    }
+}

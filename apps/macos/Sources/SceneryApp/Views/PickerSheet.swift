@@ -10,38 +10,44 @@ struct PickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(Theme.Font.dialogTitle)
-                .foregroundColor(Theme.text)
+            ScnDialogTitle(title)
             if picker.rows.isEmpty {
                 Text(Copy.pickerEmpty(for: picker.mode))
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
             }
-            List {
-                ForEach(picker.rows) { row in
-                    Toggle(isOn: binding(row.id)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
-                            Text(row.checkText)
-                                .font(Theme.Font.mono)
-                                .foregroundColor(row.checkTone == .critical ? Theme.red
-                                    : (row.checkTone == .warning ? Theme.orange : Theme.textMuted))
-                                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(picker.rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 { Divider().background(Theme.borderSubtle) }
+                        Toggle(isOn: binding(row.id)) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 8)
+                                ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 2)
+                                    .help(row.checkText)
+                            }
                         }
+                        .padding(.vertical, Theme.Metric.cellVertical)
+                        .padding(.horizontal, Theme.Metric.cellHorizontal)
                     }
                 }
             }
-            HStack {
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
+                .stroke(Theme.border, lineWidth: Theme.Metric.borderWidth))
+            HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
                 Button(Copy.text(.cancel), action: onCancel)
+                    .buttonStyle(ScnButtonStyle(.secondary))
                 Button(buttonLabel) { onConfirm(picker.selectedIds) }
+                    .buttonStyle(ScnButtonStyle(picker.mode == .remove ? .danger : .primary))
                     .disabled(isBusy || picker.selected.isEmpty)
             }
         }
-        .padding(24)
+        .scnSheet()
         .frame(minWidth: 520, minHeight: 420)
-        .background(Theme.background)
     }
 
     private var title: String {
@@ -80,32 +86,40 @@ struct FlaggedConfirmSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(Copy.text(.confirmTitle))
-                .font(Theme.Font.dialogTitle)
-                .foregroundColor(Theme.text)
+            ScnDialogTitle(Copy.text(.confirmTitle))
             Text(Copy.text(.confirmBody))
                 .font(Theme.Font.small)
                 .foregroundColor(Theme.textMuted)
-            List {
-                ForEach(rows) { row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
-                        Text(row.checkText)
-                            .font(Theme.Font.mono)
-                            .foregroundColor(row.checkTone == .critical ? Theme.red : Theme.orange)
-                            .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 { Divider().background(Theme.borderSubtle) }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            ChipView(text: row.checkText, tone: ChipTone(for: row.checkTone), lines: 2)
+                                .help(row.checkText)
+                        }
+                        .padding(.vertical, Theme.Metric.cellVertical)
+                        .padding(.horizontal, Theme.Metric.cellHorizontal)
                     }
                 }
             }
-            HStack {
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
+                .stroke(Theme.border, lineWidth: Theme.Metric.borderWidth))
+            HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
                 Button(Copy.text(.cancel), action: onCancel)
+                    .buttonStyle(ScnButtonStyle(.secondary))
                 Button(Copy.text(.choose), action: onChoose)
+                    .buttonStyle(ScnButtonStyle(.secondary))
                 Button(Copy.text(.manageAll), action: onManageAll)
+                    .buttonStyle(ScnButtonStyle(.primary))
             }
         }
-        .padding(24)
+        .scnSheet()
         .frame(minWidth: 520, minHeight: 360)
-        .background(Theme.background)
     }
 }

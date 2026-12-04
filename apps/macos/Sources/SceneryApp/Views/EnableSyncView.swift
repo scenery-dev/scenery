@@ -8,13 +8,15 @@ struct EnableSyncView: View {
     @ObservedObject var enable: EnableModel
 
     var body: some View {
+        ScnCardScreen {
         VStack(alignment: .leading, spacing: 16) {
             Text(Copy.text(.enableSync))
                 .font(Theme.Font.pageTitle)
+                .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             if let inventory = model.saved?.snapshot.inventory {
                 Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
-                    .font(Theme.Font.mono)
+                    .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -29,29 +31,30 @@ struct EnableSyncView: View {
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Button(Copy.text(.requestDemo)) { model.requestDemoFromEnable() }
-                .buttonStyle(.link)
+                .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
                 .disabled(enable.isRunning)
             }
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                Text(notice).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
             }
             outcome
-            Spacer()
             HStack {
                 Button(Copy.text(.enableBack)) { model.closeEnable() }
+                    .buttonStyle(ScnButtonStyle(.secondary))
                     .disabled(enable.isRunning)
                 Spacer()
                 if enable.phase == .waitingForBrowser {
                     Button(Copy.text(.cancel)) { model.cancelEnable() }
+                        .buttonStyle(ScnButtonStyle(.secondary))
                 } else {
                     Button(Copy.text(.enableSignIn)) { Task { await model.signInForSync() } }
+                        .buttonStyle(ScnButtonStyle(.primary))
                         .disabled(enable.isRunning)
                         .keyboardShortcut(.defaultAction)
                 }
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     @ViewBuilder private var outcome: some View {
@@ -63,18 +66,22 @@ struct EnableSyncView: View {
         case .waitingForBrowser:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.accent)
+                Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.textMuted)
             }
         case .failed(let text):
             Text(text)
-                .font(Theme.Font.body)
+                .font(Theme.Font.small)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .red)
         case .cancelled:
             Text(enable.failureText ?? Copy.text(.enableSignInFailed))
-                .font(Theme.Font.body)
+                .font(Theme.Font.small)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .red)
         case .explaining, .done:
             EmptyView()
         }
