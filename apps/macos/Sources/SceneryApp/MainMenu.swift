@@ -3,7 +3,7 @@ import SceneryKit
 
 /// The menu bar: app, Edit and Window menus with the standard actions.
 enum MainMenu {
-    static func make() -> NSMenu {
+    static func make(target: AnyObject) -> NSMenu {
         let bar = NSMenu()
         bar.addItem(submenu(Copy.text(.appName), [
             item(.menuHide, #selector(NSApplication.hide(_:)), "h"),
@@ -21,6 +21,12 @@ enum MainMenu {
             item(.menuPaste, #selector(NSText.paste(_:)), "v"),
             item(.menuSelectAll, #selector(NSText.selectAll(_:)), "a"),
         ]))
+        let view = submenu(Copy.text(.menuView), [
+            item(.menuScanAgain, #selector(AppDelegate.scanAgain), "r", target: target),
+            .separator(),
+            item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
+        ])
+        bar.addItem(view)
         let window = submenu(Copy.text(.menuWindow), [
             item(.menuMinimize, #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(.menuClose, #selector(NSWindow.performClose(_:)), "w"),
@@ -39,8 +45,9 @@ enum MainMenu {
     }
 
     private static func item(_ key: CopyKey, _ action: Selector, _ shortcut: String,
-                             _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+                             _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
         let item = NSMenuItem(title: Copy.text(key), action: action, keyEquivalent: shortcut)
+        item.target = target
         item.keyEquivalentModifierMask = modifiers
         return item
     }

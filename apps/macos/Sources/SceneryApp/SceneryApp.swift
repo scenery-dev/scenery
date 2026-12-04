@@ -9,7 +9,7 @@ import SwiftUI
 /// name and without state restoration.
 @main
 enum SceneryApp {
-    static func main() {
+    @MainActor static func main() {
         let app = NSApplication.shared
         // Hidden developer tool: draws every screen to PNGs and exits. Handled
         // before any window or delegate exists; nothing else reaches it.
@@ -26,19 +26,15 @@ enum SceneryApp {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow?
+    private var shell: WindowShell?
     private var model: AppModel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = MainMenu.make()
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false)
-        window.title = Copy.text(.appName)
-        window.isRestorable = false
-        window.isReleasedWhenClosed = false
+        NSApp.mainMenu = MainMenu.make(target: self)
+        let shell = WindowShell()
+        let window = shell.window
         let folder = AppFolder.standard()
         // Read once, here; every client gets the same registry.
         let registry = AppConfig.registry()
@@ -69,11 +65,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }))
         Task { @MainActor in await model.start() }
         self.model = model
-        window.contentView = NSHostingView(rootView: RootView(model: model))
+        shell.install(model: model)
         window.center()
         window.makeKeyAndOrderFront(nil)
-        self.window = window
+        self.shell = shell
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: View menu
+
+    @objc func scanAgain() {
+        guard let model, canScanAgain else { return }
+        Task { @MainActor in await model.scan() }
+    }
+
+    @objc func toggleSidebar() { shell?.toggleSidebar() }
+
+    /// Scan Again is on exactly when the results screen's Scan again button is.
+    private var canScanAgain: Bool {
+        guard let model else { return false }
+        return model.resultsShowing && !model.isBusy
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(scanAgain):
+            return canScanAgain
+        case #selector(toggleSidebar):
+            item.title = Copy.text(shell?.sidebarCollapsed == false ? .menuHideSidebar : .menuShowSidebar)
+            return shell?.sidebarAvailable ?? false
+        default:
+            return true
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

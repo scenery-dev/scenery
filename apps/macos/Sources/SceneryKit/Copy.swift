@@ -7,6 +7,10 @@ public enum CopyKey: String, CaseIterable {
     case menuHide, menuHideOthers, menuShowAll, menuQuit
     case menuEdit, menuUndo, menuRedo, menuCut, menuCopy, menuPaste, menuSelectAll
     case menuWindow, menuMinimize, menuClose
+    case menuView, menuScanAgain, menuShowSidebar, menuHideSidebar
+
+    // Window shell
+    case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty
 
     // Welcome
     case welcomeTitle
@@ -89,6 +93,19 @@ public enum Copy {
         case .menuWindow: return "Window"
         case .menuMinimize: return "Minimize"
         case .menuClose: return "Close"
+        case .menuView: return "View"
+        case .menuScanAgain: return "Scan Again"
+        case .menuShowSidebar: return "Show Sidebar"
+        case .menuHideSidebar: return "Hide Sidebar"
+        case .brandName: return "Scenery"
+        case .sidebarAll: return "All"
+        case .sidebarSkills: return "Skills"
+        case .sidebarPlugins: return "Plugins"
+        case .sidebarMcp: return "MCP Servers"
+        case .sidebarLabel: return "Categories"
+        case .sidebarEmpty: return "Nothing under %@ on this Mac."
+        case .sidebarCountOne: return "1 item"
+        case .sidebarCountMany: return "%d items"
 
         case .welcomeTitle:
             return "See the AI tools on this Mac."

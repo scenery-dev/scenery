@@ -37,6 +37,8 @@ public final class AppModel: ObservableObject {
     @Published public var error: RunnerError?
     /// The user has answered the post-scan question (any answer); saved in app-state.json.
     @Published public private(set) var questionAnswered = false
+    /// The sidebar row on the results screen. Not saved; every launch starts on All.
+    @Published public var sidebarSelection: SidebarCategory = .all
     @Published public private(set) var lastSummary: ActionSummary?
     /// The one sheet on screen, and what waits to be shown next.
     public let presentations: PresentationCoordinator
@@ -268,6 +270,15 @@ public final class AppModel: ObservableObject {
     /// The runner version this app bundles (the app and its helper share it), for the Status screen.
     public var bundledRunnerVersion: String { appVersion }
 
+    /// The results table is on screen (not Welcome, not another screen). The
+    /// sidebar and the toolbar's Status / Enable sync buttons show only then.
+    public var resultsShowing: Bool { !isStarting && route == .results && saved != nil }
+
+    /// The inventory narrowed to the selected sidebar row (what the table shows).
+    public var visibleInventory: Inventory? {
+        saved.map { ResultsSections.filtered($0.snapshot.inventory, by: sidebarSelection) }
+    }
+
     /// "Enable sync with Scenery" (otherwise the Status button).
     public var enableVisible: Bool { handover != nil && managementAllowed }
 
@@ -424,7 +435,8 @@ public final class AppModel: ObservableObject {
     /// item was flagged, otherwise runs.
     public func requestManageAll() async {
         guard !isBusy, managementAllowed, let inventory = saved?.snapshot.inventory else { return }
-        let rows = picker(.manage, inventory).rows
+        // What is shown under the sidebar row, not the whole scan.
+        let rows = picker(.manage, ResultsSections.filtered(inventory, by: sidebarSelection)).rows
         let flaggedRows = rows.filter(\.flagged)
         if flaggedRows.isEmpty {
             await manageAll()
@@ -440,7 +452,8 @@ public final class AppModel: ObservableObject {
         presentations.dismiss(.flaggedConfirm)
         guard !isBusy, let inventory = saved?.snapshot.inventory else { return }
         // The ids the app shows as manageable, so what the user saw is what is managed.
-        let ids = picker(.manage, inventory).rows.map(\.id)
+        // Under a sidebar row that is only that row's items.
+        let ids = picker(.manage, ResultsSections.filtered(inventory, by: sidebarSelection)).rows.map(\.id)
         await manage(ids: ids)
     }
 

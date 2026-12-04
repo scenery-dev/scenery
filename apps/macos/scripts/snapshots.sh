@@ -1,5 +1,5 @@
 #!/bin/sh
-# Renders every screen and sheet of the app to PNGs (light and dark, 1000x640
+# Renders every screen and sheet of the app to PNGs (light and dark, 1100x680
 # and the minimum window size) from the runner fixtures, off-screen: no
 # window is shown and no screen-recording permission is needed.
 #

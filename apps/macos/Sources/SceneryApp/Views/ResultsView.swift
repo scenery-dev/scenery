@@ -38,13 +38,6 @@ struct ResultsView: View {
                 .disabled(isBusy)
                 Button(Copy.text(.scanAgain), action: onScanAgain)
                     .disabled(isBusy)
-                if model.enableVisible {
-                    Button(Copy.text(.enableSync)) { model.openEnable() }
-                        .disabled(isBusy)
-                } else if !model.managementAllowed {
-                    Button(Copy.text(.statusButton)) { model.showStatus() }
-                        .disabled(isBusy)
-                }
             }
             Text(ResultsModel.countsLine(ResultsSections.counts(inventory)))
                 .font(Theme.Font.mono)
@@ -60,8 +53,16 @@ struct ResultsView: View {
                     .foregroundColor(Theme.textMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            if !inventory.items.isEmpty && model.sidebarSelection != .all
+                && !inventory.items.contains(where: { model.sidebarSelection.includes($0.kind) }) {
+                Text(Copy.format(.sidebarEmpty, model.sidebarSelection.title))
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scnCard()
+            }
             List {
-                ForEach(ResultsSections.make(inventory, managementAllowed: model.managementAllowed,
+                ForEach(ResultsSections.make(inventory, category: model.sidebarSelection, managementAllowed: model.managementAllowed,
                                              actionsAllowed: model.rowActionsAllowed)) { section in
                     Section(header: Text(section.title)) {
                         ForEach(section.rows) { row in

@@ -5,7 +5,7 @@ import SwiftUI
 /// Developer tool, reachable only through the hidden launch argument
 /// `--render-snapshots <dir>` (see `SceneryApp.main`). Renders every screen
 /// and sheet from the package's runner fixtures, off-screen, in light and
-/// dark at 1000x640 and at the minimum window size, and writes one PNG each
+/// dark at 1100x680 and at the minimum window size, and writes one PNG each
 /// into `<dir>`. Needs no screen-recording or accessibility permission (it
 /// draws views into bitmaps, never captures the screen). Its only writes
 /// are the PNGs and a scratch folder inside `<dir>` that is removed at the end.
@@ -20,8 +20,8 @@ enum SnapshotRenderer {
     }
 
     private static let sizes: [(suffix: String, size: CGSize)] = [
-        ("", CGSize(width: 1000, height: 640)),
-        ("-min", CGSize(width: 720, height: 480)),
+        ("", CGSize(width: 1100, height: 680)),
+        ("-min", CGSize(width: 900, height: 560)),
     ]
 
     private struct Scenario {
@@ -61,7 +61,44 @@ enum SnapshotRenderer {
                 }
             }
         }
+        // The whole window, title bar and toolbar included, from the real shell.
+        for (name, status) in [("window-results", "status-none.json"), ("window-results-status", "status-user-agent-signed-in.json")] {
+            for dark in [false, true] {
+                do {
+                    let model = try await context.model(status: status)
+                    await model.scan()
+                    try await drawWindow(model: model, dark: dark,
+                                         to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                } catch {
+                    FileHandle.standardError.write(Data("failed window shot: \(error)\n".utf8))
+                    failures += 1
+                }
+            }
+        }
         return failures == 0 ? 0 : 1
+    }
+
+    /// Draws the real `WindowShell` window (frame view, so the title bar and
+    /// toolbar come with it) without showing it on screen.
+    private static func drawWindow(model: AppModel, dark: Bool, to file: URL) async throws {
+        let shell = WindowShell()
+        let window = shell.window
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.appearance = appearance
+        shell.install(model: model)
+        window.setFrame(NSRect(x: -20000, y: -20000, width: 1100, height: 680), display: false)
+        await settle(0.3)
+        guard let frameView = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
+        frameView.layoutSubtreeIfNeeded()
+        await settle(0.2)
+        func dump(_ v: NSView, _ d: Int) { print(String(repeating: " ", count: d), type(of: v), v.frame, v.isHidden); v.subviews.forEach { dump($0, d + 1) } }
+        guard let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        frameView.cacheDisplay(in: frameView.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: file, options: .atomic)
+        window.contentViewController = nil
     }
 
     private static func settle(_ seconds: TimeInterval) async {
@@ -179,12 +216,17 @@ enum SnapshotRenderer {
     }
 
     private static func scenarios(_ c: Context) -> [Scenario] {
-        func root(_ model: AppModel) -> AnyView { AnyView(RootView(model: model)) }
+        func root(_ model: AppModel) -> AnyView { AnyView(ShellPreview(model: model)) }
         return [
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
             Scenario(name: "results-disabled") { root(try await c.model(inventory: "inventory-disabled.json")) },
+            Scenario(name: "results-filter-plugins") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.sidebarSelection = .plugins
+                return root(m)
+            },
             Scenario(name: "results-error") {
                 let m = try await c.model()
                 m.error = .timedOut(command: "inventory")
