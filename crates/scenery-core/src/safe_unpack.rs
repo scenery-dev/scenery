@@ -285,6 +285,27 @@ pub struct RepoUnpack {
     pub skipped_links: Vec<String>,
 }
 
+/// Entries a repo unpack skips (links, pax headers).
+#[derive(Default)]
+struct Skips {
+    count: usize,
+    bytes: u64,
+}
+
+impl Skips {
+    fn note(&mut self, size: u64, files: usize, written: u64) -> Result<(), RepoUnpackError> {
+        self.count += 1;
+        self.bytes = self.bytes.saturating_add(size);
+        if files + self.count > MAX_REPO_FILES {
+            return Err(RepoUnpackError::TooManyFiles);
+        }
+        if written.saturating_add(self.bytes) > MAX_REPO_UNPACKED_BYTES {
+            return Err(RepoUnpackError::TooBig);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RepoUnpackError {
     #[error("the repository has more than {MAX_REPO_FILES} files")]
@@ -313,10 +334,15 @@ pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, 
     let mut budget = Budget::default();
     let mut top: Option<std::ffi::OsString> = None;
     let mut dirs = 0usize;
+    // Entries that are skipped (links, pax headers) still cost time and the
+    // bytes behind them are still read, so both count toward the caps.
+    let mut skips = Skips::default();
     for entry in tar.entries().map_err(|e| io(&e))? {
         let mut entry = entry.map_err(|e| io(&e))?;
         let ty = entry.header().entry_type();
+        let size = entry.header().size().unwrap_or(0);
         if ty.is_pax_global_extensions() || ty.is_pax_local_extensions() {
+            skips.note(size, out.files, budget.total)?;
             continue;
         }
         let path = entry.path().map_err(|e| io(&e))?.into_owned();
@@ -343,6 +369,7 @@ pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, 
             .collect::<Vec<_>>()
             .join("/");
         if ty.is_symlink() || ty.is_hard_link() {
+            skips.note(size, out.files, budget.total)?;
             out.skipped_links.push(rel);
         } else if ty.is_dir() {
             dirs += 1;
@@ -351,7 +378,7 @@ pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, 
             }
             ensure_dirs(dest, &comps).map_err(|e| RepoUnpackError::Unsafe(e.to_string()))?;
         } else if ty.is_file() {
-            if out.files >= MAX_REPO_FILES {
+            if out.files + skips.count >= MAX_REPO_FILES {
                 return Err(RepoUnpackError::TooManyFiles);
             }
             let executable = entry

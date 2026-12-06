@@ -81,7 +81,9 @@ use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, inside, mask, recorded_original_ok,
     same_path, skey, tilde,
 };
-use super::record::{market_of, validate_info, MarketProvenance, PendingInfo};
+use super::record::{
+    backups_named_by, info_of, market_of, validate_info, MarketProvenance, PendingInfo,
+};
 use super::recover::recover_pending_locked;
 use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
@@ -91,7 +93,7 @@ use scenery_core::{
     restore_journal::RestoreJournal,
     safe_copy::{copy_tree, unique_token},
     safe_path::validate_single_component,
-    skill_tree::survey,
+    skill_tree::survey_full,
     state::AppState,
 };
 use std::{
@@ -264,6 +266,9 @@ pub(super) fn restore_all_with(
         plugins = plugin_rows;
         // Live rows first: a removed copy of the same name then finds its
         // original paths free again (the shared copy's link is gone).
+        // Skill folders market installs created, removed once everything is
+        // restored (and only when empty).
+        let mut created: Vec<String> = Vec::new();
         for row in skills.iter().chain(&stashed) {
             if let Some(why) = earlier.get(&row.id) {
                 report.results.push(LocalResult::new(
@@ -275,7 +280,7 @@ pub(super) fn restore_all_with(
             }
             let market = market_of(row);
             let restored = if let Some(prov) = &market {
-                restore_market(&ctx, row, prov, &mut report.set_aside)
+                restore_market(&ctx, row, prov, &mut report.set_aside, &mut created)
             } else if row.kind == REMOVED_STASH_KIND {
                 restore_stashed(&ctx, row, &mut report.set_aside)
                     .map(|m| (LocalOutcome::Restored, m))
@@ -299,6 +304,7 @@ pub(super) fn restore_all_with(
                 )),
             }
         }
+        remove_created_dirs(&created);
         for row in &unknown {
             report.results.push(LocalResult::new(
                 &row.id,
@@ -456,17 +462,75 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     Ok(restored_message(&placed, notes))
 }
 
+/// Remove the folders market installs created, deepest first, each only if
+/// it is empty again.
+fn remove_created_dirs(created: &[String]) {
+    let mut dirs: Vec<&String> = created.iter().collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    dirs.dedup();
+    for d in dirs {
+        let _ = fs::remove_dir(d);
+    }
+}
+
+/// Backups a market row names that hold something of the user's: the tree an
+/// update replaced while it carried edits, or an uninstalled tree that
+/// differed from what was installed. Each moves whole to
+/// `~/Scenery-restored/<slug>-edits[-N]`; the rest are Scenery's own copies
+/// and the purge deletes them. Returns the notes for the result.
+fn keep_edited_backups(
+    ctx: &Ctx,
+    row: &LocalItem,
+    prov: &MarketProvenance,
+    set_aside: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let slug = row.slug.as_str();
+    let backups_root = ctx.root.join("restore-backups");
+    let mut notes = Vec::new();
+    for b in backups_named_by(row).unwrap_or_default() {
+        let path = PathBuf::from(&b);
+        if !is_real_dir(&path) || !inside(&backups_root, &path) {
+            continue;
+        }
+        let pristine = if prov.update_backups.contains(&b) {
+            !prov.edited_backups.contains(&b)
+        } else {
+            survey_full(&path).is_ok_and(|sv| is_installed_hash(prov, &sv.tree_hash))
+        };
+        if pristine {
+            continue;
+        }
+        let dest =
+            set_aside_dir(ctx.home, &format!("{slug}-edits"), &path).map_err(|e| ctx.m(e))?;
+        let shown = ctx.t(&dest);
+        set_aside.push(shown.clone());
+        notes.push(format!("your edits are kept at {shown}"));
+    }
+    Ok(notes)
+}
+
+fn is_installed_hash(prov: &MarketProvenance, hash: &str) -> bool {
+    hash == prov.content_hash
+        || prov
+            .updating_to
+            .as_ref()
+            .is_some_and(|u| hash == u.content_hash)
+}
+
 /// Restore one skill installed from a linked repo: never copied back to an
 /// original path (there is none), so it is removed. A tree that still equals
-/// what was installed is deleted; an edited one is moved to
-/// `~/Scenery-restored/<slug>[-N]`. Its backups are named by the row, so the
-/// purge deletes them. Every step is decided from the disk, so a run cut
-/// short is finished by the next one. `Ok` carries the result of the item.
+/// what was installed (every file, hidden ones included) is deleted; any
+/// other tree is moved whole to `~/Scenery-restored/<slug>[-N]`. Backups the
+/// row names that hold the user's edits go to `~/Scenery-restored/<slug>-edits`;
+/// the rest are Scenery's own and the purge deletes them. Every step is
+/// decided from the disk, so a run cut short is finished by the next one.
+/// `Ok` carries the result of the item.
 fn restore_market(
     ctx: &Ctx,
     row: &LocalItem,
     prov: &MarketProvenance,
     set_aside: &mut Vec<String>,
+    created: &mut Vec<String>,
 ) -> Step<(LocalOutcome, String)> {
     let slug = row.slug.as_str();
     validate_single_component("skill name", slug).map_err(|e| ctx.m(e))?;
@@ -475,8 +539,12 @@ fn restore_market(
         if !row.id.starts_with(&format!("removed:{slug}:")) {
             return Err(Stop::Fail("the record does not match this skill.".into()));
         }
+        let kept = keep_edited_backups(ctx, row, prov, set_aside)?;
         local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
-        return Ok((LocalOutcome::Removed, format!("{from}; removed earlier.")));
+        return Ok((
+            LocalOutcome::Removed,
+            with_notes(format!("{from}; removed earlier."), &kept),
+        ));
     }
     validate_row(row, slug, ctx.root, ctx.home).map_err(|why| {
         format!(
@@ -493,6 +561,7 @@ fn restore_market(
     }
     let canonical = canonical_path(ctx.home, slug);
     let key = skey(&canonical);
+    let mut kept = keep_edited_backups(ctx, row, prov, set_aside)?;
     let message = match row.state.as_str() {
         "removed" => format!("{from}; removed earlier."),
         "managed" | "disabled" => {
@@ -517,14 +586,10 @@ fn restore_market(
                     ctx.t(&src)
                 )
             } else {
-                let hash = survey(&src).map(|sv| sv.tree_hash).ok();
-                let unedited = hash.as_deref().is_some_and(|h| {
-                    h == prov.content_hash
-                        || prov
-                            .updating_to
-                            .as_ref()
-                            .is_some_and(|u| h == u.content_hash)
-                });
+                // Every file counts (hidden ones too): the same set that was
+                // checked, hashed and installed.
+                let unedited =
+                    survey_full(&src).is_ok_and(|sv| is_installed_hash(prov, &sv.tree_hash));
                 if unedited {
                     remove_tree(&src).map_err(|e| ctx.m(e))?;
                     format!("{from}; removed.")
@@ -547,7 +612,19 @@ fn restore_market(
     }
     ctx.crash(RestoreStage::AfterMarker)?;
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
-    Ok((LocalOutcome::Removed, message))
+    created.extend(info_of(row).map(|i| i.created_dirs).unwrap_or_default());
+    Ok((
+        LocalOutcome::Removed,
+        with_notes(message, &std::mem::take(&mut kept)),
+    ))
+}
+
+fn with_notes(mut message: String, notes: &[String]) -> String {
+    for n in notes {
+        message.push_str("; ");
+        message.push_str(n);
+    }
+    message
 }
 
 /// Is the canonical marker row Scenery's for this row: free mode's, or, for a

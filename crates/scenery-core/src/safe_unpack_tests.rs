@@ -323,3 +323,55 @@ fn unpacked_bytes_over_200_mb_fail() {
     let err = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap_err();
     assert!(matches!(err, RepoUnpackError::TooBig), "{err:?}");
 }
+
+#[test]
+fn skipped_link_entries_count_toward_the_entry_cap() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-x/a.txt", b"a");
+        for i in 0..=MAX_REPO_FILES {
+            add_symlink(b, &format!("repo-x/l{i}"), "a.txt");
+        }
+    });
+    let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::TooManyFiles), "{err:?}");
+}
+
+#[test]
+fn skipped_pax_entries_count_toward_the_entry_cap() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-x/a.txt", b"a");
+        for i in 0..=MAX_REPO_FILES {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::XGlobalHeader);
+            h.set_size(0);
+            h.set_cksum();
+            b.append_data(&mut h, format!("pax{i}"), &b""[..]).unwrap();
+        }
+    });
+    let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::TooManyFiles), "{err:?}");
+}
+
+#[test]
+fn bytes_inside_skipped_entries_are_bounded() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        // A hard link that claims 201 MB of data: skipped, but its bytes
+        // are not read past the unpacked-size cap.
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Link);
+        h.set_size(201 * 1024 * 1024);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(
+            &mut h,
+            "repo-x/big-link",
+            std::io::repeat(0).take(201 * 1024 * 1024),
+        )
+        .unwrap();
+    });
+    let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::TooBig), "{err:?}");
+}

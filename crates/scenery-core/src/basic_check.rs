@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::skill_tree::survey_drops;
+use crate::skill_tree::{is_full_skip_name, survey_drops};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -320,7 +320,7 @@ type DirEntries = std::vec::IntoIter<(String, fs::FileType, std::path::PathBuf)>
 /// Depth-first walk, entries sorted by name, never following symlinks. Stops
 /// as soon as more than `MAX_FILES_PER_ITEM` files are seen and never lists
 /// more than `MAX_FILES_PER_ITEM + 1` entries of one directory.
-fn walk_tree(root: &Path) -> Walk {
+fn walk_tree(root: &Path, full: bool) -> Walk {
     let mut w = Walk {
         files: Vec::new(),
         skipped: 0,
@@ -328,7 +328,7 @@ fn walk_tree(root: &Path) -> Walk {
         dirs_read: 0,
     };
     let mut stack: Vec<(String, DirEntries)> = Vec::new();
-    match read_sorted(root, &mut w) {
+    match read_sorted(root, full, &mut w) {
         Some(it) => stack.push((String::new(), it)),
         None => return w,
     }
@@ -343,7 +343,7 @@ fn walk_tree(root: &Path) -> Walk {
             format!("{prefix}/{name}")
         };
         if ft.is_dir() {
-            if let Some(child) = read_sorted(&path, &mut w) {
+            if let Some(child) = read_sorted(&path, full, &mut w) {
                 stack.push((rel, child));
             }
         } else if ft.is_file() {
@@ -364,7 +364,7 @@ fn walk_tree(root: &Path) -> Walk {
     w
 }
 
-fn read_sorted(dir: &Path, w: &mut Walk) -> Option<DirEntries> {
+fn read_sorted(dir: &Path, full: bool, w: &mut Walk) -> Option<DirEntries> {
     let Ok(rd) = fs::read_dir(dir) else {
         w.skipped += 1;
         return None;
@@ -383,7 +383,12 @@ fn read_sorted(dir: &Path, w: &mut Walk) -> Option<DirEntries> {
         let name = entry.file_name().to_string_lossy().into_owned();
         // Left out exactly as `survey` leaves it out of the upload: not
         // listed, not counted, not skipped.
-        if survey_drops(&name, &ft) {
+        let left_out = if full {
+            is_full_skip_name(&name)
+        } else {
+            survey_drops(&name, &ft)
+        };
+        if left_out {
             continue;
         }
         if entries.len() > MAX_FILES_PER_ITEM {
@@ -398,12 +403,24 @@ fn read_sorted(dir: &Path, w: &mut Walk) -> Option<DirEntries> {
 
 /// Walk `root` (no symlink following), check every text file, apply the limits.
 pub fn check_tree(root: &Path) -> CheckResult {
+    check_tree_with(root, false)
+}
+
+/// Like [`check_tree`] but reads every file a copy would install: dot
+/// directories, `node_modules` and secret-named files included (see
+/// [`crate::skill_tree::survey_full`]). A file the limits skip (too big,
+/// binary, over the file cap) makes the result `incomplete`, never clean.
+pub fn check_tree_full(root: &Path) -> CheckResult {
+    check_tree_with(root, true)
+}
+
+fn check_tree_with(root: &Path, full: bool) -> CheckResult {
     let Walk {
         files,
         mut skipped,
         capped,
         ..
-    } = walk_tree(root);
+    } = walk_tree(root, full);
     let mut findings = Vec::new();
     let mut checked = 0;
     for (rel, path) in files {

@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use scenery_core::basic_check::{check_tree, not_checked, CheckResult};
+use scenery_core::basic_check::{check_tree_full, not_checked, CheckResult};
 use scenery_core::safe_path::validate_single_component;
-use scenery_core::skill_tree::survey;
+use scenery_core::skill_tree::survey_full;
 use scenery_manifest::skill_md::frontmatter_name_description;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +19,8 @@ use super::input::{parse_repo_input, RepoRef};
 
 pub const MAX_CATALOG_SKILLS: usize = 1000;
 pub const MAX_CATALOG_PLUGINS: usize = 500;
+/// Largest `marketplace.json`, `plugin.json` or `SKILL.md` the catalog parses.
+pub const MAX_CATALOG_JSON_BYTES: u64 = 1024 * 1024;
 
 const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 const PLUGIN_FILE: &str = ".claude-plugin/plugin.json";
@@ -264,19 +266,30 @@ fn skill_item(
     } else {
         d.path.rsplit('/').next().unwrap_or("").to_string()
     };
-    let (fm_name, description) = fs::read_to_string(folder.join("SKILL.md"))
-        .map(|c| frontmatter_name_description(&c))
-        .unwrap_or((None, None));
+    let skill_md = read_capped(&folder.join("SKILL.md"));
+    let (fm_name, description) = match &skill_md {
+        Capped::Text(c) => frontmatter_name_description(c),
+        _ => (None, None),
+    };
+    // One walk of everything a copy installs: the hash, the root skill's size
+    // limits and (below) the check all see the same files.
+    let surveyed = survey_full(&folder).ok();
     let root_too_large = d.path.is_empty()
-        && survey(&folder)
+        && surveyed
+            .as_ref()
             .map(|sv| sv.files > ROOT_SKILL_MAX_FILES || sv.bytes > ROOT_SKILL_MAX_BYTES)
             .unwrap_or(true);
     let (state, reason) = if !valid_install_name(&folder_name) {
         ("not_supported", Some("invalid_name"))
+    } else if matches!(skill_md, Capped::TooBig) {
+        ("not_supported", Some("skill_md_too_large"))
     } else if root_too_large {
         ("not_supported", Some("root_skill_too_large"))
     } else if skipped_links.iter().any(|l| within(l, &d.path)) {
         ("not_supported", Some("has_symlink"))
+    } else if surveyed.is_none() {
+        // Over the walking caps: it cannot be hashed, so it cannot be installed.
+        ("not_supported", Some("too_large"))
     } else {
         ("available", None)
     };
@@ -291,8 +304,8 @@ fn skill_item(
         path: d.path.clone(),
         install_name: Some(folder_name),
         plugins: Vec::new(),
-        content_hash: survey(&folder).ok().map(|s| s.tree_hash),
-        check: check_tree(&folder),
+        content_hash: surveyed.map(|s| s.tree_hash),
+        check: check_tree_full(&folder),
         state: state.into(),
         reason: reason.map(String::from),
         source_kind: None,
@@ -306,9 +319,46 @@ fn skill_item(
 
 // --------------------------------------------------------------- plugins
 
+/// A file read with an upper bound: never more than the cap is held.
+enum Capped {
+    Text(String),
+    TooBig,
+    Unreadable,
+}
+
+fn read_capped(path: &Path) -> Capped {
+    use std::io::Read;
+    let Ok(file) = fs::File::open(path) else {
+        return Capped::Unreadable;
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_CATALOG_JSON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return Capped::Unreadable;
+    }
+    if buf.len() as u64 > MAX_CATALOG_JSON_BYTES {
+        return Capped::TooBig;
+    }
+    match String::from_utf8(buf) {
+        Ok(t) => Capped::Text(t),
+        Err(_) => Capped::Unreadable,
+    }
+}
+
+/// `Err(true)`: over the size cap; `Err(false)`: missing or not JSON.
+fn read_json_capped(path: &Path) -> Result<Value, bool> {
+    match read_capped(path) {
+        Capped::Text(t) => serde_json::from_str(&t).map_err(|_| false),
+        Capped::TooBig => Err(true),
+        Capped::Unreadable => Err(false),
+    }
+}
+
 fn read_json(path: &Path) -> Result<Value, ()> {
-    let text = fs::read_to_string(path).map_err(|_| ())?;
-    serde_json::from_str(&text).map_err(|_| ())
+    read_json_capped(path).map_err(|_| ())
 }
 
 fn plugin_defs(
@@ -322,13 +372,14 @@ fn plugin_defs(
     let mut found = 0;
     let mut truncated = false;
     if market_path.exists() {
-        match read_json(&market_path) {
-            Err(()) => warnings.push(format!("{MARKETPLACE_FILE} could not be read")),
+        match read_json_capped(&market_path) {
+            Err(true) => warnings.push(format!("{MARKETPLACE_FILE} is too large to read")),
+            Err(false) => warnings.push(format!("{MARKETPLACE_FILE} could not be read")),
             Ok(v) => {
-                let entries = v
+                let entries: &[Value] = v
                     .get("plugins")
                     .and_then(Value::as_array)
-                    .cloned()
+                    .map(Vec::as_slice)
                     .unwrap_or_default();
                 found = entries.len();
                 if entries.len() > MAX_CATALOG_PLUGINS {
@@ -342,8 +393,23 @@ fn plugin_defs(
             }
         }
     } else if snapshot.join(PLUGIN_FILE).exists() {
-        match read_json(&snapshot.join(PLUGIN_FILE)) {
-            Err(()) => warnings.push(format!("{PLUGIN_FILE} could not be read")),
+        match read_json_capped(&snapshot.join(PLUGIN_FILE)) {
+            Err(true) => {
+                found = 1;
+                let mut def = folder_plugin(
+                    id,
+                    snapshot,
+                    repo.repo.clone(),
+                    None,
+                    String::new(),
+                    None,
+                    &defs,
+                );
+                def.item.state = "not_supported".into();
+                def.item.reason = Some("plugin_json_too_large".into());
+                defs.push(def);
+            }
+            Err(false) => warnings.push(format!("{PLUGIN_FILE} could not be read")),
             Ok(v) => {
                 found = 1;
                 let name = v
@@ -427,7 +493,7 @@ fn folder_plugin(
     } else {
         snapshot.join(&folder)
     };
-    item.check = check_tree(&dir);
+    item.check = check_tree_full(&dir);
     PluginDef {
         folder: Some(folder),
         explicit_skills,

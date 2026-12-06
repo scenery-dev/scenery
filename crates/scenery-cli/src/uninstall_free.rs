@@ -122,10 +122,26 @@ pub(crate) fn has_free_items(root: &Path) -> bool {
 
 /// Delete the linked repositories and their downloaded copies
 /// (`<root>/market`). `Ok(true)` when something was there.
+///
+/// Takes `market.lock` first (restore holds no other lock here, so the order
+/// with `market add`, which holds this one and then the commands lock, cannot
+/// deadlock): a `market add` or `refresh` in flight makes this fail with
+/// `WouldBlock` instead of being deleted under, and one that starts later
+/// just finds nothing linked.
 pub(crate) fn forget_market(root: &Path) -> std::io::Result<bool> {
     let dir = market_dir(root);
     match std::fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_dir() => {
+            let _held = match scenery_daemon::market::store::try_lock(root) {
+                Ok(Some(l)) => l,
+                Ok(None) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "a repository command is running right now; try again in a moment",
+                    ))
+                }
+                Err(e) => return Err(std::io::Error::other(format!("{e:#}"))),
+            };
             std::fs::remove_dir_all(&dir)?;
             Ok(true)
         }

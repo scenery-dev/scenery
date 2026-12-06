@@ -311,7 +311,7 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
     market_installs(&conn)
         .into_iter()
         .map(|m| {
-            let p = m.provenance;
+            let p = scenery_daemon::managed_paths::local::settled_view(&env.home, &m);
             (
                 p.item_id.clone(),
                 InstalledInfo {

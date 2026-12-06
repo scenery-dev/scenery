@@ -119,6 +119,26 @@ fn add_writes_snapshot_and_sources_json() {
 }
 
 #[test]
+fn a_killed_download_leaves_nothing_that_the_next_add_keeps() {
+    // `market add` killed mid-download (Cancel in the app) leaves its temp
+    // file and maybe a half-unpacked folder; the next add or refresh clears
+    // them before it does anything else, also when it ends up up to date.
+    let (_d, root) = root();
+    let f = Fake::new(C1, skill_tar());
+    let tmp = root.join("market/tmp");
+    fs::create_dir_all(tmp.join("half")).unwrap();
+    fs::write(tmp.join("dead.tar.gz"), b"partial").unwrap();
+    fs::write(tmp.join("half/x"), b"x").unwrap();
+    add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    assert!(!tmp.exists() || fs::read_dir(&tmp).unwrap().next().is_none());
+    fs::create_dir_all(&tmp).unwrap();
+    fs::write(tmp.join("dead2.tar.gz"), b"partial").unwrap();
+    let out = add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    assert!(matches!(out, AddOutcome::UpToDate(_)));
+    assert!(!tmp.exists() || fs::read_dir(&tmp).unwrap().next().is_none());
+}
+
+#[test]
 fn refresh_same_commit_is_up_to_date_without_download() {
     let (_d, root) = root();
     let f = Fake::new(C1, skill_tar());

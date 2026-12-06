@@ -70,20 +70,41 @@ pub struct InventorySource {
     pub repo: String,
     pub commit: String,
     pub item_id: String,
+    /// The user installed it with the basic check's findings accepted
+    /// (`--accept-findings`).
+    pub accepted_findings: bool,
+    /// Set only while that acceptance still applies: the item's current
+    /// `content_hash`, given when the installed tree is unchanged (hidden
+    /// files included). Any edit drops it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_content_hash: Option<String>,
 }
 
 /// Fill `source` on the shared skills that came from a linked repo.
-fn mark_market_sources(conn: &Connection, items: &mut [InventoryItem]) {
+fn mark_market_sources(
+    conn: &Connection,
+    home: &Path,
+    root: Option<&Path>,
+    items: &mut [InventoryItem],
+) {
     for m in super::local::market_installs(conn) {
+        let view = super::local::settled_view(home, &m);
+        let accepted = view.accepted_findings && super::local::tree_is_as_installed(home, root, &m);
         for it in items
             .iter_mut()
             .filter(|i| i.kind == "skill" && i.client == "shared" && i.id == m.inventory_id)
         {
             it.source = Some(InventorySource {
-                origin: m.provenance.origin.clone(),
-                repo: m.provenance.repo.clone(),
-                commit: m.provenance.commit.clone(),
-                item_id: m.provenance.item_id.clone(),
+                origin: view.origin.clone(),
+                repo: view.repo.clone(),
+                commit: view.commit.clone(),
+                item_id: view.item_id.clone(),
+                accepted_findings: view.accepted_findings,
+                accepted_content_hash: if accepted {
+                    it.content_hash.clone()
+                } else {
+                    None
+                },
             });
         }
     }
@@ -102,7 +123,7 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
     let mut plugins = inventory_plugins::collect(home);
     mark_plugins_turned_off(&conn, &mut plugins);
     items.extend(plugins);
-    mark_market_sources(&conn, &mut items);
+    mark_market_sources(&conn, home, state_db.and_then(Path::parent), &mut items);
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))

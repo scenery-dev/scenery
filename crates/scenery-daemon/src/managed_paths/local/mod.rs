@@ -90,8 +90,8 @@ pub use handover::{
 use lock::try_lock_commands;
 use manage::manage_skill_with;
 pub use market_install::{
-    install_market_skill, market_installs, uninstall_market_skill, update_market_skill,
-    MarketInstall, MarketInstallRequest,
+    install_market_skill, market_installs, settled_view, tree_is_as_installed,
+    uninstall_market_skill, update_market_skill, MarketInstall, MarketInstallRequest,
 };
 use paths::mask;
 pub use record::MarketProvenance;

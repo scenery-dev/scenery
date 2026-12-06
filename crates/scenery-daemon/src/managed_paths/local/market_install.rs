@@ -51,12 +51,12 @@ use super::{is_local_entry, remove_skill, Hooks, LocalOutcome, Stage};
 use crate::market::{MarketOutcome, MarketResult};
 use rusqlite::Connection;
 use scenery_core::{
-    basic_check::check_tree,
+    basic_check::check_tree_full,
     local_state::{self, LocalItem},
     restore_journal::{sha256_hex, RestoreJournal},
     safe_copy::copy_tree,
     safe_path::validate_single_component,
-    skill_tree::survey,
+    skill_tree::{survey, survey_full},
     state::AppState,
 };
 use std::{
@@ -212,7 +212,7 @@ fn settle_interrupted_update(home: &Path, conn: &Connection, slug: &str) {
         return;
     };
     let canonical = canonical_path(home, slug);
-    let landed = survey(&canonical).is_ok_and(|sv| sv.tree_hash == target.content_hash);
+    let landed = survey_full(&canonical).is_ok_and(|sv| sv.tree_hash == target.content_hash);
     let settled = MarketProvenance {
         commit: if landed {
             target.commit
@@ -240,9 +240,7 @@ fn settle_interrupted_update(home: &Path, conn: &Connection, slug: &str) {
         let sha = fs::read(canonical.join("SKILL.md")).map(|b| sha256_hex(&b));
         let now = scenery_core::timefmt::now_rfc3339();
         match sha {
-            Ok(sha)
-                if write_marker_row(conn, slug, &canonical, &sha, &settled.content_hash, &now)
-                    .is_ok() => {}
+            Ok(sha) if write_marker_row(conn, slug, &canonical, &sha, &now).is_ok() => {}
             _ => return,
         }
     }
@@ -256,6 +254,49 @@ fn settle_interrupted_update(home: &Path, conn: &Connection, slug: &str) {
     );
 }
 
+/// What is on this Mac for `m`, read-only: when an update died after its swap
+/// and the tree already is the new version, the row's own record still names
+/// the old one until a writing command settles it. Reads nothing but the
+/// tree, so `market list` and the inventory tell the truth.
+pub fn settled_view(home: &Path, m: &MarketInstall) -> MarketProvenance {
+    let prov = m.provenance.clone();
+    let Some(target) = prov.updating_to.clone() else {
+        return prov;
+    };
+    if m.state != "managed" {
+        return prov;
+    }
+    let landed = survey_full(&canonical_path(home, &m.slug))
+        .is_ok_and(|sv| sv.tree_hash == target.content_hash);
+    if !landed {
+        return MarketProvenance {
+            updating_to: None,
+            ..prov
+        };
+    }
+    MarketProvenance {
+        commit: target.commit,
+        content_hash: target.content_hash,
+        updating_to: None,
+        ..prov
+    }
+}
+
+/// Does the tree of `m` (in `~/.agents/skills`, or `<root>/disabled` when it
+/// is turned off) still equal what was installed, hidden files included?
+/// Read-only.
+pub fn tree_is_as_installed(home: &Path, root: Option<&Path>, m: &MarketInstall) -> bool {
+    let dir = if m.state == "disabled" {
+        match root {
+            Some(r) => r.join("disabled").join(&m.slug),
+            None => return false,
+        }
+    } else {
+        canonical_path(home, &m.slug)
+    };
+    survey_full(&dir).is_ok_and(|sv| sv.tree_hash == settled_view(home, m).content_hash)
+}
+
 fn valid_name(name: &str) -> bool {
     validate_single_component("skill name", name).is_ok() && !name.starts_with('.')
 }
@@ -266,7 +307,7 @@ fn check_snapshot(
     home: &Path,
     req: &MarketInstallRequest,
 ) -> Result<Vec<scenery_core::basic_check::Finding>, Box<MarketResult>> {
-    match survey(req.staged_from) {
+    match survey_full(req.staged_from) {
         Ok(sv) if sv.tree_hash == req.expected_hash => {}
         Ok(_) => {
             return Err(Box::new(result(
@@ -293,7 +334,7 @@ fn check_snapshot(
             "This folder has no SKILL.md.",
         )));
     }
-    let findings = check_tree(req.staged_from).findings;
+    let findings = check_tree_full(req.staged_from).findings;
     if !findings.is_empty() && !req.accept_findings {
         let mut r = result(
             req.item_id,
@@ -390,6 +431,7 @@ pub(super) fn install_with(
         accepted_findings: !findings.is_empty(),
         installed_at: now.clone(),
         update_backups: Vec::new(),
+        edited_backups: Vec::new(),
         updating_to: None,
     };
     let mut info = PendingInfo {
@@ -504,7 +546,7 @@ fn build_and_link(
     let sha = swap_in(state, req, hooks, &canonical, prov, now, false)?;
 
     // The marker row, after the commit.
-    write_marker_row(conn, slug, &canonical, &sha, &prov.content_hash, now)?;
+    write_marker_row(conn, slug, &canonical, &sha, now)?;
     crash(hooks, Stage::AfterMarkerRow)?;
 
     if link == LinkStatus::Free {
@@ -540,6 +582,8 @@ fn build_and_link(
     let record = managed_record(Default::default(), Default::default());
     let record = PendingInfo {
         market: Some(prov.clone()),
+        // Restore removes these again when they are empty.
+        created_dirs: info.created_dirs.clone(),
         ..record
     };
     local_state::upsert(
@@ -587,17 +631,19 @@ fn swap_in(
                     .into(),
             ));
         }
-        let sv = survey(conv.staging()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let sv = survey_full(conv.staging()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         if sv.tree_hash != req.expected_hash {
             return Ok(None);
         }
+        // The marker keeps the hash every other free-mode path compares.
+        let marker_hash = survey(conv.staging()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let sha = sha256_hex(
             &fs::read(conv.staging().join("SKILL.md"))
                 .map_err(|e| anyhow::anyhow!("could not read SKILL.md: {e}"))?,
         );
         let marker = Provenance {
             origin: Some(ORIGIN_LOCAL_MANAGED.to_string()),
-            tree_hash: Some(sv.tree_hash),
+            tree_hash: Some(marker_hash.tree_hash),
             hash_version: Some(HASH_VERSION_TREE),
             ..Default::default()
         };
@@ -656,10 +702,13 @@ fn write_marker_row(
     slug: &str,
     canonical: &Path,
     skill_sha: &str,
-    tree_hash: &str,
     now: &str,
 ) -> Result<(), Stop> {
     let key = skey(canonical);
+    // Free mode's own hash of the tree (what the marker row has always held).
+    let tree_hash = survey(canonical)
+        .map_err(|e| anyhow::anyhow!("could not hash the installed copy: {e:#}"))?
+        .tree_hash;
     // A leftover row (or the one of the tree an update replaced): replace it.
     delete_marker_row(conn, &key)?;
     insert_db_marker(
@@ -678,7 +727,7 @@ fn write_marker_row(
         &key,
         &Provenance {
             origin: Some(ORIGIN_LOCAL_MANAGED.to_string()),
-            tree_hash: Some(tree_hash.to_string()),
+            tree_hash: Some(tree_hash),
             hash_version: Some(HASH_VERSION_TREE),
             ..Default::default()
         },
@@ -765,7 +814,7 @@ pub(super) fn update_with(
             ),
         );
     }
-    let edited = survey(&canonical)
+    let edited = survey_full(&canonical)
         .map(|sv| sv.tree_hash != prov.content_hash)
         .unwrap_or(true);
 
@@ -820,6 +869,13 @@ pub(super) fn update_with(
             .cloned()
             .chain([key.clone()])
             .collect(),
+        // A backup that holds the user's edits is theirs to keep.
+        edited_backups: prov
+            .edited_backups
+            .iter()
+            .cloned()
+            .chain(edited.then(|| key.clone()))
+            .collect(),
         ..prov.clone()
     };
     // The backup is named before the tree is replaced.
@@ -843,6 +899,7 @@ pub(super) fn update_with(
         commit: prov.commit.clone(),
         content_hash: prov.content_hash.clone(),
         update_backups: new_prov.update_backups.clone(),
+        edited_backups: new_prov.edited_backups.clone(),
         updating_to: Some(PendingUpdate {
             commit: req.commit.to_string(),
             content_hash: req.expected_hash.to_string(),
@@ -862,7 +919,7 @@ pub(super) fn update_with(
     }
 
     let swapped = swap_in(state, req, hooks, &canonical, &new_prov, &now, true).and_then(|sha| {
-        write_marker_row(conn, slug, &canonical, &sha, &new_prov.content_hash, &now)?;
+        write_marker_row(conn, slug, &canonical, &sha, &now)?;
         write_row(&new_prov)?;
         Ok(())
     });

@@ -721,3 +721,107 @@ fn restore_after_an_update_crash_leaves_no_edited_copy() {
     assert!(!env.home.join("Scenery-restored").exists(), "{rep:?}");
     assert!(rep.set_aside.is_empty());
 }
+
+// A market skill's files that the dropping survey leaves out are still the
+// user's: they are never deleted by restore.
+
+#[test]
+fn restore_keeps_a_hidden_file_the_user_added_to_a_market_skill() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    fs::write(env.agents("x").join(".env"), "TOKEN=1").unwrap();
+    let rep = restore(&env);
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert_eq!(rep.set_aside.len(), 1, "{rep:?}");
+    assert_eq!(
+        fs::read_to_string(env.home.join("Scenery-restored/x/.env")).unwrap(),
+        "TOKEN=1"
+    );
+    assert!(!env.agents("x").exists());
+}
+
+#[test]
+fn restore_keeps_a_hidden_folder_the_user_added_to_a_market_skill() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    fs::create_dir_all(env.agents("x").join(".notes")).unwrap();
+    fs::write(env.agents("x").join(".notes/todo.md"), "buy milk").unwrap();
+    let rep = restore(&env);
+    assert_eq!(rep.set_aside.len(), 1, "{rep:?}");
+    assert_eq!(
+        fs::read_to_string(env.home.join("Scenery-restored/x/.notes/todo.md")).unwrap(),
+        "buy milk"
+    );
+}
+
+#[test]
+fn restore_keeps_the_edits_an_update_promised_to_keep() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    fs::write(env.agents("x").join("mine.md"), "my edit").unwrap();
+    let r = update_to(&env, "b", "x", "v2");
+    assert_eq!(
+        r.result,
+        crate::market::MarketOutcome::Updated,
+        "{}",
+        r.message
+    );
+    let backups: Vec<String> = super::backups_named_by(&rows(&env)[0]).unwrap();
+    assert_eq!(backups.len(), 1);
+    let rep = restore(&env);
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert_eq!(
+        fs::read_to_string(env.home.join("Scenery-restored/x-edits/mine.md")).unwrap(),
+        "my edit"
+    );
+    assert!(
+        rep.set_aside.iter().any(|s| s.contains("x-edits")),
+        "{rep:?}"
+    );
+    assert!(!Path::new(&backups[0]).exists());
+}
+
+#[test]
+fn restore_keeps_the_edits_an_uninstall_promised_to_keep() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    fs::write(env.agents("x").join("mine.md"), "my edit").unwrap();
+    uninstall_market_skill(&env.state, &env.home, &item_id("x"));
+    let rep = restore(&env);
+    assert_eq!(
+        fs::read_to_string(env.home.join("Scenery-restored/x-edits/mine.md")).unwrap(),
+        "my edit",
+        "{rep:?}"
+    );
+    assert!(rows(&env).is_empty());
+}
+
+#[test]
+fn restore_purges_backups_that_hold_nothing_of_the_users() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    update_to(&env, "b", "x", "v2");
+    uninstall_market_skill(&env.state, &env.home, &item_id("x"));
+    let rep = restore(&env);
+    assert!(!env.home.join("Scenery-restored").exists(), "{rep:?}");
+    assert!(rep.set_aside.is_empty(), "{rep:?}");
+}
+
+#[test]
+fn restore_removes_the_skill_folders_an_install_created() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    assert!(env.home.join(".agents/skills").is_dir());
+    restore(&env);
+    assert!(!env.home.join(".agents/skills").exists());
+    assert!(!env.home.join(".claude/skills").exists());
+}
+
+#[test]
+fn restore_leaves_a_skills_folder_that_still_holds_something() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    skill(&env.agents("other"), "mine");
+    restore(&env);
+    assert!(env.agents("other").is_dir());
+}

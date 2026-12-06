@@ -105,6 +105,26 @@ pub fn is_noise_name(name: &str) -> bool {
 
 /// Walk `dir` once. See the module docs for what is hashed and what is not.
 pub fn survey(dir: &Path) -> Result<TreeSurvey> {
+    survey_with(dir, false)
+}
+
+/// Like [`survey`] but with nothing dropped: dot-directories, `node_modules`
+/// and secret-named files are walked, counted and hashed, so the hash covers
+/// exactly the files a copy installs. Only Scenery's own marker and
+/// `.DS_Store` are left out. Used for repo-marketplace skills, where the
+/// check, the hash and the install must see the same files.
+pub fn survey_full(dir: &Path) -> Result<TreeSurvey> {
+    survey_with(dir, true)
+}
+
+/// Names the full survey (and the full check) leave out: Scenery's marker
+/// and Finder litter, never skill content.
+pub fn is_full_skip_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == MARKER || n == ".ds_store"
+}
+
+fn survey_with(dir: &Path, full: bool) -> Result<TreeSurvey> {
     let mut out = TreeSurvey::default();
     let mut entries: Vec<String> = Vec::new();
     let mut files = 0usize;
@@ -113,6 +133,7 @@ pub fn survey(dir: &Path) -> Result<TreeSurvey> {
         dir,
         Path::new(""),
         0,
+        full,
         &mut out,
         &mut entries,
         &mut files,
@@ -195,6 +216,7 @@ fn walk(
     root: &Path,
     rel: &Path,
     depth: usize,
+    full: bool,
     out: &mut TreeSurvey,
     entries: &mut Vec<String>,
     files: &mut usize,
@@ -222,7 +244,12 @@ fn walk(
 
         // Noise: ignored entirely, except that an open swap file still says
         // "someone is editing this".
-        if is_noise_name(&name_str) {
+        let skip = if full {
+            is_full_skip_name(&name_str)
+        } else {
+            is_noise_name(&name_str)
+        };
+        if skip {
             if name_str != MARKER {
                 track_mtime(out, &meta);
             }
@@ -232,14 +259,23 @@ fn walk(
         if ft.is_dir() {
             // `.git`, other dot-directories and `node_modules` are dropped
             // from uploads: not hashed, not walked, reported.
-            if is_dropped_dir_name(&name_str) {
+            if !full && is_dropped_dir_name(&name_str) {
                 track_mtime(out, &meta);
                 out.dropped.push(rel_str);
                 continue;
             }
             track_mtime(out, &meta);
             entries.push(format!("d\0{rel_str}"));
-            walk(root, &child_rel, depth + 1, out, entries, files, bytes)?;
+            walk(
+                root,
+                &child_rel,
+                depth + 1,
+                full,
+                out,
+                entries,
+                files,
+                bytes,
+            )?;
         } else if ft.is_symlink() {
             track_mtime(out, &meta);
             *files += 1;
@@ -252,7 +288,7 @@ fn walk(
             entries.push(format!("l\0{rel_str}\0{target}"));
         } else if ft.is_file() {
             track_mtime(out, &meta);
-            if is_secret_file_name(&name_str) {
+            if !full && is_secret_file_name(&name_str) {
                 out.dropped.push(rel_str.clone());
                 out.secret_files.push(rel_str);
                 continue;
@@ -615,5 +651,36 @@ mod tests {
             "@modelcontextprotocol/server-everything"
         ));
         assert!(!looks_like_secret_token("sk-short"));
+    }
+}
+
+#[cfg(test)]
+mod full_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn the_full_survey_hashes_and_counts_what_the_default_drops() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("SKILL.md"), "x").unwrap();
+        let plain0 = survey(d.path()).unwrap();
+        let full0 = survey_full(d.path()).unwrap();
+        assert_eq!(
+            plain0.tree_hash, full0.tree_hash,
+            "same when nothing is hidden"
+        );
+        fs::create_dir(d.path().join(".hooks")).unwrap();
+        fs::write(d.path().join(".hooks/a.sh"), "echo").unwrap();
+        fs::write(d.path().join(".env"), "T=1").unwrap();
+        fs::write(d.path().join(".DS_Store"), "junk").unwrap();
+        let plain = survey(d.path()).unwrap();
+        let full = survey_full(d.path()).unwrap();
+        assert_eq!(plain.tree_hash, plain0.tree_hash);
+        assert_ne!(full.tree_hash, plain.tree_hash);
+        assert_eq!(full.files, 3, "SKILL.md, .hooks/a.sh and .env");
+        assert!(full.dropped.is_empty() && full.secret_files.is_empty());
+        // Finder litter and Scenery's own marker never count.
+        fs::write(d.path().join(MARKER), "{}").unwrap();
+        assert_eq!(survey_full(d.path()).unwrap().tree_hash, full.tree_hash);
     }
 }

@@ -31,6 +31,10 @@ pub struct MarketProvenance {
     /// Backups taken by updates; named so restore's purge knows them.
     #[serde(default)]
     pub update_backups: Vec<String>,
+    /// The subset of `update_backups` taken while the tree held the user's
+    /// own edits (restore keeps those, it never purges them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited_backups: Vec<String>,
     /// Set while an update is swapping the tree in, so a crash between the
     /// swap and the record leaves a row the next command can settle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,11 +270,24 @@ pub(super) fn market_of(row: &LocalItem) -> Option<MarketProvenance> {
 }
 
 fn market_in(prev: &str, depth: usize) -> Option<MarketProvenance> {
+    info_in(prev, depth)?.market
+}
+
+/// The manage record of a skill row (see [`market_of`] for where it hides).
+/// Pure.
+pub(super) fn info_of(row: &LocalItem) -> Option<PendingInfo> {
+    if row.kind != "skill" && row.kind != super::REMOVED_STASH_KIND {
+        return None;
+    }
+    info_in(row.prev_value.as_deref()?, 0)
+}
+
+fn info_in(prev: &str, depth: usize) -> Option<PendingInfo> {
     if depth > 8 {
         return None;
     }
     if let Some(rec) = super::ops::parse_record(Some(prev)) {
-        return market_in(rec.manage_record.as_deref()?, depth + 1);
+        return info_in(rec.manage_record.as_deref()?, depth + 1);
     }
-    serde_json::from_str::<PendingInfo>(prev).ok()?.market
+    serde_json::from_str::<PendingInfo>(prev).ok()
 }

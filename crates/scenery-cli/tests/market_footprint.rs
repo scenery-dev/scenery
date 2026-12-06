@@ -197,3 +197,51 @@ fn add_touches_nothing_outside_market_dir() {
     assert!(!after.keys().any(|p| p.ends_with("state.db")));
     g.assert_once();
 }
+
+#[test]
+fn the_apps_argument_shape_puts_user_text_after_double_dash() {
+    // The Mac app passes every flag first, then `--`, then the typed text.
+    let (_tmp, home) = fixture();
+    let g = github();
+    // `-h` is a value, not the help flag: a usage failure with nothing on stdout.
+    let out = scenery(
+        &home,
+        &g.server.url(),
+        &["market", "add", "--json", "--", "-h"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Usage: scenery market add"));
+    // A real input works the same way.
+    let out = scenery(
+        &home,
+        &g.server.url(),
+        &["market", "add", "--json", "--", "o/r"],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json(&out)["results"][0]["result"], "added");
+    // And the other commands take their values after `--` too.
+    let out = scenery(
+        &home,
+        &g.server.url(),
+        &[
+            "market",
+            "uninstall",
+            "--json",
+            "--",
+            "market:o/r:skill:skills/notes",
+        ],
+    );
+    assert_eq!(json(&out)["results"][0]["result"], "not_found");
+    let out = scenery(
+        &home,
+        &g.server.url(),
+        &["local", "disable", "--json", "--", "skill:shared:nope"],
+    );
+    assert!(json(&out)["results"][0]["id"] == "skill:shared:nope");
+    g.assert_once();
+}

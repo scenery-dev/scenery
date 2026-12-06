@@ -966,3 +966,26 @@ fn a_failed_restore_keeps_the_market_dir() {
     assert!(done.failed);
     assert!(market, "nothing is deleted when an item failed");
 }
+
+#[test]
+fn forgetting_the_market_waits_for_a_running_market_command() {
+    // A `market add` in flight holds market.lock; restore must not delete the
+    // folder under it (the add would then recreate it after restore reported
+    // success).
+    let dir = temp_dir("forget-market-locked");
+    let root = dir.join("data");
+    fs::create_dir_all(root.join("market")).unwrap();
+    fs::write(root.join("market/sources.json"), "{}").unwrap();
+    let held = scenery_daemon::market::store::try_lock(&root)
+        .unwrap()
+        .unwrap();
+    let err = forget_market(&root).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock, "{err}");
+    assert!(root.join("market/sources.json").exists());
+    drop(held);
+    assert!(forget_market(&root).unwrap());
+    assert!(!root.join("market").exists());
+    // Nothing there: nothing is created to take a lock.
+    assert!(!forget_market(&root).unwrap());
+    assert!(!root.join("market").exists());
+}
