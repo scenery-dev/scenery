@@ -231,6 +231,24 @@ fn vh(fm: &SkillMdFrontmatter) -> Option<&VhExtensions> {
 
 // ── Frontmatter parsing helpers ───────────────────────────────────────────────
 
+/// Lenient reader for catalog listings: the frontmatter `name` and
+/// `description` when they are plain strings. Never errors; no frontmatter,
+/// bad YAML or a non-string value gives `None` for that field.
+pub fn frontmatter_name_description(content: &str) -> (Option<String>, Option<String>) {
+    let Some((yaml, _)) = split_frontmatter(content) else {
+        return (None, None);
+    };
+    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
+        return (None, None);
+    };
+    let text = |key: &str| match map.get(key) {
+        Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    };
+    (text("name"), text("description"))
+}
+
 /// Split a SKILL.md `content` string into the YAML block (between `---` fences)
 /// and the Markdown body after the closing fence. Returns `None` if the
 /// fences are absent or malformed.
@@ -696,5 +714,24 @@ mod tests {
         let content = "---\nname: broken\ndescription: no closing fence\n";
         let err = load_skill_md(content).unwrap_err();
         assert!(err.to_string().contains("frontmatter"));
+    }
+
+    #[test]
+    fn frontmatter_name_description_is_lenient() {
+        assert_eq!(frontmatter_name_description("no frontmatter"), (None, None));
+        assert_eq!(
+            frontmatter_name_description("---\nname: [unclosed\n---\nbody"),
+            (None, None)
+        );
+        assert_eq!(
+            frontmatter_name_description("---\nname: 7\ndescription: [a]\n---\n"),
+            (None, None)
+        );
+        assert_eq!(
+            frontmatter_name_description(
+                "---\nname: Fancy\ndescription: Does x\nmetadata:\n  scenery:\n    bogus: 1\nvh_x: 1\n---\nbody"
+            ),
+            (Some("Fancy".into()), Some("Does x".into()))
+        );
     }
 }

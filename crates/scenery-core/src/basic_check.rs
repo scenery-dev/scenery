@@ -13,13 +13,13 @@ use std::sync::OnceLock;
 
 use crate::skill_tree::survey_drops;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const RULESET_VERSION: &str = "1";
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_FILES_PER_ITEM: usize = 2000;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckSeverity {
     High,
@@ -35,7 +35,7 @@ impl CheckSeverity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     pub rule_id: String,
     pub severity: CheckSeverity,
@@ -46,7 +46,7 @@ pub struct Finding {
     pub remediation: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
     NoKnownIndicators,
@@ -55,7 +55,7 @@ pub enum CheckStatus {
     NotChecked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
     pub ruleset_version: String,
     pub status: CheckStatus,
