@@ -87,6 +87,9 @@ public enum CopyKey: String, CaseIterable {
     case catalogReasonMissing, catalogReasonRootTooLarge, catalogReasonRootInPlugin, catalogReasonGeneric
     case catalogCountCommands, catalogCountAgents, catalogCountSkills, catalogCountHooks, catalogCountMcp
     case installFindingsTitleOne, installFindingsTitleMany, installFindingsBody, installAnyway
+    case catalogContentsOnly, catalogInPlugin, catalogInstallsToLabel, catalogSourceLabel, catalogCommitLine, catalogNotInstalled
+    case catalogPluginSkills, marketplaceIntro
+    case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
 
     // Errors
@@ -384,7 +387,7 @@ public enum Copy {
         case .addRepository: return "Add Repository…"
         case .addRepositoryTitle: return "Add a repository"
         case .addRepositoryHint: return "Only public GitHub repositories work in the free version."
-        case .addRepositoryPlaceholder: return "github.com/owner/repo or owner/repo"
+        case .addRepositoryPlaceholder: return "owner/repo or https://github.com/owner/repo"
         case .addRepositoryButton: return "Add"
         case .addRepositoryProgress: return "Downloading %@…"
         case .refreshRepository: return "Refresh Repository"
@@ -402,7 +405,7 @@ public enum Copy {
         case .catalogKindPlugin: return "Plugin"
         case .catalogRepoLine: return "%@ at %@"
         case .catalogFetchedAt: return "Downloaded %@"
-        case .catalogInstallsToSkill: return "Every client: the shared skills folder, linked for Claude Code."
+        case .catalogInstallsToSkill: return "Every client that reads the shared skills folder, and Claude Code."
         case .catalogPluginLater: return "Installing a whole plugin comes later. Install its skills one by one."
         case .catalogContains: return "Contains"
         case .catalogMcpListed: return "MCP servers in this plugin"
@@ -429,6 +432,19 @@ public enum Copy {
         case .installFindingsBody:
             return "The basic check found what is listed below. A basic check can miss things, and a finding is not proof of harm. You decide."
         case .installAnyway: return "Install anyway"
+        case .catalogContentsOnly: return "Contents only"
+        case .catalogInPlugin: return "in %@"
+        case .catalogInstallsToLabel: return "Installs to"
+        case .catalogSourceLabel: return "Source"
+        case .catalogCommitLine: return "Commit %@"
+        case .catalogPluginSkills: return "Skills in this plugin"
+        case .marketplaceIntro:
+            return "Link a public GitHub repository to see its skills and plugins here, and install single skills from it."
+        case .addRepositoryField: return "Repository"
+        case .removeRepositoryMenu: return "Remove Repository…"
+        case .catalogMcpShort: return "MCP"
+        case .catalogNotInstalled: return "Not installed"
+        case .catalogEmptyHint: return "Refresh Repository downloads the latest copy."
         case .detailInstalledFrom: return "Installed from %@ (%@)"
 
         case .tryAgain: return "Try again"

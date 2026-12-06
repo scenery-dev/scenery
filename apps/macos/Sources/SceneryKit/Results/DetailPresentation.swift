@@ -107,7 +107,7 @@ public enum DetailPresenter {
     private static func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
 
     /// A check's findings, highest severity first, as the detail page shows them (also the Marketplace's).
-    static func detailFindings(_ check: CheckResult) -> [DetailFinding] {
+    public static func detailFindings(_ check: CheckResult) -> [DetailFinding] {
         check.findings.enumerated()
             .sorted { rank($0.element.severity) != rank($1.element.severity)
                 ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }

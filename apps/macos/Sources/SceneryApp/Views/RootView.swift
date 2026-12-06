@@ -8,7 +8,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             // On a detail page the banner sits under the page title instead.
-            if let error = model.error, !model.detailPageShowing {
+            if let error = model.error, !model.detailPageShowing, !model.catalogDetailShowing {
                 Self.errorBanner(model, error)
                     .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }

@@ -83,6 +83,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Task { @MainActor in await model.adoptAll() }
     }
 
+    @objc func addRepository() {
+        guard let model, model.canAddRepository else { return }
+        model.requestAddRepository()
+    }
+
+    @objc func refreshRepository() {
+        guard let model, model.canRefreshRepository, let id = model.currentSource?.id else { return }
+        Task { @MainActor in await model.refreshRepository(id) }
+    }
+
     @objc func goBack() {
         guard let model, model.canGoBackFromMenu else { return }
         model.closeDetail()
@@ -104,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(scanAgain):
             return model?.canScanAgain ?? false
+        case #selector(addRepository):
+            return model?.canAddRepository ?? false
+        case #selector(refreshRepository):
+            return model?.canRefreshRepository ?? false
         case #selector(goBack):
             return model?.canGoBackFromMenu ?? false
         case #selector(showStatus):

@@ -9,6 +9,10 @@ public struct CatalogRow: Equatable, Identifiable {
     public let name: String
     public let kindLabel: String
     public let description: String?
+    /// The name of the plugin a skill lives in (the first, when several), for the muted "in <plugin>" label.
+    public let inPlugin: String?
+    /// A muted reason (tooltip) for a row that cannot be installed.
+    public let reason: String?
     public let button: CatalogButton
     /// The basic check found something: the table shows a warning icon.
     public let failing: Bool
@@ -49,7 +53,8 @@ public enum CatalogPresenter {
                 return c == .orderedSame ? $0.id < $1.id : c == .orderedAscending
             }
         }
-        return (ordered("plugin") + ordered("skill")).map(row)
+        let names = Dictionary(source.items.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        return (ordered("plugin") + ordered("skill")).map { row($0, pluginNames: names) }
     }
 
     public static func detail(_ id: String, in source: MarketSource) -> CatalogDetail? {
@@ -74,7 +79,7 @@ public enum CatalogPresenter {
             item: item, repoLine: Copy.format(.catalogRepoLine, source.id, String(source.commit.prefix(7))),
             installsTo: Copy.text(isPlugin ? .catalogPluginLater : .catalogInstallsToSkill),
             findings: DetailPresenter.detailFindings(item.check), contents: contents,
-            memberSkills: members.map(row), mcpServers: item.mcpServers, note: note(item))
+            memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item))
     }
 
     /// Plain words for the runner's `reason`; a value this app does not know gets a generic line.
@@ -104,14 +109,17 @@ public enum CatalogPresenter {
         }
     }
 
-    private static func row(_ item: CatalogItem) -> CatalogRow {
+    private static func row(_ item: CatalogItem, pluginNames: [String: String]) -> CatalogRow {
         let (_, tone) = RowPresenter.check(item.check)
         let failing = tone == .warning || tone == .critical
         let b = button(item)
         return CatalogRow(
             id: item.id, name: item.name,
             kindLabel: Copy.text(item.kind == "plugin" ? .catalogKindPlugin : .catalogKindSkill),
-            description: item.description, button: b, failing: failing,
+            description: item.description, inPlugin: item.plugins.compactMap { pluginNames[$0] }.first,
+            reason: item.state == .nameTaken ? Copy.text(.catalogNameTakenNote)
+                : (item.state == .notSupported ? reasonText(item.reason ?? "") : nil),
+            button: b, failing: failing,
             worst: failing ? worst(item.check) : nil, selectable: b == .install || b == .update)
     }
 

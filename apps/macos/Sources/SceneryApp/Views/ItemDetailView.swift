@@ -79,6 +79,12 @@ struct ItemDetailView<Banners: View>: View {
                     }
                 }
             }
+            if let source = detail.sourceLine {
+                field(.catalogSourceLabel) {
+                    Text(source).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             field(.detailState) {
                 HStack(spacing: 10) {
                     if !detail.stateText.isEmpty, !isLabel {
@@ -95,15 +101,8 @@ struct ItemDetailView<Banners: View>: View {
 
     private var isLabel: Bool { if case .label = detail.stateControl { return true } else { return false } }
 
-    private func field<Content: View>(_ key: CopyKey, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(Copy.text(key).uppercased())
-                .font(Theme.Font.micro)
-                .kerning(Theme.Metric.microTracking)
-                .foregroundColor(Theme.textMuted)
-                .frame(width: 92, alignment: .leading)
-            content().frame(maxWidth: .infinity, alignment: .leading)
-        }
+    private func field<Content: View>(_ key: CopyKey, @ViewBuilder _ content: @escaping () -> Content) -> some View {
+        DetailFieldRow(label: Copy.text(key), content: content)
     }
 
     private var findingsCard: some View {
@@ -143,7 +142,50 @@ struct ItemDetailView<Banners: View>: View {
         .scnCard()
     }
 
-    private func findingView(_ finding: DetailFinding) -> some View {
+    private func findingView(_ finding: DetailFinding) -> some View { FindingRow(finding: finding) }
+
+    @ViewBuilder private var actionsRow: some View {
+        let share = detail.moreActions.contains(.shareWithTeam)
+        let remove = detail.moreActions.contains(.remove)
+        if share || remove {
+            HStack(spacing: 12) {
+                if share {
+                    Button(RowActionTitle.text(.shareWithTeam)) { onAction(.shareWithTeam) }
+                        .buttonStyle(ScnButtonStyle(.secondary))
+                }
+                if remove {
+                    Button(RowActionTitle.text(.remove)) { onAction(.remove) }
+                        .buttonStyle(ScnButtonStyle(.danger))
+                }
+            }
+            .disabled(isBusy)
+        }
+    }
+}
+
+
+/// One labelled line of a detail page's card: the micro label, then the content.
+struct DetailFieldRow<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(label.uppercased())
+                .font(Theme.Font.micro)
+                .kerning(Theme.Metric.microTracking)
+                .foregroundColor(Theme.textMuted)
+                .frame(width: 92, alignment: .leading)
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// One finding of the basic check: severity chip, what failed, the rule and `file:line`, and how to fix it.
+struct FindingRow: View {
+    let finding: DetailFinding
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             ChipView(text: finding.severityLabel, tone: finding.severity == .critical ? .red : .orange)
                 .frame(width: 84, alignment: .leading)
@@ -171,23 +213,5 @@ struct ItemDetailView<Banners: View>: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private var actionsRow: some View {
-        let share = detail.moreActions.contains(.shareWithTeam)
-        let remove = detail.moreActions.contains(.remove)
-        if share || remove {
-            HStack(spacing: 12) {
-                if share {
-                    Button(RowActionTitle.text(.shareWithTeam)) { onAction(.shareWithTeam) }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                }
-                if remove {
-                    Button(RowActionTitle.text(.remove)) { onAction(.remove) }
-                        .buttonStyle(ScnButtonStyle(.danger))
-                }
-            }
-            .disabled(isBusy)
-        }
     }
 }

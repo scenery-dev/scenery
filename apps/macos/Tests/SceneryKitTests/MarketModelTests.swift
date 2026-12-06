@@ -289,6 +289,17 @@ struct MarketModelTests {
         #expect(CatalogPresenter.detail(proofreadItem, in: installed)?.note == Copy.text(.catalogUpdateHint))
     }
 
+    @Test func rows_name_the_plugin_and_carry_the_reason() async throws {
+        let rows = CatalogPresenter.rows(try Fixtures.market("market-add.json").report.sources[0])
+        #expect(rows.first { $0.name == "proofread" }?.inPlugin == "writing")
+        #expect(rows.first { $0.name == "fetcher" }?.inPlugin == nil)
+        #expect(rows.first { $0.name == "notes" }?.reason == Copy.text(.catalogNameTakenNote))
+        // A plugin from another repository is not supported and says why; one that lists contents has no reason.
+        #expect(rows.first { $0.name == "elsewhere" }?.reason == CatalogPresenter.reasonText("external_source"))
+        #expect(rows.first { $0.name == "writing" }?.reason == nil)
+        #expect(rows.first { $0.name == "fetcher" }?.reason == nil)
+    }
+
     @Test func reasons_have_plain_text_and_unknown_is_generic() async throws {
         for reason in ["invalid_name", "has_symlink", "external_source", "unsupported_source", "source_missing",
                        "root_skill_too_large", "root_skill_in_plugin_repo", "plugin_install_later", "something_new"] {

@@ -204,6 +204,21 @@ enum SnapshotRenderer {
         func restore() async throws -> LocalCommandResult { try local(localFile) }
     }
 
+    /// Answers every market command with one fixture report (the screens are drawn, never clicked).
+    private struct FixtureMarket: MarketClient {
+        let file: String
+        private func answer() throws -> MarketCommandResult {
+            MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, file), exitCode: 0)
+        }
+        func marketList() async throws -> MarketCommandResult { try answer() }
+        func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
+        func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
+        func marketRemove(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
+        func marketInstall(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult { try answer() }
+        func marketUpdate(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult { try answer() }
+        func marketUninstall(_ itemIDs: [String]) async throws -> MarketCommandResult { try answer() }
+    }
+
     private struct FixtureHandover: HandoverClient {
         let statusFile: String
         /// Canned answers for the states that need a runner reply (nothing here runs a real command).
@@ -290,10 +305,30 @@ enum SnapshotRenderer {
             return (after.path, off.path)
         }
 
+        /// A market report fixture, optionally changed (`edit` gets the whole JSON object), written to the scratch folder.
+        func marketFile(_ base: String, name: String, edit: (inout [String: Any]) -> Void = { _ in }) throws -> String {
+            var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData(base)) as? [String: Any] ?? [:]
+            edit(&object)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let file = scratch.appendingPathComponent(name)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
+        /// A model with the market report cached (as after a launch), the repository open when `open` is given.
+        func marketModel(_ report: String, open: String? = nil, detail: String? = nil,
+                         inventory: String = "inventory-market.json") async throws -> AppModel {
+            let m = try await model(inventory: inventory, marketFile: report)
+            if let open { m.showRepository(open) }
+            if let detail { m.showCatalogDetail(detail) }
+            return m
+        }
+
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
                    status: String? = nil, started: Bool = true, disable: String? = nil, later: [String] = [],
-                   makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil) async throws -> AppModel {
+                   makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
+                   marketFile: String? = nil) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -304,13 +339,16 @@ enum SnapshotRenderer {
                     at: home.appendingPathComponent("Library/Application Support/Scenery/restore-backups/TS/adopted"),
                     withIntermediateDirectories: true)
             }
+            let marketStore = MarketStore(folder: folder)
+            if let marketFile { try marketStore.save(try SnapshotRenderer.decode(MarketReport.self, marketFile)) }
             let model = AppModel(
                 runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local,
                                       disableFile: disable, later: later),
                 scans: scans, appState: AppStateStore(folder: folder),
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
-                bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home)
+                bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home,
+                market: marketFile.map { FixtureMarket(file: $0) }, marketStore: marketStore)
             if started { await model.start() }
             return model
         }
@@ -322,9 +360,129 @@ enum SnapshotRenderer {
         AnyView(v)
     }
 
+    private nonisolated static let demoRepo = "scenery-fixtures/market-demo"
+    private nonisolated static func item(_ kind: String, _ path: String) -> String { "market:\(demoRepo):\(kind):\(path)" }
+
+    /// The demo repository with one skill in each state: failing, installed, update, not supported, name in use,
+    /// a skill inside a plugin, and a plugin. A second repository too when `second`.
+    private static func mixedCatalog(_ c: Context, second: Bool = false, truncated: Bool = false) throws -> String {
+        try c.marketFile("market-add.json", name: "market-mixed-\(second)-\(truncated).json") { object in
+            var sources = object["sources"] as? [[String: Any]] ?? []
+            var items = sources[0]["items"] as? [[String: Any]] ?? []
+            guard let template = items.first(where: { $0["name"] as? String == "notes" }) else { return }
+            func extra(_ name: String, _ description: String, state: String, reason: String? = nil) -> [String: Any] {
+                var copy = template
+                copy["id"] = item("skill", "skills/\(name)")
+                copy["name"] = name
+                copy["install_name"] = name
+                copy["path"] = "skills/\(name)"
+                copy["description"] = description
+                copy["state"] = state
+                copy["reason"] = reason ?? NSNull()
+                return copy
+            }
+            items.append(extra("changelog", "Writes a changelog entry from the commits since the last tag.", state: "installed"))
+            items.append(extra("release-notes", "Turns merged pull requests into release notes, grouped by area.", state: "update_available"))
+            items.append(extra("legacy-importer", "Imports old documents through a linked folder of templates.", state: "not_supported", reason: "has_symlink"))
+            if let i = items.firstIndex(where: { $0["name"] as? String == "notes" }) {
+                items[i]["description"] = "Keeps meeting notes in a dated folder and links them to the calendar."
+            }
+            sources[0]["items"] = items
+            if truncated { sources[0]["truncated"] = true; sources[0]["skills_found"] = 1432 }
+            if second {
+                var other = sources[0]
+                other["id"] = "acme-labs/agent-skills"
+                other["url"] = "https://github.com/acme-labs/agent-skills"
+                other["commit"] = "89abcdef0123456789abcdef0123456789abcdef"
+                other["items"] = Array(items.prefix(2)).map { var i = $0; i["id"] = (i["id"] as? String ?? "").replacingOccurrences(of: demoRepo, with: "acme-labs/agent-skills"); i["plugins"] = [String](); return i }
+                sources.append(other)
+            }
+            object["sources"] = sources
+        }
+    }
+
+    private static func marketScenarios(_ c: Context, _ root: @escaping (AppModel) -> AnyView) -> [Scenario] {
+        let fetcher = item("skill", "skills/fetcher")
+        return [
+            Scenario(name: "results-sidebar-marketplace") {
+                root(try await c.marketModel(try mixedCatalog(c, second: true), open: "acme-labs/agent-skills"))
+            },
+            Scenario(name: "results-marketplace-intro") {
+                let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
+                return root(try await c.marketModel(none))
+            },
+            Scenario(name: "market-catalog") {
+                root(try await c.marketModel(try mixedCatalog(c), open: demoRepo))
+            },
+            Scenario(name: "market-catalog-selected") {
+                let m = try await c.marketModel(try mixedCatalog(c), open: demoRepo)
+                m.toggleMarketSelection(fetcher)
+                m.toggleMarketSelection(item("skill", "skills/release-notes"))
+                return root(m)
+            },
+            Scenario(name: "market-catalog-truncated") {
+                root(try await c.marketModel(try mixedCatalog(c, truncated: true), open: demoRepo))
+            },
+            Scenario(name: "market-catalog-empty") {
+                let empty = try c.marketFile("market-add.json", name: "market-empty.json") { object in
+                    var sources = object["sources"] as? [[String: Any]] ?? []
+                    sources[0]["items"] = [[String: Any]]()
+                    object["sources"] = sources
+                }
+                return root(try await c.marketModel(empty, open: demoRepo))
+            },
+            Scenario(name: "market-detail-skill-flagged") {
+                root(try await c.marketModel(try mixedCatalog(c), open: demoRepo, detail: fetcher))
+            },
+            Scenario(name: "market-detail-plugin") {
+                let plugin = try c.marketFile("market-add.json", name: "market-plugin.json") { object in
+                    var sources = object["sources"] as? [[String: Any]] ?? []
+                    var items = sources[0]["items"] as? [[String: Any]] ?? []
+                    if let i = items.firstIndex(where: { $0["kind"] as? String == "plugin" && $0["name"] as? String == "writing" }) {
+                        items[i]["mcp_servers"] = ["docs-search"]
+                        items[i]["contents"] = ["commands": 2, "agents": 1, "skills": 1, "hooks": 0, "mcp_servers": 1]
+                    }
+                    sources[0]["items"] = items
+                    object["sources"] = sources
+                }
+                return root(try await c.marketModel(plugin, open: demoRepo, detail: item("plugin", "writing")))
+            },
+            Scenario(name: "market-detail-installed-update") {
+                root(try await c.marketModel("market-refresh.json", open: demoRepo, detail: item("skill", "plugins/writing/skills/proofread")))
+            },
+            Scenario(name: "detail-installed-from-market") {
+                let m = try await c.model(inventory: "inventory-market.json", marketFile: "market-add.json")
+                m.showDetail("skill:shared:fetcher")
+                return root(m)
+            },
+            Scenario(name: "sheet-add-repository", fit: true) {
+                sheet(AddRepositorySheet(progress: nil, error: nil, onAdd: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-add-repository-progress", fit: true) {
+                sheet(AddRepositorySheet(initialText: "acme-labs/agent-skills", progress: Copy.format(.addRepositoryProgress, "acme-labs/agent-skills"),
+                                         error: nil, onAdd: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-add-repository-error", fit: true) {
+                sheet(AddRepositorySheet(initialText: "acme-labs/private-skills", progress: nil,
+                                         error: "Repository not found, or it is private. Only public GitHub repositories work in the free version.",
+                                         onAdd: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-install-findings", fit: true) {
+                let report = try decode(MarketReport.self, "market-install-findings.json")
+                let items = report.sources.flatMap(\.items).filter { $0.id == fetcher }
+                return sheet(InstallFindingsSheet(items: items, onInstall: {}, onCancel: {}))
+            },
+            Scenario(name: "sheet-confirm-remove-repository", fit: true) {
+                let m = try await c.marketModel("market-add.json")
+                guard let confirmation = m.confirmation(for: .removeRepositoryConfirm(demoRepo)) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+        ]
+    }
+
     private static func scenarios(_ c: Context) -> [Scenario] {
         func root(_ model: AppModel) -> AnyView { AnyView(ShellPreview(model: model)) }
-        return [
+        return marketScenarios(c, root) + [
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-adopted") {

@@ -57,9 +57,16 @@ struct PresentationHost: ViewModifier {
                 ConfirmationSheet(confirmation: confirmation,
                                   onAnswer: { choice in Task { await model.answer(choice, to: p) } })
             }
-        case .addRepository, .installFindings:
-            // Their sheets arrive with the Marketplace views; nothing in the app presents them yet.
-            EmptyView()
+        case .addRepository:
+            AddRepositorySheet(
+                progress: model.addRepositoryProgress, error: model.addRepositoryError,
+                onAdd: { text in Task { await model.addRepository(text) } },
+                onCancel: { model.cancelAddRepository() })
+        case .installFindings(let items):
+            InstallFindingsSheet(
+                items: items,
+                onInstall: { Task { await model.confirmInstallAnyway() } },
+                onCancel: { model.cancelInstallAnyway() })
         }
     }
 }

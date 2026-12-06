@@ -17,7 +17,22 @@ struct ResultsView: View {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                    if let detail = model.detail {
+                    if let catalogDetail = model.catalogDetail, model.catalogShowing {
+                        CatalogDetailView(
+                            detail: catalogDetail, isBusy: isBusy, onBack: model.closeDetail,
+                            onOpen: { model.showCatalogDetail($0) },
+                            onInstall: { ids in Task { await model.install(ids) } },
+                            onUpdate: { ids in Task { await model.update(ids) } },
+                            onUninstall: { ids in Task { await model.uninstall(ids) } }) {
+                            if let error = model.error { RootView.errorBanner(model, error) }
+                            if model.lastSummary != nil || model.actionMessage != nil {
+                                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                                                 onDismiss: model.dismissSummary)
+                            }
+                        }
+                    } else if model.catalogShowing, let source = model.currentSource {
+                        CatalogView(model: model, source: source, width: contentWidth)
+                    } else if let detail = model.detail {
                         ItemDetailView(detail: detail, isBusy: isBusy, onBack: model.closeDetail,
                                        onAction: perform(detail.ids)) {
                             if let error = model.error { RootView.errorBanner(model, error) }
@@ -38,6 +53,10 @@ struct ResultsView: View {
                         AdoptionReportCard(model: model)
                         BulkBar(model: model)
                         content(inventory, rows, contentWidth)
+                        if model.marketplaceVisible, model.marketReport?.sources.isEmpty != false,
+                           model.sidebarSelection == .all || model.sidebarSelection == .skills {
+                            MarketplaceIntroCard(onAdd: model.requestAddRepository, isBusy: isBusy || !model.canAddRepository)
+                        }
                         footer
                     }
                 }
