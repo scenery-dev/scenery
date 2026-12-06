@@ -334,3 +334,17 @@ fn overlay_marks_plugins_installed_and_update_available() {
     overlay_states(&mut sources, &home, &[(id, info("old", "managed"))]);
     assert_eq!(sources[0].items[ix].state, "update_available");
 }
+
+#[test]
+fn clear_tmp_leaves_plugin_scratch_alone() {
+    let (_d, root) = root();
+    let plugin = market_dir(&root).join("plugin-tmp/old-x");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("cache"), "parked").unwrap();
+    let ours = tmp_dir(&root).join("leftover");
+    fs::create_dir_all(&ours).unwrap();
+    let f = Fake::new(C1, skill_tar());
+    add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    assert!(!ours.exists(), "market/tmp is cleared");
+    assert_eq!(fs::read_to_string(plugin.join("cache")).unwrap(), "parked");
+}

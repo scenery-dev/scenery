@@ -326,16 +326,25 @@ pub fn plan_inputs(home: &Path, conn: Option<&Connection>, desc: &PluginDescript
         .and_then(|c| find_plugin(c, &row_id))
         .filter(|p| p.item.state == "managed" || p.item.state == "disabled")
         .map(|p| p.rec);
-    let own: BTreeSet<&str> = installed
+    let mut own: BTreeSet<String> = installed
         .iter()
-        .flat_map(|r| r.shared_skills.iter().map(String::as_str))
+        .flat_map(|r| r.shared_skills.iter().cloned())
         .collect();
+    if let Some(c) = conn {
+        for r in local_state::list(c).unwrap_or_default() {
+            if r.kind == "skill"
+                && market_of(&r).and_then(|m| m.part_of).as_deref() == Some(row_id.as_str())
+            {
+                own.insert(r.slug);
+            }
+        }
+    }
     let mut taken = BTreeSet::new();
     if let Ok(rd) = fs::read_dir(home.join(".agents").join("skills")) {
         for e in rd.flatten() {
             if fs::symlink_metadata(e.path()).is_ok() {
                 if let Ok(n) = e.file_name().into_string() {
-                    if !own.contains(n.as_str()) {
+                    if !own.contains(&n) {
                         taken.insert(n);
                     }
                 }
@@ -365,7 +374,11 @@ pub fn plan_inputs(home: &Path, conn: Option<&Connection>, desc: &PluginDescript
 // ── Small helpers ────────────────────────────────────────────────────────────
 
 fn market_tmp(state: &AppState) -> PathBuf {
-    state.root_dir.as_std_path().join("market").join("tmp")
+    state
+        .root_dir
+        .as_std_path()
+        .join("market")
+        .join("plugin-tmp")
 }
 
 /// The plugin materialised in Scenery's own scratch space, removed on drop.
@@ -497,6 +510,20 @@ fn release_if_unused(
     local_state::delete(ctx.conn, &id).map_err(|e| format!("{e:#}"))
 }
 
+/// Every skill on this Mac that is a part of `row_id`, listed in `slugs` or not.
+fn with_parts_on_disk(conn: &Connection, row_id: &str, slugs: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = slugs.to_vec();
+    for r in local_state::list(conn).unwrap_or_default() {
+        if r.kind == "skill"
+            && market_of(&r).and_then(|m| m.part_of).as_deref() == Some(row_id)
+            && !all.contains(&r.slug)
+        {
+            all.push(r.slug);
+        }
+    }
+    all
+}
+
 /// Take back every part skill in `slugs` that belongs to `row_id`. Returns
 /// the failures and, for each skill the user had edited, a sentence saying
 /// where the kept copy is.
@@ -541,7 +568,7 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
     let adding = row.rec.adding.clone().unwrap_or_default();
     let in_flight = |c: &ClientRecord| fresh || adding.clients.contains(&c.client);
     let skills: Vec<String> = if fresh {
-        row.rec.shared_skills.clone()
+        with_parts_on_disk(ctx.conn, &row.item.id, &row.rec.shared_skills)
     } else {
         adding.skills.clone()
     };
@@ -595,9 +622,14 @@ fn sweep_scratch(state: &AppState) {
     };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if ["plugin-", "old-", "new-"]
-            .iter()
-            .any(|p| name.starts_with(p))
+        let kept = e
+            .path()
+            .join(crate::market::adapters::claude::KEEP_MARK)
+            .exists();
+        if !kept
+            && ["plugin-", "old-", "new-"]
+                .iter()
+                .any(|p| name.starts_with(p))
         {
             let _ = remove_any(&e.path());
         }
@@ -1239,7 +1271,11 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     }
     clients.sort_by_key(|c| ClientId::ALL.iter().position(|a| *a == c.client));
     let _ = save_ledger(ctx.conn, &ledger);
-    let (part_errs, kept_parts) = remove_parts(&ctx, &row.item.id, &rec.shared_skills);
+    let (part_errs, kept_parts) = remove_parts(
+        &ctx,
+        &row.item.id,
+        &with_parts_on_disk(ctx.conn, &row.item.id, &rec.shared_skills),
+    );
     errs.extend(part_errs);
     if errs.is_empty() {
         if let Err(e) = release_if_unused(
@@ -1410,6 +1446,7 @@ fn update_locked_plugin(
     );
     let mut results: Vec<ClientResult> = Vec::new();
     let mut note = String::new();
+    let mut claude_problem: Option<String> = None;
 
     // New provenance, written once everything worked.
     let mut new_prov = MarketProvenance {
@@ -1427,8 +1464,14 @@ fn update_locked_plugin(
         let src = old.files.first().cloned();
         if let Some(w) = &src {
             let p = Path::new(&w.path);
+            // Edited means: it holds none of the hashes the old record names
+            // for it (after a crash the record also names the new one).
+            let now = tree_fingerprint(p, &[]).ok();
             let edited = fs::symlink_metadata(p).is_ok()
-                && tree_fingerprint(p, &[]).map_or(true, |h| h != w.hash);
+                && !old
+                    .files
+                    .iter()
+                    .any(|f| Path::new(&f.path) == p && Some(&f.hash) == now.as_ref());
             if edited {
                 match back_up_plugin_folder(state, &desc.name, p) {
                     Ok(b) => {
@@ -1476,16 +1519,28 @@ fn update_locked_plugin(
             save_plugin(conn, "managed", &r)
         });
         match updated {
-            Ok((nc, aside)) => {
-                note.push_str(&kept_note(home, &aside));
-                rec.clients[i] = nc;
-                results.push(client_result(
-                    ClientId::ClaudeCode,
-                    "installed",
-                    None,
-                    "Updated in Claude Code.",
-                    Vec::new(),
-                ));
+            Ok(done) => {
+                note.push_str(&kept_note(home, &done.set_aside));
+                rec.clients[i] = done.record;
+                match done.problem {
+                    None => results.push(client_result(
+                        ClientId::ClaudeCode,
+                        "installed",
+                        None,
+                        "Updated in Claude Code.",
+                        Vec::new(),
+                    )),
+                    Some(why) => {
+                        results.push(client_result(
+                            ClientId::ClaudeCode,
+                            "failed",
+                            None,
+                            m(&why),
+                            Vec::new(),
+                        ));
+                        claude_problem = Some(why);
+                    }
+                }
             }
             // The process "died": the in-flight record stays for recovery.
             Err(ApplyError::Crash) => return crashed(desc),
@@ -1528,7 +1583,47 @@ fn update_locked_plugin(
     let mut skill_error: Option<String> = None;
     if !others.is_empty() {
         let mut kept: Vec<String> = Vec::new();
-        // Skills this update put in place for the first time.
+        // Skills this update puts in place for the first time. The record
+        // names them BEFORE they are placed, so a crash leaves recovery (and
+        // uninstall) something to find them by.
+        let existing_before = rec.shared_skills.clone();
+        let wanted_new = |name: &str| {
+            plan.clients.iter().any(|c| {
+                others.contains(&c.client)
+                    && c.parts.iter().any(|p| {
+                        p.kind == PartKind::Skill
+                            && p.name == name
+                            && p.delivery == PartDelivery::SharedFolder
+                    })
+            })
+        };
+        let to_add: Vec<String> = desc
+            .skills
+            .iter()
+            .filter(|s| {
+                !existing_before.contains(&s.name)
+                    && !owns_part(conn, &s.name, row_id)
+                    && wanted_new(&s.name)
+            })
+            .map(|s| s.name.clone())
+            .collect();
+        if !to_add.is_empty() {
+            rec.shared_skills.extend(to_add.iter().cloned());
+            rec.adding = Some(Adding {
+                clients: Vec::new(),
+                skills: to_add.clone(),
+            });
+            if let Err(e) = save_plugin(conn, "managed", &rec) {
+                return result_of(
+                    desc,
+                    MarketOutcome::Failed,
+                    format!(
+                        "Could not record the update: {}. Its Claude Code part is done; run update again.",
+                        m(&format!("{e:#}"))
+                    ),
+                );
+            }
+        }
         let mut added: Vec<String> = Vec::new();
         for s in &desc.skills {
             let Some(dir) = skill_dir(&staging.0, s) else {
@@ -1549,7 +1644,11 @@ fn update_locked_plugin(
                 accept_findings: true,
                 part_of: Some(row_id),
             };
-            if rec.shared_skills.contains(&s.name) {
+            let ours_already =
+                existing_before.contains(&s.name) || owns_part(conn, &s.name, row_id);
+            if ours_already {
+                // A skill of this plugin that is already there (adopted when the
+                // record had lost it): updated, or put back when it is gone.
                 let r = update_locked(ctx, &req_s);
                 match r.result {
                     MarketOutcome::Updated | MarketOutcome::UpToDate => kept.push(s.name.clone()),
@@ -1570,15 +1669,7 @@ fn update_locked_plugin(
                 }
             } else {
                 // A skill the new version adds, for the clients that take it.
-                let wanted = plan.clients.iter().any(|c| {
-                    others.contains(&c.client)
-                        && c.parts.iter().any(|p| {
-                            p.kind == PartKind::Skill
-                                && p.name == s.name
-                                && p.delivery == PartDelivery::SharedFolder
-                        })
-                });
-                if !wanted {
+                if !to_add.contains(&s.name) {
                     continue;
                 }
                 let r = install_locked(ctx, &req_s);
@@ -1606,8 +1697,7 @@ fn update_locked_plugin(
         }
         if skill_error.is_none() {
             // A skill the new version no longer has.
-            let gone: Vec<String> = rec
-                .shared_skills
+            let gone: Vec<String> = existing_before
                 .iter()
                 .filter(|s| !kept.contains(s))
                 .cloned()
@@ -1622,9 +1712,12 @@ fn update_locked_plugin(
             // the record does not list.
             let _ = remove_parts(ctx, row_id, &added);
         }
-        if skill_error.is_none() {
-            rec.shared_skills = kept;
-        }
+        rec.shared_skills = if skill_error.is_none() {
+            kept
+        } else {
+            existing_before
+        };
+        rec.adding = None;
         for c in rec
             .clients
             .iter_mut()
@@ -1657,19 +1750,21 @@ fn update_locked_plugin(
     // The record catches up only when everything worked, so a failed part is
     // tried again by the next update.
     rec.version = desc.version.clone();
-    if skill_error.is_none() {
+    let problem = skill_error.clone().or(claude_problem);
+    if problem.is_none() {
         rec.provenance = new_prov;
     } else {
         rec.provenance.update_backups = new_prov.update_backups;
         rec.provenance.edited_backups = new_prov.edited_backups;
     }
+    rec.adding = None;
     let saved = save_plugin(conn, "managed", &rec);
     drop(staging);
-    let outcome = match (&skill_error, &saved) {
+    let outcome = match (&problem, &saved) {
         (None, Ok(())) => MarketOutcome::Updated,
         _ => MarketOutcome::Failed,
     };
-    let msg = match (&skill_error, &saved) {
+    let msg = match (&problem, &saved) {
         (None, Ok(())) => format!("Updated {}.{note}", desc.name),
         (Some(why), _) => format!("Could not update every client: {}{note}", m(why)),
         (_, Err(e)) => format!("Could not record the update: {}", m(&format!("{e:#}"))),

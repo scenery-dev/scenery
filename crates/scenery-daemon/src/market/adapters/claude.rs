@@ -1299,6 +1299,30 @@ pub struct UpdateCtx<'a> {
     pub hooks: &'a ApplyHooks,
 }
 
+/// What [`update_native`] did.
+pub struct UpdateDone {
+    pub record: ClientRecord,
+    /// Folders of the user's, moved to `~/Scenery-restored`.
+    pub set_aside: Vec<String>,
+    /// An old cache folder that could not be set aside was kept where it is
+    /// (the record still names it); the sentence says so.
+    pub problem: Option<String>,
+}
+
+/// Does `p` still hold what the record says Scenery wrote there (any of the
+/// hashes it names for that path)?
+fn matches_record(files: &[WrittenPath], p: &Path) -> bool {
+    let now = tree_fingerprint(p, &[]).ok();
+    now.is_some()
+        && files
+            .iter()
+            .any(|w| Path::new(&w.path) == p && Some(&w.hash) == now.as_ref())
+}
+
+/// Marks a parked folder the sweep must leave alone (it holds the user's
+/// changes that could not be set aside).
+pub const KEEP_MARK: &str = ".scenery-keep";
+
 /// Move a folder: rename, or copy and delete when the two sit on different
 /// disks.
 fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -1326,7 +1350,7 @@ pub fn update_native(
     staged: &Path,
     rec: &ClientRecord,
     persist: &mut dyn FnMut(&ClientRecord) -> anyhow::Result<()>,
-) -> Result<(ClientRecord, Vec<String>), ApplyError> {
+) -> Result<UpdateDone, ApplyError> {
     let home = norm_home(ctx.home);
     let Some(nat) = &rec.native else {
         return Err(failed("This record is not a native Claude Code install."));
@@ -1420,6 +1444,19 @@ pub fn update_native(
             .flatten()
             .map_or(true, |v| !v.to_string().contains(&s(&new_cache)));
 
+    // A cache folder the user changed is set aside before anything is parked,
+    // so nothing parked in scratch can hold changes that a sweep might delete.
+    let mut set_aside: Vec<String> = Vec::new();
+    if present(&new_cache) && !matches_record(&rec.files, &new_cache) {
+        set_aside_str(&home, &format!("{name}-cache"), &new_cache, &mut set_aside).map_err(
+            |e| {
+                failed(format!(
+                "Could not keep your changes to the plugin cache ({e}), so nothing was updated."
+            ))
+            },
+        )?;
+    }
+
     // -- The writes. --
     let token = unique_token();
     let parked = ctx.scratch.join(format!("old-{token}"));
@@ -1429,6 +1466,7 @@ pub fn update_native(
         let wfail =
             |what: &str, e: &dyn std::fmt::Display| failed(format!("Could not {what}: {e}."));
         fs::create_dir_all(&parked).map_err(|e| wfail("prepare the update", &e))?;
+        gate_hooks(ctx.hooks, 0)?;
         fs::create_dir_all(&fresh).map_err(|e| wfail("prepare the update", &e))?;
         copy_dir_recursive(staged, &fresh.join("src"))
             .map_err(|e| wfail("copy the plugin", &format!("{e:#}")))?;
@@ -1512,20 +1550,20 @@ pub fn update_native(
     match result {
         Ok(()) => {
             // Old cache folders go only while they are what Scenery wrote;
-            // anything else is set aside, never deleted.
-            let mut set_aside = Vec::new();
+            // anything else is set aside, never deleted. One that cannot be
+            // set aside stays where it is.
             let mut olds: Vec<PathBuf> = extras;
             if version_changed && !olds.contains(&old_cache) {
                 olds.push(old_cache.clone());
             }
             olds.push(parked.join("cache"));
+            let mut problem: Option<String> = None;
+            let mut kept_parked = false;
+            let mut still: Vec<PathBuf> = Vec::new();
             for o in olds.iter().filter(|o| present(o)) {
+                let parked_copy = *o == parked.join("cache");
                 // The parked copy of the same path is compared against that path.
-                let recorded_as = if *o == parked.join("cache") {
-                    &new_cache
-                } else {
-                    o
-                };
+                let recorded_as = if parked_copy { &new_cache } else { o };
                 let now = tree_fingerprint(o, &[]).ok();
                 let same = now.is_some()
                     && rec.files.iter().any(|w| {
@@ -1533,14 +1571,39 @@ pub fn update_native(
                     });
                 if same {
                     let _ = remove_any(o);
-                } else {
-                    let _ = set_aside_str(&home, &format!("{name}-cache"), o, &mut set_aside);
+                } else if let Err(e) =
+                    set_aside_str(&home, &format!("{name}-cache"), o, &mut set_aside)
+                {
+                    problem = Some(format!(
+                        "Could not keep your changes to the old plugin cache ({e}); it was left in place."
+                    ));
+                    if parked_copy {
+                        kept_parked = true;
+                        let _ = fs::write(parked.join(KEEP_MARK), "");
+                    } else {
+                        still.push(o.clone());
+                    }
                 }
             }
-            let _ = remove_any(&parked);
+            if !kept_parked {
+                let _ = remove_any(&parked);
+            }
             let _ = remove_any(&fresh);
-            Ok((new, set_aside))
+            // A folder left in place stays in the record, so uninstall finds it.
+            let mut record = new;
+            for w in &rec.files {
+                if still.contains(&PathBuf::from(&w.path)) {
+                    record.files.push(w.clone());
+                }
+            }
+            Ok(UpdateDone {
+                record,
+                set_aside,
+                problem,
+            })
         }
+        // The process "died": nothing is undone, recovery has the record.
+        Err(ApplyError::Crash) => Err(ApplyError::Crash),
         Err(e) => {
             run_undo(undo);
             let _ = remove_any(&parked);
