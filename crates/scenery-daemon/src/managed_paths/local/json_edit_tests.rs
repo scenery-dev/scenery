@@ -300,7 +300,8 @@ fn absent_file_is_created_only_with_create() {
     let q = d.path().join("blank.json");
     fs::write(&q, " \n").unwrap();
     let o = edit_file(&q, &edit, true, &|_| {}).unwrap();
-    assert!(o.created_file);
+    // The file was there (blank): Scenery did not create it.
+    assert!(!o.created_file && o.changed);
     assert_eq!(
         fs::read_to_string(&q).unwrap(),
         fs::read_to_string(&p).unwrap()
@@ -454,4 +455,79 @@ fn messages_name_the_label() {
     let m = EditError::Duplicate("enabledPlugins".into()).message("~/.claude/settings.json");
     assert!(m.contains("~/.claude/settings.json") && m.contains("enabledPlugins"));
     assert!(EditError::Symlink.message("L").contains('L'));
+}
+
+#[test]
+fn remove_on_absent_or_blank_file_is_ok_unchanged() {
+    let d = tmp();
+    let edit = MemberEdit::Remove {
+        path: &[EP, "k"],
+        drop_empty_parents: 1,
+    };
+    let none = d.path().join("none.json");
+    for create in [false, true] {
+        let o = edit_file(&none, &edit, create, &|_| {}).unwrap();
+        assert!(!o.changed && !o.created_file, "create={create}");
+        assert!(!none.exists());
+    }
+    let blank = d.path().join("blank.json");
+    fs::write(&blank, " \n").unwrap();
+    for create in [false, true] {
+        let o = edit_file(&blank, &edit, create, &|_| {}).unwrap();
+        assert!(!o.changed && !o.created_file, "create={create}");
+        assert_eq!(fs::read_to_string(&blank).unwrap(), " \n");
+    }
+}
+
+#[test]
+fn blank_file_is_not_reported_as_created() {
+    let d = tmp();
+    let v = json!(true);
+    let edit = MemberEdit::Insert {
+        path: &["k"],
+        value: &v,
+    };
+    let blank = d.path().join("blank.json");
+    fs::write(&blank, "\n\n").unwrap();
+    assert!(
+        !edit_file(&blank, &edit, true, &|_| {})
+            .unwrap()
+            .created_file
+    );
+    let absent = d.path().join("absent.json");
+    assert!(
+        edit_file(&absent, &edit, true, &|_| {})
+            .unwrap()
+            .created_file
+    );
+}
+
+#[test]
+fn delete_if_empty_object_rechecks_before_unlinking() {
+    let d = tmp();
+    let p = d.path().join("s.json");
+    fs::write(&p, "{}").unwrap();
+    // The file gains a member after the first look.
+    let deleted =
+        delete_if_empty_object_with(&p, &|path| fs::write(path, "{\"a\":1}").unwrap()).unwrap();
+    assert!(!deleted);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "{\"a\":1}");
+    // Unchanged between the looks: deleted.
+    fs::write(&p, "{}").unwrap();
+    assert!(delete_if_empty_object_with(&p, &|_| {}).unwrap());
+    assert!(!p.exists());
+}
+
+#[test]
+fn shared_created_parent_round_trips_to_the_original_bytes() {
+    let src = "{\n    \"model\" : \"sonnet\" ,\n  \"x\": 1\n}";
+    let (a, oa) = ins(src, &[EP, "a@m"], json!(true));
+    assert_eq!(oa.created_parents, 1);
+    let (b, ob) = ins(&a, &[EP, "b@m"], json!(true));
+    assert_eq!(ob.created_parents, 0);
+    // Reverse order: the later insert drops nothing, the earlier drops the
+    // parent it created.
+    let (c, _) = rm(&b, &[EP, "b@m"], ob.created_parents);
+    let (d, _) = rm(&c, &[EP, "a@m"], oa.created_parents);
+    assert_eq!(d, src);
 }

@@ -14,9 +14,6 @@
 //! The caller holds the free-mode command lock; [`edit_file`] takes no lock
 //! and creates no lock file.
 
-// The installers that call the editor arrive in later tasks.
-#![allow(dead_code)]
-
 use scenery_core::atomic_file::write_atomic;
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path};
@@ -523,16 +520,17 @@ pub(super) fn edit_file_with(
         let snapshot: Option<Vec<u8>> = current.as_ref().map(|(b, _)| b.clone());
         let blank = current.as_ref().map_or(true, |(_, t)| t.trim().is_empty());
         let (new_bytes, out, mode) = if blank {
+            // Nothing to remove from an absent or blank file, whatever `create` is.
+            if matches!(edit, MemberEdit::Remove { .. }) {
+                return Ok(outcome(false, 0, "{}"));
+            }
             if !create {
                 return Err(EditError::Io("not found".into()));
             }
             let MemberEdit::Insert { path: p, value } = edit else {
-                return match edit {
-                    MemberEdit::Remove { .. } => Ok(outcome(false, 0, "{}")),
-                    _ => Err(EditError::Missing(
-                        edit.path().first().copied().unwrap_or("").to_string(),
-                    )),
-                };
+                return Err(EditError::Missing(
+                    edit.path().first().copied().unwrap_or("").to_string(),
+                ));
             };
             let Some((first, rest)) = p.split_first() else {
                 return Err(EditError::NotJson);
@@ -545,7 +543,8 @@ pub(super) fn edit_file_with(
                 return Err(EditError::VerifyFailed);
             }
             let mut o = outcome(true, rest.len(), &text);
-            o.created_file = true;
+            // A blank file was the user's: only an absent one is created here.
+            o.created_file = current.is_none();
             (text.into_bytes(), o, Some(0o600))
         } else {
             let text = current
@@ -601,18 +600,37 @@ pub(crate) fn read_member(path: &Path, member: &[&str]) -> Result<Option<Value>,
     Ok(Some(cur))
 }
 
-/// Delete a file that parses to `{}`. `Ok(false)` for anything else.
-pub(crate) fn delete_if_empty_object(path: &Path) -> Result<bool, EditError> {
+fn is_empty_object_file(path: &Path) -> Result<bool, EditError> {
     let text = match read_text(path) {
         Ok(Some((_, t))) => t,
         Ok(None) | Err(EditError::NotUtf8) => return Ok(false),
         Err(e) => return Err(e),
     };
-    if serde_json::from_str::<Value>(&text).is_ok_and(|v| v.as_object().is_some_and(Map::is_empty))
-    {
-        fs::remove_file(path).map_err(io_err)?;
-        Ok(true)
-    } else {
-        Ok(false)
+    Ok(
+        serde_json::from_str::<Value>(&text)
+            .is_ok_and(|v| v.as_object().is_some_and(Map::is_empty)),
+    )
+}
+
+/// Delete a file that parses to `{}`. `Ok(false)` for anything else. The file
+/// is read again right before it is unlinked, so a write in between wins.
+pub(crate) fn delete_if_empty_object(path: &Path) -> Result<bool, EditError> {
+    delete_if_empty_object_with(path, &|_| {})
+}
+
+/// [`delete_if_empty_object`] with a hook between the first look and the
+/// second (a test seam).
+pub(super) fn delete_if_empty_object_with(
+    path: &Path,
+    between: &dyn Fn(&Path),
+) -> Result<bool, EditError> {
+    if !is_empty_object_file(path)? {
+        return Ok(false);
     }
+    between(path);
+    if !is_empty_object_file(path)? {
+        return Ok(false);
+    }
+    fs::remove_file(path).map_err(io_err)?;
+    Ok(true)
 }
