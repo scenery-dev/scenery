@@ -388,111 +388,197 @@ struct MarketModelTests {
 
 // MARK: Plugins
 
+private let writingRow = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
+private let riskyItem = "market:\(repo):plugin:risky"
+private let riskyRow = "plugin:shared:risky@scn-scenery-fixtures-market-demo"
+private let hookyItem = "market:\(repo):plugin:hooky"
+private let elsewhereItem = "market:\(repo):plugin:elsewhere"
+
 @MainActor
 struct PluginModelTests {
     private let planID = pluginItem
 
-    /// A fixture's JSON edited in place, decoded like the runner's own output.
-    private func mutated(_ file: String, _ edit: (inout [String: Any]) -> Void) throws -> MarketCommandResult {
-        var json = try #require(try JSONSerialization.jsonObject(with: Fixtures.data(file)) as? [String: Any])
-        edit(&json)
-        let data = try JSONSerialization.data(withJSONObject: json)
-        return MarketCommandResult(report: try RunnerJSON.decoder().decode(MarketReport.self, from: data),
-                                   exitCode: try Fixtures.entry(file).exit)
-    }
-
-    private let finding: [String: Any] = [
-        "location": "~/.claude/plugins/cache/m/writing/1.0.0/skills/proofread/SKILL.md:5",
-        "message": "downloads content and pipes it to a shell or interpreter",
-        "rule_id": "skill.download_and_execute", "severity": "critical"]
-
     private func model(_ runner: RunnerClient, _ market: MarketClient, _ folder: AppFolder,
-                       inventory: String = "inventory-market.json") async throws -> AppModel {
+                       inventory: String = "inventory-market.json", cache: String = "market-add.json",
+                       handover: HandoverClient? = nil) async throws -> AppModel {
         let inv = try Fixtures.inventory(inventory)
         _ = try ScanStore(folder: folder).save(InventorySnapshot(inventory: inv, raw: try Fixtures.data(inventory)))
-        try MarketStore(folder: folder).save(try Fixtures.market("market-add.json").report)
+        try MarketStore(folder: folder).save(try Fixtures.market(cache).report)
         let m = AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
-                         handover: nil, presentations: steadyCoordinator(), market: market,
+                         handover: handover, presentations: steadyCoordinator(), market: market,
                          marketStore: MarketStore(folder: folder))
         await m.start()
         m.showRepository(repo)
         return m
     }
 
+    private func plain() throws -> ScriptedRunner { ScriptedRunner([try Fixtures.inventory("inventory-market.json")]) }
+
     @Test func opening_a_plugin_loads_its_plan() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
-        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market.json")]), market, folder)
+        let m = try await model(try plain(), market, folder)
+        #expect(!m.pluginPlanLoading)
         m.showCatalogDetail(planID)
+        #expect(m.pluginPlanLoading && m.pluginPlan == nil && m.pluginPlanError == nil)
         await m.pluginPlanSettled()
+        #expect(!m.pluginPlanLoading)
         #expect(market.calls == [.plan(planID)])
         #expect(m.pluginPlan == (try Fixtures.market("market-plan.json").report.plan))
         m.closeDetail()
-        #expect(m.pluginPlan == nil)
+        #expect(m.pluginPlan == nil && !m.pluginPlanLoading)
         // A skill's page loads no plan.
         m.showCatalogDetail(fetcherItem)
         await m.pluginPlanSettled()
-        #expect(market.calls == [.plan(planID)] && m.pluginPlan == nil)
+        #expect(market.calls == [.plan(planID)] && m.pluginPlan == nil && !m.pluginPlanLoading)
     }
 
     @Test func a_failed_plan_shows_no_plan_and_a_message() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         market.planResult = .failure(.usage(stderr: "boom"))
-        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market.json")]), market, folder)
+        let m = try await model(try plain(), market, folder)
         m.showCatalogDetail(planID)
         await m.pluginPlanSettled()
-        #expect(m.pluginPlan == nil && m.pluginPlanError != nil)
+        #expect(m.pluginPlan == nil && m.pluginPlanError != nil && !m.pluginPlanLoading)
+    }
+
+    @Test func a_plugin_that_cannot_be_installed_requests_no_plan() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient()
+        let m = try await model(try plain(), market, folder)
+        m.showCatalogDetail(elsewhereItem)   // not supported: lives in another repository
+        await m.pluginPlanSettled()
+        #expect(m.catalogDetailItemID == elsewhereItem)
+        #expect(market.calls.isEmpty && m.pluginPlan == nil && m.pluginPlanError == nil && !m.pluginPlanLoading)
+        #expect(m.catalogDetail?.pluginActions == [])
     }
 
     @Test func catalog_install_on_plugin_opens_detail_not_install() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
-        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market.json")]), market, folder)
+        let m = try await model(try plain(), market, folder)
         await m.install([planID])
         await m.pluginPlanSettled()
         #expect(m.catalogDetailItemID == planID)
         #expect(market.calls == [.plan(planID)], "no install ran")
     }
 
+    @Test func catalog_update_on_plugin_opens_the_card_and_updates_only_on_confirmation() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient()
+        let m = try await model(try plain(), market, folder, cache: "market-list-plugin-update.json")
+        #expect(m.catalogDetail == nil)
+        await m.update([planID])
+        await m.pluginPlanSettled()
+        #expect(m.catalogDetailItemID == planID)
+        #expect(market.calls == [.plan(planID)], "no update ran")
+        #expect(m.catalogDetail?.pluginActions == [.update, .finishInstall])
+        // The user's click on the card's Update runs it.
+        await m.runPluginCardAction(.update)
+        #expect(market.calls.contains(.update([planID], false)))
+        // A skill keeps the direct update.
+        await m.update([proofreadItem])
+        #expect(market.calls.contains(.update([proofreadItem], false)))
+    }
+
+    @Test func the_installed_rows_update_opens_the_card_too() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(list: "market-list-plugin-update.json")
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
+        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json",
+                                cache: "market-list-plugin-update.json")
+        let ran = await m.perform(.update, on: [writingRow])
+        await m.pluginPlanSettled()
+        #expect(!ran && m.catalogDetailItemID == planID && m.marketSourceID == repo)
+        #expect(market.calls == [.plan(planID)])
+    }
+
+    @Test func the_card_offers_install_update_or_finish_install_by_state() throws {
+        func actions(_ file: String, _ id: String) throws -> [PluginCardAction] {
+            let source = try #require(try Fixtures.market(file).report.sources.first)
+            return try #require(CatalogPresenter.detail(id, in: source)).pluginActions
+        }
+        #expect(try actions("market-plan.json", planID) == [.install])
+        #expect(try actions("market-list-plugin-update.json", planID) == [.update, .finishInstall])
+        #expect(try actions("market-list-missing-clients.json", planID) == [.finishInstall])
+        #expect(try actions("market-install-plugin.json", planID) == [])
+        #expect(try actions("market-add.json", elsewhereItem) == [])
+        // A skill's page has none.
+        #expect(try actions("market-add.json", fetcherItem) == [])
+    }
+
     @Test func install_plugin_with_findings_asks_then_accepts() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let asking = try mutated("market-install-findings.json") { json in
-            var results = json["results"] as! [[String: Any]]
-            results[0]["id"] = planID
-            results[0]["findings"] = [finding]
-            json["results"] = results
-        }
-        let done = try mutated("market-install-plugin.json") { json in
-            var results = json["results"] as! [[String: Any]]
-            results[0]["findings"] = [finding]
-            json["results"] = results
-        }
-        let market = try FakeMarketClient()
-        market.installResults = [.success(asking), .success(done)]
-        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
-        let m = try await model(runner, market, folder)
-        m.showCatalogDetail(planID)
-        await m.pluginPlanSettled()
-        await m.installPlugin(planID)
+        let market = try FakeMarketClient(install: ["market-install-plugin-findings.json", "market-install-plugin-accepted.json"])
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin-accepted.json")])
+        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin-accepted.json",
+                                cache: "market-install-plugin-accepted.json")
+        await m.installPlugin(riskyItem)
         guard case .installFindings(let items) = m.presentations.current?.presentation else {
             Issue.record("no findings sheet"); return
         }
-        #expect(items.map(\.id) == [planID])
-        #expect(items[0].check == m.pluginPlan?.check, "the sheet shows the plan's check")
-        #expect(market.calls.last == .install([planID], false) && runner.calls.isEmpty)
+        #expect(items.map(\.id) == [riskyItem])
+        #expect(market.calls == [.install([riskyItem], false)] && runner.calls.isEmpty)
         await m.confirmInstallAnyway()
-        #expect(market.calls.contains(.install([planID], true)))
+        #expect(market.calls.contains(.install([riskyItem], true)))
         #expect(m.presentations.current == nil)
         // Remembered against the inventory's own hash, not the catalog's.
-        let inventoryID = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
-        #expect(AppStateStore(folder: folder).load().acceptedFailing[inventoryID]
-                == "a9d56c83f0c65b590fe61eb8e1a712234113d3be8bd7e76540e78df405af23ba")
+        let hash = try #require(try Fixtures.inventory("inventory-market-plugin-accepted.json").items.first { $0.id == riskyRow }?.contentHash)
+        #expect(AppStateStore(folder: folder).load().acceptedFailing[riskyRow] == hash)
+        #expect(hash != "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52", "the catalog hash is a different fingerprint")
+    }
+
+    @Test func a_plugin_missing_from_the_rescan_is_not_remembered_with_the_catalog_hash() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(install: ["market-install-plugin-findings.json", "market-install-plugin-accepted.json"])
+        // The rescan does not list the plugin.
+        let runner = try plain()
+        let m = try await model(runner, market, folder, cache: "market-install-plugin-accepted.json")
+        await m.installPlugin(riskyItem)
+        await m.confirmInstallAnyway()
+        #expect(market.calls.contains(.install([riskyItem], true)))
+        #expect(AppStateStore(folder: folder).load().acceptedFailing.isEmpty)
+    }
+
+    /// The scan the runner shows for the accepted plugin, with the runner's own acceptance taken out so only
+    /// the app's `acceptedFailing` can keep it on.
+    private func riskyScan(hash: String) throws -> Inventory {
+        let base = try Fixtures.inventory("inventory-market-plugin-accepted.json")
+        let p = try #require(base.items.first { $0.id == riskyRow })
+        let src = try #require(p.source)
+        let item = InventoryItem(
+            id: p.id, kind: p.kind, client: p.client, name: p.name, path: p.path, contentHash: hash, state: .managed,
+            enabled: true, marketplace: p.marketplace, protected: false, paidOnly: false, check: p.check,
+            source: InventorySource(origin: src.origin, repo: src.repo, commit: src.commit, itemId: src.itemId,
+                                    acceptedFindings: nil, acceptedContentHash: nil),
+            clients: p.clients, parts: p.parts)
+        return Inventory(schema: 1, runnerVersion: "2.8.3", scannedAt: base.scannedAt, items: [item])
+    }
+
+    @Test func an_accepted_plugin_stays_on_until_its_content_changes_then_turns_off_as_one_item() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(install: ["market-install-plugin-findings.json", "market-install-plugin-accepted.json"])
+        let runner = ScriptedRunner([try riskyScan(hash: "h1")])
+        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin-accepted.json",
+                                cache: "market-install-plugin-accepted.json")
+        await m.installPlugin(riskyItem)
+        await m.confirmInstallAnyway()
+        #expect(AppStateStore(folder: folder).load().acceptedFailing[riskyRow] == "h1")
+        func disables() -> [[String]] {
+            runner.calls.compactMap { if case .disable(let ids) = $0 { return ids } else { return nil } }
+        }
+        await m.adoptAll()
+        #expect(disables().isEmpty, "accepted with Install anyway: left on")
+        // Its content changes and it still fails.
+        runner.inventories = [try riskyScan(hash: "h2")]
+        await m.adoptAll()
+        #expect(disables() == [[riskyRow]], "one item, by the plugin id; no part skill is named")
     }
 
     @Test func install_plugin_stores_client_results_and_rescans_once() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let market = try FakeMarketClient(install: ["market-install-plugin.json"])
+        let market = try FakeMarketClient(install: ["market-install-plugin.json"], update: "market-update-plugin.json")
         let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
         let m = try await model(runner, market, folder)
         await m.installPlugin(planID)
@@ -500,18 +586,42 @@ struct PluginModelTests {
         #expect(runner.calls == [.inventory])
         let results = try #require(m.pluginResults[planID])
         #expect(results.count == 8 && results[0].client == .claudeCode && results[0].result == "installed")
-        // Update goes the same way.
         await m.updatePlugin(planID)
         #expect(market.calls.contains(.update([planID], false)))
-        // Uninstalling forgets the last result.
+        #expect(m.pluginResults[planID]?.map(\.result).prefix(2) == ["installed", "partial"])
         await m.uninstall([planID])
         #expect(m.pluginResults[planID] == nil)
     }
 
+    @Test func finish_install_shows_up_to_date_and_the_new_client() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(install: ["market-install-plugin-finish.json"])
+        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")]), market, folder,
+                                cache: "market-list-missing-clients.json")
+        #expect(m.catalogDetail == nil)
+        await m.installPlugin(planID)
+        let lines = PluginCardPresenter.resultLines(try #require(m.pluginResults[planID]))
+        #expect(lines[0].status == Copy.text(.pluginResultUpToDate) && lines[0].muted)
+        #expect(lines[1].status == Copy.text(.pluginResultPartial) && !lines[1].muted)
+    }
+
+    @Test func after_an_install_the_open_card_reads_the_plan_again() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(install: ["market-install-plugin.json"])
+        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")]), market, folder)
+        m.showCatalogDetail(planID)
+        await m.pluginPlanSettled()
+        #expect(m.pluginPlan?.clients[0].summary == .everything)
+        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
+        await m.runPluginCardAction(.install)
+        #expect(market.calls == [.plan(planID), .install([planID], false), .list, .plan(planID)])
+        #expect(m.pluginPlan?.clients[0].summary == .installed && !m.pluginPlanLoading)
+        #expect(m.pluginResults[planID] != nil)
+    }
+
     @Test func plugins_are_not_bulk_selectable() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market.json")]),
-                                try FakeMarketClient(), folder)
+        let m = try await model(try plain(), try FakeMarketClient(), folder)
         m.toggleMarketSelection(planID)
         #expect(m.marketSelection.isEmpty)
         m.selectAllMarketRows()
@@ -520,82 +630,68 @@ struct PluginModelTests {
 
     // MARK: The installed plugin's one row
 
-    private func pluginInventory(findings: Bool, accepted: Bool) throws -> Inventory {
-        let base = try Fixtures.inventory("inventory-market-plugin.json")
-        let p = try #require(base.items.first { $0.kind == .plugin })
-        let check = CheckResult(
-            rulesetVersion: "1", status: findings ? .findings : .noKnownIndicators, worst: findings ? .critical : nil,
-            findings: findings ? [Finding(ruleId: "r", severity: .critical, message: "bad", location: "~/x/SKILL.md:1")] : [],
-            filesChecked: 3, filesSkipped: 0)
-        let src = try #require(p.source)
-        let item = InventoryItem(
-            id: p.id, kind: p.kind, client: p.client, name: p.name, path: p.path, contentHash: p.contentHash,
-            state: p.state, enabled: p.enabled, marketplace: p.marketplace, protected: false, paidOnly: false, check: check,
-            source: InventorySource(origin: src.origin, repo: src.repo, commit: src.commit, itemId: src.itemId,
-                                    acceptedFindings: accepted, acceptedContentHash: accepted ? p.contentHash : nil),
-            clients: p.clients, parts: p.parts)
-        return Inventory(schema: 1, runnerVersion: "2.8.3", scannedAt: base.scannedAt, items: [item])
-    }
-
     @Test func shared_plugin_remove_uses_market_uninstall() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
         let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json")
-        let id = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
-        await m.perform(.remove, on: [id])
+        await m.perform(.remove, on: [writingRow])
         #expect(market.calls == [.uninstall([planID])])
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
-        // Turn off still goes through `local disable` with the row's id.
-        await m.perform(.turnOff, on: [id])
-        #expect(runner.calls.contains(.disable([id])))
+        await m.perform(.turnOff, on: [writingRow])
+        #expect(runner.calls.contains(.disable([writingRow])))
     }
 
-    @Test func update_and_finish_install_call_the_plugin_commands() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let list = try mutated("market-install-plugin.json") { json in
-            var sources = json["sources"] as! [[String: Any]]
-            var items = sources[0]["items"] as! [[String: Any]]
-            let i = items.firstIndex { $0["id"] as? String == planID }!
-            items[i]["state"] = "update_available"
-            var installed = items[i]["installed"] as! [String: Any]
-            installed["missing_clients"] = ["codex"]
-            items[i]["installed"] = installed
-            sources[0]["items"] = items
-            json["sources"] = sources
-        }
-        let market = try FakeMarketClient()
-        market.listResult = .success(list)
-        market.updateResult = .success(list)
-        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
-        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json")
-        await m.adoptAll()   // ends with one `market list`, which carries the update and the missing client
-        let id = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
+    private func rows(_ m: AppModel) throws -> [RowPresentation] {
         let inv = try #require(m.saved?.snapshot.inventory)
-        let row = try #require(ResultsSections.rows(inv, managementAllowed: true, market: m.pluginMarketIndex)
-            .first { $0.id == id })
-        #expect(row.actions == [.turnOff, .remove, .update, .finishInstall])
-        await m.perform(.update, on: [id])
-        #expect(market.calls.contains(.update([planID], false)))
-        await m.perform(.finishInstall, on: [id])
+        return ResultsSections.rows(inv, managementAllowed: m.managementAllowed, market: m.pluginMarketIndex)
+    }
+
+    @Test func the_row_offers_update_and_finish_install_from_the_catalog() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
+        let update = try await model(runner, try FakeMarketClient(), folder, inventory: "inventory-market-plugin.json",
+                                     cache: "market-list-plugin-update.json")
+        #expect(try rows(update).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .update, .finishInstall])
+        let folder2 = tempFolder(); defer { cleanUp(folder2) }
+        let market = try FakeMarketClient(install: ["market-install-plugin-finish.json"])
+        let finish = try await model(runner, market, folder2, inventory: "inventory-market-plugin.json",
+                                     cache: "market-list-missing-clients.json")
+        #expect(try rows(finish).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .finishInstall])
+        await finish.perform(.finishInstall, on: [writingRow])
         #expect(market.calls.contains(.install([planID], false)))
     }
 
-    @Test func adoption_turns_off_failing_market_plugin_unless_accepted() async throws {
-        let id = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
+    @Test func a_full_runner_makes_the_plugin_row_read_only() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let failing = try pluginInventory(findings: true, accepted: false)
-        let runner = ScriptedRunner([failing])
-        let m = try await model(runner, try FakeMarketClient(), folder)
+        let h = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .brew)))
+        let market = try FakeMarketClient()
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
+        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json",
+                                cache: "market-list-plugin-update.json", handover: h)
+        #expect(!m.managementAllowed && !m.marketplaceVisible)
+        #expect(m.pluginMarketIndex.isEmpty)
+        #expect(try rows(m).first { $0.id == writingRow }?.actions == [])
+        for action in [RowAction.turnOff, .remove, .update, .finishInstall] {
+            #expect(await m.perform(action, on: [writingRow]) == false)
+        }
+        #expect(market.calls.isEmpty)
+        #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
+    }
+
+    @Test func adoption_turns_off_failing_market_plugin_unless_accepted() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let runner = ScriptedRunner([try riskyScan(hash: "h1")])
+        let m = try await model(runner, try FakeMarketClient(), folder, inventory: "inventory-market-plugin-accepted.json",
+                                cache: "market-install-plugin-accepted.json")
         await m.adoptAll()
-        // One item, by the plugin id; its part skills are never named.
-        #expect(runner.calls.contains(.disable([id])))
         let disables = runner.calls.compactMap { call -> [String]? in if case .disable(let ids) = call { return ids } else { return nil } }
-        #expect(disables == [[id]])
-        // Accepted with Install anyway: left on.
+        #expect(disables == [[riskyRow]])
+        // The runner's own acceptance (still matching this content) keeps it on.
         let folder2 = tempFolder(); defer { cleanUp(folder2) }
-        let kept = ScriptedRunner([try pluginInventory(findings: true, accepted: true)])
-        let m2 = try await model(kept, try FakeMarketClient(), folder2)
+        let kept = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin-accepted.json")])
+        let m2 = try await model(kept, try FakeMarketClient(), folder2, inventory: "inventory-market-plugin-accepted.json",
+                                 cache: "market-install-plugin-accepted.json")
         await m2.adoptAll()
         #expect(!kept.calls.contains { if case .disable = $0 { return true } else { return false } })
     }

@@ -85,18 +85,11 @@ public enum ResultsSections {
     public static func displayCounts(_ inventory: Inventory) -> Counts { counts(visible(inventory)) }
 
     public static func clientTitle(_ client: String) -> String {
-        switch client {
-        case "shared": return Copy.text(.clientShared)
-        case "claude-code": return "Claude Code"
-        case "cursor": return "Cursor"
-        case "codex": return "Codex"
-        case "gemini-cli": return "Gemini CLI"
-        case "windsurf": return "Windsurf"
-        case "vscode", "vs-code": return Copy.text(.clientVsCode)
-        case "antigravity": return Copy.text(.clientAntigravity)
-        case "pi": return Copy.text(.clientPi)
-        default: return client
-        }
+        if client == "shared" { return Copy.text(.clientShared) }
+        // The scanner's own id for VS Code.
+        if client == "vscode" { return ClientID.vsCode.title }
+        if let id = ClientID(rawValue: client), id != .unknown { return id.title }
+        return client
     }
 
     static func rank(_ kind: ItemKind) -> Int {

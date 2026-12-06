@@ -128,6 +128,8 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var pluginPlan: PluginPlan?
     /// Why the plan could not be read, shown on the plugin page; nil when it loaded or none was asked for.
     @Published public internal(set) var pluginPlanError: String?
+    /// The plan is being read (a spinner): true from opening a plugin page until it loads or fails.
+    @Published public internal(set) var pluginPlanLoading = false
     /// Catalog plugin id -> what the last install or update did in each client. In memory only.
     @Published public internal(set) var pluginResults: [String: [ClientResult]] = [:]
     var planTask: Task<Void, Never>?
@@ -1058,9 +1060,12 @@ public final class AppModel: ObservableObject {
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             let catalogIDs = Array(Set(marketPluginItemIDs(for: eligible).values)).sorted()
             guard !catalogIDs.isEmpty else { return false }
-            for id in catalogIDs {
-                if action == .update { await updatePlugin(id) } else { await installPlugin(id) }
+            if action == .update {
+                // An update can add a hook or an MCP server: its card (with the fresh plan) asks first.
+                openPluginCard(catalogIDs[0])
+                return false
             }
+            for id in catalogIDs { await installPlugin(id) }
             return true
         }
     }

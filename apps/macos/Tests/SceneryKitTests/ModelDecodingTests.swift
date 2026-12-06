@@ -5,7 +5,7 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 40)
+        #expect(manifest.count == 50)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }

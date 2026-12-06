@@ -3,6 +3,10 @@ import Foundation
 /// What the state cell of a catalog row shows. A plugin's Install opens its card (the card is the confirmation).
 public enum CatalogButton: Equatable { case install, installed, update, notSupported, nameTaken, none }
 
+/// What the plugin card's buttons can do, primary first: Install (not installed), Update (a newer version),
+/// Finish install (an AI client on this Mac that does not have it yet). Nothing is installed without the card.
+public enum PluginCardAction: Equatable { case install, update, finishInstall }
+
 /// One row of a repository's catalog table.
 public struct CatalogRow: Equatable, Identifiable {
     public let id: String
@@ -42,6 +46,8 @@ public struct CatalogDetail: Equatable {
     public let mcpServers: [String]
     /// The reason it cannot be installed, the name-in-use note, or the update hint; nil when none applies.
     public let note: String?
+    /// A plugin's card buttons, primary first; empty for a skill and for a plugin with nothing to do.
+    public let pluginActions: [PluginCardAction]
 }
 
 public enum CatalogPresenter {
@@ -79,7 +85,8 @@ public enum CatalogPresenter {
             item: item, repoLine: Copy.format(.catalogRepoLine, source.id, String(source.commit.prefix(7))),
             installsTo: Copy.text(isPlugin ? .catalogInstallsToPlugin : .catalogInstallsToSkill),
             findings: DetailPresenter.detailFindings(item.check), contents: contents,
-            memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item))
+            memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item),
+            pluginActions: isPlugin ? pluginActions(item) : [])
     }
 
     /// Plain words for the runner's `reason`; a value this app does not know gets a generic line.
@@ -123,6 +130,19 @@ public enum CatalogPresenter {
             worst: failing ? worst(item.check) : nil,
             // A plugin is never ticked for a bulk install: its card asks first.
             selectable: item.kind == "skill" && (b == .install || b == .update))
+    }
+
+    private static func pluginActions(_ item: CatalogItem) -> [PluginCardAction] {
+        var out: [PluginCardAction] = []
+        switch item.state {
+        case .available: out.append(.install)
+        case .updateAvailable: out.append(.update)
+        default: break
+        }
+        if item.state == .installed || item.state == .updateAvailable, item.installed?.missingClients.isEmpty == false {
+            out.append(.finishInstall)
+        }
+        return out
     }
 
     private static func worst(_ check: CheckResult) -> Severity? {

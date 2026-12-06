@@ -262,10 +262,26 @@ struct SharedPluginRowTests {
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         #expect(RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both).actions
                 == [.turnOn, .remove, .update, .finishInstall])
-        // Nothing missing and no update: just the two.
         #expect(RowPresenter.make(try pluginItem(), managementAllowed: true,
                                   market: [itemID: PluginMarketState(updateAvailable: false, missingClients: [])]).actions
                 == [.turnOff, .remove])
+    }
+
+    @Test func with_a_full_runner_the_shared_plugin_row_is_read_only() throws {
+        let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
+        for state in [ItemState.managed, .disabled] {
+            let row = RowPresenter.make(try pluginItem(state: state), managementAllowed: false, market: both)
+            #expect(row.actions.isEmpty)
+        }
+    }
+
+    @Test func every_client_title_comes_from_one_place() {
+        for c in ClientID.allCases where c != .unknown {
+            #expect(ResultsSections.clientTitle(c.rawValue) == c.title)
+        }
+        #expect(ResultsSections.clientTitle("vscode") == ClientID.vsCode.title)
+        #expect(ResultsSections.clientTitle("shared") == Copy.text(.clientShared))
+        #expect(ResultsSections.clientTitle("zed") == "zed")
     }
 
     @Test func detail_shows_client_lines_and_parts_instead_of_installed_in() throws {
@@ -282,7 +298,12 @@ struct SharedPluginRowTests {
 
     @Test func catalog_state_is_never_compared_with_the_inventory_hash() throws {
         // The index is built from the catalog item's own state, whatever hash either side carries.
-        let report = try Fixtures.market("market-install-plugin.json").report
-        #expect(report.pluginMarketIndex[itemID] == PluginMarketState(updateAvailable: false, missingClients: []))
+        let installed = try Fixtures.market("market-install-plugin.json").report
+        #expect(installed.pluginMarketIndex[itemID] == PluginMarketState(updateAvailable: false, missingClients: []))
+        let update = try Fixtures.market("market-list-plugin-update.json").report
+        // Cursor appeared after the install, so it is missing too.
+        #expect(update.pluginMarketIndex[itemID] == PluginMarketState(updateAvailable: true, missingClients: [.cursor]))
+        let missing = try Fixtures.market("market-list-missing-clients.json").report
+        #expect(missing.pluginMarketIndex[itemID] == PluginMarketState(updateAvailable: false, missingClients: [.codex]))
     }
 }

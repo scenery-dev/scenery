@@ -1,0 +1,331 @@
+{
+  "command": "install",
+  "presence": "free_mode",
+  "results": [
+    {
+      "clients": [
+        {
+          "client": "claude-code",
+          "message": "Installed in Claude Code as a plugin.",
+          "reason": null,
+          "result": "installed",
+          "skipped": []
+        },
+        {
+          "client": "codex",
+          "message": "Installed 1 skill in the shared skills folder.",
+          "reason": null,
+          "result": "partial",
+          "skipped": []
+        },
+        {
+          "client": "cursor",
+          "message": "Installed 1 skill in the shared skills folder.",
+          "reason": null,
+          "result": "partial",
+          "skipped": []
+        },
+        {
+          "client": "gemini-cli",
+          "message": "This client is not on this Mac.",
+          "reason": "client_absent",
+          "result": "skipped",
+          "skipped": []
+        },
+        {
+          "client": "antigravity",
+          "message": "This client is not on this Mac.",
+          "reason": "client_absent",
+          "result": "skipped",
+          "skipped": []
+        },
+        {
+          "client": "vs-code",
+          "message": "This client is not on this Mac.",
+          "reason": "client_absent",
+          "result": "skipped",
+          "skipped": []
+        },
+        {
+          "client": "windsurf",
+          "message": "This client is not on this Mac.",
+          "reason": "client_absent",
+          "result": "skipped",
+          "skipped": []
+        },
+        {
+          "client": "pi",
+          "message": "This client is not on this Mac.",
+          "reason": "client_absent",
+          "result": "skipped",
+          "skipped": []
+        }
+      ],
+      "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
+      "findings": [
+        {
+          "location": "skills/grabber/SKILL.md:5",
+          "message": "downloads content and pipes it to a shell or interpreter",
+          "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+          "rule_id": "skill.download_and_execute",
+          "severity": "critical"
+        }
+      ],
+      "id": "market:scenery-fixtures/market-demo:plugin:risky",
+      "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+      "message": "Installed risky in Claude Code, Codex, Cursor.",
+      "result": "installed"
+    }
+  ],
+  "schema": 1,
+  "sources": [
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "fetched_at": "2026-12-02T14:02:00.000000Z",
+      "id": "scenery-fixtures/market-demo",
+      "items": [
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "24e2afc46e1eefbe9bf60d4c4363433856def6d7065b651625de36ace5041f12",
+          "contents": null,
+          "description": "tidy skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/hooky/skills/tidy",
+          "install_name": "tidy",
+          "installed": null,
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "tidy",
+          "path": "plugins/hooky/skills/tidy",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:hooky"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "available"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [
+              {
+                "location": "SKILL.md:5",
+                "message": "downloads content and pipes it to a shell or interpreter",
+                "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+                "rule_id": "skill.download_and_execute",
+                "severity": "critical"
+              }
+            ],
+            "ruleset_version": "1",
+            "status": "findings",
+            "worst": "critical"
+          },
+          "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
+          "contents": null,
+          "description": "grabber skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/risky/skills/grabber",
+          "install_name": "grabber",
+          "installed": {
+            "accepted_findings": true,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
+            "inventory_id": "skill:shared:grabber",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "grabber",
+          "path": "plugins/risky/skills/grabber",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:risky"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
+          "contents": null,
+          "description": "proofread skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+          "install_name": "proofread",
+          "installed": {
+            "accepted_findings": false,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
+            "inventory_id": "skill:shared:proofread",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "proofread",
+          "path": "plugins/writing/skills/proofread",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:writing"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 5,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+          "contents": {
+            "agents": 0,
+            "commands": 1,
+            "hooks": 0,
+            "mcp_servers": 1,
+            "skills": 1
+          },
+          "description": "Writing helpers.",
+          "entry_index": 0,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:writing",
+          "install_name": null,
+          "installed": {
+            "accepted_findings": false,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "missing_clients": [
+              "cursor"
+            ],
+            "state": "managed"
+          },
+          "kind": "plugin",
+          "mcp_servers": [
+            "lint"
+          ],
+          "name": "writing",
+          "path": "plugins/writing",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
+          ],
+          "source_kind": "folder",
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 5,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "c71cd5a0b4643bca5609edfd6efa17c054116958706ffa8b6692ad007f262fa0",
+          "contents": {
+            "agents": 0,
+            "commands": 0,
+            "hooks": 1,
+            "mcp_servers": 1,
+            "skills": 1
+          },
+          "description": "Checks before tools run.",
+          "entry_index": 1,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:hooky",
+          "install_name": null,
+          "installed": null,
+          "kind": "plugin",
+          "mcp_servers": [
+            "tidy"
+          ],
+          "name": "hooky",
+          "path": "plugins/hooky",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/hooky/skills/tidy"
+          ],
+          "source_kind": "folder",
+          "state": "available"
+        },
+        {
+          "check": {
+            "files_checked": 2,
+            "files_skipped": 0,
+            "findings": [
+              {
+                "location": "skills/grabber/SKILL.md:5",
+                "message": "downloads content and pipes it to a shell or interpreter",
+                "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+                "rule_id": "skill.download_and_execute",
+                "severity": "critical"
+              }
+            ],
+            "ruleset_version": "1",
+            "status": "findings",
+            "worst": "critical"
+          },
+          "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
+          "contents": {
+            "agents": 0,
+            "commands": 0,
+            "hooks": 0,
+            "mcp_servers": 0,
+            "skills": 1
+          },
+          "description": "Fetches things.",
+          "entry_index": 2,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:risky",
+          "install_name": null,
+          "installed": {
+            "accepted_findings": true,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
+            "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+            "state": "managed"
+          },
+          "kind": "plugin",
+          "mcp_servers": [],
+          "name": "risky",
+          "path": "plugins/risky",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/risky/skills/grabber"
+          ],
+          "source_kind": "folder",
+          "state": "installed"
+        }
+      ],
+      "plugins_found": 3,
+      "skills_found": 3,
+      "truncated": false,
+      "url": "https://github.com/scenery-fixtures/market-demo",
+      "warnings": []
+    }
+  ]
+}

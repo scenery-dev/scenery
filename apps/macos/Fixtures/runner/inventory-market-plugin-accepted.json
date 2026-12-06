@@ -1,0 +1,151 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 2,
+        "files_skipped": 0,
+        "findings": [
+          {
+            "location": "~/.claude/plugins/cache/scn-scenery-fixtures-market-demo/risky/1.0.0/skills/grabber/SKILL.md:5",
+            "message": "downloads content and pipes it to a shell or interpreter",
+            "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+            "rule_id": "skill.download_and_execute",
+            "severity": "critical"
+          },
+          {
+            "location": "~/.agents/skills/grabber/SKILL.md:5",
+            "message": "downloads content and pipes it to a shell or interpreter",
+            "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+            "rule_id": "skill.download_and_execute",
+            "severity": "critical"
+          }
+        ],
+        "ruleset_version": "1",
+        "status": "findings",
+        "worst": "critical"
+      },
+      "client": "shared",
+      "clients": [
+        {
+          "client": "claude-code",
+          "enabled": true,
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/risky",
+          "result": "installed",
+          "skipped": []
+        },
+        {
+          "client": "codex",
+          "enabled": true,
+          "path": "~/.agents/skills",
+          "result": "partial",
+          "skipped": []
+        },
+        {
+          "client": "cursor",
+          "enabled": true,
+          "path": "~/.agents/skills",
+          "result": "partial",
+          "skipped": []
+        }
+      ],
+      "content_hash": "0b4a4d42bf0125c95fab6a08ae1b471255ac64a9f3da45990500391433a11c2b",
+      "enabled": true,
+      "id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+      "kind": "plugin",
+      "marketplace": "scn-scenery-fixtures-market-demo",
+      "name": "risky",
+      "paid_only": false,
+      "parts": {
+        "agents": [],
+        "commands": [],
+        "hooks": 0,
+        "mcp_servers": [],
+        "skills": [
+          "grabber"
+        ]
+      },
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/risky",
+      "protected": false,
+      "source": {
+        "accepted_content_hash": "0b4a4d42bf0125c95fab6a08ae1b471255ac64a9f3da45990500391433a11c2b",
+        "accepted_findings": true,
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "item_id": "market:scenery-fixtures/market-demo:plugin:risky",
+        "origin": "local_market",
+        "repo": "scenery-fixtures/market-demo"
+      },
+      "state": "managed"
+    },
+    {
+      "check": {
+        "files_checked": 4,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "clients": [
+        {
+          "client": "claude-code",
+          "enabled": true,
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+          "result": "installed",
+          "skipped": []
+        },
+        {
+          "client": "codex",
+          "enabled": true,
+          "path": "~/.agents/skills",
+          "result": "partial",
+          "skipped": [
+            {
+              "kind": "command",
+              "name": "edit",
+              "reason": "not_yet"
+            },
+            {
+              "kind": "mcp_server",
+              "name": "lint",
+              "reason": "not_yet"
+            }
+          ]
+        }
+      ],
+      "content_hash": "357d479f3324e005f50c940df84ed5c0bfde2cf0ade2ac11bd347fa50a81ee0c",
+      "enabled": true,
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "kind": "plugin",
+      "marketplace": "scn-scenery-fixtures-market-demo",
+      "name": "writing",
+      "paid_only": false,
+      "parts": {
+        "agents": [],
+        "commands": [
+          "edit"
+        ],
+        "hooks": 0,
+        "mcp_servers": [
+          "lint"
+        ],
+        "skills": [
+          "proofread"
+        ]
+      },
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+      "protected": false,
+      "source": {
+        "accepted_findings": false,
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "item_id": "market:scenery-fixtures/market-demo:plugin:writing",
+        "origin": "local_market",
+        "repo": "scenery-fixtures/market-demo"
+      },
+      "state": "managed"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

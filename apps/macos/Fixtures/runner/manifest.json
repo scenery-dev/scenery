@@ -360,6 +360,103 @@
   },
   {
     "argv": [
+      "market",
+      "list",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-list-missing-clients.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install-plugin-finish.json"
+  },
+  {
+    "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:hooky",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-hooks.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:risky",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "market-install-plugin-findings.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:risky",
+      "--accept-findings",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install-plugin-accepted.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-market-plugin-accepted.json"
+  },
+  {
+    "argv": [
+      "market",
+      "list",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-list-plugin-update.json"
+  },
+  {
+    "argv": [
+      "market",
+      "update",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-update-plugin.json"
+  },
+  {
+    "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-installed.json"
+  },
+  {
+    "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:hooky",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-blocked.json"
+  },
+  {
+    "argv": [
       "local",
       "manage",
       "--from",

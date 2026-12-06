@@ -82,7 +82,7 @@ struct PluginPlanTests {
     }
 
     @Test func some_parts_blocked_installed_and_hooks_lines() throws {
-        let hooks = [HookPart(event: "PreToolUse", commands: ["a", "b"])]
+        let hooks = [HookPart(event: "PreToolUse", commands: ["a", "b"]), HookPart(event: "Stop", commands: ["c"])]
         func client(_ c: ClientID, _ s: PlanSummary, parts: [PartPlan] = [], hooks: [HookPart] = [],
                     blocked: Blocked? = nil) -> ClientPlan {
             ClientPlan(client: c, present: true, delivery: "native", summary: s, parts: parts, runsHooks: hooks,
@@ -99,7 +99,7 @@ struct PluginPlanTests {
             ])
         let lines = PluginCardPresenter.planLines(custom)
         #expect(lines[0].status == "Skills, Commands")
-        #expect(lines[0].discloses == ["Runs 2 hooks"])
+        #expect(lines[0].discloses == ["Runs 2 hooks", "PreToolUse runs: a; b", "Stop runs: c"])
         #expect(lines[1].status == "Claude Code is open." && !lines[1].muted)
         #expect(lines[2].status == Copy.text(.planInstalled))
     }
@@ -150,5 +150,47 @@ struct PluginPlanTests {
         #expect(ActionSummarizer.displayName("market:plugin-copy:writing") == "writing")
         #expect(ActionSummarizer.displayName("plugin:shared:writing@scn-o-r") == "writing")
         #expect(ActionSummarizer.displayName("skill:shared:a") == "a")
+    }
+
+    @Test func result_lines_map_up_to_date_and_set_results_to_copy() throws {
+        let finish = try #require(try Fixtures.market("market-install-plugin-finish.json").report.results.first)
+        let lines = PluginCardPresenter.resultLines(finish.clients)
+        #expect(lines[0].id == .claudeCode && lines[0].status == Copy.text(.pluginResultUpToDate) && lines[0].muted)
+        #expect(lines[0].status != finish.clients[0].message, "not the runner's raw text")
+        #expect(lines[1].status == Copy.text(.pluginResultPartial))
+        func line(_ result: String) -> ClientLine {
+            PluginCardPresenter.resultLines([ClientResult(client: .codex, result: result, reason: nil, message: "raw", skipped: [])])[0]
+        }
+        #expect(line("off").status == Copy.text(.pluginResultOff))
+        #expect(line("on").status == Copy.text(.pluginResultOn))
+        #expect(line("removed").status == Copy.text(.pluginResultRemoved))
+        #expect(line("up_to_date").status == Copy.text(.pluginResultUpToDate))
+    }
+
+    @Test func recorded_plans_with_hooks_unconfirmed_cursor_and_a_blocked_client() throws {
+        let hooks = try #require(try Fixtures.market("market-plan-hooks.json").report.plan)
+        let lines = PluginCardPresenter.planLines(hooks)
+        let claude = try #require(lines.first { $0.id == .claudeCode })
+        #expect(claude.discloses.first == Copy.text(.planRunsOneHook))
+        #expect(claude.discloses.contains("Starts MCP server tidy: npx -y tidy-mcp"))
+        let cursor = try #require(lines.first { $0.id == .cursor })
+        #expect(cursor.status == Copy.text(.planSkillsOnly))
+        #expect(cursor.detail.contains(Copy.text(.partUnconfirmed)))
+        let codex = try #require(lines.first { $0.id == .codex })
+        #expect(!codex.detail.contains(Copy.text(.partUnconfirmed)))
+        // One number: the card's hook count is the count the catalog and the installed page show.
+        let source = try #require(try Fixtures.market("market-plan-hooks.json").report.sources.first)
+        let contents = try #require(source.items.first { $0.id == hooks.itemId }?.contents)
+        #expect(contents.hooks == hooks.clients[0].runsHooks.count)
+        #expect(Copy.format(.planRunsHooks, 2) == "Runs 2 hooks")
+        let blocked = try #require(try Fixtures.market("market-plan-blocked.json").report.plan)
+        let b = try #require(PluginCardPresenter.planLines(blocked).first { $0.id == .claudeCode })
+        #expect(b.status == blocked.clients[0].blocked?.message && !b.muted && b.discloses.isEmpty)
+    }
+
+    @Test func the_plan_of_an_installed_plugin_reads_installed() throws {
+        let plan = try #require(try Fixtures.market("market-plan-installed.json").report.plan)
+        let lines = PluginCardPresenter.planLines(plan)
+        #expect(lines.first { $0.id == .claudeCode }?.status == Copy.text(.planInstalled))
     }
 }

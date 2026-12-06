@@ -48,8 +48,28 @@ extension AppModel {
         guard let source = currentSource, let item = source.items.first(where: { $0.id == id }) else { return }
         clearPluginPlan()
         catalogDetailItemID = id
-        guard item.kind == "plugin", item.state != .notSupported, let market else { return }
+        // Only a plugin Scenery can install has a plan (not one from another repository, not contents-only).
+        guard item.kind == "plugin", item.external == nil,
+              [.available, .installed, .updateAvailable].contains(item.state), let market else { return }
+        pluginPlanLoading = true
         planTask = Task { [weak self] in await self?.loadPluginPlan(id, market) }
+    }
+
+    /// Opens a plugin's card from anywhere (the installed table's Update): its repository, then its page.
+    func openPluginCard(_ itemID: String) {
+        guard let source = marketReport?.sources.first(where: { $0.items.contains { $0.id == itemID } }) else { return }
+        if marketSourceID != source.id { showRepository(source.id) }
+        showCatalogDetail(itemID)
+    }
+
+    /// The card's buttons: Install, Update and Finish install all run the plugin command, after the
+    /// user read the plan on the page. Findings ask first.
+    public func runPluginCardAction(_ action: PluginCardAction) async {
+        guard let id = catalogDetailItemID else { return }
+        switch action {
+        case .install, .finishInstall: await installPlugin(id)
+        case .update: await updatePlugin(id)
+        }
     }
 
     /// Waits until the plan the page asked for has loaded (or failed).
@@ -60,6 +80,7 @@ extension AppModel {
         planTask = nil
         pluginPlan = nil
         pluginPlanError = nil
+        pluginPlanLoading = false
     }
 
     private func loadPluginPlan(_ id: String, _ market: MarketClient) async {
@@ -67,6 +88,7 @@ extension AppModel {
         do { result = .success(try await market.marketPlan(id)) } catch { result = .failure(error) }
         // The page moved on while the runner worked.
         guard !Task.isCancelled, catalogDetailItemID == id else { return }
+        pluginPlanLoading = false
         switch result {
         case .success(let r):
             lastPresence = r.report.presence
@@ -84,7 +106,10 @@ extension AppModel {
     }
 
     /// What the catalog says about each installed plugin (update available, clients still missing).
-    public var pluginMarketIndex: [String: PluginMarketState] { marketReport?.pluginMarketIndex ?? [:] }
+    /// Empty unless the Marketplace is on: with a full runner nothing here can be acted on.
+    public var pluginMarketIndex: [String: PluginMarketState] {
+        marketplaceVisible ? (marketReport?.pluginMarketIndex ?? [:]) : [:]
+    }
 
     // MARK: Ticked rows
 
@@ -276,8 +301,12 @@ extension AppModel {
         _ = await installOrUpdate(install: skills, update: [], accept: false)
     }
 
+    /// A skill updates directly. A plugin's Update opens its card: an update can add a hook or an MCP
+    /// server, and nothing is installed without the per-client plan the user read.
     public func update(_ ids: [String]) async {
-        _ = await installOrUpdate(install: [], update: ids, accept: false)
+        let (plugins, skills) = splitPlugins(ids)
+        if let first = plugins.first { showCatalogDetail(first) }
+        _ = await installOrUpdate(install: [], update: skills, accept: false)
     }
 
     /// Installs a whole plugin into every AI client on this Mac (the card's Install, and Finish install).
@@ -370,7 +399,12 @@ extension AppModel {
                 let scanned = Dictionary((saved?.snapshot.inventory.items ?? []).map { ($0.id, $0) },
                                          uniquingKeysWith: { a, _ in a })
                 for r in results where (r.result == .installed || r.result == .updated) && !r.findings.isEmpty {
-                    if let id = r.inventoryId {
+                    guard let id = r.inventoryId else { continue }
+                    if !r.clients.isEmpty {
+                        // A plugin: only the scanned item's hash is comparable. If the rescan does not list it,
+                        // nothing is remembered (the runner's own `accepted_content_hash` covers it).
+                        if let hash = scanned[id]?.contentHash { rememberAccepted(id, hash: hash) }
+                    } else {
                         rememberAccepted(id, hash: scanned[id]?.contentHash ?? r.contentHash ?? "")
                     }
                 }
@@ -378,11 +412,7 @@ extension AppModel {
             let asking = results.filter { $0.result == .hasFindings }
             if !asking.isEmpty {
                 let all = result.report.sources.flatMap(\.items)
-                let items = asking.compactMap { r in all.first { $0.id == r.id } }.map { item -> CatalogItem in
-                    // A plugin's sheet shows the check of the plan the user just read.
-                    guard item.kind == "plugin", let plan = pluginPlan, plan.itemId == item.id else { return item }
-                    return item.replacingCheck(plan.check)
-                }
+                let items = asking.compactMap { r in all.first { $0.id == r.id } }
                 if !items.isEmpty {
                     pendingInstallAnyway = (install: asking.map(\.id).filter(install.contains),
                                             update: asking.map(\.id).filter(update.contains))
@@ -391,17 +421,16 @@ extension AppModel {
             }
             noteFailures(results)
             // A plugin touched several clients: the catalog (installed state, clients still missing) is read again.
-            if results.contains(where: { !$0.clients.isEmpty }) { await refreshMarketCatalog() }
+            if results.contains(where: { !$0.clients.isEmpty }) {
+                await refreshMarketCatalog()
+                // The open card must not keep showing the plan from before: it now reports what is installed.
+                if let open = catalogDetailItemID, results.contains(where: { $0.id == open && !$0.clients.isEmpty }),
+                   let market {
+                    pluginPlanLoading = true
+                    await loadPluginPlan(open, market)
+                }
+            }
             return true
         }
-    }
-}
-
-extension CatalogItem {
-    func replacingCheck(_ check: CheckResult) -> CatalogItem {
-        CatalogItem(id: id, kind: kind, name: name, description: description, path: path, installName: installName,
-                    plugins: plugins, contentHash: contentHash, check: check, state: state, reason: reason,
-                    sourceKind: sourceKind, external: external, contents: contents, skills: skills,
-                    mcpServers: mcpServers, installed: installed)
     }
 }

@@ -32,6 +32,10 @@ public enum PluginCardPresenter {
             var muted = false
             switch r.result {
             case "installed": status = Copy.text(.pluginResultInstalled)
+            case "up_to_date": status = Copy.text(.pluginResultUpToDate); muted = true
+            case "off": status = Copy.text(.pluginResultOff)
+            case "on": status = Copy.text(.pluginResultOn)
+            case "removed": status = Copy.text(.pluginResultRemoved)
             case "partial": status = Copy.text(.pluginResultPartial)
             case "failed": status = Copy.format(.pluginResultFailed, r.message)
             case "skipped":
@@ -85,12 +89,13 @@ public enum PluginCardPresenter {
     }
 
     /// Hooks and MCP servers the plugin would start: always said, never hidden behind a count alone.
+    /// A hook is counted the way the runner counts it everywhere (the catalog's and the installed page's
+    /// numbers too): one per hook event. What each event runs is listed under the count.
     private static func discloses(hooks: [HookPart], mcp: [McpPart]) -> [String] {
         var out: [String] = []
         if !hooks.isEmpty {
-            let commands = hooks.reduce(0) { $0 + $1.commands.count }
-            let n = commands > 0 ? commands : hooks.count
-            out.append(n == 1 ? Copy.text(.planRunsOneHook) : Copy.format(.planRunsHooks, n))
+            out.append(hooks.count == 1 ? Copy.text(.planRunsOneHook) : Copy.format(.planRunsHooks, hooks.count))
+            for h in hooks { out.append(Copy.format(.planHookRuns, h.event, h.commands.joined(separator: "; "))) }
         }
         for m in mcp { out.append(Copy.format(.planStartsMcp, m.name, m.command)) }
         return out

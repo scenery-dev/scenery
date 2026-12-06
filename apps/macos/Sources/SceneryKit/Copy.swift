@@ -99,7 +99,7 @@ public enum CopyKey: String, CaseIterable {
     case pluginResultFailed, pluginResultPartial, pluginResultInstalled, pluginFinishInstall, pluginUpdate, pluginClientOff
     case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
     case pluginPartKindSkills, pluginPartKindCommands, pluginPartKindAgents, pluginPartKindHooks, pluginPartKindMcp
-    case catalogInstallsToPlugin
+    case catalogInstallsToPlugin, pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
     case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
     case clientPi, clientOther
 
@@ -489,6 +489,11 @@ public enum Copy {
         case .pluginPartKindAgents: return "Agents"
         case .pluginPartKindHooks: return "Hooks"
         case .pluginPartKindMcp: return "MCP servers"
+        case .pluginResultUpToDate: return "Already installed"
+        case .pluginResultOff: return "Turned off"
+        case .pluginResultOn: return "Turned on"
+        case .pluginResultRemoved: return "Removed"
+        case .planHookRuns: return "%@ runs: %@"
         case .catalogInstallsToPlugin: return "Every AI client on this Mac"
         case .clientClaudeCode: return "Claude Code"
         case .clientCodex: return "Codex"

@@ -1,0 +1,552 @@
+{
+  "command": "plan",
+  "plan": {
+    "check": {
+      "files_checked": 5,
+      "files_skipped": 0,
+      "findings": [],
+      "ruleset_version": "1",
+      "status": "no_known_indicators",
+      "worst": null
+    },
+    "clients": [
+      {
+        "blocked": null,
+        "client": "claude-code",
+        "delivery": "native",
+        "installed": true,
+        "parts": [
+          {
+            "delivery": "native",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": null
+          },
+          {
+            "delivery": "native",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": null
+          },
+          {
+            "delivery": "native",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": null
+          }
+        ],
+        "present": true,
+        "runs_hooks": [],
+        "starts_mcp": [
+          {
+            "command": "npx -y lint-mcp",
+            "name": "lint"
+          }
+        ],
+        "summary": "installed"
+      },
+      {
+        "blocked": null,
+        "client": "codex",
+        "delivery": "skills_only",
+        "installed": true,
+        "parts": [
+          {
+            "delivery": "shared_folder",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": null
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "not_yet"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "not_yet"
+          }
+        ],
+        "present": true,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "installed"
+      },
+      {
+        "blocked": null,
+        "client": "cursor",
+        "delivery": "skills_only",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "shared_folder",
+            "kind": "skill",
+            "name": "proofread",
+            "note": "unconfirmed",
+            "reason": null
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "not_yet"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "not_yet"
+          }
+        ],
+        "present": true,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "skills_only"
+      },
+      {
+        "blocked": null,
+        "client": "gemini-cli",
+        "delivery": "none",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "skipped",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "client_absent"
+          }
+        ],
+        "present": false,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "not_on_this_mac"
+      },
+      {
+        "blocked": null,
+        "client": "antigravity",
+        "delivery": "none",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "skipped",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "client_absent"
+          }
+        ],
+        "present": false,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "not_on_this_mac"
+      },
+      {
+        "blocked": null,
+        "client": "vs-code",
+        "delivery": "none",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "skipped",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "client_absent"
+          }
+        ],
+        "present": false,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "not_on_this_mac"
+      },
+      {
+        "blocked": null,
+        "client": "windsurf",
+        "delivery": "none",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "skipped",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "client_absent"
+          }
+        ],
+        "present": false,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "not_on_this_mac"
+      },
+      {
+        "blocked": null,
+        "client": "pi",
+        "delivery": "none",
+        "installed": false,
+        "parts": [
+          {
+            "delivery": "skipped",
+            "kind": "skill",
+            "name": "proofread",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "command",
+            "name": "edit",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "mcp_server",
+            "name": "lint",
+            "note": null,
+            "reason": "client_absent"
+          }
+        ],
+        "present": false,
+        "runs_hooks": [],
+        "starts_mcp": [],
+        "summary": "not_on_this_mac"
+      }
+    ],
+    "commit": "89abcdef0123456789abcdef0123456789abcdef",
+    "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+    "item_id": "market:scenery-fixtures/market-demo:plugin:writing",
+    "name": "writing",
+    "repo": "scenery-fixtures/market-demo",
+    "version": "1.0.0"
+  },
+  "presence": "free_mode",
+  "results": [
+    {
+      "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+      "findings": [],
+      "id": "market:scenery-fixtures/market-demo:plugin:writing",
+      "inventory_id": null,
+      "message": "Planned writing. Nothing was changed.",
+      "result": "planned"
+    }
+  ],
+  "schema": 1,
+  "sources": [
+    {
+      "commit": "89abcdef0123456789abcdef0123456789abcdef",
+      "fetched_at": "2026-12-02T14:02:00.000000Z",
+      "id": "scenery-fixtures/market-demo",
+      "items": [
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "24e2afc46e1eefbe9bf60d4c4363433856def6d7065b651625de36ace5041f12",
+          "contents": null,
+          "description": "tidy skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/hooky/skills/tidy",
+          "install_name": "tidy",
+          "installed": null,
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "tidy",
+          "path": "plugins/hooky/skills/tidy",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:hooky"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "available"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [
+              {
+                "location": "SKILL.md:5",
+                "message": "downloads content and pipes it to a shell or interpreter",
+                "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+                "rule_id": "skill.download_and_execute",
+                "severity": "critical"
+              }
+            ],
+            "ruleset_version": "1",
+            "status": "findings",
+            "worst": "critical"
+          },
+          "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
+          "contents": null,
+          "description": "grabber skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/risky/skills/grabber",
+          "install_name": "grabber",
+          "installed": {
+            "accepted_findings": true,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
+            "inventory_id": "skill:shared:grabber",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "grabber",
+          "path": "plugins/risky/skills/grabber",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:risky"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "033ee0e58896a66f45335d412b3ed9c34535fcd761a073c072a2ccb20f7f22a4",
+          "contents": null,
+          "description": "proofread skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+          "install_name": "proofread",
+          "installed": {
+            "accepted_findings": false,
+            "commit": "89abcdef0123456789abcdef0123456789abcdef",
+            "content_hash": "033ee0e58896a66f45335d412b3ed9c34535fcd761a073c072a2ccb20f7f22a4",
+            "inventory_id": "skill:shared:proofread",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "proofread",
+          "path": "plugins/writing/skills/proofread",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:writing"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 5,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+          "contents": {
+            "agents": 0,
+            "commands": 1,
+            "hooks": 0,
+            "mcp_servers": 1,
+            "skills": 1
+          },
+          "description": "Writing helpers.",
+          "entry_index": 0,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:writing",
+          "install_name": null,
+          "installed": {
+            "accepted_findings": false,
+            "commit": "89abcdef0123456789abcdef0123456789abcdef",
+            "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "missing_clients": [
+              "cursor"
+            ],
+            "state": "managed"
+          },
+          "kind": "plugin",
+          "mcp_servers": [
+            "lint"
+          ],
+          "name": "writing",
+          "path": "plugins/writing",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
+          ],
+          "source_kind": "folder",
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 5,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "c71cd5a0b4643bca5609edfd6efa17c054116958706ffa8b6692ad007f262fa0",
+          "contents": {
+            "agents": 0,
+            "commands": 0,
+            "hooks": 1,
+            "mcp_servers": 1,
+            "skills": 1
+          },
+          "description": "Checks before tools run.",
+          "entry_index": 1,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:hooky",
+          "install_name": null,
+          "installed": null,
+          "kind": "plugin",
+          "mcp_servers": [
+            "tidy"
+          ],
+          "name": "hooky",
+          "path": "plugins/hooky",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/hooky/skills/tidy"
+          ],
+          "source_kind": "folder",
+          "state": "available"
+        },
+        {
+          "check": {
+            "files_checked": 2,
+            "files_skipped": 0,
+            "findings": [
+              {
+                "location": "skills/grabber/SKILL.md:5",
+                "message": "downloads content and pipes it to a shell or interpreter",
+                "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+                "rule_id": "skill.download_and_execute",
+                "severity": "critical"
+              }
+            ],
+            "ruleset_version": "1",
+            "status": "findings",
+            "worst": "critical"
+          },
+          "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
+          "contents": {
+            "agents": 0,
+            "commands": 0,
+            "hooks": 0,
+            "mcp_servers": 0,
+            "skills": 1
+          },
+          "description": "Fetches things.",
+          "entry_index": 2,
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:risky",
+          "install_name": null,
+          "installed": {
+            "accepted_findings": true,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
+            "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+            "state": "managed"
+          },
+          "kind": "plugin",
+          "mcp_servers": [],
+          "name": "risky",
+          "path": "plugins/risky",
+          "plugins": [],
+          "reason": null,
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/risky/skills/grabber"
+          ],
+          "source_kind": "folder",
+          "state": "installed"
+        }
+      ],
+      "plugins_found": 3,
+      "skills_found": 3,
+      "truncated": false,
+      "url": "https://github.com/scenery-fixtures/market-demo",
+      "warnings": []
+    }
+  ]
+}

@@ -223,6 +223,8 @@ public enum RowPresenter {
             }
         case .plugin:
             if isSharedPlugin(item) {
+                // Scenery installs and removes market plugins itself: with a full runner the row is read-only.
+                guard managementAllowed else { return [] }
                 // Acts on the whole plugin, in every client. Bundled MCP servers and hooks are never separate.
                 var acts: [RowAction]
                 switch item.state {
