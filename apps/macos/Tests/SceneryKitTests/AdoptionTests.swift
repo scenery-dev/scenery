@@ -195,6 +195,44 @@ struct AdoptionTests {
         #expect(again.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
     }
 
+    /// A managed skill with findings that came from a repository.
+    private func fromRepo(hash: String, acceptedFindings: Bool?, acceptedHash: String?) -> Inventory {
+        let base = makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed,
+                            status: .findings, worst: .critical, findings: bad, hash: hash)
+        let item = InventoryItem(
+            id: base.id, kind: base.kind, client: base.client, name: base.name, path: base.path,
+            contentHash: base.contentHash, state: base.state, enabled: nil, marketplace: nil,
+            protected: false, paidOnly: false, check: base.check,
+            source: InventorySource(origin: "local_market", repo: "o/r", commit: "c", itemId: "market:o/r:skill:a",
+                                    acceptedFindings: acceptedFindings, acceptedContentHash: acceptedHash))
+        return inv([item])
+    }
+
+    @Test func a_repo_skill_installed_with_accepted_findings_is_not_turned_off_by_refresh() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let accepted = ScriptedRunner([fromRepo(hash: "h1", acceptedFindings: true, acceptedHash: "h1")])
+        let m = model(accepted, folder)
+        await m.start()
+        await m.adoptAll()
+        #expect(accepted.calls == [.inventory])  // accepted on the command line: nothing to turn off
+        // Not accepted: turned off as any failing tool.
+        let plain = ScriptedRunner([fromRepo(hash: "h1", acceptedFindings: false, acceptedHash: nil),
+                                    fromRepo(hash: "h1", acceptedFindings: false, acceptedHash: nil)],
+                                   disable: off("skill:shared:a"))
+        let m2 = model(plain, folder)
+        await m2.start()
+        await m2.adoptAll()
+        #expect(plain.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
+        // The acceptance was for other content: turned off.
+        let stale = ScriptedRunner([fromRepo(hash: "h2", acceptedFindings: true, acceptedHash: "h1"),
+                                    fromRepo(hash: "h2", acceptedFindings: true, acceptedHash: "h1")],
+                                   disable: off("skill:shared:a"))
+        let m3 = model(stale, folder)
+        await m3.start()
+        await m3.adoptAll()
+        #expect(stale.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
+    }
+
     @Test func failing_plugins_the_app_can_disable_are_turned_off() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let p = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p@m", enabled: true,

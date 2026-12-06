@@ -121,6 +121,9 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var addRepositoryProgress: String?
     /// Why the last add failed, shown inside the Add sheet.
     @Published public internal(set) var addRepositoryError: String?
+    /// Stops the running `market add` (Cancel in the Add repository sheet).
+    var addRepositoryStop: (() -> Void)?
+    var addRepositoryCancelled = false
     /// What waits for "Install anyway": the ids to install and the ids to update.
     var pendingInstallAnyway: (install: [String], update: [String])?
     let market: MarketClient?
@@ -699,8 +702,16 @@ public final class AppModel: ObservableObject {
                                     unmanageable: unmanageableIDs)
     }
 
+    /// The user accepted this tool's findings: in the app (Enable anyway), or
+    /// by installing it from a repository with `--accept-findings`, which the
+    /// runner reports with the hash it applies to. Either ends when the
+    /// content changes.
     private func isAccepted(_ item: InventoryItem) -> Bool {
-        acceptedFailing[item.id] == (item.contentHash ?? "")
+        if acceptedFailing[item.id] == (item.contentHash ?? "") { return true }
+        if let hash = item.source?.acceptedContentHash, item.source?.acceptedFindings == true {
+            return hash == item.contentHash
+        }
+        return false
     }
 
     /// What the report card shows now: the run's lists cut down to what is still

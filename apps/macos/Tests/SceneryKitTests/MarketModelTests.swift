@@ -104,6 +104,33 @@ struct MarketModelTests {
         #expect(m.addRepositoryError == Copy.message(for: .timedOut(command: "market")))
     }
 
+    @Test func cancel_during_the_download_stops_the_command_and_returns_the_sheet_to_idle() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient()
+        let seen = CancelSeen()
+        market.gate = {
+            // Holds the command open until the task running it is cancelled.
+            for _ in 0..<600 where !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
+            if Task.isCancelled { seen.mark() }
+        }
+        let m = try await model(try scripted(), market, folder)
+        m.requestAddRepository()
+        let add = Task { await m.addRepository("a/b") }
+        for _ in 0..<400 where !m.isBusy { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(m.isBusy && m.addRepositoryProgress != nil)
+        m.cancelAddRepository()
+        await add.value
+        #expect(seen.value, "the running command was cancelled (the process gets SIGTERM)")
+        #expect(m.presentations.current == nil)
+        #expect(m.addRepositoryError == nil && m.addRepositoryProgress == nil && !m.isBusy)
+        #expect(m.error == nil)
+        // The sheet works again afterwards.
+        market.gate = nil
+        m.requestAddRepository()
+        await m.addRepository("a/b")
+        #expect(m.marketSourceID == repo)
+    }
+
     @Test func blank_add_is_ignored() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
@@ -147,10 +174,30 @@ struct MarketModelTests {
 
     @Test func without_accept_refresh_turns_the_failing_skill_off() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = try scripted()
+        // The fixture is the Mac after `--accept-findings`; take that away.
+        var inv = try Fixtures.inventory("inventory-market.json")
+        inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
+                        items: inv.items.map { item in
+            guard let src = item.source, item.id == "skill:shared:fetcher" else { return item }
+            return InventoryItem(
+                id: item.id, kind: item.kind, client: item.client, name: item.name, path: item.path,
+                contentHash: item.contentHash, state: item.state, enabled: item.enabled,
+                marketplace: item.marketplace, protected: item.protected, paidOnly: item.paidOnly, check: item.check,
+                source: InventorySource(origin: src.origin, repo: src.repo, commit: src.commit, itemId: src.itemId,
+                                        acceptedFindings: false, acceptedContentHash: nil))
+        })
+        let runner = ScriptedRunner([inv])
         let m = try await model(runner, try FakeMarketClient(), folder)
         await m.adoptAll()
         #expect(runner.calls.contains(.disable(["skill:shared:fetcher"])))
+    }
+
+    @Test func a_skill_accepted_on_the_command_line_stays_on_after_refresh() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let runner = try scripted()
+        let m = try await model(runner, try FakeMarketClient(), folder)
+        await m.adoptAll()
+        #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
     @Test func cancel_install_anyway_installs_nothing() async throws {
@@ -342,4 +389,11 @@ actor MarketGate {
     private var isOpen = false
     func wait() async { while !isOpen { try? await Task.sleep(nanoseconds: 2_000_000) } }
     func open() { isOpen = true }
+}
+
+private final class CancelSeen: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen = false
+    func mark() { lock.lock(); seen = true; lock.unlock() }
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return seen }
 }

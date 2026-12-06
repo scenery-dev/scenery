@@ -56,6 +56,17 @@ struct MarketDecodingTests {
         #expect(plain.items.allSatisfy { $0.source == nil })
     }
 
+    @Test func accepted_findings_come_with_the_hash_they_apply_to() throws {
+        let inv = try Fixtures.inventory("inventory-market.json")
+        let fetcher = try #require(inv.items.first { $0.id == "skill:shared:fetcher" })
+        #expect(fetcher.source?.acceptedFindings == true)
+        #expect(fetcher.source?.acceptedContentHash != nil)
+        #expect(fetcher.source?.acceptedContentHash == fetcher.contentHash)
+        let proofread = try #require(inv.items.first { $0.id == "skill:shared:proofread" })
+        #expect(proofread.source?.acceptedFindings == false)
+        #expect(proofread.source?.acceptedContentHash == nil)
+    }
+
     @Test func detail_has_a_source_line_for_market_skills() throws {
         let inv = try Fixtures.inventory("inventory-market.json")
         let item = try #require(inv.items.first { $0.id == "skill:shared:proofread" })

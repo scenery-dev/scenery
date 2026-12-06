@@ -32,18 +32,26 @@ struct MarketClientTests {
     @Test func install_argv_with_accept() async throws {
         let rec = Recorder(try fixtureOutput("market-install-accepted.json"))
         _ = try await client(rec).marketInstall(["a", "b"], acceptFindings: true)
-        #expect(rec.args == [["market", "install", "a", "b", "--accept-findings", "--json"]])
+        #expect(rec.args == [["market", "install", "--accept-findings", "--json", "--", "a", "b"]])
         #expect(rec.timeouts == [300])
         _ = try await client(rec).marketInstall(["a"], acceptFindings: false)
-        #expect(rec.args[1] == ["market", "install", "a", "--json"])
+        #expect(rec.args[1] == ["market", "install", "--json", "--", "a"])
     }
 
     @Test func add_uses_fetch_timeout() async throws {
         let rec = Recorder(try fixtureOutput("market-add.json"))
         _ = try await client(rec).marketAdd("owner/repo")
         _ = try await client(rec).marketRefresh("owner/repo")
-        #expect(rec.args == [["market", "add", "owner/repo", "--json"], ["market", "refresh", "owner/repo", "--json"]])
+        #expect(rec.args == [["market", "add", "--json", "--", "owner/repo"], ["market", "refresh", "--json", "--", "owner/repo"]])
         #expect(rec.timeouts == [600, 600])
+    }
+
+    @Test func user_text_never_reads_as_a_flag() async throws {
+        let rec = Recorder(try fixtureOutput("market-add.json"))
+        _ = try await client(rec).marketAdd("-h")
+        _ = try await client(rec).marketRefresh("--json")
+        // Flags come first and `--` ends them, so the text is a plain value.
+        #expect(rec.args == [["market", "add", "--json", "--", "-h"], ["market", "refresh", "--json", "--", "--json"]])
     }
 
     @Test func other_commands_use_local_timeout() async throws {
@@ -53,9 +61,9 @@ struct MarketClientTests {
         _ = try await c.marketRemove("o/r")
         _ = try await c.marketUpdate(["i"], acceptFindings: true)
         _ = try await c.marketUninstall(["i", "j"])
-        #expect(rec.args == [["market", "list", "--json"], ["market", "remove", "o/r", "--json"],
-                             ["market", "update", "i", "--accept-findings", "--json"],
-                             ["market", "uninstall", "i", "j", "--json"]])
+        #expect(rec.args == [["market", "list", "--json"], ["market", "remove", "--json", "--", "o/r"],
+                             ["market", "update", "--accept-findings", "--json", "--", "i"],
+                             ["market", "uninstall", "--json", "--", "i", "j"]])
         #expect(rec.timeouts == [300, 300, 300, 300])
     }
 

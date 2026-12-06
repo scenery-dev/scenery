@@ -63,9 +63,9 @@ struct ProcessRunnerClientTests {
         _ = try await c.remove(["skill:shared:a", "skill:shared:b"])
         _ = try await c.restore()
         #expect(exec.calls.map(\.arguments) == [
-            ["local", "disable", "skill:shared:a", "plugin:claude-code:p@m", "--json"],
-            ["local", "enable", "skill:shared:a", "--json"],
-            ["local", "remove", "skill:shared:a", "skill:shared:b", "--json"],
+            ["local", "disable", "--json", "--", "skill:shared:a", "plugin:claude-code:p@m"],
+            ["local", "enable", "--json", "--", "skill:shared:a"],
+            ["local", "remove", "--json", "--", "skill:shared:a", "skill:shared:b"],
             ["local", "restore", "--json"],
         ])
         #expect(exec.calls.allSatisfy { $0.timeout == 300 })

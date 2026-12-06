@@ -124,6 +124,20 @@ public struct InventorySource: Codable, Equatable {
     public let repo: String
     public let commit: String
     public let itemId: String
+    /// Installed with the basic check's findings accepted (`--accept-findings`).
+    public let acceptedFindings: Bool?
+    /// Set while that acceptance still applies: the item's `content_hash` then.
+    public let acceptedContentHash: String?
+
+    public init(origin: String, repo: String, commit: String, itemId: String,
+                acceptedFindings: Bool? = nil, acceptedContentHash: String? = nil) {
+        self.origin = origin
+        self.repo = repo
+        self.commit = commit
+        self.itemId = itemId
+        self.acceptedFindings = acceptedFindings
+        self.acceptedContentHash = acceptedContentHash
+    }
 }
 
 /// A `market` report and its exit code: 0 done, 1 something failed, 2 refused, 3 findings or name taken.

@@ -50,26 +50,29 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     }
 
     public func disable(_ ids: [String]) async throws -> LocalCommandResult {
-        try await local(["disable"] + ids)
+        try await local(["disable"], values: ids)
     }
 
     public func enable(_ ids: [String]) async throws -> LocalCommandResult {
-        try await local(["enable"] + ids)
+        try await local(["enable"], values: ids)
     }
 
     public func remove(_ ids: [String]) async throws -> LocalCommandResult {
-        try await local(["remove"] + ids)
+        try await local(["remove"], values: ids)
     }
 
     public func restore() async throws -> LocalCommandResult {
         try await local(["restore"])
     }
 
-    /// `scenery local <args> --json`. Exit 0, 1, 2 and 3 all carry a report;
-    /// exit 2 with nothing on stdout is a usage error.
-    private func local(_ args: [String]) async throws -> LocalCommandResult {
+    /// `scenery local <args> --json [-- <values>]`. Exit 0, 1, 2 and 3 all
+    /// carry a report; exit 2 with nothing on stdout is a usage error.
+    /// `values` are the positional values: after `--`, so none can be read as
+    /// a flag.
+    private func local(_ args: [String], values: [String] = []) async throws -> LocalCommandResult {
         let out = try await executor.run(
-            helper, ["local"] + args + ["--json"], environment: environment, timeout: Self.localTimeout)
+            helper, ["local"] + args + ["--json"] + Self.afterFlags(values),
+            environment: environment, timeout: Self.localTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
         if out.exitCode == 2 && isBlank(out.stdout) {
             throw RunnerError.usage(stderr: text(out.stderr))
@@ -84,34 +87,42 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     public func marketList() async throws -> MarketCommandResult { try await market(["list"]) }
 
     public func marketAdd(_ input: String) async throws -> MarketCommandResult {
-        try await market(["add", input], timeout: Self.marketFetchTimeout)
+        try await market(["add"], values: [input], timeout: Self.marketFetchTimeout)
     }
 
     public func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult {
-        try await market(["refresh", sourceID], timeout: Self.marketFetchTimeout)
+        try await market(["refresh"], values: [sourceID], timeout: Self.marketFetchTimeout)
     }
 
     public func marketRemove(_ sourceID: String) async throws -> MarketCommandResult {
-        try await market(["remove", sourceID])
+        try await market(["remove"], values: [sourceID])
     }
 
     public func marketInstall(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult {
-        try await market(["install"] + itemIDs + (acceptFindings ? ["--accept-findings"] : []))
+        try await market(["install"] + (acceptFindings ? ["--accept-findings"] : []), values: itemIDs)
     }
 
     public func marketUpdate(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult {
-        try await market(["update"] + itemIDs + (acceptFindings ? ["--accept-findings"] : []))
+        try await market(["update"] + (acceptFindings ? ["--accept-findings"] : []), values: itemIDs)
     }
 
     public func marketUninstall(_ itemIDs: [String]) async throws -> MarketCommandResult {
-        try await market(["uninstall"] + itemIDs)
+        try await market(["uninstall"], values: itemIDs)
     }
 
-    /// `scenery market <args> --json`. Exit 0 to 3 carry a report; exit 2
-    /// with nothing on stdout is a usage error.
-    private func market(_ args: [String], timeout: TimeInterval = ProcessRunnerClient.localTimeout) async throws -> MarketCommandResult {
+    /// Flags are all given before this, so `--` ends them: text the user typed
+    /// (`-h`, `--json`) is then only ever a value.
+    private static func afterFlags(_ values: [String]) -> [String] {
+        values.isEmpty ? [] : ["--"] + values
+    }
+
+    /// `scenery market <args> --json [-- <values>]`. Exit 0 to 3 carry a
+    /// report; exit 2 with nothing on stdout is a usage error.
+    private func market(_ args: [String], values: [String] = [],
+                        timeout: TimeInterval = ProcessRunnerClient.localTimeout) async throws -> MarketCommandResult {
         let out = try await executor.run(
-            helper, ["market"] + args + ["--json"], environment: environment, timeout: timeout)
+            helper, ["market"] + args + ["--json"] + Self.afterFlags(values),
+            environment: environment, timeout: timeout)
         if out.terminatedBySignal { throw unreadable(out) }
         if out.exitCode == 2 && isBlank(out.stdout) {
             throw RunnerError.usage(stderr: text(out.stderr))

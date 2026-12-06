@@ -149,8 +149,17 @@ extension AppModel {
         presentations.present(.addRepository)
     }
 
+    /// Cancel or Escape. While the download runs this stops it: the task that
+    /// runs `market add` is cancelled, which sends the process SIGTERM, and the
+    /// sheet closes with no error. Whatever the killed run left in the runner's
+    /// temp folder is cleaned by the next add or refresh.
     public func cancelAddRepository() {
-        guard !isBusy else { return }
+        if let stop = addRepositoryStop {
+            addRepositoryCancelled = true
+            stop()
+        } else if isBusy {
+            return
+        }
         presentations.dismiss(.addRepository)
         addRepositoryError = nil
     }
@@ -160,9 +169,19 @@ extension AppModel {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard marketplaceVisible, !isBusy, !text.isEmpty else { return }
         addRepositoryError = nil
+        addRepositoryCancelled = false
         addRepositoryProgress = Copy.format(.addRepositoryProgress, text)
-        defer { addRepositoryProgress = nil }
-        switch await runMarket({ try await $0.marketAdd(text) }) {
+        defer {
+            addRepositoryProgress = nil
+            addRepositoryStop = nil
+            addRepositoryCancelled = false
+        }
+        // The command runs in a task of its own so Cancel can stop it.
+        let task = Task { await runMarket({ try await $0.marketAdd(text) }) }
+        addRepositoryStop = { task.cancel() }
+        let outcome = await task.value
+        if addRepositoryCancelled { return }
+        switch outcome {
         case nil:
             return
         case .failure(let e):

@@ -49,6 +49,8 @@
       "path": "~/.agents/skills/fetcher",
       "protected": false,
       "source": {
+        "accepted_content_hash": "ad2d90f9abaf75aba048c12899a76d283d980b62be77a5ce4584712cfbde15c2",
+        "accepted_findings": true,
         "commit": "0123456789abcdef0123456789abcdef01234567",
         "item_id": "market:scenery-fixtures/market-demo:skill:skills/fetcher",
         "origin": "local_market",
@@ -76,6 +78,7 @@
       "path": "~/.agents/skills/proofread",
       "protected": false,
       "source": {
+        "accepted_findings": false,
         "commit": "0123456789abcdef0123456789abcdef01234567",
         "item_id": "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
         "origin": "local_market",
