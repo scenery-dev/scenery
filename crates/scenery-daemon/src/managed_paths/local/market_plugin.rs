@@ -39,7 +39,7 @@ use super::market_install::{
     install_locked, open_locked, part_created_dirs, remove_dirs_if_empty, uninstall_locked,
     update_locked, MarketInstallRequest,
 };
-use super::ops::run_command_locked;
+use super::ops::{parse_record, run_command_locked};
 use super::paths::{mask, tilde};
 use super::record::{market_of, MarketProvenance};
 use super::{toggle, LocalOutcome, LocalResult, Locked};
@@ -497,10 +497,12 @@ fn release_if_unused(
     local_state::delete(ctx.conn, &id).map_err(|e| format!("{e:#}"))
 }
 
-/// Take back every part skill in `slugs` that belongs to `row_id`. Returns the
-/// failures.
-fn remove_parts(ctx: &Locked, row_id: &str, slugs: &[String]) -> Vec<String> {
+/// Take back every part skill in `slugs` that belongs to `row_id`. Returns
+/// the failures and, for each skill the user had edited, a sentence saying
+/// where the kept copy is.
+fn remove_parts(ctx: &Locked, row_id: &str, slugs: &[String]) -> (Vec<String>, Vec<String>) {
     let mut errs = Vec::new();
+    let mut kept = Vec::new();
     for slug in slugs {
         if !owns_part(ctx.conn, slug, row_id) {
             continue;
@@ -512,10 +514,24 @@ fn remove_parts(ctx: &Locked, row_id: &str, slugs: &[String]) -> Vec<String> {
             MarketOutcome::Uninstalled | MarketOutcome::NotFound
         ) {
             errs.push(format!("{slug}: {}", r.message));
+            continue;
+        }
+        // An edited skill stays as a `removed` row with its backup.
+        let backup = local_state::get(ctx.conn, &format!("skill:shared:{slug}"))
+            .ok()
+            .flatten()
+            .filter(|r| r.state == "removed")
+            .and_then(|r| parse_record(r.prev_value.as_deref()))
+            .and_then(|r| r.removed_backup);
+        if let Some(b) = backup {
+            kept.push(format!(
+                "Your edited copy of the skill {slug} is kept at {}; restore puts it back.",
+                tilde(ctx.home, Path::new(&b))
+            ));
         }
     }
     sweep_shared_dirs(ctx.conn);
-    errs
+    (errs, kept)
 }
 
 /// Undo the part of a plugin row an interrupted command was placing: all of a
@@ -540,8 +556,9 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
         }
     }
     let _ = save_ledger(ctx.conn, &ledger);
-    errs.extend(remove_parts(ctx, &row.item.id, &skills));
-    if errs.is_empty() && fresh {
+    errs.extend(remove_parts(ctx, &row.item.id, &skills).0);
+    // The marketplace goes once no native install is left in it.
+    if errs.is_empty() && (fresh || adding.clients.contains(&ClientId::ClaudeCode)) {
         if let Err(e) = release_if_unused(
             ctx,
             &row.rec.marketplace,
@@ -569,9 +586,28 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove what a command that died left in Scenery's scratch folder: staged
+/// plugins and parked or fresh copies of an update. Runs under the lock, so no
+/// command of ours is using them.
+fn sweep_scratch(state: &AppState) {
+    let Ok(rd) = fs::read_dir(market_tmp(state)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if ["plugin-", "old-", "new-"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            let _ = remove_any(&e.path());
+        }
+    }
+}
+
 /// Finish or undo every interrupted plugin command. One `(row id, message)` per
 /// row that could not be undone (its record is kept for the next command).
 fn recover_plugins(ctx: &Locked) -> Vec<(String, String)> {
+    sweep_scratch(ctx.state);
     let mut failed = Vec::new();
     for row in plugin_rows(ctx.conn) {
         if row.item.state == "pending" || row.rec.adding.is_some() {
@@ -1148,7 +1184,11 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
             "Not installed from a linked repository; nothing was changed.",
         )
     };
-    if let Some((_, why)) = failed.iter().find(|(id, _)| id == item_id) {
+    let own_id = find_plugin(ctx.conn, item_id).map(|r| r.item.id);
+    if let Some((_, why)) = failed
+        .iter()
+        .find(|(id, _)| id == item_id || Some(id) == own_id.as_ref())
+    {
         return MarketResult::new(
             item_id,
             MarketOutcome::Failed,
@@ -1199,7 +1239,7 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     }
     clients.sort_by_key(|c| ClientId::ALL.iter().position(|a| *a == c.client));
     let _ = save_ledger(ctx.conn, &ledger);
-    let part_errs = remove_parts(&ctx, &row.item.id, &rec.shared_skills);
+    let (part_errs, kept_parts) = remove_parts(&ctx, &row.item.id, &rec.shared_skills);
     errs.extend(part_errs);
     if errs.is_empty() {
         if let Err(e) = release_if_unused(
@@ -1233,9 +1273,14 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
         item_id,
         MarketOutcome::Uninstalled,
         format!(
-            "Uninstalled {} from every client.{}",
+            "Uninstalled {} from every client.{}{}",
             rec.name,
-            kept_note(home, &set_aside)
+            kept_note(home, &set_aside),
+            if kept_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", kept_parts.join(" "))
+            }
         ),
     );
     r.inventory_id = Some(row.item.id.clone());
@@ -1248,6 +1293,15 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
 
 /// Update an installed plugin to `req.desc` (the last refreshed snapshot).
 pub fn update_market_plugin(state: &AppState, home: &Path, req: &PluginRequest) -> MarketResult {
+    update_with(state, home, req, &PluginHooks::real())
+}
+
+pub(super) fn update_with(
+    state: &AppState,
+    home: &Path,
+    req: &PluginRequest,
+    hooks: &PluginHooks,
+) -> MarketResult {
     let desc = req.desc;
     let row_id = plugin_row_id(&desc.name, &marketplace_name(&desc.repo));
     let ready = match open_locked(state, home, &desc.item_id, |_| false) {
@@ -1258,11 +1312,16 @@ pub fn update_market_plugin(state: &AppState, home: &Path, req: &PluginRequest) 
     if let Some(r) = recovery_failure(&ctx, &desc.item_id, &row_id, &recover_plugins(&ctx)) {
         return r;
     }
-    update_locked_plugin(&ctx, req, &row_id)
+    update_locked_plugin(&ctx, req, &row_id, hooks)
 }
 
 #[allow(clippy::too_many_lines)]
-fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> MarketResult {
+fn update_locked_plugin(
+    ctx: &Locked,
+    req: &PluginRequest,
+    row_id: &str,
+    hooks: &PluginHooks,
+) -> MarketResult {
     let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
     let desc = req.desc;
     let m = |s: &str| mask(home, s);
@@ -1408,6 +1467,7 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
             home,
             now: &now,
             scratch: &scratch,
+            hooks: &hooks.claude,
         };
         let before = rec.clone();
         let updated = update_native(&uctx, desc, &staging.0, &old, &mut |nc: &ClientRecord| {
@@ -1416,7 +1476,8 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
             save_plugin(conn, "managed", &r)
         });
         match updated {
-            Ok(nc) => {
+            Ok((nc, aside)) => {
+                note.push_str(&kept_note(home, &aside));
                 rec.clients[i] = nc;
                 results.push(client_result(
                     ClientId::ClaudeCode,
@@ -1426,6 +1487,8 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
                     Vec::new(),
                 ));
             }
+            // The process "died": the in-flight record stays for recovery.
+            Err(ApplyError::Crash) => return crashed(desc),
             Err(e) => {
                 let _ = save_plugin(conn, "managed", &before);
                 let msg = match e {
@@ -1465,6 +1528,8 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
     let mut skill_error: Option<String> = None;
     if !others.is_empty() {
         let mut kept: Vec<String> = Vec::new();
+        // Skills this update put in place for the first time.
+        let mut added: Vec<String> = Vec::new();
         for s in &desc.skills {
             let Some(dir) = skill_dir(&staging.0, s) else {
                 continue;
@@ -1520,7 +1585,16 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
                 match r.result {
                     MarketOutcome::Installed => {
                         note_shared_dirs(conn, &part_created_dirs(conn, &s.name));
+                        added.push(s.name.clone());
                         kept.push(s.name.clone());
+                        match (hooks.skill_gate)(added.len() - 1) {
+                            StepHook::Go => {}
+                            StepHook::Fail => {
+                                skill_error = Some("Injected failure of a shared skill.".into());
+                                break;
+                            }
+                            StepHook::Crash => return crashed(desc),
+                        }
                     }
                     MarketOutcome::NameTaken => {}
                     _ => {
@@ -1538,10 +1612,15 @@ fn update_locked_plugin(ctx: &Locked, req: &PluginRequest, row_id: &str) -> Mark
                 .filter(|s| !kept.contains(s))
                 .cloned()
                 .collect();
-            let errs = remove_parts(ctx, row_id, &gone);
+            let errs = remove_parts(ctx, row_id, &gone).0;
             if !errs.is_empty() {
                 skill_error = Some(errs.join(" "));
             }
+        }
+        if skill_error.is_some() {
+            // What this update added goes again, so no part skill is left that
+            // the record does not list.
+            let _ = remove_parts(ctx, row_id, &added);
         }
         if skill_error.is_none() {
             rec.shared_skills = kept;
@@ -1637,7 +1716,17 @@ pub fn set_market_plugin_enabled(
         Err(r) => return fail(r.message),
     };
     let ctx = ready.locked(state, home);
-    let _ = recover_plugins(&ctx);
+    let failed = recover_plugins(&ctx);
+    let own = find_plugin(ctx.conn, row_id).map(|r| r.item.id);
+    if let Some((_, why)) = failed
+        .iter()
+        .find(|(id, _)| id == row_id || Some(id) == own.as_ref())
+    {
+        return fail(format!(
+            "An earlier interrupted attempt on this plugin could not be finished: {} Nothing was changed.",
+            mask(home, why)
+        ));
+    }
     let Some(row) = find_plugin(ctx.conn, row_id)
         .filter(|r| r.item.state == "managed" || r.item.state == "disabled")
     else {

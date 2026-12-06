@@ -279,3 +279,58 @@ fn inline_entry_env_never_reaches_list_json_or_sources_json() {
     let listed = serde_json::to_string(&load_sources(&root).unwrap()).unwrap();
     assert!(!listed.contains("abc-secret"));
 }
+
+fn plugin_tar() -> Vec<u8> {
+    tarball(&[
+        (
+            ".claude-plugin/marketplace.json",
+            r#"{"plugins":[{"name":"w","source":"./plugins/w"}]}"#,
+        ),
+        (
+            "plugins/w/skills/s/SKILL.md",
+            "---\nname: s\ndescription: d\n---\nbody\n",
+        ),
+    ])
+}
+
+#[test]
+fn overlay_marks_plugins_installed_and_update_available() {
+    let (d, root) = root();
+    let f = Fake::new(C1, plugin_tar());
+    add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    let home = d.path().join("home");
+    // A folder with the plugin's name is not "name taken" for a plugin.
+    fs::create_dir_all(home.join(".agents/skills/w")).unwrap();
+    let mut sources = load_sources(&root).unwrap();
+    let ix = sources[0]
+        .items
+        .iter()
+        .position(|i| i.kind == "plugin")
+        .unwrap();
+    assert_eq!(sources[0].items[ix].state, "available");
+    overlay_states(&mut sources, &home, &[]);
+    assert_eq!(sources[0].items[ix].state, "available");
+    let id = sources[0].items[ix].id.clone();
+    let hash = sources[0].items[ix].content_hash.clone().unwrap();
+    let info = |h: &str, state: &str| InstalledInfo {
+        inventory_id: "plugin:shared:w@scn-o-r".into(),
+        commit: C1.into(),
+        content_hash: h.into(),
+        accepted_findings: false,
+        state: state.into(),
+        missing_clients: vec!["codex".into()],
+    };
+    overlay_states(
+        &mut sources,
+        &home,
+        &[(id.clone(), info(&hash, "disabled"))],
+    );
+    let item = &sources[0].items[ix];
+    assert_eq!(item.state, "installed");
+    let got = item.installed.as_ref().unwrap();
+    assert_eq!(got.state, "disabled");
+    assert_eq!(got.missing_clients, ["codex"]);
+    sources[0].items[ix].state = "available".into();
+    overlay_states(&mut sources, &home, &[(id, info("old", "managed"))]);
+    assert_eq!(sources[0].items[ix].state, "update_available");
+}

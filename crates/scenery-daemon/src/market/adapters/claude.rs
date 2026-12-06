@@ -520,7 +520,11 @@ fn run_undo(undo: Vec<Undo>) {
 }
 
 fn gate(ctx: &ApplyCtx, step: u8) -> Result<(), ApplyError> {
-    match (ctx.hooks.after_step)(step) {
+    gate_hooks(ctx.hooks, step)
+}
+
+fn gate_hooks(hooks: &ApplyHooks, step: u8) -> Result<(), ApplyError> {
+    match (hooks.after_step)(step) {
         StepHook::Go => Ok(()),
         StepHook::Fail => Err(failed(format!("Injected failure after step {step}."))),
         StepHook::Crash => Err(ApplyError::Crash),
@@ -1123,17 +1127,31 @@ pub fn remove_native(
     }
     // A folder is deleted only while it still is what Scenery wrote; anything
     // else (an edit, something Claude Code added) is set aside, never deleted.
+    // A record may name several hashes for one folder (an update in flight
+    // keeps the old one beside the new one).
     let unchanged = |p: &Path| {
-        rec.files
-            .iter()
-            .find(|w| Path::new(&w.path) == p)
-            .is_some_and(|w| tree_fingerprint(p, &[]).is_ok_and(|now| now == w.hash))
+        let now = tree_fingerprint(p, &[]).ok();
+        now.is_some()
+            && rec
+                .files
+                .iter()
+                .any(|w| Path::new(&w.path) == p && Some(&w.hash) == now.as_ref())
     };
-    if present(&cache) {
-        let r = if unchanged(&cache) {
-            remove_any(&cache).map_err(|e| format!("Could not remove the plugin cache: {e}."))
+    // The cache of the recorded version, and any other cache folder of this
+    // plugin the record names (the old version of an update that was cut short).
+    let cache_dir = cache.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut caches: Vec<PathBuf> = vec![cache.clone()];
+    for w in &rec.files {
+        let p = PathBuf::from(&w.path);
+        if p.parent() == Some(cache_dir.as_path()) && !caches.contains(&p) {
+            caches.push(p);
+        }
+    }
+    for c in caches.iter().filter(|c| present(c)) {
+        let r = if unchanged(c) {
+            remove_any(c).map_err(|e| format!("Could not remove the plugin cache: {e}."))
         } else {
-            set_aside_str(&home, &format!("{name}-cache"), &cache, set_aside)
+            set_aside_str(&home, &format!("{name}-cache"), c, set_aside)
         };
         if let Err(m) = r {
             errors.push(m);
@@ -1277,6 +1295,8 @@ pub struct UpdateCtx<'a> {
     /// Scenery's own scratch folder (`<data>/market/tmp`): the new copies are
     /// built there and the old ones are parked there while they are swapped.
     pub scratch: &'a Path,
+    /// Test seam: `after_step` is called after each of the steps 1..=4.
+    pub hooks: &'a ApplyHooks,
 }
 
 /// Move a folder: rename, or copy and delete when the two sit on different
@@ -1306,7 +1326,7 @@ pub fn update_native(
     staged: &Path,
     rec: &ClientRecord,
     persist: &mut dyn FnMut(&ClientRecord) -> anyhow::Result<()>,
-) -> Result<ClientRecord, ApplyError> {
+) -> Result<(ClientRecord, Vec<String>), ApplyError> {
     let home = norm_home(ctx.home);
     let Some(nat) = &rec.native else {
         return Err(failed("This record is not a native Claude Code install."));
@@ -1334,7 +1354,9 @@ pub fn update_native(
     let listing = mk_dir.join(".claude-plugin").join("marketplace.json");
     let installed_file = plugins.join("installed_plugins.json");
     let version_changed = nat.version != new_version;
-    if !present(&plugin_src) || !present(&old_cache) || !present(&listing) {
+    // A folder missing after an update that was cut short is simply not
+    // parked; the marketplace listing must be there.
+    if !present(&listing) {
         return Err(failed(
             "Scenery's copy of this plugin in Claude Code is missing. Uninstall it and install it again.",
         ));
@@ -1375,11 +1397,28 @@ pub fn update_native(
             *value = installed_value.clone();
         }
     }
-    persist(&new).map_err(|e| {
+    // Until the update is done the record also names the old folders with the
+    // hashes they had, so a crash leaves both cleanable (and nothing deleted
+    // that is not what Scenery wrote).
+    let mut in_flight = new.clone();
+    in_flight.files.extend(rec.files.iter().cloned());
+    persist(&in_flight).map_err(|e| {
         failed(format!(
             "Scenery could not save its record, so nothing was updated: {e:#}"
         ))
     })?;
+    // Cache folders of this plugin the old record names, other than the new one.
+    let extras: Vec<PathBuf> = rec
+        .files
+        .iter()
+        .map(|w| PathBuf::from(&w.path))
+        .filter(|p| p.parent() == Some(cache_name.as_path()) && *p != new_cache)
+        .collect();
+    let registry_stale = version_changed
+        || read_member(&installed_file, &["plugins", nat.key.as_str()])
+            .ok()
+            .flatten()
+            .map_or(true, |v| !v.to_string().contains(&s(&new_cache)));
 
     // -- The writes. --
     let token = unique_token();
@@ -1396,25 +1435,30 @@ pub fn update_native(
         copy_dir_recursive(staged, &fresh.join("cache"))
             .map_err(|e| wfail("copy the plugin", &format!("{e:#}")))?;
         // 1. The plugin folder in the marketplace.
-        move_tree(&plugin_src, &parked.join("src"))
-            .map_err(|e| wfail("park the old plugin folder", &e))?;
-        undo.push(Undo::MoveBack(parked.join("src"), plugin_src.clone()));
+        if present(&plugin_src) {
+            move_tree(&plugin_src, &parked.join("src"))
+                .map_err(|e| wfail("park the old plugin folder", &e))?;
+            undo.push(Undo::MoveBack(parked.join("src"), plugin_src.clone()));
+        }
         move_tree(&fresh.join("src"), &plugin_src)
             .map_err(|e| wfail("put the new plugin folder in place", &e))?;
         undo.push(Undo::MoveBack(plugin_src.clone(), fresh.join("src")));
-        // 2. The cache.
-        if version_changed {
-            move_tree(&fresh.join("cache"), &new_cache)
-                .map_err(|e| wfail("fill the plugin cache", &e))?;
-            undo.push(Undo::RemoveTree(new_cache.clone()));
-        } else {
-            move_tree(&old_cache, &parked.join("cache"))
+        gate_hooks(ctx.hooks, 1)?;
+        // 2. The cache (the old one of the same path is parked; one of
+        // another version stays until the end).
+        if present(&new_cache) {
+            move_tree(&new_cache, &parked.join("cache"))
                 .map_err(|e| wfail("park the old plugin cache", &e))?;
-            undo.push(Undo::MoveBack(parked.join("cache"), old_cache.clone()));
-            move_tree(&fresh.join("cache"), &new_cache)
-                .map_err(|e| wfail("fill the plugin cache", &e))?;
-            undo.push(Undo::MoveBack(new_cache.clone(), fresh.join("cache")));
+            undo.push(Undo::MoveBack(parked.join("cache"), new_cache.clone()));
         }
+        move_tree(&fresh.join("cache"), &new_cache)
+            .map_err(|e| wfail("fill the plugin cache", &e))?;
+        undo.push(if present(&parked.join("cache")) {
+            Undo::MoveBack(new_cache.clone(), fresh.join("cache"))
+        } else {
+            Undo::RemoveTree(new_cache.clone())
+        });
+        gate_hooks(ctx.hooks, 2)?;
         // 3. The listing.
         let old = fs::read(&listing).map_err(|_| {
             failed("Scenery's marketplace file is missing, so nothing was updated.")
@@ -1433,8 +1477,9 @@ pub fn update_native(
         undo.push(Undo::RestoreFile(listing.clone(), old));
         write_atomic(&listing, &listing_bytes(&doc), None)
             .map_err(|e| wfail("update the marketplace", &e))?;
-        // 4. The installed-plugins registry, only when the version changed.
-        if version_changed {
+        gate_hooks(ctx.hooks, 3)?;
+        // 4. The installed-plugins registry, when it does not point at the new cache.
+        if registry_stale {
             let path = ["plugins", nat.key.as_str()];
             let before = read_member(&installed_file, &path)
                 .map_err(|e| edit_failure(&home, &installed_file, e))?
@@ -1461,17 +1506,40 @@ pub fn update_native(
                 _ => return Err(failed(CHANGED_MSG)),
             }
         }
+        gate_hooks(ctx.hooks, 4)?;
         Ok(())
     })();
     match result {
         Ok(()) => {
-            // The old cache folder of the old version goes with the old plugin folder.
-            if version_changed {
-                let _ = remove_any(&old_cache);
+            // Old cache folders go only while they are what Scenery wrote;
+            // anything else is set aside, never deleted.
+            let mut set_aside = Vec::new();
+            let mut olds: Vec<PathBuf> = extras;
+            if version_changed && !olds.contains(&old_cache) {
+                olds.push(old_cache.clone());
+            }
+            olds.push(parked.join("cache"));
+            for o in olds.iter().filter(|o| present(o)) {
+                // The parked copy of the same path is compared against that path.
+                let recorded_as = if *o == parked.join("cache") {
+                    &new_cache
+                } else {
+                    o
+                };
+                let now = tree_fingerprint(o, &[]).ok();
+                let same = now.is_some()
+                    && rec.files.iter().any(|w| {
+                        Path::new(&w.path) == recorded_as.as_path() && Some(&w.hash) == now.as_ref()
+                    });
+                if same {
+                    let _ = remove_any(o);
+                } else {
+                    let _ = set_aside_str(&home, &format!("{name}-cache"), o, &mut set_aside);
+                }
             }
             let _ = remove_any(&parked);
             let _ = remove_any(&fresh);
-            Ok(new)
+            Ok((new, set_aside))
         }
         Err(e) => {
             run_undo(undo);

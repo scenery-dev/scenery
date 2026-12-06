@@ -16,11 +16,11 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    install_market_plugin, install_market_skill, market_installs, plan_inputs,
-    uninstall_market_plugin, uninstall_market_skill, update_market_plugin, update_market_skill,
-    MarketInstallRequest, PluginRequest,
+    install_market_plugin, install_market_skill, market_installs, market_plugin_installs,
+    plan_inputs, uninstall_market_plugin, uninstall_market_skill, update_market_plugin,
+    update_market_skill, MarketInstallRequest, PluginRequest,
 };
-use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
+use scenery_daemon::market::adapters::{plan_plugin, ClientId, PlanCtx, PluginPlan};
 use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
 use scenery_daemon::market::fetch::{FetchError, GithubEndpoints, GithubFetcher, RepoFetcher};
 use scenery_daemon::market::input::{parse_repo_input, RepoRef};
@@ -343,6 +343,26 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
     let Ok(conn) = scenery_core::state::open_read_only_no_new_files(&db) else {
         return Vec::new();
     };
+    let plugins = market_plugin_installs(&conn).into_iter().map(|p| {
+        // Present clients (their folder exists) that hold no record of it.
+        let missing: Vec<String> = ClientId::ALL
+            .iter()
+            .filter(|c| c.is_present(&env.home))
+            .filter(|c| !p.record.clients.iter().any(|r| r.client == **c))
+            .filter_map(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_string))
+            .collect();
+        (
+            p.record.provenance.item_id.clone(),
+            InstalledInfo {
+                inventory_id: p.row_id,
+                commit: p.record.provenance.commit,
+                content_hash: p.record.provenance.content_hash,
+                accepted_findings: p.record.provenance.accepted_findings,
+                state: p.state,
+                missing_clients: missing,
+            },
+        )
+    });
     market_installs(&conn)
         .into_iter()
         .map(|m| {
@@ -359,6 +379,7 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
                 },
             )
         })
+        .chain(plugins)
         .collect()
 }
 
@@ -688,7 +709,10 @@ fn plugin_change(
     state: &mut LazyState,
 ) -> MarketResult {
     let id = item.id.as_str();
-    if item.state != "available" {
+    if !matches!(
+        item.state.as_str(),
+        "available" | "installed" | "update_available"
+    ) {
         return MarketResult::new(
             id,
             MarketOutcome::NotSupported,

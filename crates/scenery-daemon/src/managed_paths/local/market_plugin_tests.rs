@@ -3,7 +3,7 @@
 //! Claude Code writer as the plugin source.
 #![allow(clippy::unwrap_used)]
 
-use super::market_plugin::{install_with, PluginHooks};
+use super::market_plugin::{install_with, update_with, PluginHooks};
 use super::tests::{snapshot, Env};
 use super::*;
 use crate::market::adapters::claude::{ApplyHooks, StepHook};
@@ -75,6 +75,20 @@ impl Fx {
                 expected_hash: &h,
                 accept_findings: false,
             },
+        )
+    }
+    fn update_hooked(&self, name: &str, hooks: &PluginHooks) -> MarketResult {
+        let (d, h) = self.desc(name);
+        update_with(
+            &self.env.state,
+            &self.env.home,
+            &PluginRequest {
+                desc: &d,
+                snapshot: &self.snap,
+                expected_hash: &h,
+                accept_findings: false,
+            },
+            hooks,
         )
     }
     fn uninstall(&self, name: &str) -> MarketResult {
@@ -482,6 +496,18 @@ fn uninstall_keeps_an_edited_part_skill_as_a_removed_skill() {
     // The edit is kept: the row stays `removed` with its backup.
     assert_eq!(row(&f.env, "proof-skill").unwrap().state, "removed");
     assert!(f.backups_left() > 0);
+    // The result says where the edited copy is now.
+    assert!(
+        r.message
+            .contains("edited copy of the skill proof-skill is kept at "),
+        "{}",
+        r.message
+    );
+    assert!(
+        !r.message.contains(f.env.home.to_str().unwrap()),
+        "{}",
+        r.message
+    );
 }
 
 #[test]
@@ -851,4 +877,223 @@ fn failed_update_swaps_everything_back() {
             .unwrap()
             .contains("Say proof.")
     );
+}
+
+fn mutate_proof(f: &Fx, name: &str, body: &str) {
+    if name == "scn-proof" {
+        change_proof_skill(f, body);
+    } else {
+        write(
+            &f.snap.join("skills/root-skill/SKILL.md"),
+            &format!("---\nname: root-skill\ndescription: A listed root skill.\n---\n\n{body}\n"),
+        );
+    }
+}
+
+fn add_new_skills(f: &Fx) {
+    for n in ["new-a", "new-b"] {
+        write(
+            &f.snap
+                .join(format!("plugins/scn-proof/skills/{n}/SKILL.md")),
+            &format!("---\nname: {n}\ndescription: d\n---\n\nSay {n}.\n"),
+        );
+    }
+}
+
+/// The home as a map, with the files whose bytes hold paths or times blanked.
+fn comparable(home: &Path) -> BTreeMap<String, String> {
+    snapshot(home)
+        .into_iter()
+        .map(|(k, v)| {
+            let blank = [
+                "settings.json",
+                "known_marketplaces.json",
+                "installed_plugins.json",
+                ".scenery-managed.json",
+            ]
+            .iter()
+            .any(|n| k.ends_with(n));
+            (k, if blank { String::new() } else { v })
+        })
+        .collect()
+}
+
+fn restored_dirs(f: &Fx, prefix: &str) -> Vec<PathBuf> {
+    fs::read_dir(f.env.home.join("Scenery-restored"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn failed_update_leaves_no_orphan_part_skills() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    add_new_skills(&f);
+    change_proof_skill(&f, "Say proof two.");
+    let mut hooks = PluginHooks::real();
+    hooks.skill_gate = Box::new(|i| if i == 1 { StepHook::Fail } else { StepHook::Go });
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    // The new skills were taken back; nothing is stranded.
+    for n in ["new-a", "new-b"] {
+        assert!(gone(&f.env.agents(n)), "{n}");
+        assert!(row(&f.env, n).is_none(), "{n}");
+    }
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(f.market_rows().is_empty());
+    assert_eq!(f.backups_left(), 0);
+}
+
+#[test]
+fn update_same_version_sets_aside_edited_cache() {
+    let f = Fx::new(&[".claude"]);
+    f.install("scn-proof");
+    let cache = f.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0"));
+    fs::write(cache.join("commands/proof-cmd.md"), "edited cache\n").unwrap();
+    change_proof_skill(&f, "Say proof two.");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(r.message.contains("~/Scenery-restored/"), "{}", r.message);
+    let kept = restored_dirs(&f, "scn-proof-cache");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        fs::read_to_string(kept[0].join("commands/proof-cmd.md")).unwrap(),
+        "edited cache\n"
+    );
+    assert!(
+        fs::read_to_string(cache.join("skills/proof-skill/SKILL.md"))
+            .unwrap()
+            .contains("proof two")
+    );
+}
+
+#[test]
+fn update_new_version_sets_aside_edited_cache() {
+    let f = Fx::new(&[".claude"]);
+    let (d0, _) = f.desc("scn-proof-root");
+    f.install("scn-proof-root");
+    let old_cache = f.claude(&format!("plugins/cache/{M}/scn-proof-root/{}", d0.version));
+    fs::write(
+        old_cache.join("skills/root-skill/SKILL.md"),
+        "edited cache\n",
+    )
+    .unwrap();
+    mutate_proof(&f, "scn-proof-root", "Say root again.");
+    let r = f.update("scn-proof-root");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(r.message.contains("~/Scenery-restored/"), "{}", r.message);
+    assert!(gone(&old_cache));
+    let kept = restored_dirs(&f, "scn-proof-root-cache");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        fs::read_to_string(kept[0].join("skills/root-skill/SKILL.md")).unwrap(),
+        "edited cache\n"
+    );
+}
+
+#[test]
+fn crash_at_each_update_step_then_update_again_or_uninstall_leaves_nothing() {
+    for name in ["scn-proof", "scn-proof-root"] {
+        for step in 1..=4u8 {
+            let what = format!("{name} crash at step {step}");
+            // (i) update again ends like a clean install of the new version.
+            let f = Fx::new(&[".claude", ".codex"]);
+            f.install(name);
+            mutate_proof(&f, name, "Say two.");
+            let crash = hooks_with_step(step);
+            let r = f.update_hooked(name, &crash);
+            assert_eq!(r.result, MarketOutcome::Failed, "{what}: {}", r.message);
+            let r = f.update(name);
+            assert_eq!(r.result, MarketOutcome::Updated, "{what}: {}", r.message);
+            let updated = comparable(&f.env.home);
+            assert!(!f.env.home.join("Scenery-restored").exists(), "{what}");
+            assert_eq!(
+                f.uninstall(name).result,
+                MarketOutcome::Uninstalled,
+                "{what}"
+            );
+            // One environment at a time (they share the process's HOME).
+            drop(f);
+            let clean = Fx::new(&[".claude", ".codex"]);
+            mutate_proof(&clean, name, "Say two.");
+            clean.install(name);
+            assert_eq!(updated, comparable(&clean.env.home), "{what}");
+            drop(clean);
+
+            // (ii) uninstall right after the crash leaves the home as it was.
+            let g = Fx::new(&[".claude", ".codex"]);
+            let before = snapshot(&g.env.home);
+            g.install(name);
+            mutate_proof(&g, name, "Say two.");
+            let r = g.update_hooked(name, &hooks_with_step(step));
+            assert_eq!(r.result, MarketOutcome::Failed, "{what}: {}", r.message);
+            let r = g.uninstall(name);
+            assert_eq!(
+                r.result,
+                MarketOutcome::Uninstalled,
+                "{what}: {}",
+                r.message
+            );
+            assert_eq!(snapshot(&g.env.home), before, "{what}");
+            assert!(g.market_rows().is_empty(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn crashed_add_later_claude_install_releases_the_marketplace() {
+    let f = Fx::new(&[".codex"]);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    fs::create_dir_all(f.env.home.join(".claude")).unwrap();
+    let before = snapshot(&f.env.home);
+    let r = f.install_hooked("scn-proof", false, &hooks_with_step(3));
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    f.recover();
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(market_marketplaces(&f.conn()).is_empty());
+    assert!(!f.market_rows().contains(&"ledger:claude-code".to_string()));
+    assert_eq!(market_plugin_installs(&f.conn())[0].record.clients.len(), 1);
+}
+
+#[test]
+fn recovery_sweeps_scratch_leftovers() {
+    let f = Fx::new(&[".claude"]);
+    let tmp = f.env.root().join("market/tmp");
+    for d in ["plugin-x", "old-y", "new-z", "keep"] {
+        write(&tmp.join(d).join("a/b.txt"), "x");
+    }
+    f.recover();
+    assert_eq!(f.staging_left(), ["keep"]);
+}
+
+#[test]
+fn turning_off_stops_when_its_own_recovery_failed() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    // An interrupted add that names a file Scenery does not edit cannot be undone.
+    let id = row_id("scn-proof");
+    let mut item = local_state::get(&f.conn(), &id).unwrap().unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(item.prev_value.as_ref().unwrap()).unwrap();
+    v["adding"] = serde_json::json!({"clients": ["claude-code"], "skills": []});
+    v["clients"][0]["edits"][0]["file"] = serde_json::json!("/etc/hosts");
+    item.prev_value = Some(v.to_string());
+    local_state::upsert(&f.conn(), &item).unwrap();
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("earlier interrupted"), "{}", r.message);
+    // Nothing was turned off: the row is not `disabled` and the skill is in place.
+    assert_eq!(
+        local_state::get(&f.conn(), &id).unwrap().unwrap().state,
+        "managed"
+    );
+    assert!(f.env.agents("proof-skill").is_dir());
 }

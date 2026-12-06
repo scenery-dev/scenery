@@ -764,3 +764,132 @@ fn plan_after_install_shows_installed() {
     // The plugin's own skill and Scenery's own marketplace do not block it.
     assert!(clients[0]["blocked"].is_null());
 }
+
+fn plugin_files(body: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            ".claude-plugin/marketplace.json".into(),
+            r#"{"plugins":[{"name":"w","source":"./plugins/w"}]}"#.into(),
+        ),
+        (
+            "plugins/w/.claude-plugin/plugin.json".into(),
+            r#"{"name":"w","version":"1.2.0"}"#.into(),
+        ),
+        ("plugins/w/commands/edit.md".into(), "Edit.\n".into()),
+        (
+            "plugins/w/skills/proofread/SKILL.md".into(),
+            format!("---\nname: proofread\ndescription: d\n---\n{body}\n"),
+        ),
+    ]
+}
+
+fn change_plugin(f: &Fake, commit: &str, body: &str) {
+    let files = plugin_files(body);
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    f.change(commit, &refs);
+}
+
+fn plugin_item(v: &serde_json::Value) -> serde_json::Value {
+    v["sources"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == PLUGIN_ID)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn list_marks_installed_plugin_and_missing_clients_and_creates_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".claude")).unwrap();
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    let (_, v) = run(list_args(), &e, &f);
+    let item = plugin_item(&v);
+    assert_eq!(item["state"], "installed", "{item}");
+    assert_eq!(item["installed"]["inventory_id"], "plugin:shared:w@scn-o-r");
+    assert_eq!(item["installed"]["state"], "managed");
+    assert!(item["installed"].get("missing_clients").is_none(), "{item}");
+    // A client that appears later is listed as missing.
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    let before = listing(t.path());
+    let (code, v) = run(list_args(), &e, &f);
+    assert_eq!(code, 0);
+    assert_eq!(
+        plugin_item(&v)["installed"]["missing_clients"],
+        serde_json::json!(["codex"])
+    );
+    assert_eq!(listing(t.path()), before, "list created something");
+}
+
+#[test]
+fn list_marks_update_available_after_a_refresh_with_new_content() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    change_plugin(&f, C2, "changed body");
+    run(refresh_all(), &e, &f);
+    let (_, v) = run(list_args(), &e, &f);
+    assert_eq!(plugin_item(&v)["state"], "update_available");
+}
+
+#[test]
+fn a_disabled_plugin_is_listed_installed_with_state_disabled() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    let state = AppState::bootstrap_in(e.root.clone()).unwrap();
+    let r = scenery_daemon::managed_paths::local::set_market_plugin_enabled(
+        &state,
+        &e.home,
+        "plugin:shared:w@scn-o-r",
+        false,
+    );
+    assert_eq!(format!("{:?}", r.result), "Off", "{}", r.message);
+    let (_, v) = run(list_args(), &e, &f);
+    let item = plugin_item(&v);
+    assert_eq!(item["state"], "installed");
+    assert_eq!(item["installed"]["state"], "disabled");
+}
+
+#[test]
+fn update_of_update_available_plugin_updates() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    change_plugin(&f, C2, "changed body");
+    run(refresh_all(), &e, &f);
+    let (code, v) = run(item_cmd("update", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["results"][0]["result"], "updated", "{v}");
+    let md = std::fs::read_to_string(e.home.join(".agents/skills/proofread/SKILL.md")).unwrap();
+    assert!(md.contains("changed body"));
+    assert_eq!(plugin_item(&v)["state"], "installed");
+}
+
+#[test]
+fn install_on_installed_plugin_finishes_missing_clients() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".claude")).unwrap();
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["results"][0]["result"], "installed", "{v}");
+    let clients = v["results"][0]["clients"].as_array().unwrap();
+    assert_eq!(clients[0]["result"], "up_to_date");
+    assert_eq!(clients[1]["result"], "partial");
+    assert!(e.home.join(".agents/skills/proofread/SKILL.md").is_file());
+    assert!(plugin_item(&v)["installed"]
+        .get("missing_clients")
+        .is_none());
+}

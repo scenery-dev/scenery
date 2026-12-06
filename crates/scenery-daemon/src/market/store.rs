@@ -244,8 +244,9 @@ pub fn remove_source(root: &Path, source_id: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Fill each skill's `state` and `installed` from what is on this Mac.
-/// `installs` pairs an item id with what was installed from it. Reads only
+/// Fill each skill's and plugin's `state` and `installed` from what is on
+/// this Mac. A plugin turned off is still `installed`; `installed.state` says
+/// `disabled`. `installs` pairs an item id with what was installed from it. Reads only
 /// the two skill folders `~/.agents/skills/<name>` and
 /// `~/.claude/skills/<name>`.
 pub fn overlay_states(
@@ -255,7 +256,8 @@ pub fn overlay_states(
 ) {
     for src in sources {
         for item in &mut src.items {
-            if item.kind != "skill" || item.state != "available" {
+            let plugin = item.kind == "plugin";
+            if (item.kind != "skill" && !plugin) || item.state != "available" {
                 continue;
             }
             if let Some((_, info)) = installs.iter().find(|(id, _)| *id == item.id) {
@@ -268,7 +270,7 @@ pub fn overlay_states(
                 item.installed = Some(info.clone());
                 continue;
             }
-            let Some(name) = item.install_name.as_deref() else {
+            let Some(name) = item.install_name.as_deref().filter(|_| !plugin) else {
                 continue;
             };
             let taken = [
