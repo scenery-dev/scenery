@@ -369,6 +369,42 @@ fn edited_plugin_folder_is_set_aside_on_remove() {
 }
 
 #[test]
+fn cache_folder_that_does_not_match_what_was_written_is_set_aside() {
+    let e = env();
+    let a = e.apply("scn-proof", None, &real()).unwrap();
+    let cache = e.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0"));
+    fs::write(
+        cache.join("commands/proof-cmd.md"),
+        "changed in the cache\n",
+    )
+    .unwrap();
+    let set_aside = e.remove(&a.record);
+    assert_eq!(set_aside.len(), 1, "{set_aside:?}");
+    let kept = PathBuf::from(&set_aside[0]);
+    assert!(kept.starts_with(e.home.join("Scenery-restored")));
+    assert!(kept
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("scn-proof-cache"));
+    assert_eq!(
+        fs::read_to_string(kept.join("commands/proof-cmd.md")).unwrap(),
+        "changed in the cache\n"
+    );
+    assert!(!cache.exists());
+    assert!(!e.claude("plugins/cache").exists());
+}
+
+#[test]
+fn untouched_cache_folder_is_deleted_not_set_aside() {
+    let e = env();
+    let a = e.apply("scn-proof", None, &real()).unwrap();
+    let set_aside = e.remove(&a.record);
+    assert!(set_aside.is_empty(), "{set_aside:?}");
+    assert!(!e.claude(&format!("plugins/cache/{M}/scn-proof")).exists());
+}
+
+#[test]
 fn something_added_to_our_marketplace_is_set_aside_on_release() {
     let e = env();
     let a = e.apply("scn-proof", None, &real()).unwrap();

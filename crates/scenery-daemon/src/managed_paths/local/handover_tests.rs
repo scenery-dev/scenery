@@ -455,6 +455,7 @@ async fn handover_skips_market_installed_skill() {
             staged_from: &snap,
             expected_hash: &hash,
             accept_findings: false,
+            part_of: None,
         },
     );
     assert_eq!(

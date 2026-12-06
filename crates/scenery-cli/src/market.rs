@@ -16,8 +16,9 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    install_market_skill, market_installs, uninstall_market_skill, update_market_skill,
-    MarketInstallRequest,
+    install_market_plugin, install_market_skill, market_installs, plan_inputs,
+    uninstall_market_plugin, uninstall_market_skill, update_market_plugin, update_market_skill,
+    MarketInstallRequest, PluginRequest,
 };
 use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
 use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
@@ -35,7 +36,6 @@ const BUSY: &str = "Another Scenery command is running; try again in a moment.";
 const TOO_LARGE: &str =
     "This repository is too large for Scenery (over 50 MB, 2000 files or 200 MB unpacked).";
 const ITEM_NOT_FOUND: &str = "No item with this id; nothing was changed.";
-const PLUGIN_LATER: &str = "Installing a whole plugin comes later. Install its skills one by one.";
 
 #[derive(Debug, Clone, Args)]
 pub struct MarketArgs {
@@ -651,12 +651,76 @@ fn uninstall_one(id: &str, env: &MarketEnv, state: &mut LazyState) -> MarketResu
     }
     match state.get() {
         Ok(s) => {
-            let mut r = uninstall_market_skill(s, &env.home, id);
-            r.message = mask(env, &r.message);
+            let mut r = if is_plugin_id(id) {
+                uninstall_market_plugin(s, &env.home, id)
+            } else {
+                uninstall_market_skill(s, &env.home, id)
+            };
+            mask_result(env, &mut r);
             r
         }
         Err(e) => state_failed(env, id, &e),
     }
+}
+
+/// `market:<owner/repo>:plugin:<name>`
+fn is_plugin_id(id: &str) -> bool {
+    id.strip_prefix("market:")
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(_, rest)| rest.starts_with("plugin:"))
+}
+
+fn mask_result(env: &MarketEnv, r: &mut MarketResult) {
+    r.message = mask(env, &r.message);
+    for c in &mut r.clients {
+        c.message = mask(env, &c.message);
+    }
+}
+
+/// `install` and `update` of a plugin: every AI client on this Mac, from the
+/// saved snapshot. Nothing is downloaded.
+fn plugin_change(
+    kind: Kind,
+    src: &StoredSource,
+    item: &CatalogItem,
+    accept: bool,
+    env: &MarketEnv,
+    state: &mut LazyState,
+) -> MarketResult {
+    let id = item.id.as_str();
+    if item.state != "available" {
+        return MarketResult::new(
+            id,
+            MarketOutcome::NotSupported,
+            not_supported_message(item.reason.as_deref()),
+        );
+    }
+    let snapshot = store::snapshot_dir(env.root.as_std_path(), &src.id, &src.commit);
+    let (Ok(desc), Some(hash)) = (describe(&snapshot, src, item), item.content_hash.as_deref())
+    else {
+        return MarketResult::new(
+            id,
+            MarketOutcome::Failed,
+            "The saved copy of this repository is missing or unreadable. Refresh it and try again.",
+        );
+    };
+    let req = PluginRequest {
+        desc: &desc,
+        snapshot: &snapshot,
+        expected_hash: hash,
+        accept_findings: accept,
+    };
+    let s = match state.get() {
+        Ok(s) => s,
+        Err(e) => return state_failed(env, id, &e),
+    };
+    let mut r = if kind == Kind::Install {
+        install_market_plugin(s, &env.home, &req)
+    } else {
+        update_market_plugin(s, &env.home, &req)
+    };
+    mask_result(env, &mut r);
+    r
 }
 
 fn change_one(
@@ -669,8 +733,11 @@ fn change_one(
 ) -> MarketResult {
     use MarketOutcome::*;
     let id = item.id.as_str();
+    if item.kind == "plugin" {
+        return plugin_change(kind, src, item, accept, env, state);
+    }
     if item.kind != "skill" {
-        return MarketResult::new(id, NotSupported, PLUGIN_LATER);
+        return MarketResult::new(id, NotSupported, "Scenery cannot install this item yet.");
     }
     let early = match (kind, item.state.as_str()) {
         (Kind::Install, "available") | (Kind::Update, "update_available") => None,
@@ -732,6 +799,7 @@ fn change_one(
         staged_from: &staged,
         expected_hash: hash,
         accept_findings: accept,
+        part_of: None,
     };
     let s = match state.get() {
         Ok(s) => s,
@@ -742,25 +810,8 @@ fn change_one(
     } else {
         update_market_skill(s, &env.home, &req)
     };
-    r.message = mask(env, &r.message);
+    mask_result(env, &mut r);
     r
-}
-
-/// Skill names already in `~/.agents/skills` (a link counts): installed
-/// alone, so a plugin never replaces them.
-fn shared_taken(env: &MarketEnv) -> std::collections::BTreeSet<String> {
-    let dir = env.home.join(".agents").join("skills");
-    let mut out = std::collections::BTreeSet::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            if std::fs::symlink_metadata(e.path()).is_ok() {
-                if let Ok(n) = e.file_name().into_string() {
-                    out.insert(n);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// `market plan`: reads the saved snapshot and this Mac's client folders,
@@ -814,12 +865,18 @@ fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
             )
         }
     };
-    let taken = shared_taken(env);
+    // Read-only: the records only when Scenery has a `state.db` already.
+    let db = env.root.as_std_path().join("state.db");
+    let conn = db
+        .exists()
+        .then(|| scenery_core::state::open_read_only_no_new_files(&db).ok())
+        .flatten();
+    let inputs = plan_inputs(&env.home, conn.as_ref(), &desc);
     let ctx = PlanCtx {
         home: &env.home,
-        shared_taken: &taken,
-        owned_marketplaces: &Default::default(),
-        installed: None,
+        shared_taken: &inputs.shared_taken,
+        owned_marketplaces: &inputs.owned_marketplaces,
+        installed: inputs.installed.as_ref(),
     };
     let plan = plan_plugin(&desc, &hash, check, &ctx);
     let mut r = MarketResult::new(

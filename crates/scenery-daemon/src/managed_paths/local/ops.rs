@@ -32,9 +32,9 @@ use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, inside, mask, recorded_original_ok, skey,
     tilde,
 };
-use super::record::row_id;
+use super::record::{market_of, row_id};
 use super::recover::recover_pending_locked;
-use super::{remove, toggle, Hooks, LocalOutcome, LocalResult};
+use super::{remove, toggle, Hooks, LocalOutcome, LocalResult, Locked};
 use anyhow::Result;
 use rusqlite::Connection;
 use scenery_core::{
@@ -516,7 +516,64 @@ fn run_command_with(
             ));
         }
     }
-    let row = match local_state::get(&conn, id) {
+    run_on_row(
+        &Locked {
+            state,
+            home,
+            conn: &conn,
+        },
+        id,
+        &slug,
+        hooks,
+        act,
+        false,
+    )
+}
+
+/// The message a plugin's own skill answers to a direct turn off, turn on or
+/// remove. `row_id` is the plugin's `market_plugin` row id
+/// (`plugin:shared:<name>@<marketplace>`).
+pub(super) fn part_message(row_id: &str) -> String {
+    let name = row_id
+        .strip_prefix("plugin:shared:")
+        .and_then(|r| r.split('@').next())
+        .unwrap_or(row_id);
+    format!("This skill belongs to the plugin {name}; turn the plugin off or remove it instead.")
+}
+
+/// Run one operation on `id` for a caller that already holds the command lock
+/// and has recovered interrupted work: the plugin install, which turns its
+/// own part skills off and on (`part_ok`).
+pub(super) fn run_command_locked(ctx: &Locked, id: &str, act: Act) -> LocalResult {
+    let Some(slug) = slug_of(id) else {
+        return LocalResult::new(
+            id,
+            LocalOutcome::NotFound,
+            "Scenery is not managing a skill with this id; nothing was changed.",
+        );
+    };
+    run_on_row(ctx, id, &slug, &OpHooks::real(), act, true)
+}
+
+fn run_on_row(
+    ctx: &Locked,
+    id: &str,
+    slug: &str,
+    hooks: &OpHooks,
+    act: Act,
+    part_ok: bool,
+) -> LocalResult {
+    let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
+    let root = state.root_dir.as_std_path();
+    let not_found = || {
+        LocalResult::new(
+            id,
+            LocalOutcome::NotFound,
+            "Scenery is not managing a skill with this id; nothing was changed.",
+        )
+    };
+    let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, m);
+    let row = match local_state::get(conn, id) {
         Ok(Some(r)) if r.kind == "skill" => r,
         Ok(_) => return not_found(),
         Err(e) => {
@@ -526,11 +583,16 @@ fn run_command_with(
             ))
         }
     };
-    if let Err(why) = validate_row(&row, &slug, root, home) {
+    if let Err(why) = validate_row(&row, slug, root, home) {
         return fail(format!(
             "The saved record for this skill is not usable ({}), so nothing was changed.",
             mask(home, &why)
         ));
+    }
+    if !part_ok {
+        if let Some(plugin) = market_of(&row).and_then(|m| m.part_of) {
+            return LocalResult::new(id, LocalOutcome::Unsupported, part_message(&plugin));
+        }
     }
     let carried = match parse_record(row.prev_value.as_deref()) {
         Some(r) if r.op.is_some() => return fail(
@@ -545,11 +607,11 @@ fn run_command_with(
         root,
         home,
         id: id.to_string(),
-        canonical: canonical_path(home, &slug),
-        claude_link: claude_link_path(home, &slug),
-        disabled: root.join("disabled").join(&slug),
-        slug,
-        conn: &conn,
+        canonical: canonical_path(home, slug),
+        claude_link: claude_link_path(home, slug),
+        disabled: root.join("disabled").join(slug),
+        slug: slug.to_string(),
+        conn,
         row,
         hooks,
     };

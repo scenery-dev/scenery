@@ -15,10 +15,12 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, plugin_preflight,
-    remove_skill, set_plugin_enabled, set_plugin_enabled_under_runner, LocalOutcome, LocalResult,
+    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, market_plugin_installs,
+    plugin_preflight, remove_skill, set_market_plugin_enabled, set_plugin_enabled,
+    set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome, LocalResult,
     SkillSource,
 };
+use scenery_daemon::market::MarketOutcome;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -374,6 +376,60 @@ fn db_exists(env: &LocalEnv) -> bool {
     env.root.as_std_path().join("state.db").exists()
 }
 
+/// The `market_plugin` row a plugin id names, when there is one: a
+/// `plugin:shared:<name>@<marketplace>` id, or the `plugin:claude-code:` form
+/// of a plugin Scenery installed from a linked repo. Reads `state.db` only
+/// when it exists, and never creates anything.
+fn market_plugin_row(id: &str, env: &LocalEnv) -> Option<String> {
+    if id.starts_with("plugin:shared:") {
+        return Some(id.to_string());
+    }
+    let key = id.strip_prefix("plugin:claude-code:")?;
+    let row = format!("plugin:shared:{key}");
+    let db = env.root.as_std_path().join("state.db");
+    if !db.exists() {
+        return None;
+    }
+    let conn = scenery_core::state::open_read_only_no_new_files(&db).ok()?;
+    market_plugin_installs(&conn)
+        .iter()
+        .any(|p| p.row_id == row)
+        .then_some(row)
+}
+
+fn mask_text(env: &LocalEnv, text: &str) -> String {
+    crate::uninstall::free::mask_home(&env.home, text)
+}
+
+/// `disable` / `enable` of a plugin installed from a linked repo.
+fn toggle_market_plugin(
+    id: &str,
+    row: &str,
+    on: bool,
+    env: &LocalEnv,
+    state: &mut LazyState,
+) -> LocalResult {
+    if env.presence == RunnerPresence::FullRunner {
+        return refused(id);
+    }
+    if !db_exists(env) {
+        return LocalResult::new(
+            id,
+            LocalOutcome::NotFound,
+            "Scenery has not installed this plugin; nothing was changed.",
+        );
+    }
+    match state.get() {
+        Ok(s) => {
+            let mut r = set_market_plugin_enabled(s, &env.home, row, on);
+            r.id = id.to_string();
+            r.message = mask_text(env, &r.message);
+            r
+        }
+        Err(e) => state_failed(id, &e),
+    }
+}
+
 /// `disable` (`on == false`) and `enable` (`on == true`).
 fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
     let command = if on { "enable" } else { "disable" };
@@ -403,6 +459,13 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                 Ok(s) => disable_skill(s, &env.home, id),
                 Err(e) => state_failed(id, &e),
             },
+            IdKind::Plugin if market_plugin_row(id, env).is_some() => {
+                let row = market_plugin_row(id, env).unwrap_or_default();
+                if env.presence == RunnerPresence::FullRunner {
+                    refused_any = true;
+                }
+                toggle_market_plugin(id, &row, on, env, &mut state)
+            }
             // Turning a plugin back on needs a row that turned it off.
             IdKind::Plugin if on && !db_exists(env) => LocalResult::new(
                 id,
@@ -427,6 +490,36 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
     d
 }
 
+/// `remove` of a plugin installed from a linked repo: the whole plugin comes
+/// out of every client.
+fn remove_market_plugin(
+    id: &str,
+    row: &str,
+    env: &LocalEnv,
+    state: &mut LazyState,
+    refused_any: &mut bool,
+) -> LocalResult {
+    if env.presence == RunnerPresence::FullRunner {
+        *refused_any = true;
+        return refused(id);
+    }
+    if !db_exists(env) {
+        return not_found(id);
+    }
+    let s = match state.get() {
+        Ok(s) => s,
+        Err(e) => return state_failed(id, &e),
+    };
+    let r = uninstall_market_plugin(s, &env.home, row);
+    let outcome = match r.result {
+        MarketOutcome::Uninstalled => LocalOutcome::Removed,
+        MarketOutcome::NotFound => LocalOutcome::NotFound,
+        MarketOutcome::Changed => LocalOutcome::Changed,
+        _ => LocalOutcome::Failed,
+    };
+    LocalResult::new(id, outcome, mask_text(env, &r.message))
+}
+
 fn remove(ids: &[String], env: &LocalEnv) -> Done {
     let mut state = LazyState::new(&env.root);
     let mut refused_any = false;
@@ -435,6 +528,10 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
         let r = match id_kind(id) {
             IdKind::Mcp => paid_only(id),
             IdKind::Unknown => not_found(id),
+            IdKind::Plugin if market_plugin_row(id, env).is_some() => {
+                let row = market_plugin_row(id, env).unwrap_or_default();
+                remove_market_plugin(id, &row, env, &mut state, &mut refused_any)
+            }
             IdKind::Plugin => LocalResult::new(
                 id,
                 LocalOutcome::Unsupported,

@@ -172,7 +172,12 @@ pub(super) fn enable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult 
             ),
         );
     }
-    let link = ctx.link_status();
+    // A plugin's own skill never gets a Claude Code link.
+    let link = if super::record::market_of(&ctx.row).is_some_and(|m| m.part_of.is_some()) {
+        LinkStatus::Covered
+    } else {
+        ctx.link_status()
+    };
     if link == LinkStatus::Taken {
         return ctx.result(
             LocalOutcome::Conflict,

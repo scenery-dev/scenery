@@ -46,6 +46,7 @@ fn request<'a>(
         staged_from: dir,
         expected_hash: hash,
         accept_findings: accept,
+        part_of: None,
     }
 }
 

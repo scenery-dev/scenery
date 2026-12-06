@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scenery_core::atomic_file::write_atomic;
-use scenery_core::safe_copy::tree_fingerprint;
+use scenery_core::safe_copy::{tree_fingerprint, unique_token};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -482,6 +482,10 @@ fn missing_dirs(dir: &Path) -> Result<Vec<PathBuf>, ApplyError> {
 enum Undo {
     RemoveTree(PathBuf),
     RestoreFile(PathBuf, Vec<u8>),
+    /// The tree now at `.0` goes back to `.1` (a swap taken back).
+    MoveBack(PathBuf, PathBuf),
+    /// Put `.1` back at the registry member `.0` (a replaced entry).
+    RestoreEntry(PathBuf, Vec<String>, Value),
 }
 
 fn run_undo(undo: Vec<Undo>) {
@@ -492,6 +496,24 @@ fn run_undo(undo: Vec<Undo>) {
             }
             Undo::RestoreFile(p, bytes) => {
                 let _ = write_atomic(&p, &bytes, None);
+            }
+            Undo::MoveBack(now_at, original) => {
+                if present(&now_at) {
+                    let _ = remove_any(&original);
+                    let _ = move_tree(&now_at, &original);
+                }
+            }
+            Undo::RestoreEntry(file, path, value) => {
+                let p: Vec<&str> = path.iter().map(String::as_str).collect();
+                let _ = edit_file(
+                    &file,
+                    &MemberEdit::Replace {
+                        path: &p,
+                        value: &value,
+                    },
+                    false,
+                    &|_| {},
+                );
             }
         }
     }
@@ -523,6 +545,41 @@ fn write_edit(home: &Path, ed: &ConfigEdit) -> Result<(), ApplyError> {
     edit_file(file, &MemberEdit::Insert { path: &p, value }, true, &|_| {})
         .map(|_| ())
         .map_err(|e| edit_failure(home, file, e))
+}
+
+/// Write a `plugin.json` into `staged` when the plugin has none (and its
+/// entry is not `strict: false`, which makes the entry the manifest).
+fn prepare_manifest(staged: &Path, desc: &PluginDescription) -> Result<(), ApplyError> {
+    let strict_false = desc.entry.get("strict").and_then(Value::as_bool) == Some(false);
+    let manifest = staged.join(".claude-plugin").join("plugin.json");
+    if !manifest.is_file() && !strict_false {
+        fs::create_dir_all(staged.join(".claude-plugin"))
+            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
+        let mut pj = Map::new();
+        pj.insert("name".into(), json!(desc.name));
+        pj.insert("version".into(), json!(desc.version));
+        if let Some(d) = &desc.description {
+            pj.insert("description".into(), json!(d));
+        }
+        write_atomic(&manifest, &listing_bytes(&Value::Object(pj)), Some(0o644))
+            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
+    }
+    Ok(())
+}
+
+/// The plugin's entry in Scenery's `marketplace.json`.
+fn listing_entry(desc: &PluginDescription) -> Map<String, Value> {
+    let mut entry = Map::new();
+    entry.insert("name".into(), json!(desc.name));
+    if let Some(d) = &desc.description {
+        entry.insert("description".into(), json!(d));
+    }
+    entry.insert("version".into(), json!(desc.version));
+    entry.insert("source".into(), json!(format!("./plugins/{}", desc.name)));
+    for (k, v) in &desc.entry {
+        entry.insert(k.clone(), v.clone());
+    }
+    entry
 }
 
 /// Install `desc` (already materialised at `staged`) into Claude Code as a
@@ -567,20 +624,7 @@ pub fn apply_native(
 
     // -- Everything that will exist, worked out first. --
     // The plugin tree (a manifest is generated when it has none).
-    let strict_false = desc.entry.get("strict").and_then(Value::as_bool) == Some(false);
-    let manifest = staged.join(".claude-plugin").join("plugin.json");
-    if !manifest.is_file() && !strict_false {
-        fs::create_dir_all(staged.join(".claude-plugin"))
-            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
-        let mut pj = Map::new();
-        pj.insert("name".into(), json!(name));
-        pj.insert("version".into(), json!(version));
-        if let Some(d) = &desc.description {
-            pj.insert("description".into(), json!(d));
-        }
-        write_atomic(&manifest, &listing_bytes(&Value::Object(pj)), Some(0o644))
-            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
-    }
+    prepare_manifest(staged, desc)?;
     let tree_hash = tree_fingerprint(staged, &[])
         .map_err(|e| failed(format!("Could not read the plugin: {e:#}")))?;
     // The marketplace listing.
@@ -589,16 +633,7 @@ pub fn apply_native(
         "owner": {"name": "Scenery"},
         "plugins": [],
     }));
-    let mut entry = Map::new();
-    entry.insert("name".into(), json!(name));
-    if let Some(d) = &desc.description {
-        entry.insert("description".into(), json!(d));
-    }
-    entry.insert("version".into(), json!(version));
-    entry.insert("source".into(), json!(format!("./plugins/{name}")));
-    for (k, v) in &desc.entry {
-        entry.insert(k.clone(), v.clone());
-    }
+    let entry = listing_entry(desc);
     // Folders.
     let mut dirs_mk: Vec<PathBuf> = Vec::new();
     let mut dirs_plugin: Vec<PathBuf> = Vec::new();
@@ -1086,20 +1121,26 @@ pub fn remove_native(
             errors.push(m);
         }
     }
+    // A folder is deleted only while it still is what Scenery wrote; anything
+    // else (an edit, something Claude Code added) is set aside, never deleted.
+    let unchanged = |p: &Path| {
+        rec.files
+            .iter()
+            .find(|w| Path::new(&w.path) == p)
+            .is_some_and(|w| tree_fingerprint(p, &[]).is_ok_and(|now| now == w.hash))
+    };
     if present(&cache) {
-        if let Err(e) = remove_any(&cache) {
-            errors.push(format!("Could not remove the plugin cache: {e}."));
+        let r = if unchanged(&cache) {
+            remove_any(&cache).map_err(|e| format!("Could not remove the plugin cache: {e}."))
+        } else {
+            set_aside_str(&home, &format!("{name}-cache"), &cache, set_aside)
+        };
+        if let Err(m) = r {
+            errors.push(m);
         }
     }
     if present(&plugin_src) {
-        let recorded = rec
-            .files
-            .iter()
-            .find(|w| Path::new(&w.path) == plugin_src)
-            .map(|w| w.hash.as_str());
-        let unchanged =
-            recorded.is_some_and(|h| tree_fingerprint(&plugin_src, &[]).is_ok_and(|now| now == h));
-        let r = if unchanged {
+        let r = if unchanged(&plugin_src) {
             remove_any(&plugin_src).map_err(|e| format!("Could not remove the plugin folder: {e}."))
         } else {
             set_aside_str(&home, &format!("{name}-plugin"), &plugin_src, set_aside)
@@ -1226,6 +1267,219 @@ pub fn set_native_enabled(home: &Path, rec: &mut ClientRecord, on: bool) -> Resu
     .map_err(|e| e.message(&label(&home, &file)))?;
     rec.enabled = on;
     Ok(())
+}
+
+// ── Update ───────────────────────────────────────────────────────────────────
+
+pub struct UpdateCtx<'a> {
+    pub home: &'a Path,
+    pub now: &'a str,
+    /// Scenery's own scratch folder (`<data>/market/tmp`): the new copies are
+    /// built there and the old ones are parked there while they are swapped.
+    pub scratch: &'a Path,
+}
+
+/// Move a folder: rename, or copy and delete when the two sit on different
+/// disks.
+fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_dir_recursive(from, to).map_err(|e| format!("{e:#}"))?;
+    remove_any(from).map_err(|e| e.to_string())
+}
+
+/// Replace what [`apply_native`] installed with the new version of the same
+/// plugin (`desc`, already materialised at `staged`). `rec` is the installed
+/// record. The new record (new tree hashes, new cache path when the version
+/// changed) is passed to `persist` before the first write; on `Err` everything
+/// is swapped back and the caller keeps its old record.
+///
+/// The marketplace folder and the cache folder are built beside, then swapped
+/// in; the old ones are parked in `scratch` and deleted once everything
+/// worked. `installed_plugins.json` is touched only when the version changed
+/// (its entry is replaced and the old cache folder goes); `settings.json` and
+/// `known_marketplaces.json` never.
+pub fn update_native(
+    ctx: &UpdateCtx,
+    desc: &PluginDescription,
+    staged: &Path,
+    rec: &ClientRecord,
+    persist: &mut dyn FnMut(&ClientRecord) -> anyhow::Result<()>,
+) -> Result<ClientRecord, ApplyError> {
+    let home = norm_home(ctx.home);
+    let Some(nat) = &rec.native else {
+        return Err(failed("This record is not a native Claude Code install."));
+    };
+    let name = desc.name.as_str();
+    let new_version = desc.version.as_str();
+    let m = nat.marketplace.clone();
+    if nat.key.split('@').next() != Some(name) {
+        return Err(failed("This record is for another plugin."));
+    }
+    for (what, v) in [
+        ("plugin name", name),
+        ("plugin version", new_version),
+        ("plugin version", nat.version.as_str()),
+        ("marketplace", m.as_str()),
+    ] {
+        check_name(what, v).map_err(failed)?;
+    }
+    let plugins = claude_dir(&home).join("plugins");
+    let mk_dir = plugins.join("marketplaces").join(&m);
+    let plugin_src = mk_dir.join("plugins").join(name);
+    let cache_name = plugins.join("cache").join(&m).join(name);
+    let old_cache = cache_name.join(&nat.version);
+    let new_cache = cache_name.join(new_version);
+    let listing = mk_dir.join(".claude-plugin").join("marketplace.json");
+    let installed_file = plugins.join("installed_plugins.json");
+    let version_changed = nat.version != new_version;
+    if !present(&plugin_src) || !present(&old_cache) || !present(&listing) {
+        return Err(failed(
+            "Scenery's copy of this plugin in Claude Code is missing. Uninstall it and install it again.",
+        ));
+    }
+    if version_changed && present(&new_cache) {
+        return Err(failed(
+            "Claude Code's plugin cache already has this version. Scenery left it alone.",
+        ));
+    }
+
+    prepare_manifest(staged, desc)?;
+    let tree_hash = tree_fingerprint(staged, &[])
+        .map_err(|e| failed(format!("Could not read the plugin: {e:#}")))?;
+    let installed_value = installed_plugin_entry(&s(&new_cache), new_version, ctx.now);
+    let mut new = rec.clone();
+    new.files = vec![
+        WrittenPath {
+            path: s(&plugin_src),
+            kind: "dir".into(),
+            hash: tree_hash.clone(),
+        },
+        WrittenPath {
+            path: s(&new_cache),
+            kind: "dir".into(),
+            hash: tree_hash,
+        },
+    ];
+    if let Some(n) = new.native.as_mut() {
+        n.version = new_version.to_string();
+    }
+    if version_changed {
+        for ed in new
+            .edits
+            .iter_mut()
+            .filter(|e| Path::new(&e.file) == installed_file)
+        {
+            let EditOp::InsertMember { value, .. } = &mut ed.op;
+            *value = installed_value.clone();
+        }
+    }
+    persist(&new).map_err(|e| {
+        failed(format!(
+            "Scenery could not save its record, so nothing was updated: {e:#}"
+        ))
+    })?;
+
+    // -- The writes. --
+    let token = unique_token();
+    let parked = ctx.scratch.join(format!("old-{token}"));
+    let fresh = ctx.scratch.join(format!("new-{token}"));
+    let mut undo: Vec<Undo> = Vec::new();
+    let result = (|| -> Result<(), ApplyError> {
+        let wfail =
+            |what: &str, e: &dyn std::fmt::Display| failed(format!("Could not {what}: {e}."));
+        fs::create_dir_all(&parked).map_err(|e| wfail("prepare the update", &e))?;
+        fs::create_dir_all(&fresh).map_err(|e| wfail("prepare the update", &e))?;
+        copy_dir_recursive(staged, &fresh.join("src"))
+            .map_err(|e| wfail("copy the plugin", &format!("{e:#}")))?;
+        copy_dir_recursive(staged, &fresh.join("cache"))
+            .map_err(|e| wfail("copy the plugin", &format!("{e:#}")))?;
+        // 1. The plugin folder in the marketplace.
+        move_tree(&plugin_src, &parked.join("src"))
+            .map_err(|e| wfail("park the old plugin folder", &e))?;
+        undo.push(Undo::MoveBack(parked.join("src"), plugin_src.clone()));
+        move_tree(&fresh.join("src"), &plugin_src)
+            .map_err(|e| wfail("put the new plugin folder in place", &e))?;
+        undo.push(Undo::MoveBack(plugin_src.clone(), fresh.join("src")));
+        // 2. The cache.
+        if version_changed {
+            move_tree(&fresh.join("cache"), &new_cache)
+                .map_err(|e| wfail("fill the plugin cache", &e))?;
+            undo.push(Undo::RemoveTree(new_cache.clone()));
+        } else {
+            move_tree(&old_cache, &parked.join("cache"))
+                .map_err(|e| wfail("park the old plugin cache", &e))?;
+            undo.push(Undo::MoveBack(parked.join("cache"), old_cache.clone()));
+            move_tree(&fresh.join("cache"), &new_cache)
+                .map_err(|e| wfail("fill the plugin cache", &e))?;
+            undo.push(Undo::MoveBack(new_cache.clone(), fresh.join("cache")));
+        }
+        // 3. The listing.
+        let old = fs::read(&listing).map_err(|_| {
+            failed("Scenery's marketplace file is missing, so nothing was updated.")
+        })?;
+        let mut doc: Value = serde_json::from_slice(&old).map_err(|_| {
+            failed("Scenery's marketplace file is not readable, so nothing was updated.")
+        })?;
+        let arr = doc
+            .get_mut("plugins")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                failed("Scenery's marketplace file has no plugin list, so nothing was updated.")
+            })?;
+        arr.retain(|p| p.get("name").and_then(Value::as_str) != Some(name));
+        arr.push(Value::Object(listing_entry(desc)));
+        undo.push(Undo::RestoreFile(listing.clone(), old));
+        write_atomic(&listing, &listing_bytes(&doc), None)
+            .map_err(|e| wfail("update the marketplace", &e))?;
+        // 4. The installed-plugins registry, only when the version changed.
+        if version_changed {
+            let path = ["plugins", nat.key.as_str()];
+            let before = read_member(&installed_file, &path)
+                .map_err(|e| edit_failure(&home, &installed_file, e))?
+                .ok_or_else(|| {
+                    failed("Claude Code no longer lists this plugin as installed, so nothing was updated.")
+                })?;
+            undo.push(Undo::RestoreEntry(
+                installed_file.clone(),
+                path.iter().map(|x| x.to_string()).collect(),
+                before,
+            ));
+            edit_file(
+                &installed_file,
+                &MemberEdit::Replace {
+                    path: &path,
+                    value: &installed_value,
+                },
+                false,
+                &|_| {},
+            )
+            .map_err(|e| edit_failure(&home, &installed_file, e))?;
+            match read_member(&installed_file, &path) {
+                Ok(Some(got)) if got == installed_value => {}
+                _ => return Err(failed(CHANGED_MSG)),
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            // The old cache folder of the old version goes with the old plugin folder.
+            if version_changed {
+                let _ = remove_any(&old_cache);
+            }
+            let _ = remove_any(&parked);
+            let _ = remove_any(&fresh);
+            Ok(new)
+        }
+        Err(e) => {
+            run_undo(undo);
+            let _ = remove_any(&parked);
+            let _ = remove_any(&fresh);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -325,6 +325,18 @@ pub struct MarketPluginRecord {
     /// Slugs.
     pub shared_skills: Vec<String>,
     pub clients: Vec<ClientRecord>,
+    /// What a command still in flight is placing. Recovery undoes exactly
+    /// this (everything, for a fresh install whose row is still `pending`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adding: Option<Adding>,
+}
+
+/// The clients and shared skills one install is placing right now.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq, Debug)]
+pub struct Adding {
+    pub clients: Vec<ClientId>,
+    /// Slugs.
+    pub skills: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

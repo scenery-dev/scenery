@@ -73,6 +73,7 @@ pub(crate) mod json_edit;
 mod lock;
 mod manage;
 mod market_install;
+mod market_plugin;
 mod ops;
 mod paths;
 mod plugins;
@@ -93,6 +94,11 @@ use manage::manage_skill_with;
 pub use market_install::{
     install_market_skill, market_installs, settled_view, tree_is_as_installed,
     uninstall_market_skill, update_market_skill, MarketInstall, MarketInstallRequest,
+};
+pub use market_plugin::{
+    install_market_plugin, market_marketplaces, market_plugin_installs, plan_inputs,
+    set_market_plugin_enabled, uninstall_market_plugin, update_market_plugin, MarketPluginInstall,
+    PlanInputs, PluginRequest,
 };
 use paths::mask;
 pub use record::MarketProvenance;
@@ -172,6 +178,16 @@ pub struct SkillSource {
     pub path: PathBuf,
     /// The tree hash the scan saw; a mismatch means the skill changed since.
     pub expected_hash: Option<String>,
+}
+
+/// What a command holds once it has the free-mode command lock and has
+/// finished or undone interrupted work. Built only after
+/// `try_lock_commands` and recovery, so a `*_locked` function never takes the
+/// lock itself.
+pub(super) struct Locked<'a> {
+    pub state: &'a AppState,
+    pub home: &'a Path,
+    pub conn: &'a Connection,
 }
 
 /// What turn off and remove answer for a skill handed over to sync.
@@ -437,3 +453,6 @@ mod restore_tests;
 
 #[cfg(test)]
 mod market_install_tests;
+
+#[cfg(test)]
+mod market_plugin_tests;

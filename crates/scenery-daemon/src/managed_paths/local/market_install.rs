@@ -47,7 +47,7 @@ use super::record::{
     managed_record, market_of, persist, row_id, MarketProvenance, PendingInfo, PendingUpdate,
 };
 use super::recover::{recover_pending_locked, rollback_info};
-use super::{is_local_entry, remove_skill, Hooks, LocalOutcome, Stage};
+use super::{is_local_entry, remove_skill, Hooks, LocalOutcome, Locked, Stage};
 use crate::market::{MarketOutcome, MarketResult};
 use rusqlite::Connection;
 use scenery_core::{
@@ -81,6 +81,10 @@ pub struct MarketInstallRequest<'a> {
     /// The tree hash the catalog recorded for it.
     pub expected_hash: &'a str,
     pub accept_findings: bool,
+    /// The `market_plugin` row id when the skill is one part of a plugin: no
+    /// Claude Code link is made (Claude Code gets the plugin natively), and
+    /// the name only has to be free in `~/.agents/skills`.
+    pub part_of: Option<&'a str>,
 }
 
 /// A skill on this Mac that came from a linked repo.
@@ -153,12 +157,36 @@ fn crash(hooks: &Hooks, st: Stage) -> Result<(), Stop> {
 
 /// Everything the three commands share: the lock, interrupted work finished
 /// or undone, and the open state. `Err` is the final result.
-struct Ready {
+pub(super) struct Ready {
     _lock: fs::File,
-    conn: Connection,
+    pub(super) conn: Connection,
+}
+
+impl Ready {
+    pub(super) fn locked<'a>(&'a self, state: &'a AppState, home: &'a Path) -> Locked<'a> {
+        Locked {
+            state,
+            home,
+            conn: &self.conn,
+        }
+    }
 }
 
 fn ready(state: &AppState, home: &Path, id: &str, slug: &str) -> Result<Ready, Box<MarketResult>> {
+    let ready = open_locked(state, home, id, |r| r == row_id(slug))?;
+    settle_interrupted_update(home, &ready.conn, slug);
+    Ok(ready)
+}
+
+/// Take the command lock, finish or undo interrupted work and open the
+/// state. An earlier attempt that cannot be finished and is `mine` (a row id)
+/// stops the command.
+pub(super) fn open_locked(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    mine: impl Fn(&str) -> bool,
+) -> Result<Ready, Box<MarketResult>> {
     let fail = |m: String| result(id, MarketOutcome::Failed, m);
     let lock = match try_lock_commands(state) {
         Ok(Some(f)) => f,
@@ -182,14 +210,13 @@ fn ready(state: &AppState, home: &Path, id: &str, slug: &str) -> Result<Ready, B
         .into_iter()
         .chain(recover_ops(state, home, &conn, &OpHooks::real()));
     for r in earlier {
-        if r.id == row_id(slug) && r.result == LocalOutcome::Failed {
+        if mine(&r.id) && r.result == LocalOutcome::Failed {
             return Err(Box::new(fail(format!(
                 "An earlier interrupted attempt on this skill could not be finished: {} Nothing new was changed.",
                 r.message
             ))));
         }
     }
-    settle_interrupted_update(home, &conn, slug);
     Ok(Ready { _lock: lock, conn })
 }
 
@@ -374,7 +401,26 @@ pub(super) fn install_with(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    let conn = &ready.conn;
+    install_locked_with(&ready.locked(state, home), req, hooks)
+}
+
+/// [`install_market_skill`] for a caller that already holds the command lock
+/// and has recovered interrupted work (a whole-plugin install).
+pub(super) fn install_locked(ctx: &Locked, req: &MarketInstallRequest) -> MarketResult {
+    install_locked_with(ctx, req, &Hooks::real())
+}
+
+fn install_locked_with(ctx: &Locked, req: &MarketInstallRequest, hooks: &Hooks) -> MarketResult {
+    let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
+    let slug = req.install_name;
+    if !valid_name(slug) {
+        return result(
+            req.item_id,
+            MarketOutcome::NotSupported,
+            "This skill's folder name cannot be used as an install name.",
+        );
+    }
+    let part = req.part_of.is_some();
     let canonical = canonical_path(home, slug);
     let claude_link = claude_link_path(home, slug);
 
@@ -398,14 +444,20 @@ pub(super) fn install_with(
             )
         }
     }
-    if exists_no_follow(&canonical) || exists_no_follow(&claude_link) {
+    if exists_no_follow(&canonical) || (!part && exists_no_follow(&claude_link)) {
         return name_taken(req.item_id, slug);
     }
     let findings = match check_snapshot(home, req) {
         Ok(f) => f,
         Err(r) => return *r,
     };
-    let link = link_status(&canonical, &claude_link);
+    // A plugin's skill is not linked into Claude Code (it gets the plugin
+    // natively), so nothing there can be in the way.
+    let link = if part {
+        LinkStatus::Covered
+    } else {
+        link_status(&canonical, &claude_link)
+    };
     if !matches!(link, LinkStatus::Free | LinkStatus::Covered) {
         return name_taken(req.item_id, slug);
     }
@@ -433,6 +485,7 @@ pub(super) fn install_with(
         update_backups: Vec::new(),
         edited_backups: Vec::new(),
         updating_to: None,
+        part_of: req.part_of.map(str::to_string),
     };
     let mut info = PendingInfo {
         canonical_touched: true,
@@ -469,16 +522,20 @@ pub(super) fn install_with(
     let run = build_and_link(state, home, req, hooks, conn, &mut info, &prov, link, &now);
     match run {
         Ok(()) => {
-            let mut r = installed(
-                req,
-                MarketOutcome::Installed,
+            let msg = if part {
+                format!(
+                    "Installed {slug} from {} at {}.",
+                    req.repo,
+                    tilde(home, &canonical)
+                )
+            } else {
                 format!(
                     "Installed {slug} from {}. Claude Code links to {}; Cursor, Codex and Gemini CLI read it there.",
                     req.repo,
                     tilde(home, &canonical)
-                ),
-                req.expected_hash,
-            );
+                )
+            };
+            let mut r = installed(req, MarketOutcome::Installed, msg, req.expected_hash);
             r.findings = findings;
             r
         }
@@ -763,7 +820,19 @@ pub(super) fn update_with(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    let conn = &ready.conn;
+    update_locked_with(&ready.locked(state, home), req, hooks)
+}
+
+/// [`update_market_skill`] for a caller that already holds the command lock
+/// and has recovered interrupted work (a whole-plugin update).
+pub(super) fn update_locked(ctx: &Locked, req: &MarketInstallRequest) -> MarketResult {
+    update_locked_with(ctx, req, &Hooks::real())
+}
+
+fn update_locked_with(ctx: &Locked, req: &MarketInstallRequest, hooks: &Hooks) -> MarketResult {
+    let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
+    let slug = req.install_name;
+    let id = req.item_id;
     let not_installed = || {
         result(
             id,
@@ -979,6 +1048,15 @@ pub fn uninstall_market_skill(state: &AppState, home: &Path, item_id: &str) -> M
     let Some(found) = found else {
         return not_found();
     };
+    if let Some(plugin) = &found.provenance.part_of {
+        let mut r = result(
+            item_id,
+            MarketOutcome::NotSupported,
+            super::ops::part_message(plugin),
+        );
+        r.inventory_id = Some(found.inventory_id);
+        return r;
+    }
     let r = remove_skill(state, home, &found.inventory_id);
     let mut out = result(
         item_id,
@@ -996,4 +1074,87 @@ pub fn uninstall_market_skill(state: &AppState, home: &Path, item_id: &str) -> M
     );
     out.inventory_id = Some(found.inventory_id);
     out
+}
+
+/// Uninstall one skill that belongs to a whole-plugin install, for the caller
+/// that holds the command lock. A tree that still is what was installed (and
+/// whose earlier updates held no edit of the user's) leaves nothing behind:
+/// no row, no backup. A skill the user edited is kept as `removed`, with its
+/// backup, for restore to put back.
+pub(super) fn uninstall_locked(ctx: &Locked, item_slug: &str) -> MarketResult {
+    let id = row_id(item_slug);
+    let not_found = |why: &str| result(&id, MarketOutcome::NotFound, why);
+    let Ok(Some(row)) = local_state::get(ctx.conn, &id) else {
+        return not_found("Not installed; nothing was changed.");
+    };
+    let Some(prov) = market_of(&row).filter(|p| p.part_of.is_some()) else {
+        return not_found("This skill does not belong to a plugin; nothing was changed.");
+    };
+    let root = ctx.state.root_dir.as_std_path();
+    let tree = if row.state == "disabled" {
+        root.join("disabled").join(item_slug)
+    } else {
+        canonical_path(ctx.home, item_slug)
+    };
+    let unedited = survey_full(&tree).is_ok_and(|sv| sv.tree_hash == prov.content_hash)
+        && prov.edited_backups.is_empty();
+    let r = super::ops::run_command_locked(ctx, &id, super::remove::remove);
+    let mut out = result(
+        &prov.item_id,
+        match r.result {
+            LocalOutcome::Removed => MarketOutcome::Uninstalled,
+            LocalOutcome::Changed => MarketOutcome::Changed,
+            LocalOutcome::NotFound => MarketOutcome::NotFound,
+            _ => MarketOutcome::Failed,
+        },
+        r.message.clone(),
+    );
+    out.inventory_id = Some(id.clone());
+    if r.result == LocalOutcome::Removed && unedited {
+        forget_removed_part(ctx, &id, &prov);
+    }
+    out
+}
+
+/// Drop the backups and the `removed` row of a part skill that was removed
+/// while it still was what was installed. Anything that cannot be shown
+/// redundant is kept (the row stays `removed`, restorable).
+fn forget_removed_part(ctx: &Locked, id: &str, prov: &MarketProvenance) {
+    let Ok(Some(row)) = local_state::get(ctx.conn, id) else {
+        return;
+    };
+    let mut backups: Vec<String> = prov.update_backups.clone();
+    if let Some(b) =
+        super::ops::parse_record(row.prev_value.as_deref()).and_then(|r| r.removed_backup)
+    {
+        backups.push(b);
+    }
+    let journal = RestoreJournal::for_state(ctx.state);
+    for b in &backups {
+        if drop_backup(&journal, Path::new(b)).is_err() {
+            return;
+        }
+    }
+    let _ = local_state::delete(ctx.conn, id);
+}
+
+/// The folders the install of skill `slug` made (outermost first), read from
+/// its row. Empty when there is no such row.
+pub(super) fn part_created_dirs(conn: &Connection, slug: &str) -> Vec<String> {
+    local_state::get(conn, &row_id(slug))
+        .ok()
+        .flatten()
+        .and_then(|r| super::record::info_of(&r))
+        .map(|i| i.created_dirs)
+        .unwrap_or_default()
+}
+
+/// Remove each folder that is empty, innermost first. Never anything else.
+pub(super) fn remove_dirs_if_empty(dirs: &[String]) {
+    let mut dirs: Vec<&String> = dirs.iter().collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    dirs.dedup();
+    for d in dirs {
+        let _ = fs::remove_dir(d);
+    }
 }

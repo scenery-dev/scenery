@@ -39,6 +39,11 @@ pub struct MarketProvenance {
     /// swap and the record leaves a row the next command can settle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updating_to: Option<PendingUpdate>,
+    /// The `market_plugin` row id when this skill is one part of a whole
+    /// plugin install. Such a skill has no Claude Code link and cannot be
+    /// turned off or removed on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 
 /// The version an update is moving a market skill to.

@@ -732,3 +732,165 @@ fn single_id_manage_does_not_pull_in_protected_or_paid_only_copies() {
         "{v}"
     );
 }
+
+/// A plugin from a repo `o/r` installed through the daemon, in `env`'s home.
+/// Returns its `market_plugin` row id.
+fn install_plugin_fixture(env: &LocalEnv) -> String {
+    use scenery_daemon::managed_paths::local::{install_market_plugin, PluginRequest};
+    use scenery_daemon::market::catalog::build_catalog;
+    use scenery_daemon::market::input::RepoRef;
+    use scenery_daemon::market::plugin::{describe, plugin_hash};
+    use scenery_daemon::market::store::StoredSource;
+    let snap = env.root.as_std_path().parent().unwrap().join("snap");
+    let put = |rel: &str, body: &str| {
+        let p = snap.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+    put(
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w"}]}"#,
+    );
+    put(
+        "plugins/w/.claude-plugin/plugin.json",
+        r#"{"name":"w","version":"1.2.0"}"#,
+    );
+    put(
+        "plugins/w/skills/proofread/SKILL.md",
+        "---\nname: proofread\ndescription: d\n---\nbody\n",
+    );
+    std::fs::create_dir_all(env.home.join(".claude")).unwrap();
+    std::fs::create_dir_all(env.home.join(".codex")).unwrap();
+    let repo = RepoRef {
+        owner: "o".into(),
+        repo: "r".into(),
+    };
+    let c = build_catalog(&repo, &snap, &[]);
+    let src = StoredSource {
+        id: "o/r".into(),
+        url: "https://github.com/o/r".into(),
+        commit: "c1".into(),
+        fetched_at: "t".into(),
+        truncated: false,
+        skills_found: c.skills_found,
+        plugins_found: c.plugins_found,
+        warnings: c.warnings,
+        items: c.items,
+    };
+    let item = src.items.iter().find(|i| i.kind == "plugin").unwrap();
+    let desc = describe(&snap, &src, item).unwrap();
+    let hash = plugin_hash(&snap, &desc).unwrap();
+    let state = AppState::bootstrap_in(env.root.clone()).unwrap();
+    let r = install_market_plugin(
+        &state,
+        &env.home,
+        &PluginRequest {
+            desc: &desc,
+            snapshot: &snap,
+            expected_hash: &hash,
+            accept_findings: false,
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(r.result).unwrap(),
+        "installed",
+        "{}",
+        r.message
+    );
+    "plugin:shared:w@scn-o-r".to_string()
+}
+
+fn settings_value(env: &LocalEnv) -> serde_json::Value {
+    let text = std::fs::read_to_string(env.home.join(".claude/settings.json")).unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["enabledPlugins"]["w@scn-o-r"].clone()
+}
+
+#[test]
+fn local_disable_market_plugin_id_routes_to_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FreeMode, tmp.path());
+    let id = install_plugin_fixture(&env);
+    let d = toggle(std::slice::from_ref(&id), false, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Off,
+        "{}",
+        d.results[0].message
+    );
+    assert_eq!(settings_value(&env), false);
+    assert!(!env.home.join(".agents/skills/proofread").exists());
+    let d = toggle(std::slice::from_ref(&id), true, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::On,
+        "{}",
+        d.results[0].message
+    );
+    assert_eq!(settings_value(&env), true);
+    assert!(env.home.join(".agents/skills/proofread").is_dir());
+    assert!(!d.results[0].message.contains(env.home.to_str().unwrap()));
+}
+
+#[test]
+fn claude_code_alias_id_routes_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FreeMode, tmp.path());
+    install_plugin_fixture(&env);
+    let alias = "plugin:claude-code:w@scn-o-r".to_string();
+    let d = toggle(std::slice::from_ref(&alias), false, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Off,
+        "{}",
+        d.results[0].message
+    );
+    // The skill moved with it: the whole plugin is off.
+    assert!(!env.home.join(".agents/skills/proofread").exists());
+    let d = toggle(std::slice::from_ref(&alias), true, &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::On,
+        "{}",
+        d.results[0].message
+    );
+    // Remove by the alias, too.
+    let d = remove(std::slice::from_ref(&alias), &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Removed,
+        "{}",
+        d.results[0].message
+    );
+}
+
+#[test]
+fn local_remove_market_plugin_uninstalls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FreeMode, tmp.path());
+    let id = install_plugin_fixture(&env);
+    let d = remove(std::slice::from_ref(&id), &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Removed,
+        "{}",
+        d.results[0].message
+    );
+    assert!(!env.home.join(".agents").exists());
+    assert!(!env.home.join(".claude/plugins").exists());
+    assert_eq!(exit_code(&d.results, d.refused), 0);
+    // A second time there is nothing to remove.
+    let d = remove(std::slice::from_ref(&id), &env);
+    assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+}
+
+#[test]
+fn market_plugin_ids_are_refused_with_a_full_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FullRunner, tmp.path());
+    let id = "plugin:shared:w@scn-o-r".to_string();
+    let d = toggle(std::slice::from_ref(&id), false, &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Refused);
+    let d = remove(std::slice::from_ref(&id), &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Refused);
+    assert!(!env.root.as_std_path().exists(), "state was created");
+}

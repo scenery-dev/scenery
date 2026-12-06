@@ -438,40 +438,6 @@ fn install_with_findings_exits_3_then_accept_exits_0() {
 }
 
 #[test]
-fn install_plugin_id_is_not_supported() {
-    let t = tempfile::tempdir().unwrap();
-    let e = env(RunnerPresence::None, t.path());
-    let f = Fake::with(&[
-        (
-            ".claude-plugin/marketplace.json",
-            r#"{"name":"m","plugins":[{"name":"writing","source":"./plugins/writing"}]}"#,
-        ),
-        (
-            "plugins/writing/skills/proofread/SKILL.md",
-            &proofread("v1"),
-        ),
-    ]);
-    let (_, v) = run(add_args("o/r"), &e, &f);
-    let plugin = v["sources"][0]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["kind"] == "plugin")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let (code, v) = run(item_cmd("install", &[&plugin], false), &e, &f);
-    assert_eq!(code, 0);
-    assert_eq!(v["results"][0]["result"], "not_supported");
-    assert_eq!(
-        v["results"][0]["message"],
-        "Installing a whole plugin comes later. Install its skills one by one."
-    );
-    assert!(!e.home.join(".agents").exists());
-}
-
-#[test]
 fn install_of_a_name_the_user_has_is_name_taken_exit_3() {
     let t = tempfile::tempdir().unwrap();
     let e = env(RunnerPresence::None, t.path());
@@ -711,4 +677,90 @@ fn plan_creates_no_lock_file_or_folder() {
     assert_eq!(v["results"][0]["result"], "planned", "{v}");
     assert_eq!(listing(t.path()), before);
     assert!(!t.path().join("data/market/market.lock").exists());
+}
+
+fn plugin_ready(base: &Path) -> (MarketEnv, Fake) {
+    let e = env(RunnerPresence::None, base);
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".claude")).unwrap();
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    (e, f)
+}
+
+#[test]
+fn install_plugin_json_has_client_results() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let r = &v["results"][0];
+    assert_eq!(r["id"], PLUGIN_ID);
+    assert_eq!(r["result"], "installed", "{v}");
+    assert_eq!(r["inventory_id"], "plugin:shared:w@scn-o-r");
+    assert!(r["content_hash"].as_str().is_some_and(|h| h.len() == 64));
+    let clients = r["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 8);
+    assert_eq!(clients[0]["client"], "claude-code");
+    assert_eq!(clients[0]["result"], "installed");
+    assert_eq!(clients[1]["client"], "codex");
+    assert_eq!(clients[1]["result"], "partial");
+    assert_eq!(clients[1]["skipped"][0]["kind"], "command");
+    assert_eq!(clients[1]["skipped"][0]["reason"], "not_yet");
+    assert_eq!(clients[2]["client"], "cursor");
+    assert_eq!(clients[2]["result"], "skipped");
+    assert_eq!(clients[2]["reason"], "client_absent");
+    assert!(
+        !v.to_string().contains(e.home.to_str().unwrap()),
+        "an unmasked path: {v}"
+    );
+    assert!(e.home.join(".agents/skills/proofread/SKILL.md").is_file());
+    assert!(!e.home.join(".claude/skills/proofread").exists());
+    // Again: nothing to do.
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["results"][0]["result"], "up_to_date");
+}
+
+#[test]
+fn uninstall_plugin_json() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    let (code, v) = run(item_cmd("uninstall", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let r = &v["results"][0];
+    assert_eq!(r["result"], "uninstalled", "{v}");
+    assert_eq!(r["clients"][0]["client"], "claude-code");
+    assert_eq!(r["clients"][0]["result"], "removed");
+    assert!(!e.home.join(".agents").exists());
+    assert!(!e.home.join(".claude/plugins").exists());
+    let (code, v) = run(item_cmd("uninstall", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0);
+    assert_eq!(v["results"][0]["result"], "not_found");
+}
+
+#[test]
+fn update_plugin_json() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    let (code, v) = run(item_cmd("update", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["results"][0]["result"], "up_to_date");
+}
+
+#[test]
+fn plan_after_install_shows_installed() {
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    let (code, v) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let clients = &v["plan"]["clients"];
+    assert_eq!(clients[0]["summary"], "installed");
+    assert_eq!(clients[0]["installed"], true);
+    assert_eq!(clients[1]["summary"], "installed");
+    // The plugin's own skill and Scenery's own marketplace do not block it.
+    assert!(clients[0]["blocked"].is_null());
 }
