@@ -357,3 +357,109 @@ fn strict_false_entry_gets_only_named_parts() {
     assert_eq!(p.files, vec!["skills/a/SKILL.md".to_string()]);
     assert!(p.commands.is_empty() && p.hooks.is_empty() && p.mcp_servers.is_empty());
 }
+
+fn one_plugin_repo(root: &Path, entry_extra: &str, plugin_json: Option<&str>) {
+    write(
+        root,
+        ".claude-plugin/marketplace.json",
+        &format!(r#"{{"plugins":[{{"name":"a","source":"./a"{entry_extra}}}]}}"#),
+    );
+    write(root, "a/commands/x.md", "x");
+    if let Some(j) = plugin_json {
+        write(root, "a/.claude-plugin/plugin.json", j);
+    }
+}
+
+#[test]
+fn entry_version_is_used_when_plugin_json_has_none() {
+    let d = tempfile::tempdir().unwrap();
+    one_plugin_repo(d.path(), r#","version":"2.3.4""#, None);
+    assert_eq!(desc(d.path(), "a").version, "2.3.4");
+    // plugin.json wins over the entry.
+    one_plugin_repo(
+        d.path(),
+        r#","version":"2.3.4""#,
+        Some(r#"{"version":"9.9.9"}"#),
+    );
+    assert_eq!(desc(d.path(), "a").version, "9.9.9");
+    // An unsafe entry version falls to the hash prefix.
+    let e = tempfile::tempdir().unwrap();
+    one_plugin_repo(e.path(), r#","version":"1/../x""#, None);
+    let p = desc(e.path(), "a");
+    assert_eq!(p.version, plugin_hash(e.path(), &p).unwrap()[..12]);
+}
+
+#[test]
+fn inline_entry_servers_are_disclosed_without_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    one_plugin_repo(
+        d.path(),
+        r#","mcpServers":{"s":{"command":"x","args":["--flag"],"env":{"TOKEN":"abc-secret"}},
+          "h":{"type":"http","url":"https://user:pw-secret@host.example/p/q?token=zzz-secret#frag","headers":{"Authorization":"Bearer hdr-secret"}}},
+          "hooks":{"Stop":[{"hooks":[{"type":"prompt","prompt":"p-secret text"},
+            {"type":"http","url":"https://hook.example/h?k=kk-secret"},
+            {"type":"command","command":"echo ok"}]}]}"#,
+        None,
+    );
+    let p = desc(d.path(), "a");
+    let json = serde_json::to_string(&p).unwrap();
+    for secret in [
+        "abc-secret",
+        "pw-secret",
+        "zzz-secret",
+        "hdr-secret",
+        "frag",
+        "p-secret",
+        "kk-secret",
+    ] {
+        assert!(!json.contains(secret), "{secret} leaked: {json}");
+    }
+    let m = |n: &str| {
+        p.mcp_servers
+            .iter()
+            .find(|m| m.name == n)
+            .unwrap()
+            .command
+            .clone()
+    };
+    assert_eq!(m("s"), "x --flag");
+    assert_eq!(m("h"), "https://host.example/p/q");
+    assert_eq!(
+        p.hooks[0].commands,
+        vec!["prompt", "http https://hook.example/h", "echo ok"]
+    );
+}
+
+#[test]
+fn unparseable_hooks_or_mcp_files_are_unreadable() {
+    for (file, body) in [("hooks/hooks.json", "{not json"), (".mcp.json", "[[")] {
+        let d = tempfile::tempdir().unwrap();
+        dedicated_fixture(d.path());
+        write(d.path(), &format!("plugins/w/{file}"), body);
+        let s = source(d.path());
+        assert!(
+            matches!(
+                describe(d.path(), &s, item(&s, "w")),
+                Err(DescribeError::Unreadable(_))
+            ),
+            "{file}"
+        );
+        let it = s.items.iter().find(|i| i.name == "w").unwrap();
+        assert_eq!(it.state, "not_supported");
+        assert_eq!(it.reason.as_deref(), Some("source_unreadable"));
+    }
+}
+
+#[test]
+fn inline_entry_env_never_reaches_catalog_json() {
+    let d = tempfile::tempdir().unwrap();
+    one_plugin_repo(
+        d.path(),
+        r#","mcpServers":{"s":{"command":"x","env":{"TOKEN":"abc-secret"}}}"#,
+        None,
+    );
+    let s = source(d.path());
+    assert!(!serde_json::to_string(&s).unwrap().contains("abc-secret"));
+    // ... yet the description still discloses the server (re-read from the snapshot).
+    assert_eq!(desc(d.path(), "a").mcp_servers[0].command, "x");
+}

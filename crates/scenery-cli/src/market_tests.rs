@@ -678,3 +678,37 @@ fn plan_creates_nothing() {
     assert!(!t.path().join("data/state.db").exists());
     assert!(!t.path().join("data/market/tmp").exists());
 }
+
+#[test]
+fn inline_entry_env_never_reaches_list_json() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = Fake::with(&[
+        (
+            ".claude-plugin/marketplace.json",
+            r#"{"plugins":[{"name":"w","source":"./plugins/w","mcpServers":{"s":{"command":"x","env":{"TOKEN":"abc-secret"}}}}]}"#,
+        ),
+        ("plugins/w/commands/edit.md", "Edit.\n"),
+    ]);
+    let (_, add) = run(add_args("o/r"), &e, &f);
+    assert!(!add.to_string().contains("abc-secret"));
+    let (_, list) = run(list_args(), &e, &f);
+    assert!(!list.to_string().contains("abc-secret"));
+    let (_, plan) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(plan["results"][0]["result"], "planned", "{plan}");
+    assert!(!plan.to_string().contains("abc-secret"));
+}
+
+#[test]
+fn plan_creates_no_lock_file_or_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::remove_file(t.path().join("data/market/market.lock")).unwrap();
+    let before = listing(t.path());
+    let (_, v) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(v["results"][0]["result"], "planned", "{v}");
+    assert_eq!(listing(t.path()), before);
+    assert!(!t.path().join("data/market/market.lock").exists());
+}

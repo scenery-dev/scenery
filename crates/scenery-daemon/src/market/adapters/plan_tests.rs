@@ -233,6 +233,11 @@ fn already_in_claude_code_blocks_only_claude() {
         "installed_by_claude_code"
     );
     assert_eq!(client(&p, ClientId::Codex).summary, Summary::SkillsOnly);
+    assert!(c.runs_hooks.is_empty() && c.starts_mcp.is_empty());
+    assert!(c
+        .parts
+        .iter()
+        .all(|x| x.reason == Some(SkipReason::Blocked)));
 }
 
 #[test]

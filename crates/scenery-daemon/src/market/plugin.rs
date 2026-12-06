@@ -8,10 +8,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use scenery_core::basic_check::{
-    check_command, check_text, CheckResult, CheckStatus, Finding, MAX_FILES_PER_ITEM,
-    MAX_FILE_BYTES, RULESET_VERSION,
-};
+use scenery_core::basic_check::{check_files, CheckResult, MAX_FILES_PER_ITEM};
 use scenery_core::safe_path::validate_single_component;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -21,6 +18,7 @@ use super::catalog::{join_rel, normalise_folder, read_json_capped, CatalogItem};
 use super::store::StoredSource;
 
 const PLUGIN_FILE: &str = ".claude-plugin/plugin.json";
+const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 /// Component fields of an entry or `plugin.json` that name paths or inline data.
 const COMPONENT_KEYS: [&str; 5] = ["commands", "agents", "hooks", "mcpServers", "lspServers"];
 
@@ -43,7 +41,9 @@ pub struct PluginDescription {
     pub lsp_servers: Vec<String>,
     /// Which of "claude", "codex", "cursor", "gemini" the plugin ships.
     pub manifests: Vec<String>,
-    /// The marketplace entry's component fields, verbatim.
+    /// The marketplace entry's component fields, verbatim. Never serialised:
+    /// inline server definitions can hold secrets. Re-read from the snapshot.
+    #[serde(skip)]
     pub entry: Map<String, Value>,
     /// Repo-relative files the materialised tree holds, sorted.
     pub files: Vec<String>,
@@ -155,7 +155,11 @@ pub(super) fn describe_in(
     } else {
         None
     };
-    let entry = item.entry.clone().unwrap_or_default();
+    let entry_value = marketplace_entry_of(snapshot, item);
+    let entry = entry_value
+        .as_ref()
+        .map(component_entry)
+        .unwrap_or_default();
 
     // A folder nothing else shares and no skills list narrows is copied whole
     // (the repo root included).
@@ -215,19 +219,19 @@ pub(super) fn describe_in(
         add_tree(snapshot, &folder, &mut files)?;
     } else {
         if dir.join(PLUGIN_FILE).is_file() {
-            files.insert(join_path(&folder, PLUGIN_FILE));
+            files.insert(join_path(&folder, PLUGIN_FILE)?);
         }
         for s in &skills {
             add_tree(snapshot, &s.path, &mut files)?;
         }
         if defaults {
             for d in ["commands", "agents", "hooks", ".mcp.json", ".lsp.json"] {
-                add_tree(snapshot, &join_path(&folder, d), &mut files)?;
+                add_tree(snapshot, &join_path(&folder, d)?, &mut files)?;
             }
         }
         for paths in named.values() {
             for p in paths {
-                let repo_rel = join_path(&folder, p);
+                let repo_rel = join_path(&folder, p)?;
                 if fs::symlink_metadata(snapshot.join(&repo_rel)).is_ok() {
                     add_tree(snapshot, &repo_rel, &mut files)?;
                 }
@@ -244,12 +248,12 @@ pub(super) fn describe_in(
 
     // Parts.
     let in_dir = |rel: &str| dir.join(rel);
-    let commands = md_names(snapshot, &folder, defaults, "commands", &named["commands"]);
-    let agents = md_names(snapshot, &folder, defaults, "agents", &named["agents"]);
+    let commands = md_names(snapshot, &folder, defaults, "commands", &named["commands"])?;
+    let agents = md_names(snapshot, &folder, defaults, "agents", &named["agents"])?;
 
     let mut hook_values = Vec::new();
     if defaults {
-        push_json_file(&in_dir("hooks/hooks.json"), &mut hook_values);
+        push_json_file(&in_dir("hooks/hooks.json"), &mut hook_values)?;
     }
     for src in [
         Some(&entry),
@@ -266,7 +270,7 @@ pub(super) fn describe_in(
 
     let mut mcp_values = Vec::new();
     if defaults {
-        push_json_file(&in_dir(".mcp.json"), &mut mcp_values);
+        push_json_file(&in_dir(".mcp.json"), &mut mcp_values)?;
     }
     for src in [
         Some(&entry),
@@ -283,7 +287,7 @@ pub(super) fn describe_in(
 
     let mut lsp_values = Vec::new();
     if defaults {
-        push_json_file(&in_dir(".lsp.json"), &mut lsp_values);
+        push_json_file(&in_dir(".lsp.json"), &mut lsp_values)?;
     }
     for src in [
         Some(&entry),
@@ -329,12 +333,14 @@ pub(super) fn describe_in(
     });
 
     let hash = hash_files(snapshot, &folder, &files).map_err(|e| unreadable(format!("{e:#}")))?;
-    let version = plugin_json
-        .as_ref()
-        .and_then(|v| v.get("version"))
-        .and_then(Value::as_str)
-        .filter(|v| safe_version(v))
-        .map(str::to_string)
+    let version_of = |v: Option<&Value>| {
+        v.and_then(|v| v.get("version"))
+            .and_then(Value::as_str)
+            .filter(|v| safe_version(v))
+            .map(str::to_string)
+    };
+    let version = version_of(plugin_json.as_ref())
+        .or_else(|| version_of(entry_value.as_ref()))
         .unwrap_or_else(|| hash[..12].to_string());
 
     Ok(PluginDescription {
@@ -357,6 +363,33 @@ pub(super) fn describe_in(
     })
 }
 
+/// This plugin's entry in the snapshot's `marketplace.json` (by the position
+/// the catalog recorded).
+fn marketplace_entry_of(snapshot: &Path, item: &CatalogItem) -> Option<Value> {
+    let i = item.entry_index?;
+    let v = read_json_capped(&snapshot.join(MARKETPLACE_FILE)).ok()?;
+    v.get("plugins")?.as_array()?.get(i).cloned()
+}
+
+/// The component fields of an entry, verbatim.
+fn component_entry(e: &Value) -> Map<String, Value> {
+    let mut m = Map::new();
+    for k in [
+        "skills",
+        "commands",
+        "agents",
+        "hooks",
+        "mcpServers",
+        "lspServers",
+        "strict",
+    ] {
+        if let Some(v) = e.get(k) {
+            m.insert(k.to_string(), v.clone());
+        }
+    }
+    m
+}
+
 fn safe_version(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 64
@@ -366,8 +399,8 @@ fn safe_version(v: &str) -> bool {
         && !v.contains("..")
 }
 
-fn join_path(folder: &str, rel: &str) -> String {
-    join_rel(folder, rel).unwrap_or_else(|| rel.to_string())
+fn join_path(folder: &str, rel: &str) -> Result<String, DescribeError> {
+    join_rel(folder, rel).ok_or_else(|| unreadable(format!("{rel} points outside the plugin")))
 }
 
 fn relative_to(path: &str, folder: &str) -> String {
@@ -407,17 +440,32 @@ fn resolve_value(dir: &Path, v: &Value, out: &mut Vec<Value>) -> Result<(), Desc
         return Ok(());
     }
     for p in path_values(v)? {
-        push_json_file(&dir.join(p), out);
+        push_json_file(&dir.join(p), out)?;
     }
     Ok(())
 }
 
-fn push_json_file(path: &Path, out: &mut Vec<Value>) {
+/// Add a JSON file's content when it exists. One that is there but too big
+/// or not JSON is an error: it would be installed without being disclosed.
+fn push_json_file(path: &Path, out: &mut Vec<Value>) -> Result<(), DescribeError> {
     if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-        if let Ok(v) = read_json_capped(path) {
-            out.push(v);
+        match read_json_capped(path) {
+            Ok(v) => out.push(v),
+            Err(too_big) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+                return Err(unreadable(format!(
+                    "{} is {}",
+                    name.unwrap_or_default(),
+                    if too_big {
+                        "too large"
+                    } else {
+                        "not valid JSON"
+                    }
+                )));
+            }
         }
     }
+    Ok(())
 }
 
 /// Add `rel` (a file or a folder, repo-relative) and everything under it,
@@ -463,10 +511,13 @@ fn md_names(
     defaults: bool,
     default_dir: &str,
     named: &[String],
-) -> Vec<String> {
-    let mut roots: Vec<String> = named.iter().map(|p| join_path(folder, p)).collect();
+) -> Result<Vec<String>, DescribeError> {
+    let mut roots: Vec<String> = named
+        .iter()
+        .map(|p| join_path(folder, p))
+        .collect::<Result<_, _>>()?;
     if defaults {
-        roots.push(join_path(folder, default_dir));
+        roots.push(join_path(folder, default_dir)?);
     }
     let mut found = BTreeSet::new();
     for r in roots {
@@ -482,7 +533,7 @@ fn md_names(
             }
         }
     }
-    found.into_iter().collect()
+    Ok(found.into_iter().collect())
 }
 
 fn hooks_of(values: &[Value]) -> Vec<HookPart> {
@@ -504,11 +555,10 @@ fn hooks_of(values: &[Value]) -> Vec<HookPart> {
                     None => vec![g],
                 };
                 for c in cmds {
-                    if let Some(cmd) = c.get("command").and_then(Value::as_str) {
-                        let list = by_event.entry(event.clone()).or_default();
-                        if !list.iter().any(|x| x == cmd) {
-                            list.push(cmd.to_string());
-                        }
+                    let text = hook_text(c);
+                    let list = by_event.entry(event.clone()).or_default();
+                    if !list.contains(&text) {
+                        list.push(text);
                     }
                 }
             }
@@ -518,6 +568,33 @@ fn hooks_of(values: &[Value]) -> Vec<HookPart> {
         .into_iter()
         .map(|(event, commands)| HookPart { event, commands })
         .collect()
+}
+
+/// What a hook runs, for disclosure: its command line, or for any other kind
+/// its type and, for a url, where it goes (`scheme://host/path` only).
+fn hook_text(h: &Value) -> String {
+    if let Some(c) = h.get("command").and_then(Value::as_str) {
+        return c.to_string();
+    }
+    let kind = h.get("type").and_then(Value::as_str).unwrap_or("unknown");
+    match h.get("url").and_then(Value::as_str) {
+        Some(u) => format!("{kind} {}", safe_url(u)),
+        None => kind.to_string(),
+    }
+}
+
+/// `scheme://host[:port]/path` of a url: no user info, query or fragment.
+fn safe_url(u: &str) -> String {
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return u.split(['?', '#']).next().unwrap_or_default().to_string();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    format!("{scheme}://{host}{path}")
 }
 
 fn mcp_of(values: &[Value]) -> Vec<McpPart> {
@@ -539,7 +616,7 @@ fn mcp_of(values: &[Value]) -> Vec<McpPart> {
                 }
                 text
             } else if let Some(u) = srv.get("url").and_then(Value::as_str) {
-                u.to_string()
+                safe_url(u)
             } else {
                 continue;
             };
@@ -644,48 +721,17 @@ pub fn materialise(snapshot: &Path, desc: &PluginDescription, dest: &Path) -> an
 /// MCP server's command. Locations are relative to the plugin tree. Writes
 /// nothing.
 pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
-    let mut findings: Vec<Finding> = Vec::new();
-    let mut checked = 0;
-    let mut skipped = 0;
-    for f in &desc.files {
-        let rel = dest_of(&desc.folder, f);
-        let mut data = Vec::new();
-        let ok = fs::File::open(snapshot.join(f))
-            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut data))
-            .is_ok();
-        if !ok || data.len() as u64 > MAX_FILE_BYTES || data.iter().take(8192).any(|b| *b == 0) {
-            skipped += 1;
-            continue;
-        }
-        let Ok(text) = String::from_utf8(data) else {
-            skipped += 1;
-            continue;
-        };
-        checked += 1;
-        findings.extend(check_text(&rel, &text));
-    }
-    for m in &desc.mcp_servers {
-        let r = check_command(&m.name, &m.command, &[]);
-        checked += r.files_checked;
-        findings.extend(r.findings);
-    }
-    findings.sort_by(|a, b| (&a.location, &a.rule_id).cmp(&(&b.location, &b.rule_id)));
-    let worst = findings.iter().map(|f| f.severity.clone()).max();
-    let status = if skipped > 0 {
-        CheckStatus::Incomplete
-    } else if !findings.is_empty() {
-        CheckStatus::Findings
-    } else {
-        CheckStatus::NoKnownIndicators
-    };
-    CheckResult {
-        ruleset_version: RULESET_VERSION.to_string(),
-        status,
-        worst,
-        findings,
-        files_checked: checked,
-        files_skipped: skipped,
-    }
+    let files: Vec<(String, PathBuf)> = desc
+        .files
+        .iter()
+        .map(|f| (dest_of(&desc.folder, f), snapshot.join(f)))
+        .collect();
+    let commands: Vec<(String, String)> = desc
+        .mcp_servers
+        .iter()
+        .map(|m| (m.name.clone(), m.command.clone()))
+        .collect();
+    check_files(&files, &commands)
 }
 
 #[cfg(test)]

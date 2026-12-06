@@ -417,14 +417,35 @@ pub fn check_tree_full(root: &Path) -> CheckResult {
 fn check_tree_with(root: &Path, full: bool) -> CheckResult {
     let Walk {
         files,
-        mut skipped,
+        skipped,
         capped,
         ..
     } = walk_tree(root, full);
+    check_listed(&files, &[], skipped, capped)
+}
+
+/// Check exactly these files (`(path shown in findings, path on disk)`) with
+/// the tree check's limits, plus each `(name, command line)` as an MCP
+/// command. Used where the set of files is not a folder.
+pub fn check_files(
+    files: &[(String, std::path::PathBuf)],
+    commands: &[(String, String)],
+) -> CheckResult {
+    let capped = files.len() > MAX_FILES_PER_ITEM;
+    let files = &files[..files.len().min(MAX_FILES_PER_ITEM)];
+    check_listed(files, commands, 0, capped)
+}
+
+fn check_listed(
+    files: &[(String, std::path::PathBuf)],
+    commands: &[(String, String)],
+    mut skipped: usize,
+    capped: bool,
+) -> CheckResult {
     let mut findings = Vec::new();
     let mut checked = 0;
     for (rel, path) in files {
-        let Ok(file) = fs::File::open(&path) else {
+        let Ok(file) = fs::File::open(path) else {
             skipped += 1;
             continue;
         };
@@ -445,7 +466,11 @@ fn check_tree_with(root: &Path, full: bool) -> CheckResult {
             continue;
         };
         checked += 1;
-        findings.extend(check_text(&rel, &text));
+        findings.extend(check_text(rel, &text));
+    }
+    for (name, command) in commands {
+        checked += 1;
+        findings.extend(check_tool_text(name, command));
     }
     finish(findings, checked, skipped, capped)
 }

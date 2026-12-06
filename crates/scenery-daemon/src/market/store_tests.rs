@@ -259,3 +259,23 @@ fn lock_is_exclusive() {
     drop(a);
     assert!(try_lock(&root).unwrap().is_some());
 }
+
+#[test]
+fn inline_entry_env_never_reaches_list_json_or_sources_json() {
+    let (_d, root) = root();
+    let f = Fake::new(
+        C1,
+        tarball(&[
+            (
+                ".claude-plugin/marketplace.json",
+                r#"{"plugins":[{"name":"a","source":"./a","mcpServers":{"s":{"command":"x","env":{"TOKEN":"abc-secret"}}}}]}"#,
+            ),
+            ("a/commands/x.md", "x"),
+        ]),
+    );
+    add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    let on_disk = std::fs::read_to_string(root.join("market/sources.json")).unwrap();
+    assert!(!on_disk.contains("abc-secret"));
+    let listed = serde_json::to_string(&load_sources(&root).unwrap()).unwrap();
+    assert!(!listed.contains("abc-secret"));
+}

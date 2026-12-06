@@ -54,11 +54,11 @@ pub struct CatalogItem {
     pub skills: Vec<String>,
     pub mcp_servers: Vec<String>,
     pub installed: Option<InstalledInfo>,
-    /// A marketplace entry's component fields (`skills`, `commands`, `agents`,
-    /// `hooks`, `mcpServers`, `lspServers`, `strict`), kept verbatim; only set
-    /// on a folder plugin whose entry has any.
+    /// Position of this plugin's entry in `marketplace.json`. The entry itself
+    /// is re-read from the snapshot when needed: it can hold secrets (inline
+    /// server environments), so it is never copied into the catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entry: Option<serde_json::Map<String, Value>>,
+    pub entry_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,7 +360,7 @@ fn skill_item(
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         installed: None,
-        entry: None,
+        entry_index: None,
     }
 }
 
@@ -443,15 +443,8 @@ fn plugin_defs(
         match read_json_capped(&snapshot.join(PLUGIN_FILE)) {
             Err(true) => {
                 found = 1;
-                let mut def = folder_plugin(
-                    id,
-                    snapshot,
-                    repo.repo.clone(),
-                    None,
-                    String::new(),
-                    None,
-                    &defs,
-                );
+                let mut def =
+                    folder_plugin(id, repo.repo.clone(), None, String::new(), None, &defs);
                 def.item.state = "not_supported".into();
                 def.item.reason = Some("plugin_json_too_large".into());
                 defs.push(def);
@@ -471,7 +464,6 @@ fn plugin_defs(
                     .map(str::to_string);
                 defs.push(folder_plugin(
                     id,
-                    snapshot,
                     name,
                     description,
                     String::new(),
@@ -514,13 +506,12 @@ fn plugin_item(item_id: String, name: String, description: Option<String>) -> Ca
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         installed: None,
-        entry: None,
+        entry_index: None,
     }
 }
 
 fn folder_plugin(
     id: &str,
-    snapshot: &Path,
     name: String,
     description: Option<String>,
     folder: String,
@@ -536,7 +527,6 @@ fn folder_plugin(
     item.source_kind = Some("folder".into());
     item.state = "contents_only".into();
     item.reason = Some("plugin_install_later".into());
-    let _ = snapshot;
     PluginDef {
         folder: Some(folder),
         explicit_skills,
@@ -569,7 +559,7 @@ fn marketplace_entry(
         Some(Value::String(s)) => {
             let mut def = match normalise_folder(s) {
                 Some(folder) if snapshot.join(&folder).is_dir() || folder.is_empty() => {
-                    folder_plugin(id, snapshot, name, description, folder, explicit, defs)
+                    folder_plugin(id, name, description, folder, explicit, defs)
                 }
                 _ => {
                     let mut item = plugin_item(
@@ -586,7 +576,7 @@ fn marketplace_entry(
                     }
                 }
             };
-            def.item.entry = component_entry(e);
+            def.item.entry_index = Some(index);
             // A folder plugin's own plugin.json can supply a description.
             if def.item.description.is_none() {
                 if let Some(folder) = &def.folder {
@@ -668,25 +658,6 @@ fn marketplace_entry(
             })
         }
     }
-}
-
-/// The component fields of a marketplace entry, verbatim; `None` when it has none.
-fn component_entry(e: &Value) -> Option<serde_json::Map<String, Value>> {
-    let mut m = serde_json::Map::new();
-    for k in [
-        "skills",
-        "commands",
-        "agents",
-        "hooks",
-        "mcpServers",
-        "lspServers",
-        "strict",
-    ] {
-        if let Some(v) = e.get(k) {
-            m.insert(k.to_string(), v.clone());
-        }
-    }
-    (!m.is_empty()).then_some(m)
 }
 
 fn github_repo_of(url: &str) -> Option<String> {

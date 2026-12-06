@@ -767,21 +767,8 @@ fn shared_taken(env: &MarketEnv) -> std::collections::BTreeSet<String> {
 /// writes nothing (no `state.db`, no temp folder).
 fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
     use MarketOutcome::*;
-    let _held = match lock(env, false) {
-        Lock::Held(l) => Some(l),
-        Lock::Absent => None,
-        Lock::Busy => return (fail(id, BUSY).remove(0), None),
-        Lock::Error(m) => {
-            return (
-                fail(
-                    id,
-                    format!("Could not take the Scenery lock: {m}. Nothing was changed."),
-                )
-                .remove(0),
-                None,
-            )
-        }
-    };
+    // No lock: taking it would create `market/market.lock` (and `market/`).
+    // A refresh that swaps the snapshot mid-plan makes this fail cleanly.
     let sources = current_sources(env);
     let Some((src, item)) = find(&sources, id) else {
         return (MarketResult::new(id, NotFound, ITEM_NOT_FOUND), None);

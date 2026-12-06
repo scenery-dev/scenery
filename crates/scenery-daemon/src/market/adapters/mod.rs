@@ -122,6 +122,7 @@ pub enum SkipReason {
     InstalledAlone,
     NoClientSupport,
     ClientAbsent,
+    Blocked,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

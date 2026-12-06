@@ -136,6 +136,7 @@
             "skills": 1
           },
           "description": "Writing helpers.",
+          "entry_index": 0,
           "external": null,
           "id": "market:scenery-fixtures/market-demo:plugin:writing",
           "install_name": null,

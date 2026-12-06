@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{
     absent_plan, all_parts, has_record, Blocked, ClientId, ClientPlan, ClientPlanner, Delivery,
-    PartDelivery, PlanCtx, Summary,
+    PartDelivery, PlanCtx, SkipReason, Summary,
 };
 use crate::market::input::parse_repo_input;
 use crate::market::plugin::{marketplace_name, PluginDescription};
@@ -157,10 +157,18 @@ impl ClientPlanner for ClaudeNativePlanner {
             parts: if native {
                 all_parts(desc, PartDelivery::Native, None)
             } else {
-                all_parts(desc, PartDelivery::Skipped, None)
+                all_parts(desc, PartDelivery::Skipped, Some(SkipReason::Blocked))
             },
-            runs_hooks: desc.hooks.clone(),
-            starts_mcp: desc.mcp_servers.clone(),
+            runs_hooks: if native {
+                desc.hooks.clone()
+            } else {
+                Vec::new()
+            },
+            starts_mcp: if native {
+                desc.mcp_servers.clone()
+            } else {
+                Vec::new()
+            },
             blocked,
             installed,
         }
