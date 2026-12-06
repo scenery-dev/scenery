@@ -30,7 +30,7 @@ impl std::error::Error for SourceChangedDuringCopy {}
 
 /// Remove a tree Scenery created or may delete (read-only directories
 /// included). The caller has shown the tree is Scenery's; this checks nothing.
-pub(super) fn remove_any(p: &Path) -> io::Result<()> {
+pub(crate) fn remove_any(p: &Path) -> io::Result<()> {
     remove_tree(p)
 }
 
@@ -52,7 +52,7 @@ pub(super) fn drop_aside(aside: &Path) -> io::Result<()> {
 /// Never follows a symlinked `~/Scenery-restored` and never changes the mode
 /// of an existing one; on error `from` stays where it was (unless a
 /// cross-disk removal stopped half way: the verified copy is then kept).
-pub(super) fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
+pub(crate) fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
     let base = home.join("Scenery-restored");
     match fs::symlink_metadata(&base) {
         // Never followed: the content stays where it is.

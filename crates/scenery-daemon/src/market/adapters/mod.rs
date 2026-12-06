@@ -11,7 +11,9 @@ use serde_json::Value;
 use super::plugin::{HookPart, McpPart, PluginDescription};
 use crate::managed_paths::local::MarketProvenance;
 
-mod claude;
+pub mod claude;
+#[cfg(test)]
+pub(crate) mod proof_fixture;
 mod skills_only;
 
 pub use claude::ClaudeNativePlanner;
@@ -267,7 +269,7 @@ pub(crate) fn absent_plan(client: ClientId, desc: &PluginDescription) -> ClientP
 pub struct WrittenPath {
     /// Absolute.
     pub path: String,
-    /// "file" | "dir"
+    /// "file" | "dir" | "created_dir" (a folder Scenery made, removed when empty)
     pub kind: String,
     /// sha256, or the tree hash at write time.
     pub hash: String,

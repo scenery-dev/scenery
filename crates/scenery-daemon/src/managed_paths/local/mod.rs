@@ -67,7 +67,7 @@
 //! delete.
 
 mod compare;
-mod fsops;
+pub(crate) mod fsops;
 mod handover;
 pub(crate) mod json_edit;
 mod lock;

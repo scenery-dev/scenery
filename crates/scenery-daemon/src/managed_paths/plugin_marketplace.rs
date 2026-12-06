@@ -717,6 +717,31 @@ fn remove_from_marketplace_manifest(mp: &Path, slug: &str) -> Result<()> {
 
 // ── Claude Code registries ──────────────────────────────────────────────────
 
+/// `known_marketplaces.json` value for a directory marketplace at `dir`.
+pub(crate) fn known_marketplace_entry(dir: &str, now: &str) -> Value {
+    json!({
+        "source": { "source": "directory", "path": dir },
+        "installLocation": dir,
+        "lastUpdated": now,
+    })
+}
+
+/// `installed_plugins.json` value for one user-scope install.
+pub(crate) fn installed_plugin_entry(install_path: &str, version: &str, now: &str) -> Value {
+    json!([{
+        "scope": "user",
+        "installPath": install_path,
+        "version": version,
+        "installedAt": now,
+        "lastUpdated": now,
+    }])
+}
+
+/// `settings.json` `extraKnownMarketplaces` value for a directory marketplace.
+pub(crate) fn settings_marketplace_entry(dir: &str) -> Value {
+    json!({ "source": { "source": "directory", "path": dir } })
+}
+
 fn upsert_known_marketplaces(home: &Path, mp: &Path, now: &str) -> Result<()> {
     let path = plugins_dir(home).join("known_marketplaces.json");
     let mp_str = mp.to_string_lossy().to_string();
@@ -724,11 +749,7 @@ fn upsert_known_marketplaces(home: &Path, mp: &Path, now: &str) -> Result<()> {
         let obj = ensure_object(root);
         obj.insert(
             MARKETPLACE_NAME.to_string(),
-            json!({
-                "source": { "source": "directory", "path": mp_str },
-                "installLocation": mp_str,
-                "lastUpdated": now,
-            }),
+            known_marketplace_entry(&mp_str, now),
         );
     })
 }
@@ -753,13 +774,7 @@ fn upsert_installed_plugins(
         if let Some(plugins) = plugins {
             plugins.insert(
                 key.clone(),
-                json!([{
-                    "scope": "user",
-                    "installPath": install_path,
-                    "version": version,
-                    "installedAt": now,
-                    "lastUpdated": now,
-                }]),
+                installed_plugin_entry(&install_path, version, now),
             );
         }
     })
@@ -777,7 +792,7 @@ fn upsert_settings(home: &Path, mp: &Path, slug: &str) -> Result<()> {
         if let Some(mkts) = mkts.as_object_mut() {
             mkts.insert(
                 MARKETPLACE_NAME.to_string(),
-                json!({ "source": { "source": "directory", "path": mp_str } }),
+                settings_marketplace_entry(&mp_str),
             );
         }
         let enabled = obj.entry("enabledPlugins").or_insert_with(|| json!({}));
@@ -910,7 +925,7 @@ fn make_executable(_path: &Path) -> Result<()> {
 
 // `fs::copy` carries permissions over, so executables stay executable in the
 // cache. Symlink-safe: links are copied as links, never followed.
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     let stats = scenery_core::safe_copy::copy_tree(src, dst)?;
     debug!(
         files = stats.files,
