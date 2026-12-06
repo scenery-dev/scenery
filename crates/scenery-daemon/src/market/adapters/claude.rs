@@ -1344,12 +1344,33 @@ fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
 /// worked. `installed_plugins.json` is touched only when the version changed
 /// (its entry is replaced and the old cache folder goes); `settings.json` and
 /// `known_marketplaces.json` never.
+/// An update that did not happen. `set_aside` lists folders of the user's that
+/// were moved to `~/Scenery-restored` before it failed (the undo does not bring
+/// them back), so the caller can say where they are.
+pub struct UpdateFailed {
+    pub error: ApplyError,
+    pub set_aside: Vec<String>,
+}
+
 pub fn update_native(
     ctx: &UpdateCtx,
     desc: &PluginDescription,
     staged: &Path,
     rec: &ClientRecord,
     persist: &mut dyn FnMut(&ClientRecord) -> anyhow::Result<()>,
+) -> Result<UpdateDone, UpdateFailed> {
+    let mut set_aside = Vec::new();
+    update_native_inner(ctx, desc, staged, rec, persist, &mut set_aside)
+        .map_err(|error| UpdateFailed { error, set_aside })
+}
+
+fn update_native_inner(
+    ctx: &UpdateCtx,
+    desc: &PluginDescription,
+    staged: &Path,
+    rec: &ClientRecord,
+    persist: &mut dyn FnMut(&ClientRecord) -> anyhow::Result<()>,
+    set_aside: &mut Vec<String>,
 ) -> Result<UpdateDone, ApplyError> {
     let home = norm_home(ctx.home);
     let Some(nat) = &rec.native else {
@@ -1446,15 +1467,12 @@ pub fn update_native(
 
     // A cache folder the user changed is set aside before anything is parked,
     // so nothing parked in scratch can hold changes that a sweep might delete.
-    let mut set_aside: Vec<String> = Vec::new();
     if present(&new_cache) && !matches_record(&rec.files, &new_cache) {
-        set_aside_str(&home, &format!("{name}-cache"), &new_cache, &mut set_aside).map_err(
-            |e| {
-                failed(format!(
+        set_aside_str(&home, &format!("{name}-cache"), &new_cache, set_aside).map_err(|e| {
+            failed(format!(
                 "Could not keep your changes to the plugin cache ({e}), so nothing was updated."
             ))
-            },
-        )?;
+        })?;
     }
 
     // -- The writes. --
@@ -1571,11 +1589,11 @@ pub fn update_native(
                     });
                 if same {
                     let _ = remove_any(o);
-                } else if let Err(e) =
-                    set_aside_str(&home, &format!("{name}-cache"), o, &mut set_aside)
+                } else if let Err(e) = set_aside_str(&home, &format!("{name}-cache"), o, set_aside)
                 {
                     problem = Some(format!(
-                        "Could not keep your changes to the old plugin cache ({e}); it was left in place."
+                        "Could not keep your changes to the old plugin cache ({e}); it was left at {}.",
+                        o.display()
                     ));
                     if parked_copy {
                         kept_parked = true;
@@ -1598,7 +1616,7 @@ pub fn update_native(
             }
             Ok(UpdateDone {
                 record,
-                set_aside,
+                set_aside: std::mem::take(set_aside),
                 problem,
             })
         }

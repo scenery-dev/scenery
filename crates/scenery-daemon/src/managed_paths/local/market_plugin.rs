@@ -45,7 +45,7 @@ use super::record::{market_of, MarketProvenance};
 use super::{toggle, LocalOutcome, LocalResult, Locked};
 use crate::market::adapters::claude::{
     apply_native, release_marketplace, remove_native, set_native_enabled, update_native, ApplyCtx,
-    ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx,
+    ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
 };
 use crate::market::adapters::{
     plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
@@ -611,6 +611,23 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
     }
     settle_ledger(ctx.conn, &ledger);
     Ok(())
+}
+
+/// Folders in the plugin scratch space that hold changes of the user's which
+/// could not be set aside (marked [`KEEP_MARK`]); the sweep never touches
+/// them. Restore moves them to `~/Scenery-restored`. Read-only.
+#[allow(dead_code)]
+pub(crate) fn kept_scratch_folders(state: &AppState) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(market_tmp(state))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.join(KEEP_MARK).exists())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
 }
 
 /// Remove what a command that died left in Scenery's scratch folder: staged
@@ -1543,9 +1560,13 @@ fn update_locked_plugin(
                 }
             }
             // The process "died": the in-flight record stays for recovery.
-            Err(ApplyError::Crash) => return crashed(desc),
-            Err(e) => {
+            Err(UpdateFailed {
+                error: ApplyError::Crash,
+                ..
+            }) => return crashed(desc),
+            Err(UpdateFailed { error, set_aside }) => {
                 let _ = save_plugin(conn, "managed", &before);
+                let e = error;
                 let msg = match e {
                     ApplyError::Failed { message } => message,
                     ApplyError::Blocked(b) => b.message,
@@ -1561,10 +1582,19 @@ fn update_locked_plugin(
                 let mut r = result_of(
                     desc,
                     MarketOutcome::Failed,
-                    format!(
-                        "Could not update Claude Code: {} Nothing was changed there.",
-                        m(&msg)
-                    ),
+                    if set_aside.is_empty() {
+                        format!(
+                            "Could not update Claude Code: {} Nothing was changed there.",
+                            m(&msg)
+                        )
+                    } else {
+                        // Something of the user's was moved before it failed.
+                        format!(
+                            "Could not update Claude Code: {}{}",
+                            m(&msg),
+                            kept_note(home, &set_aside)
+                        )
+                    },
                 );
                 r.inventory_id = Some(row_id.to_string());
                 r.clients = results;

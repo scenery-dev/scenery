@@ -1256,6 +1256,12 @@ fn an_old_cache_that_cannot_be_set_aside_is_kept_and_reported() {
     let r = f.update("scn-proof-root");
     assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
     assert_eq!(by(&r, ClientId::ClaudeCode).result, "failed");
+    // The message names where the copy is.
+    assert!(
+        r.message.contains("~/.claude/plugins/cache/"),
+        "{}",
+        r.message
+    );
     assert_eq!(
         fs::read_to_string(old_cache.join("skills/root-skill/SKILL.md")).unwrap(),
         "edited cache\n"
@@ -1293,4 +1299,112 @@ fn crash_before_step_one_does_not_make_the_next_update_back_up_unedited_files() 
     let rec = &market_plugin_installs(&f.conn())[0].record;
     assert!(rec.provenance.update_backups.is_empty());
     assert_eq!(f.backups_left(), 0);
+}
+
+fn hooks_with_fail(step: u8) -> PluginHooks {
+    let mut h = PluginHooks::real();
+    h.claude.after_step = Box::new(move |s| {
+        if s == step {
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    h
+}
+
+#[test]
+fn failed_update_after_the_cache_was_set_aside_names_the_kept_copy() {
+    for step in 1..=4u8 {
+        let f = Fx::new(&[".claude"]);
+        f.install("scn-proof");
+        let cache = f.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0"));
+        fs::write(cache.join("commands/proof-cmd.md"), "edited cache\n").unwrap();
+        change_proof_skill(&f, "Say proof two.");
+        let r = f.update_hooked("scn-proof", &hooks_with_fail(step));
+        assert_eq!(
+            r.result,
+            MarketOutcome::Failed,
+            "step {step}: {}",
+            r.message
+        );
+        assert!(
+            r.message.contains("~/Scenery-restored/"),
+            "step {step}: {}",
+            r.message
+        );
+        assert!(
+            !r.message.contains("Nothing was changed"),
+            "step {step}: {}",
+            r.message
+        );
+        let kept = restored_dirs(&f, "scn-proof-cache");
+        assert_eq!(kept.len(), 1, "step {step}: {kept:?}");
+        assert_eq!(
+            fs::read_to_string(kept[0].join("commands/proof-cmd.md")).unwrap(),
+            "edited cache\n",
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn folders_kept_in_plugin_scratch_are_listed() {
+    let f = Fx::new(&[".claude"]);
+    let tmp = f.env.root().join("market/plugin-tmp");
+    write(&tmp.join("old-a/cache/x"), "kept");
+    write(&tmp.join("old-a").join(".scenery-keep"), "");
+    write(&tmp.join("old-b/cache/x"), "not marked");
+    let kept = super::market_plugin::kept_scratch_folders(&f.env.state);
+    assert_eq!(kept, [tmp.join("old-a")]);
+    // Recovery's sweep leaves the kept one and removes the other.
+    f.recover();
+    assert!(tmp.join("old-a/cache/x").is_file());
+    assert!(!tmp.join("old-b").exists());
+}
+
+#[test]
+fn a_part_skill_cut_off_after_its_folder_was_written_is_undone_by_its_row() {
+    use super::market_install::install_with as install_skill_with;
+    let f = Fx::new(&[".claude", ".codex"]);
+    let (d, _) = f.desc("scn-proof");
+    let s = d.skills.iter().find(|s| s.name == "proof-skill").unwrap();
+    let dir = f.snap.join(&s.path);
+    let sv = scenery_core::skill_tree::survey_full(&dir).unwrap();
+    let rid = row_id("scn-proof");
+    let mut hooks = Hooks::real();
+    hooks.crash = |st| st == Stage::AfterSwap;
+    let before = snapshot(&f.env.home);
+    let r = install_skill_with(
+        &f.env.state,
+        &f.env.home,
+        &MarketInstallRequest {
+            item_id: "market:scenery-proof/proof-repo:skill:plugins/scn-proof/skills/proof-skill",
+            repo: "scenery-proof/proof-repo",
+            commit: "proofcommit",
+            install_name: "proof-skill",
+            staged_from: &dir,
+            expected_hash: &sv.tree_hash,
+            accept_findings: true,
+            part_of: Some(&rid),
+        },
+        &hooks,
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    // The folder is there, and so is a `pending` row that says whose it is.
+    assert!(f.env.agents("proof-skill").is_dir());
+    let pending = row(&f.env, "proof-skill").unwrap();
+    assert_eq!(pending.state, "pending");
+    assert_eq!(
+        super::record::market_of(&pending)
+            .unwrap()
+            .part_of
+            .as_deref(),
+        Some(rid.as_str())
+    );
+    // The next command undoes it.
+    f.recover();
+    assert!(gone(&f.env.agents("proof-skill")));
+    assert!(row(&f.env, "proof-skill").is_none());
+    assert_eq!(snapshot(&f.env.home), before);
 }
