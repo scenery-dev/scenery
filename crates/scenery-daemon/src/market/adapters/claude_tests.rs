@@ -16,6 +16,8 @@ struct Env {
     _d: tempfile::TempDir,
     home: PathBuf,
     snap: PathBuf,
+    ledger: std::cell::RefCell<CreatedLedger>,
+    persisted: std::cell::RefCell<Option<ClaudeApplied>>,
 }
 
 fn env() -> Env {
@@ -25,12 +27,28 @@ fn env() -> Env {
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(&snap).unwrap();
     fx::write(&snap);
-    Env { _d: d, home, snap }
+    Env {
+        _d: d,
+        home,
+        snap,
+        ledger: Default::default(),
+        persisted: Default::default(),
+    }
 }
+
+const REPO: &str = "scenery-proof/proof-repo";
 
 impl Env {
     fn staged(&self, name: &str) -> (PluginDescription, PathBuf) {
         let desc = fx::describe_plugin(&self.snap, name);
+        let st = self.snap.parent().unwrap().join(format!("staged-{name}"));
+        materialise(&self.snap, &desc, &st).unwrap();
+        (desc, st)
+    }
+    /// The root plugin under another name (a third plugin for one repo).
+    fn fake(&self, name: &str) -> (PluginDescription, PathBuf) {
+        let (mut desc, _) = self.staged("scn-proof-root");
+        desc.name = name.into();
         let st = self.snap.parent().unwrap().join(format!("staged-{name}"));
         materialise(&self.snap, &desc, &st).unwrap();
         (desc, st)
@@ -45,13 +63,42 @@ impl Env {
         hooks: &ApplyHooks,
     ) -> Result<ClaudeApplied, ApplyError> {
         let (desc, st) = self.staged(name);
+        self.apply_desc(&desc, &st, REPO, mk, hooks)
+    }
+    fn apply_desc(
+        &self,
+        desc: &PluginDescription,
+        st: &Path,
+        repo: &str,
+        mk: Option<&MarketplaceRecord>,
+        hooks: &ApplyHooks,
+    ) -> Result<ClaudeApplied, ApplyError> {
+        let ledger = self.ledger.borrow().clone();
         let ctx = ApplyCtx {
             home: &self.home,
             now: NOW,
             marketplace: mk,
+            ledger: &ledger,
             hooks,
         };
-        apply_native(&ctx, &desc, &st, "scenery-proof/proof-repo")
+        let r = apply_native(&ctx, desc, st, repo, &mut |a| {
+            *self.persisted.borrow_mut() = Some(a.clone());
+            Ok(())
+        });
+        if let Ok(a) = &r {
+            *self.ledger.borrow_mut() = a.ledger.clone();
+        }
+        r
+    }
+    fn remove(&self, rec: &ClientRecord) -> Vec<String> {
+        let mut aside = Vec::new();
+        remove_native(&self.home, rec, &mut self.ledger.borrow_mut(), &mut aside).unwrap();
+        aside
+    }
+    fn release(&self, mk: &MarketplaceRecord) -> Vec<String> {
+        let mut aside = Vec::new();
+        release_marketplace(&self.home, mk, &mut self.ledger.borrow_mut(), &mut aside).unwrap();
+        aside
     }
 }
 
@@ -131,9 +178,8 @@ fn settings_bytes_outside_our_members_are_unchanged() {
     let r = e.apply("scn-proof", None, &real()).unwrap();
     let s = fs::read_to_string(e.claude("settings.json")).unwrap();
     assert!(s.contains("\"model\" : \"sonnet\" ,"));
-    let mut set_aside = Vec::new();
-    remove_native(&e.home, &r.record, &mut set_aside).unwrap();
-    release_marketplace(&e.home, r.marketplace.as_ref().unwrap(), &mut set_aside).unwrap();
+    let mut set_aside = e.remove(&r.record);
+    set_aside.extend(e.release(r.marketplace.as_ref().unwrap()));
     assert_eq!(
         fs::read_to_string(e.claude("settings.json")).unwrap(),
         ODD_SETTINGS
@@ -286,10 +332,9 @@ fn remove_native_reverses_every_edit_exactly() {
             let a = e.apply("scn-proof", None, &real()).unwrap();
             let mk = a.marketplace.clone().unwrap();
             let b = e.apply("scn-proof-root", Some(&mk), &real()).unwrap();
-            let mut set_aside = Vec::new();
-            remove_native(&e.home, &b.record, &mut set_aside).unwrap();
-            remove_native(&e.home, &a.record, &mut set_aside).unwrap();
-            release_marketplace(&e.home, &mk, &mut set_aside).unwrap();
+            let mut set_aside = e.remove(&b.record);
+            set_aside.extend(e.remove(&a.record));
+            set_aside.extend(e.release(&mk));
             assert!(set_aside.is_empty(), "{set_aside:?}");
             // Folders Scenery made are gone; folders that were there stay.
             assert_eq!(
@@ -307,8 +352,7 @@ fn edited_plugin_folder_is_set_aside_on_remove() {
     let a = e.apply("scn-proof", None, &real()).unwrap();
     let src = e.claude(&format!("plugins/marketplaces/{M}/plugins/scn-proof"));
     fs::write(src.join("commands/proof-cmd.md"), "edited by the user\n").unwrap();
-    let mut set_aside = Vec::new();
-    remove_native(&e.home, &a.record, &mut set_aside).unwrap();
+    let set_aside = e.remove(&a.record);
     assert_eq!(set_aside.len(), 1);
     let kept = PathBuf::from(&set_aside[0]);
     assert!(kept.starts_with(e.home.join("Scenery-restored")));
@@ -329,14 +373,13 @@ fn something_added_to_our_marketplace_is_set_aside_on_release() {
     let e = env();
     let a = e.apply("scn-proof", None, &real()).unwrap();
     let mk = a.marketplace.clone().unwrap();
-    let mut set_aside = Vec::new();
-    remove_native(&e.home, &a.record, &mut set_aside).unwrap();
+    let mut set_aside = e.remove(&a.record);
     fs::write(
         e.claude(&format!("plugins/marketplaces/{M}/notes.txt")),
         "mine",
     )
     .unwrap();
-    release_marketplace(&e.home, &mk, &mut set_aside).unwrap();
+    set_aside.extend(e.release(&mk));
     assert_eq!(set_aside.len(), 1);
     assert_eq!(
         fs::read_to_string(PathBuf::from(&set_aside[0]).join("notes.txt")).unwrap(),
@@ -436,21 +479,348 @@ fn write_proof_plugins() {
     fs::create_dir_all(&snap).unwrap();
     fx::write(&snap);
     let mut mk: Option<MarketplaceRecord> = None;
+    let mut ledger = CreatedLedger::default();
     for name in ["scn-proof", "scn-proof-root"] {
         let desc = fx::describe_plugin(&snap, name);
         let st = work.path().join(format!("staged-{name}"));
         materialise(&snap, &desc, &st).unwrap();
         let hooks = ApplyHooks::real();
+        let now = scenery_core::timefmt::now_rfc3339();
         let ctx = ApplyCtx {
             home: &home,
-            now: &scenery_core::timefmt::now_rfc3339(),
+            now: &now,
             marketplace: mk.as_ref(),
+            ledger: &ledger,
             hooks: &hooks,
         };
-        let applied = apply_native(&ctx, &desc, &st, "scenery-proof/proof-repo").unwrap();
+        let applied = apply_native(
+            &ctx,
+            &desc,
+            &st,
+            "scenery-proof/proof-repo",
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        ledger = applied.ledger.clone();
         if applied.marketplace.is_some() {
             mk = applied.marketplace;
         }
     }
     println!("proof plugins written into {}", home.display());
+}
+
+// ── Fix round 1: ownership survives removal order, blank files, crashes ───────
+
+const USER_SETTINGS: &str = "{\n  \"model\": \"sonnet\"\n}\n";
+const USER_ENABLED: &str =
+    "{\n  \"model\": \"sonnet\",\n  \"enabledPlugins\": {\n    \"mine@theirs\": true\n  }\n}\n";
+
+/// (name, settings.json before: None = absent)
+fn settings_cases() -> [(&'static str, Option<&'static str>); 3] {
+    [
+        ("absent", None),
+        ("user keys", Some(USER_SETTINGS)),
+        ("user enabledPlugins", Some(USER_ENABLED)),
+    ]
+}
+
+fn seed_settings(e: &Env, s: Option<&str>) {
+    let _ = fs::remove_file(e.claude("settings.json"));
+    if let Some(s) = s {
+        fs::write(e.claude("settings.json"), s).unwrap();
+    }
+}
+
+fn permutations3() -> [[usize; 3]; 6] {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
+#[test]
+fn any_install_and_removal_order_leaves_the_home_as_it_was() {
+    for (case, settings) in settings_cases() {
+        for order in permutations3() {
+            let e = env();
+            seed_settings(&e, settings);
+            let before = dump(&e.home);
+            let mut recs = Vec::new();
+            let mut mk: Option<MarketplaceRecord> = None;
+            for n in ["p0", "p1", "p2"] {
+                let (d, st) = e.fake(n);
+                let a = e.apply_desc(&d, &st, REPO, mk.as_ref(), &real()).unwrap();
+                if a.marketplace.is_some() {
+                    mk = a.marketplace.clone();
+                }
+                recs.push(a.record);
+            }
+            for (i, idx) in order.iter().enumerate() {
+                assert!(e.remove(&recs[*idx]).is_empty());
+                // What the others need is still there.
+                let settings_now = read(&e.claude("settings.json"));
+                for other in &order[i + 1..] {
+                    let key = recs[*other].native.as_ref().unwrap().key.clone();
+                    assert_eq!(
+                        settings_now["enabledPlugins"][&key],
+                        json!(true),
+                        "{case} {order:?}"
+                    );
+                    let inst = read(&e.claude("plugins/installed_plugins.json"));
+                    assert!(inst["plugins"].get(&key).is_some());
+                    assert_eq!(inst["version"], json!(2));
+                    assert!(e.claude(&format!("plugins/cache/{M}")).is_dir());
+                }
+            }
+            assert!(e.release(mk.as_ref().unwrap()).is_empty());
+            assert_eq!(dump(&e.home), before, "{case} order {order:?}");
+        }
+    }
+}
+
+#[test]
+fn two_repos_release_in_either_order() {
+    for (case, settings) in settings_cases() {
+        for release_first in [0usize, 1] {
+            let e = env();
+            seed_settings(&e, settings);
+            let before = dump(&e.home);
+            let repos = ["scenery-proof/proof-repo", "scenery-proof/other-repo"];
+            let mut applied = Vec::new();
+            for (i, repo) in repos.iter().enumerate() {
+                let (d, st) = e.fake(&format!("q{i}"));
+                applied.push(e.apply_desc(&d, &st, repo, None, &real()).unwrap());
+            }
+            let order = [release_first, 1 - release_first];
+            for (n, i) in order.iter().enumerate() {
+                assert!(e.remove(&applied[*i].record).is_empty());
+                assert!(e
+                    .release(applied[*i].marketplace.as_ref().unwrap())
+                    .is_empty());
+                if n == 0 {
+                    // The other repo's marketplace is still registered.
+                    let other = applied[order[1]].marketplace.as_ref().unwrap();
+                    let known = read(&e.claude("plugins/known_marketplaces.json"));
+                    assert!(known.get(&other.name).is_some(), "{case}");
+                    let s = read(&e.claude("settings.json"));
+                    assert!(s["extraKnownMarketplaces"].get(&other.name).is_some());
+                }
+            }
+            assert_eq!(
+                dump(&e.home),
+                before,
+                "{case} release_first={release_first}"
+            );
+        }
+    }
+}
+
+#[test]
+fn blank_files_are_restored_byte_for_byte() {
+    for blank in ["", " \n"] {
+        for file in [
+            "settings.json",
+            "plugins/installed_plugins.json",
+            "plugins/known_marketplaces.json",
+        ] {
+            let e = env();
+            fs::create_dir_all(e.claude("plugins")).unwrap();
+            fs::write(e.claude(file), blank).unwrap();
+            let before = dump(&e.home);
+            let a = e.apply("scn-proof", None, &real()).unwrap();
+            let mk = a.marketplace.clone().unwrap();
+            let b = e.apply("scn-proof-root", Some(&mk), &real()).unwrap();
+            // The registry keeps `version` while any plugin is in it.
+            e.remove(&a.record);
+            let inst = read(&e.claude("plugins/installed_plugins.json"));
+            assert_eq!(inst["version"], json!(2), "{file} {blank:?}");
+            assert_eq!(inst["plugins"].as_object().unwrap().len(), 1);
+            e.remove(&b.record);
+            e.release(&mk);
+            assert_eq!(dump(&e.home), before, "{file} {blank:?}");
+        }
+    }
+}
+
+#[test]
+fn a_crash_at_every_step_is_recoverable_from_the_persisted_record() {
+    for all in [false, true] {
+        for step in 1..=5u8 {
+            let e = env();
+            seed(&e, all);
+            let before = dump(&e.home);
+            let hooks = ApplyHooks {
+                after_step: Box::new(move |s| {
+                    if s == step {
+                        StepHook::Crash
+                    } else {
+                        StepHook::Go
+                    }
+                }),
+                settings_post_write: Box::new(|_| {}),
+            };
+            assert!(matches!(
+                e.apply("scn-proof", None, &hooks).unwrap_err(),
+                ApplyError::Crash
+            ));
+            assert_ne!(
+                dump(&e.home),
+                before,
+                "the crash left something at step {step}"
+            );
+            let mut p = e.persisted.borrow().clone().unwrap();
+            let mut aside = Vec::new();
+            remove_native(&e.home, &p.record, &mut p.ledger, &mut aside).unwrap();
+            release_marketplace(
+                &e.home,
+                p.marketplace.as_ref().unwrap(),
+                &mut p.ledger,
+                &mut aside,
+            )
+            .unwrap();
+            assert!(aside.is_empty(), "step {step}: {aside:?}");
+            assert_eq!(dump(&e.home), before, "all={all} step={step}");
+            // Removing again is a no-op.
+            remove_native(&e.home, &p.record, &mut p.ledger, &mut aside).unwrap();
+            assert_eq!(dump(&e.home), before);
+        }
+    }
+}
+
+#[test]
+fn nothing_is_written_when_the_record_cannot_be_saved() {
+    let e = env();
+    seed(&e, true);
+    let before = dump(&e.home);
+    let (desc, st) = e.staged("scn-proof");
+    let ledger = CreatedLedger::default();
+    let ctx = ApplyCtx {
+        home: &e.home,
+        now: NOW,
+        marketplace: None,
+        ledger: &ledger,
+        hooks: &real(),
+    };
+    let err =
+        apply_native(&ctx, &desc, &st, REPO, &mut |_| anyhow::bail!("disk full")).unwrap_err();
+    assert!(matches!(err, ApplyError::Failed { .. }));
+    assert_eq!(dump(&e.home), before);
+}
+
+#[test]
+fn the_record_is_complete_before_the_first_write() {
+    let e = env();
+    seed(&e, false);
+    let home = e.home.clone();
+    let before = dump(&home);
+    let (desc, st) = e.staged("scn-proof");
+    let ledger = CreatedLedger::default();
+    let ctx = ApplyCtx {
+        home: &home,
+        now: NOW,
+        marketplace: None,
+        ledger: &ledger,
+        hooks: &real(),
+    };
+    let seen = std::cell::RefCell::new(None);
+    let a = apply_native(&ctx, &desc, &st, REPO, &mut |a| {
+        assert_eq!(dump(&home), before, "persist runs before any write");
+        *seen.borrow_mut() = Some(a.clone());
+        Ok(())
+    })
+    .unwrap();
+    let seen = seen.borrow().clone().unwrap();
+    assert_eq!(seen.record, a.record);
+    assert_eq!(seen.marketplace, a.marketplace);
+    assert_eq!(seen.ledger, a.ledger);
+    // The ledger and records round trip through JSON.
+    let back: CreatedLedger =
+        serde_json::from_str(&serde_json::to_string(&a.ledger).unwrap()).unwrap();
+    assert_eq!(back, a.ledger);
+}
+
+#[test]
+fn a_hostile_marketplace_name_is_refused() {
+    let e = env();
+    let a = e.apply("scn-proof", None, &real()).unwrap();
+    let mut mk = a.marketplace.clone().unwrap();
+    mk.name = "../../evil".into();
+    let before = dump(&e.home);
+    match e.apply("scn-proof-root", Some(&mk), &real()).unwrap_err() {
+        ApplyError::Failed { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(dump(&e.home), before);
+    let mut aside = Vec::new();
+    assert!(release_marketplace(&e.home, &mk, &mut CreatedLedger::default(), &mut aside).is_err());
+    let mut rec = a.record.clone();
+    rec.native.as_mut().unwrap().marketplace = "a/b".into();
+    assert!(remove_native(&e.home, &rec, &mut CreatedLedger::default(), &mut aside).is_err());
+    assert_eq!(dump(&e.home), before);
+}
+
+#[test]
+fn a_record_cannot_point_edits_at_other_files() {
+    let e = env();
+    let a = e.apply("scn-proof", None, &real()).unwrap();
+    let mut rec = a.record.clone();
+    let victim = e.home.join("victim.json");
+    fs::write(&victim, "{\"enabledPlugins\":{\"x\":1}}").unwrap();
+    rec.edits[0].file = victim.to_string_lossy().into_owned();
+    let mut aside = Vec::new();
+    assert!(remove_native(&e.home, &rec, &mut CreatedLedger::default(), &mut aside).is_err());
+    assert_eq!(
+        fs::read_to_string(&victim).unwrap(),
+        "{\"enabledPlugins\":{\"x\":1}}"
+    );
+}
+
+#[test]
+fn a_trailing_slash_home_gives_identical_records() {
+    let a = {
+        let e = env();
+        let r = e.apply("scn-proof", None, &real()).unwrap();
+        (e.home.clone(), r)
+    };
+    let b = {
+        let e = env();
+        let slash = PathBuf::from(format!("{}/", e.home.display()));
+        let (desc, st) = e.staged("scn-proof");
+        let ledger = CreatedLedger::default();
+        let ctx = ApplyCtx {
+            home: &slash,
+            now: NOW,
+            marketplace: None,
+            ledger: &ledger,
+            hooks: &real(),
+        };
+        let r = apply_native(&ctx, &desc, &st, REPO, &mut |_| Ok(())).unwrap();
+        (e.home.clone(), r)
+    };
+    let norm = |home: &Path, r: &ClaudeApplied| {
+        serde_json::to_string(&(&r.record, &r.marketplace, &r.ledger))
+            .unwrap()
+            .replace(&home.to_string_lossy().to_string(), "<H>")
+    };
+    let (na, nb) = (norm(&a.0, &a.1), norm(&b.0, &b.1));
+    assert_eq!(na, nb);
+    assert!(!na.contains("//"));
+}
+
+#[test]
+fn no_empty_description_is_written_to_a_generated_plugin_json() {
+    let e = env();
+    let (mut desc, st) = e.staged("scn-proof");
+    // A dedicated plugin with no manifest and no description.
+    fs::remove_file(st.join(".claude-plugin/plugin.json")).unwrap();
+    desc.description = None;
+    e.apply_desc(&desc, &st, REPO, None, &real()).unwrap();
+    let pj = read(&e.claude(&format!(
+        "plugins/marketplaces/{M}/plugins/scn-proof/.claude-plugin/plugin.json"
+    )));
+    assert_eq!(pj, json!({"name": "scn-proof", "version": "1.0.0"}));
 }

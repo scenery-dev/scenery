@@ -301,8 +301,8 @@ fn insert_first(text: &str, obj: &Obj, key: &str, json: &str) -> String {
     format!("{}{piece}{}", &text[..at], &text[at..])
 }
 
-/// Remove member `i` of `obj` with its separating comma. When it is the first
-/// member and the whitespace before it equals the whitespace after its comma
+/// Remove member `i` of `obj` with its separating comma. When the whitespace
+/// before it equals the whitespace after its comma
 /// (and holds a newline), that whitespace goes too, which undoes
 /// [`insert_first`] exactly.
 fn remove_at(text: &str, obj: &Obj, i: usize) -> String {
@@ -311,9 +311,16 @@ fn remove_at(text: &str, obj: &Obj, i: usize) -> String {
     let after = skip_ws(b, m.val_end);
     let (from, to) = if b.get(after) == Some(&b',') {
         let next = &obj.members[i + 1];
-        let ws_a = &text[obj.open + 1..m.key_start];
+        // Whitespace in front of this member: after the object's `{` or after
+        // the previous member's comma.
+        let ws_from = if i == 0 {
+            obj.open + 1
+        } else {
+            skip_ws(b, obj.members[i - 1].val_end) + 1
+        };
+        let ws_a = &text[ws_from..m.key_start];
         let ws_b = &text[after + 1..next.key_start];
-        if i == 0 && ws_a.contains('\n') && ws_a == ws_b {
+        if ws_a.contains('\n') && ws_a == ws_b {
             (m.key_start, next.key_start)
         } else {
             (m.key_start, after + 1)

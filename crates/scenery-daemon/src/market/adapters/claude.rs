@@ -11,12 +11,12 @@ use sha2::{Digest, Sha256};
 
 use super::{
     absent_plan, all_parts, has_record, Blocked, ClientId, ClientPlan, ClientPlanner, ClientRecord,
-    ConfigEdit, Delivery, EditOp, MarketplaceRecord, NativeInstall, PartDelivery, PlanCtx,
-    SkipReason, Summary, WrittenPath,
+    ConfigEdit, CreatedLedger, Delivery, EditOp, MarketplaceRecord, NativeInstall, PartDelivery,
+    PlanCtx, SkipReason, Summary, WrittenPath,
 };
 use crate::managed_paths::local::fsops::{remove_any, set_aside_dir};
 use crate::managed_paths::local::json_edit::{
-    delete_if_empty_object, edit_file, read_member, EditError, MemberEdit,
+    delete_if_empty_object, edit_file, edit_text, read_member, EditError, MemberEdit,
 };
 use crate::managed_paths::plugin_marketplace::{
     copy_dir_recursive, installed_plugin_entry, known_marketplace_entry, settings_marketplace_entry,
@@ -187,6 +187,16 @@ impl ClientPlanner for ClaudeNativePlanner {
 }
 
 // ── Installer ────────────────────────────────────────────────────────────────
+//
+// Ownership model: one `CreatedLedger` per home, passed in and returned. It
+// records every folder, file, blank-file original and JSON parent Scenery made.
+// Removal never asks "did THIS plugin create it"; it asks "did Scenery create
+// it (ledger) and is it empty now". So any install order and any removal order
+// leaves the home as it was once the last Scenery item is gone.
+//
+// Crash safety: `apply_native` works out the whole record (every path, every
+// edit, the new ledger) before its first write and hands it to `persist`. The
+// removal functions skip anything that never happened.
 
 /// The Claude Code version the file shapes below were proven on, by running
 /// the real `claude` against a throwaway home (see the plan's Task 3 proof).
@@ -197,6 +207,8 @@ pub struct ApplyCtx<'a> {
     pub now: &'a str,
     /// The marketplace Scenery already made for this repo, if any.
     pub marketplace: Option<&'a MarketplaceRecord>,
+    /// What Scenery has created in this home so far.
+    pub ledger: &'a CreatedLedger,
     pub hooks: &'a ApplyHooks,
 }
 
@@ -232,11 +244,15 @@ pub enum ApplyError {
     Crash,
 }
 
-#[derive(Debug)]
+/// Everything one install intends to create. Handed to `persist` before the
+/// first write; on `Err` from `apply_native` the caller discards it.
+#[derive(Debug, Clone)]
 pub struct ClaudeApplied {
     pub record: ClientRecord,
     /// `Some` when this call created the marketplace.
     pub marketplace: Option<MarketplaceRecord>,
+    /// The home's ledger including this install.
+    pub ledger: CreatedLedger,
 }
 
 fn failed(message: impl Into<String>) -> ApplyError {
@@ -247,11 +263,41 @@ fn failed(message: impl Into<String>) -> ApplyError {
 
 const CHANGED_MSG: &str = "Claude Code changed its settings while Scenery was installing. Quit Claude Code and try again; nothing was changed.";
 
+/// The home without a trailing slash, `//` or `.` parts.
+fn norm_home(home: &Path) -> PathBuf {
+    home.components().collect()
+}
+
 fn label(home: &Path, p: &Path) -> String {
     match p.strip_prefix(home) {
         Ok(r) => format!("~/{}", r.display()),
         Err(_) => p.display().to_string(),
     }
+}
+
+/// A marketplace name Scenery may join into a path: one plain component.
+fn valid_marketplace_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !name.contains("..")
+}
+
+fn check_name(what: &str, v: &str) -> Result<(), String> {
+    if what == "marketplace" {
+        if !valid_marketplace_name(v) {
+            return Err(format!("The {what} name {v:?} is not usable."));
+        }
+        return Ok(());
+    }
+    scenery_core::safe_path::validate_single_component(what, v)
+        .map_err(|e| format!("The {what} {v:?} is not usable: {e}"))
 }
 
 fn edit_failure(home: &Path, file: &Path, e: EditError) -> ApplyError {
@@ -279,135 +325,175 @@ fn sha_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// How to take one thing back, in the order it was made.
+fn claude_dir(home: &Path) -> PathBuf {
+    ClientId::ClaudeCode.config_dir(home)
+}
+
+fn listing_bytes(v: &Value) -> Vec<u8> {
+    serde_json::to_vec_pretty(v).unwrap_or_default()
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+// -- Dry run of the JSON edits (no writes) --
+
+enum Before {
+    Absent,
+    Blank(Vec<u8>),
+    Existing,
+}
+
+struct Sim {
+    file: PathBuf,
+    text: String,
+    before: Before,
+    touched: bool,
+}
+
+fn open_sim(file: &Path) -> Result<Sim, EditError> {
+    let (text, before) = match fs::symlink_metadata(file) {
+        Err(_) => ("{}".to_string(), Before::Absent),
+        Ok(m) if m.file_type().is_symlink() => return Err(EditError::Symlink),
+        Ok(_) => {
+            let bytes = fs::read(file).map_err(|e| EditError::Io(e.to_string()))?;
+            let text = String::from_utf8(bytes.clone()).map_err(|_| EditError::NotUtf8)?;
+            if text.trim().is_empty() {
+                ("{}".to_string(), Before::Blank(bytes))
+            } else {
+                (text, Before::Existing)
+            }
+        }
+    };
+    Ok(Sim {
+        file: file.to_path_buf(),
+        text,
+        before,
+        touched: false,
+    })
+}
+
+struct Planner<'a> {
+    home: &'a Path,
+    sims: Vec<Sim>,
+    ledger: CreatedLedger,
+}
+
+impl Planner<'_> {
+    fn sim(&mut self, file: &Path) -> Result<usize, ApplyError> {
+        if let Some(i) = self.sims.iter().position(|x| x.file == file) {
+            return Ok(i);
+        }
+        let sim = open_sim(file).map_err(|e| edit_failure(self.home, file, e))?;
+        self.sims.push(sim);
+        Ok(self.sims.len() - 1)
+    }
+
+    fn was_blank_or_absent(&mut self, file: &Path) -> Result<bool, ApplyError> {
+        let i = self.sim(file)?;
+        Ok(!self.sims[i].touched && !matches!(self.sims[i].before, Before::Existing))
+    }
+
+    /// Plan one insert: the edit record, and what the ledger gains.
+    fn insert(
+        &mut self,
+        file: &Path,
+        path: &[&str],
+        value: &Value,
+    ) -> Result<ConfigEdit, ApplyError> {
+        let i = self.sim(file)?;
+        let (new_text, o) = edit_text(&self.sims[i].text, &MemberEdit::Insert { path, value })
+            .map_err(|e| edit_failure(self.home, file, e))?;
+        let first = !self.sims[i].touched;
+        let fs_ = s(file);
+        let mut created_file = false;
+        if first {
+            match &self.sims[i].before {
+                Before::Absent => {
+                    created_file = true;
+                    self.ledger.files.insert(fs_.clone());
+                }
+                Before::Blank(b) => {
+                    self.ledger
+                        .blanks
+                        .entry(fs_.clone())
+                        .or_insert_with(|| b.clone());
+                }
+                Before::Existing => {}
+            }
+        }
+        self.sims[i].text = new_text;
+        self.sims[i].touched = true;
+        let last = path.len() - 1;
+        for idx in (last - o.created_parents)..last {
+            self.ledger.members.insert((
+                fs_.clone(),
+                path[..=idx].iter().map(|x| x.to_string()).collect(),
+            ));
+        }
+        Ok(ConfigEdit {
+            file: fs_,
+            created_file,
+            op: EditOp::InsertMember {
+                path: path.iter().map(|x| x.to_string()).collect(),
+                value: value.clone(),
+                created_parents: o.created_parents,
+            },
+        })
+    }
+
+    /// A version seed insert: ledger only, no record edit.
+    fn seed_version(&mut self, file: &Path) -> Result<(), ApplyError> {
+        self.insert(file, &["version"], &json!(2))?;
+        self.ledger.seeded_version.insert(s(file));
+        Ok(())
+    }
+}
+
+/// Folders on the way to `dir` that do not exist yet, outermost first.
+fn missing_dirs(dir: &Path) -> Result<Vec<PathBuf>, ApplyError> {
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::metadata(cur) {
+            Ok(m) if m.is_dir() => break,
+            Ok(_) => {
+                return Err(failed(format!(
+                    "{} is not a folder, so Scenery left it alone.",
+                    cur.display()
+                )))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(cur.to_path_buf());
+                cur = cur
+                    .parent()
+                    .ok_or_else(|| failed("No folder to put the plugin in."))?;
+            }
+            Err(e) => return Err(failed(format!("Could not read a folder: {e}."))),
+        }
+    }
+    missing.reverse();
+    Ok(missing)
+}
+
+/// How to take back a tree or a rewritten file (edits and folders go through
+/// the ledger).
 enum Undo {
-    RemoveDirIfEmpty(PathBuf),
     RemoveTree(PathBuf),
     RestoreFile(PathBuf, Vec<u8>),
-    Edit {
-        file: PathBuf,
-        path: Vec<String>,
-        created_file: bool,
-        created_parents: usize,
-    },
 }
 
 fn run_undo(undo: Vec<Undo>) {
     for u in undo.into_iter().rev() {
         match u {
-            Undo::RemoveDirIfEmpty(p) => {
-                let _ = fs::remove_dir(p);
-            }
             Undo::RemoveTree(p) => {
                 let _ = remove_any(&p);
             }
             Undo::RestoreFile(p, bytes) => {
                 let _ = write_atomic(&p, &bytes, None);
             }
-            Undo::Edit {
-                file,
-                path,
-                created_file,
-                created_parents,
-            } => {
-                let p: Vec<&str> = path.iter().map(String::as_str).collect();
-                let _ = edit_file(
-                    &file,
-                    &MemberEdit::Remove {
-                        path: &p,
-                        drop_empty_parents: created_parents,
-                    },
-                    false,
-                    &|_| {},
-                );
-                if created_file {
-                    let _ = delete_if_empty_object(&file);
-                }
-            }
         }
-    }
-}
-
-/// What one apply has done so far, split by the record each part belongs to.
-struct Tx<'a> {
-    home: &'a Path,
-    undo: Vec<Undo>,
-    for_marketplace: bool,
-    mk_files: Vec<WrittenPath>,
-    mk_edits: Vec<ConfigEdit>,
-    cl_files: Vec<WrittenPath>,
-    cl_edits: Vec<ConfigEdit>,
-}
-
-impl<'a> Tx<'a> {
-    fn files(&mut self) -> &mut Vec<WrittenPath> {
-        if self.for_marketplace {
-            &mut self.mk_files
-        } else {
-            &mut self.cl_files
-        }
-    }
-
-    /// Create `dir` and every missing parent, recording each folder made.
-    fn ensure_dir(&mut self, dir: &Path) -> Result<(), ApplyError> {
-        let mut missing = Vec::new();
-        let mut cur = dir;
-        loop {
-            match fs::metadata(cur) {
-                Ok(m) if m.is_dir() => break,
-                Ok(_) => {
-                    return Err(failed(format!(
-                        "{} is not a folder, so Scenery left it alone.",
-                        label(self.home, cur)
-                    )))
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(cur.to_path_buf());
-                    cur = cur
-                        .parent()
-                        .ok_or_else(|| failed("No folder to put the plugin in."))?;
-                }
-                Err(e) => return Err(failed(format!("Could not read a folder: {e}."))),
-            }
-        }
-        for d in missing.into_iter().rev() {
-            fs::create_dir(&d)
-                .map_err(|e| failed(format!("Could not create {}: {e}.", label(self.home, &d))))?;
-            self.undo.push(Undo::RemoveDirIfEmpty(d.clone()));
-            self.files().push(WrittenPath {
-                path: d.to_string_lossy().into_owned(),
-                kind: "created_dir".into(),
-                hash: String::new(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Insert one member (creating the file when absent) and record it.
-    fn insert(&mut self, file: &Path, path: &[&str], value: &Value) -> Result<(), ApplyError> {
-        let o = edit_file(file, &MemberEdit::Insert { path, value }, true, &|_| {})
-            .map_err(|e| edit_failure(self.home, file, e))?;
-        self.undo.push(Undo::Edit {
-            file: file.to_path_buf(),
-            path: path.iter().map(|s| (*s).to_string()).collect(),
-            created_file: o.created_file,
-            created_parents: o.created_parents,
-        });
-        let edit = ConfigEdit {
-            file: file.to_string_lossy().into_owned(),
-            created_file: o.created_file,
-            op: EditOp::InsertMember {
-                path: path.iter().map(|s| (*s).to_string()).collect(),
-                value: value.clone(),
-                created_parents: o.created_parents,
-            },
-        };
-        if self.for_marketplace {
-            self.mk_edits.push(edit);
-        } else {
-            self.cl_edits.push(edit);
-        }
-        Ok(())
     }
 }
 
@@ -419,174 +505,90 @@ fn gate(ctx: &ApplyCtx, step: u8) -> Result<(), ApplyError> {
     }
 }
 
-fn claude_dir(home: &Path) -> PathBuf {
-    ClientId::ClaudeCode.config_dir(home)
-}
-
-fn tree_hash(dir: &Path) -> Result<String, ApplyError> {
-    tree_fingerprint(dir, &[])
-        .map_err(|e| failed(format!("Could not read the installed plugin: {e:#}")))
-}
-
-fn blank_or_absent(file: &Path) -> Result<bool, ApplyError> {
-    match fs::symlink_metadata(file) {
-        Err(_) => Ok(true),
-        Ok(m) if m.file_type().is_symlink() => Ok(false),
-        Ok(_) => Ok(fs::read(file)
-            .map(|b| String::from_utf8_lossy(&b).trim().is_empty())
-            .unwrap_or(false)),
+fn make_dirs(dirs: &[PathBuf]) -> Result<(), ApplyError> {
+    for d in dirs {
+        match fs::create_dir(d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(format!("Could not create {}: {e}.", d.display()))),
+        }
     }
+    Ok(())
 }
 
-fn listing_bytes(v: &Value) -> Vec<u8> {
-    serde_json::to_vec_pretty(v).unwrap_or_default()
+fn write_edit(home: &Path, ed: &ConfigEdit) -> Result<(), ApplyError> {
+    let EditOp::InsertMember { path, value, .. } = &ed.op;
+    let p: Vec<&str> = path.iter().map(String::as_str).collect();
+    let file = Path::new(&ed.file);
+    edit_file(file, &MemberEdit::Insert { path: &p, value }, true, &|_| {})
+        .map(|_| ())
+        .map_err(|e| edit_failure(home, file, e))
 }
 
 /// Install `desc` (already materialised at `staged`) into Claude Code as a
-/// plugin of a directory marketplace Scenery writes. See the plan for the
-/// step order; any failure takes the recorded steps back in reverse.
+/// plugin of a directory marketplace Scenery writes. The full record is built
+/// and passed to `persist` before anything is written; any failure after that
+/// takes everything back and returns `Failed` (the caller then drops the
+/// persisted record). `staged` gains a `plugin.json` when the plugin has none.
 pub fn apply_native(
     ctx: &ApplyCtx,
     desc: &PluginDescription,
     staged: &Path,
     repo_id: &str,
+    persist: &mut dyn FnMut(&ClaudeApplied) -> anyhow::Result<()>,
 ) -> Result<ClaudeApplied, ApplyError> {
-    let mut tx = Tx {
-        home: ctx.home,
-        undo: Vec::new(),
-        for_marketplace: false,
-        mk_files: Vec::new(),
-        mk_edits: Vec::new(),
-        cl_files: Vec::new(),
-        cl_edits: Vec::new(),
-    };
-    match apply_steps(ctx, desc, staged, repo_id, &mut tx) {
-        Ok(v) => Ok(v),
-        Err(ApplyError::Crash) => Err(ApplyError::Crash),
-        Err(e) => {
-            run_undo(std::mem::take(&mut tx.undo));
-            Err(e)
-        }
-    }
-}
-
-fn apply_steps(
-    ctx: &ApplyCtx,
-    desc: &PluginDescription,
-    staged: &Path,
-    repo_id: &str,
-    tx: &mut Tx,
-) -> Result<ClaudeApplied, ApplyError> {
-    let home = ctx.home;
+    let home = norm_home(ctx.home);
     let name = desc.name.as_str();
     let version = desc.version.as_str();
-    for (what, v) in [("plugin name", name), ("plugin version", version)] {
-        scenery_core::safe_path::validate_single_component(what, v)
-            .map_err(|e| failed(format!("The {what} is not usable: {e}")))?;
-    }
     let m = ctx
         .marketplace
         .map(|r| r.name.clone())
         .unwrap_or_else(|| marketplace_name(repo_id));
-    let plugins = claude_dir(home).join("plugins");
+    for (what, v) in [
+        ("plugin name", name),
+        ("plugin version", version),
+        ("marketplace", m.as_str()),
+    ] {
+        check_name(what, v).map_err(failed)?;
+    }
+    let plugins = claude_dir(&home).join("plugins");
     let mk_dir = plugins.join("marketplaces").join(&m);
-    let mk_str = mk_dir.to_string_lossy().into_owned();
+    let mk_str = s(&mk_dir);
     let listing = mk_dir.join(".claude-plugin").join("marketplace.json");
     let known_file = plugins.join("known_marketplaces.json");
     let installed_file = plugins.join("installed_plugins.json");
-    let settings_file = claude_dir(home).join("settings.json");
+    let settings_file = claude_dir(&home).join("settings.json");
     let key = format!("{name}@{m}");
-
-    // 1. The marketplace, when Scenery has none for this repo yet.
-    tx.for_marketplace = true;
-    let mut created_mk = false;
-    if ctx.marketplace.is_none() {
-        created_mk = true;
-        tx.ensure_dir(&plugins.join("marketplaces"))?;
-        if fs::symlink_metadata(&mk_dir).is_ok() {
-            return Err(failed(
-                "Claude Code's plugin folder already has a marketplace with Scenery's name for this repository. Scenery left it alone.",
-            ));
-        }
-        fs::create_dir(&mk_dir)
-            .map_err(|e| failed(format!("Could not create the marketplace folder: {e}.")))?;
-        tx.undo.push(Undo::RemoveTree(mk_dir.clone()));
-        fs::create_dir(mk_dir.join(".claude-plugin"))
-            .map_err(|e| failed(format!("Could not create the marketplace folder: {e}.")))?;
-        let bytes = listing_bytes(&json!({
-            "name": m,
-            "owner": {"name": "Scenery"},
-            "plugins": [],
-        }));
-        write_atomic(&listing, &bytes, Some(0o644))
-            .map_err(|e| failed(format!("Could not write the marketplace: {e}.")))?;
-        tx.mk_files.push(WrittenPath {
-            path: listing.to_string_lossy().into_owned(),
-            kind: "file".into(),
-            hash: sha_hex(&bytes),
-        });
-        let h = tree_hash(&mk_dir)?;
-        tx.mk_files.push(WrittenPath {
-            path: mk_str.clone(),
-            kind: "dir".into(),
-            hash: h,
-        });
-        tx.insert(
-            &known_file,
-            &[&m],
-            &known_marketplace_entry(&mk_str, ctx.now),
-        )?;
-        tx.insert(
-            &settings_file,
-            &["extraKnownMarketplaces", &m],
-            &settings_marketplace_entry(&mk_str),
-        )?;
-    }
-    gate(ctx, 1)?;
-
-    // 2. The plugin folder in the marketplace, and its listing.
-    tx.for_marketplace = false;
     let plugin_src = mk_dir.join("plugins").join(name);
-    tx.ensure_dir(&mk_dir.join("plugins"))?;
-    if fs::symlink_metadata(&plugin_src).is_ok() {
-        return Err(failed(
-            "The marketplace already has a folder for this plugin. Scenery left it alone.",
-        ));
-    }
-    tx.undo.push(Undo::RemoveTree(plugin_src.clone()));
-    copy_dir_recursive(staged, &plugin_src)
-        .map_err(|e| failed(format!("Could not copy the plugin: {e:#}")))?;
+    let cache_name = plugins.join("cache").join(&m).join(name);
+    let cache = cache_name.join(version);
+    let cache_str = s(&cache);
+    let created_mk = ctx.marketplace.is_none();
+
+    // -- Everything that will exist, worked out first. --
+    // The plugin tree (a manifest is generated when it has none).
     let strict_false = desc.entry.get("strict").and_then(Value::as_bool) == Some(false);
-    let has_manifest = plugin_src
-        .join(".claude-plugin")
-        .join("plugin.json")
-        .is_file();
-    if !has_manifest && !strict_false {
-        fs::create_dir_all(plugin_src.join(".claude-plugin"))
-            .map_err(|e| failed(format!("Could not write the plugin manifest: {e}.")))?;
-        let manifest = json!({
-            "name": name,
-            "version": version,
-            "description": desc.description.clone().unwrap_or_default(),
-        });
-        write_atomic(
-            &plugin_src.join(".claude-plugin").join("plugin.json"),
-            &listing_bytes(&manifest),
-            Some(0o644),
-        )
-        .map_err(|e| failed(format!("Could not write the plugin manifest: {e}.")))?;
+    let manifest = staged.join(".claude-plugin").join("plugin.json");
+    if !manifest.is_file() && !strict_false {
+        fs::create_dir_all(staged.join(".claude-plugin"))
+            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
+        let mut pj = Map::new();
+        pj.insert("name".into(), json!(name));
+        pj.insert("version".into(), json!(version));
+        if let Some(d) = &desc.description {
+            pj.insert("description".into(), json!(d));
+        }
+        write_atomic(&manifest, &listing_bytes(&Value::Object(pj)), Some(0o644))
+            .map_err(|e| failed(format!("Could not prepare the plugin manifest: {e}.")))?;
     }
-    let src_hash = tree_hash(&plugin_src)?;
-    tx.cl_files.push(WrittenPath {
-        path: plugin_src.to_string_lossy().into_owned(),
-        kind: "dir".into(),
-        hash: src_hash,
-    });
-    let old = fs::read(&listing)
-        .map_err(|_| failed("Scenery's marketplace file is missing, so nothing was installed."))?;
-    let mut doc: Value = serde_json::from_slice(&old).map_err(|_| {
-        failed("Scenery's marketplace file is not readable, so nothing was installed.")
-    })?;
+    let tree_hash = tree_fingerprint(staged, &[])
+        .map_err(|e| failed(format!("Could not read the plugin: {e:#}")))?;
+    // The marketplace listing.
+    let initial_listing = listing_bytes(&json!({
+        "name": m,
+        "owner": {"name": "Scenery"},
+        "plugins": [],
+    }));
     let mut entry = Map::new();
     entry.insert("name".into(), json!(name));
     if let Some(d) = &desc.description {
@@ -597,76 +599,269 @@ fn apply_steps(
     for (k, v) in &desc.entry {
         entry.insert(k.clone(), v.clone());
     }
+    // Folders.
+    let mut dirs_mk: Vec<PathBuf> = Vec::new();
+    let mut dirs_plugin: Vec<PathBuf> = Vec::new();
+    let mut dirs_cache: Vec<PathBuf> = Vec::new();
+    if created_mk {
+        dirs_mk = missing_dirs(&plugins.join("marketplaces"))?;
+    }
+    if !created_mk || mk_dir.is_dir() {
+        dirs_plugin = missing_dirs(&mk_dir.join("plugins"))?;
+    }
+    dirs_cache.extend(missing_dirs(&cache_name)?);
+    // JSON edits, in the order they are written.
+    let mut pl = Planner {
+        home: &home,
+        sims: Vec::new(),
+        ledger: ctx.ledger.clone(),
+    };
+    let mut mk_edits = Vec::new();
+    let mut cl_edits = Vec::new();
+    let installed_value = installed_plugin_entry(&cache_str, version, ctx.now);
+    if created_mk {
+        mk_edits.push(pl.insert(
+            &known_file,
+            &[&m],
+            &known_marketplace_entry(&mk_str, ctx.now),
+        )?);
+        mk_edits.push(pl.insert(
+            &settings_file,
+            &["extraKnownMarketplaces", &m],
+            &settings_marketplace_entry(&mk_str),
+        )?);
+    }
+    let seed = pl.was_blank_or_absent(&installed_file)?;
+    if seed {
+        pl.seed_version(&installed_file)?;
+    }
+    cl_edits.push(pl.insert(&installed_file, &["plugins", &key], &installed_value)?);
+    cl_edits.push(pl.insert(&settings_file, &["enabledPlugins", &key], &json!(true))?);
+    let mut ledger = pl.ledger;
+    for d in dirs_mk.iter().chain(&dirs_plugin).chain(&dirs_cache) {
+        ledger.dirs.insert(s(d));
+    }
+    // A marketplace folder made now holds `plugins/`; it goes with the folder.
+    ledger
+        .dirs
+        .retain(|d| !(created_mk && Path::new(d).starts_with(&mk_dir)));
+    let record = ClientRecord {
+        client: ClientId::ClaudeCode,
+        delivery: Delivery::Native,
+        status: "installed".into(),
+        enabled: true,
+        files: vec![
+            WrittenPath {
+                path: s(&plugin_src),
+                kind: "dir".into(),
+                hash: tree_hash.clone(),
+            },
+            WrittenPath {
+                path: cache_str.clone(),
+                kind: "dir".into(),
+                hash: tree_hash,
+            },
+        ],
+        edits: cl_edits,
+        skipped: Vec::new(),
+        native: Some(NativeInstall {
+            marketplace: m.clone(),
+            key: key.clone(),
+            version: version.to_string(),
+        }),
+    };
+    let marketplace = created_mk.then(|| MarketplaceRecord {
+        name: m.clone(),
+        repo: repo_id.to_string(),
+        dir: mk_str.clone(),
+        files: vec![WrittenPath {
+            path: s(&listing),
+            kind: "file".into(),
+            hash: sha_hex(&initial_listing),
+        }],
+        edits: mk_edits,
+    });
+    let applied = ClaudeApplied {
+        record,
+        marketplace,
+        ledger,
+    };
+    persist(&applied).map_err(|e| {
+        failed(format!(
+            "Scenery could not save its record, so nothing was installed: {e:#}"
+        ))
+    })?;
+
+    // -- The writes. --
+    let mut undo: Vec<Undo> = Vec::new();
+    let result = write_all(
+        ctx,
+        &home,
+        &applied,
+        WriteArgs {
+            created_mk,
+            seed,
+            mk_dir: &mk_dir,
+            listing: &listing,
+            initial_listing: &initial_listing,
+            plugin_src: &plugin_src,
+            cache: &cache,
+            staged,
+            entry,
+            name,
+            dirs: [&dirs_mk, &dirs_plugin, &dirs_cache],
+            installed_file: &installed_file,
+            settings_file: &settings_file,
+            known_file: &known_file,
+            key: &key,
+            m: &m,
+            mk_str: &mk_str,
+            installed_value: &installed_value,
+        },
+        &mut undo,
+    );
+    match result {
+        Ok(()) => Ok(applied),
+        Err(ApplyError::Crash) => Err(ApplyError::Crash),
+        Err(e) => {
+            run_undo(undo);
+            let mut ledger = applied.ledger.clone();
+            let mut errors = Vec::new();
+            roll_back_edits(&home, &applied, &mut ledger, &mut errors);
+            Err(e)
+        }
+    }
+}
+
+struct WriteArgs<'a> {
+    created_mk: bool,
+    seed: bool,
+    mk_dir: &'a Path,
+    listing: &'a Path,
+    initial_listing: &'a [u8],
+    plugin_src: &'a Path,
+    cache: &'a Path,
+    staged: &'a Path,
+    entry: Map<String, Value>,
+    name: &'a str,
+    dirs: [&'a Vec<PathBuf>; 3],
+    installed_file: &'a Path,
+    settings_file: &'a Path,
+    known_file: &'a Path,
+    key: &'a str,
+    m: &'a str,
+    mk_str: &'a str,
+    installed_value: &'a Value,
+}
+
+fn write_all(
+    ctx: &ApplyCtx,
+    home: &Path,
+    applied: &ClaudeApplied,
+    a: WriteArgs,
+    undo: &mut Vec<Undo>,
+) -> Result<(), ApplyError> {
+    let wfail = |what: &str, e: &dyn std::fmt::Display| failed(format!("Could not {what}: {e}."));
+    // 1. The marketplace, when Scenery has none for this repo yet.
+    if let Some(mk) = &applied.marketplace {
+        make_dirs(a.dirs[0])?;
+        if fs::symlink_metadata(a.mk_dir).is_ok() {
+            return Err(failed(
+                "Claude Code's plugin folder already has a marketplace with Scenery's name for this repository. Scenery left it alone.",
+            ));
+        }
+        fs::create_dir(a.mk_dir).map_err(|e| wfail("create the marketplace folder", &e))?;
+        undo.push(Undo::RemoveTree(a.mk_dir.to_path_buf()));
+        fs::create_dir(a.mk_dir.join(".claude-plugin"))
+            .map_err(|e| wfail("create the marketplace folder", &e))?;
+        write_atomic(a.listing, a.initial_listing, Some(0o644))
+            .map_err(|e| wfail("write the marketplace", &e))?;
+        for ed in &mk.edits {
+            write_edit(home, ed)?;
+        }
+    }
+    gate(ctx, 1)?;
+
+    // 2. The plugin folder in the marketplace, and its listing.
+    make_dirs(a.dirs[1])?;
+    if fs::symlink_metadata(a.plugin_src).is_ok() {
+        return Err(failed(
+            "The marketplace already has a folder for this plugin. Scenery left it alone.",
+        ));
+    }
+    undo.push(Undo::RemoveTree(a.plugin_src.to_path_buf()));
+    copy_dir_recursive(a.staged, a.plugin_src)
+        .map_err(|e| wfail("copy the plugin", &format!("{e:#}")))?;
+    let old = fs::read(a.listing)
+        .map_err(|_| failed("Scenery's marketplace file is missing, so nothing was installed."))?;
+    let mut doc: Value = serde_json::from_slice(&old).map_err(|_| {
+        failed("Scenery's marketplace file is not readable, so nothing was installed.")
+    })?;
     let arr = doc
         .get_mut("plugins")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| {
             failed("Scenery's marketplace file has no plugin list, so nothing was installed.")
         })?;
-    arr.retain(|p| p.get("name").and_then(Value::as_str) != Some(name));
-    arr.push(Value::Object(entry));
-    tx.undo.push(Undo::RestoreFile(listing.clone(), old));
-    write_atomic(&listing, &listing_bytes(&doc), None)
-        .map_err(|e| failed(format!("Could not update the marketplace: {e}.")))?;
+    arr.retain(|p| p.get("name").and_then(Value::as_str) != Some(a.name));
+    arr.push(Value::Object(a.entry));
+    undo.push(Undo::RestoreFile(a.listing.to_path_buf(), old));
+    write_atomic(a.listing, &listing_bytes(&doc), None)
+        .map_err(|e| wfail("update the marketplace", &e))?;
     gate(ctx, 2)?;
 
     // 3. The install cache.
-    let cache_name = plugins.join("cache").join(&m).join(name);
-    let cache = cache_name.join(version);
-    tx.ensure_dir(&cache_name)?;
-    if fs::symlink_metadata(&cache).is_ok() {
+    make_dirs(a.dirs[2])?;
+    if fs::symlink_metadata(a.cache).is_ok() {
         return Err(failed(
             "Claude Code's plugin cache already has this version. Scenery left it alone.",
         ));
     }
-    tx.undo.push(Undo::RemoveTree(cache.clone()));
-    copy_dir_recursive(&plugin_src, &cache)
-        .map_err(|e| failed(format!("Could not fill the plugin cache: {e:#}")))?;
-    let cache_hash = tree_hash(&cache)?;
-    tx.cl_files.push(WrittenPath {
-        path: cache.to_string_lossy().into_owned(),
-        kind: "dir".into(),
-        hash: cache_hash,
-    });
+    undo.push(Undo::RemoveTree(a.cache.to_path_buf()));
+    copy_dir_recursive(a.plugin_src, a.cache)
+        .map_err(|e| wfail("fill the plugin cache", &format!("{e:#}")))?;
     gate(ctx, 3)?;
 
     // 4. The installed-plugins registry.
-    let cache_str = cache.to_string_lossy().into_owned();
-    let installed_value = installed_plugin_entry(&cache_str, version, ctx.now);
-    if blank_or_absent(&installed_file)? {
-        tx.insert(&installed_file, &["version"], &json!(2))?;
+    if a.seed {
+        edit_file(
+            a.installed_file,
+            &MemberEdit::Insert {
+                path: &["version"],
+                value: &json!(2),
+            },
+            true,
+            &|_| {},
+        )
+        .map_err(|e| edit_failure(home, a.installed_file, e))?;
     }
-    tx.insert(&installed_file, &["plugins", &key], &installed_value)?;
+    write_edit(home, &applied.record.edits[0])?;
     gate(ctx, 4)?;
 
     // 5. Enable it.
-    tx.insert(&settings_file, &["enabledPlugins", &key], &json!(true))?;
-    (ctx.hooks.settings_post_write)(&settings_file);
+    write_edit(home, &applied.record.edits[1])?;
+    (ctx.hooks.settings_post_write)(a.settings_file);
     gate(ctx, 5)?;
 
     // 6. Claude Code (or anyone) must not have rewritten what was written.
     let mut expect: Vec<(&Path, Vec<&str>, Value)> = vec![
         (
-            &installed_file,
-            vec!["plugins", key.as_str()],
-            installed_value,
+            a.installed_file,
+            vec!["plugins", a.key],
+            a.installed_value.clone(),
         ),
-        (
-            &settings_file,
-            vec!["enabledPlugins", key.as_str()],
-            json!(true),
-        ),
+        (a.settings_file, vec!["enabledPlugins", a.key], json!(true)),
     ];
-    if created_mk {
+    if a.created_mk {
         expect.push((
-            &known_file,
-            vec![m.as_str()],
-            known_marketplace_entry(&mk_str, ctx.now),
+            a.known_file,
+            vec![a.m],
+            known_marketplace_entry(a.mk_str, ctx.now),
         ));
         expect.push((
-            &settings_file,
-            vec!["extraKnownMarketplaces", m.as_str()],
-            settings_marketplace_entry(&mk_str),
+            a.settings_file,
+            vec!["extraKnownMarketplaces", a.m],
+            settings_marketplace_entry(a.mk_str),
         ));
     }
     for (file, path, want) in expect {
@@ -675,73 +870,153 @@ fn apply_steps(
             _ => return Err(failed(CHANGED_MSG)),
         }
     }
+    Ok(())
+}
 
-    let record = ClientRecord {
-        client: ClientId::ClaudeCode,
-        delivery: Delivery::Native,
-        status: "installed".into(),
-        enabled: true,
-        files: std::mem::take(&mut tx.cl_files),
-        edits: std::mem::take(&mut tx.cl_edits),
-        skipped: Vec::new(),
-        native: Some(NativeInstall {
-            marketplace: m.clone(),
-            key,
-            version: version.to_string(),
-        }),
-    };
-    let marketplace = created_mk.then(|| MarketplaceRecord {
-        name: m,
-        repo: repo_id.to_string(),
-        dir: mk_str,
-        files: std::mem::take(&mut tx.mk_files),
-        edits: std::mem::take(&mut tx.mk_edits),
-    });
-    Ok(ClaudeApplied {
-        record,
-        marketplace,
-    })
+/// Undo every recorded edit of a failed install, then sweep the folders it made.
+fn roll_back_edits(
+    home: &Path,
+    a: &ClaudeApplied,
+    ledger: &mut CreatedLedger,
+    errors: &mut Vec<String>,
+) {
+    for ed in a.record.edits.iter().rev() {
+        if let Err(m) = undo_edit(home, ed, ledger) {
+            errors.push(m);
+        }
+    }
+    if let Some(mk) = &a.marketplace {
+        for ed in mk.edits.iter().rev() {
+            if let Err(m) = undo_edit(home, ed, ledger) {
+                errors.push(m);
+            }
+        }
+    }
+    sweep_dirs(home, ledger);
 }
 
 // ── Removal ──────────────────────────────────────────────────────────────────
 
-/// Take one recorded insert back. `Err` is a plain sentence.
-fn undo_edit(home: &Path, ed: &ConfigEdit) -> Result<(), String> {
-    let EditOp::InsertMember {
-        path,
-        created_parents,
-        ..
-    } = &ed.op;
-    let file = Path::new(&ed.file);
-    let p: Vec<&str> = path.iter().map(String::as_str).collect();
-    // The `version` Scenery seeded into a registry it created stays while
-    // other plugins are still listed in it.
-    if ed.created_file && p == ["version"] {
-        if let Ok(Some(Value::Object(m))) = read_member(file, &["plugins"]) {
-            if !m.is_empty() {
-                return Ok(());
-            }
-        }
-    }
+/// A record may only name the three JSON files Scenery edits.
+fn allowed_file(home: &Path, file: &str) -> bool {
+    let c = claude_dir(home);
+    [
+        c.join("settings.json"),
+        c.join("plugins").join("installed_plugins.json"),
+        c.join("plugins").join("known_marketplaces.json"),
+    ]
+    .iter()
+    .any(|p| p == Path::new(file))
+}
+
+fn remove_member(file: &Path, path: &[&str]) -> Result<(), EditError> {
     edit_file(
         file,
         &MemberEdit::Remove {
-            path: &p,
-            drop_empty_parents: *created_parents,
+            path,
+            drop_empty_parents: 0,
         },
         false,
         &|_| {},
     )
-    .map_err(|e| e.message(&label(home, file)))?;
-    if ed.created_file {
-        delete_if_empty_object(file).map_err(|e| e.message(&label(home, file)))?;
+    .map(|_| ())
+}
+
+fn is_empty_obj(file: &Path, path: &[&str]) -> Option<bool> {
+    match read_member(file, path) {
+        Ok(None) => None,
+        Ok(Some(Value::Object(m))) => Some(m.is_empty()),
+        _ => Some(false),
+    }
+}
+
+/// Take one recorded insert back, then whatever Scenery made around it that is
+/// now empty. Anything absent is skipped. `Err` is a plain sentence.
+fn undo_edit(home: &Path, ed: &ConfigEdit, ledger: &mut CreatedLedger) -> Result<(), String> {
+    if !allowed_file(home, &ed.file) {
+        return Err(
+            "A Scenery record names a file Scenery does not edit, so it was left alone.".into(),
+        );
+    }
+    let EditOp::InsertMember { path, .. } = &ed.op;
+    let file = Path::new(&ed.file);
+    let lbl = label(home, file);
+    let fail = |e: EditError| e.message(&lbl);
+    let p: Vec<&str> = path.iter().map(String::as_str).collect();
+    remove_member(file, &p).map_err(fail)?;
+    // Parents Scenery made, deepest first, once empty.
+    for idx in (0..p.len().saturating_sub(1)).rev() {
+        let key = (ed.file.clone(), path[..=idx].to_vec());
+        if !ledger.members.contains(&key) {
+            continue;
+        }
+        match is_empty_obj(file, &p[..=idx]) {
+            Some(true) => {
+                remove_member(file, &p[..=idx]).map_err(fail)?;
+                ledger.members.remove(&key);
+            }
+            Some(false) => {}
+            None => {
+                ledger.members.remove(&key);
+            }
+        }
+    }
+    // `version` Scenery seeded goes once the registry holds nothing.
+    if ledger.seeded_version.contains(&ed.file) {
+        match is_empty_obj(file, &["plugins"]) {
+            None | Some(true) => {
+                remove_member(file, &["version"]).map_err(fail)?;
+                ledger.seeded_version.remove(&ed.file);
+            }
+            Some(false) => {}
+        }
+    }
+    // The file itself, once it is `{}` again.
+    if is_empty_obj_file(file) {
+        if ledger.files.contains(&ed.file) {
+            // Re-reads the file right before unlinking it.
+            if delete_if_empty_object(file).map_err(fail)? {
+                ledger.files.remove(&ed.file);
+            }
+        } else if let Some(bytes) = ledger.blanks.get(&ed.file).cloned() {
+            write_atomic(file, &bytes, None)
+                .map_err(|e| format!("Could not restore {lbl}: {e}."))?;
+            ledger.blanks.remove(&ed.file);
+        }
     }
     Ok(())
 }
 
-fn drop_created_dirs(files: &[WrittenPath]) {
-    for w in files.iter().rev().filter(|w| w.kind == "created_dir") {
-        let _ = fs::remove_dir(&w.path);
+fn is_empty_obj_file(file: &Path) -> bool {
+    if fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v.as_object().is_some_and(Map::is_empty))
+}
+
+/// Remove the folders Scenery made that are empty now, innermost first.
+fn sweep_dirs(home: &Path, ledger: &mut CreatedLedger) {
+    let mut all: Vec<String> = ledger.dirs.iter().cloned().collect();
+    all.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    for d in all {
+        let p = Path::new(&d);
+        if !p.starts_with(home) {
+            ledger.dirs.remove(&d);
+            continue;
+        }
+        match fs::read_dir(p) {
+            Ok(mut r) => {
+                if r.next().is_none() && fs::remove_dir(p).is_ok() {
+                    ledger.dirs.remove(&d);
+                }
+            }
+            Err(_) => {
+                ledger.dirs.remove(&d);
+            }
+        }
     }
 }
 
@@ -776,21 +1051,27 @@ fn set_aside_str(
     set_aside: &mut Vec<String>,
 ) -> Result<(), String> {
     let kept = set_aside_dir(home, slug, from).map_err(|e| format!("{e:#}"))?;
-    set_aside.push(kept.to_string_lossy().into_owned());
+    set_aside.push(s(&kept));
     Ok(())
 }
 
-/// Take a plugin installed by [`apply_native`] back out of Claude Code.
+/// Take a plugin installed by [`apply_native`] back out of Claude Code. Steps
+/// that never happened (a crash) are skipped.
 pub fn remove_native(
     home: &Path,
     rec: &ClientRecord,
+    ledger: &mut CreatedLedger,
     set_aside: &mut Vec<String>,
 ) -> Result<(), String> {
+    let home = norm_home(home);
     let Some(nat) = &rec.native else {
         return Err("This record is not a native Claude Code install.".into());
     };
     let name = nat.key.split('@').next().unwrap_or_default().to_string();
-    let plugins = claude_dir(home).join("plugins");
+    check_name("marketplace", &nat.marketplace)?;
+    check_name("plugin name", &name)?;
+    check_name("plugin version", &nat.version)?;
+    let plugins = claude_dir(&home).join("plugins");
     let mk_dir = plugins.join("marketplaces").join(&nat.marketplace);
     let plugin_src = mk_dir.join("plugins").join(&name);
     let cache = plugins
@@ -801,7 +1082,7 @@ pub fn remove_native(
     let mut errors: Vec<String> = Vec::new();
 
     for ed in rec.edits.iter().rev() {
-        if let Err(m) = undo_edit(home, ed) {
+        if let Err(m) = undo_edit(&home, ed, ledger) {
             errors.push(m);
         }
     }
@@ -821,7 +1102,7 @@ pub fn remove_native(
         let r = if unchanged {
             remove_any(&plugin_src).map_err(|e| format!("Could not remove the plugin folder: {e}."))
         } else {
-            set_aside_str(home, &format!("{name}-plugin"), &plugin_src, set_aside)
+            set_aside_str(&home, &format!("{name}-plugin"), &plugin_src, set_aside)
         };
         if let Err(m) = r {
             errors.push(m);
@@ -833,7 +1114,7 @@ pub fn remove_native(
     ) {
         errors.push(m);
     }
-    drop_created_dirs(&rec.files);
+    sweep_dirs(&home, ledger);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -847,27 +1128,33 @@ pub fn remove_native(
 pub fn release_marketplace(
     home: &Path,
     mk: &MarketplaceRecord,
+    ledger: &mut CreatedLedger,
     set_aside: &mut Vec<String>,
 ) -> Result<(), String> {
+    let home = norm_home(home);
+    check_name("marketplace", &mk.name)?;
+    let dir = claude_dir(&home)
+        .join("plugins")
+        .join("marketplaces")
+        .join(&mk.name);
     let mut errors: Vec<String> = Vec::new();
     for ed in mk.edits.iter().rev() {
-        if let Err(m) = undo_edit(home, ed) {
+        if let Err(m) = undo_edit(&home, ed, ledger) {
             errors.push(m);
         }
     }
-    let dir = Path::new(&mk.dir);
-    if present(dir) {
-        if only_ours(dir, &mk.name) {
-            if let Err(e) = remove_any(dir) {
+    if present(&dir) {
+        if only_ours(&dir, &mk.name) {
+            if let Err(e) = remove_any(&dir) {
                 errors.push(format!("Could not remove the marketplace folder: {e}."));
             }
         } else if let Err(m) =
-            set_aside_str(home, &format!("{}-marketplace", mk.name), dir, set_aside)
+            set_aside_str(&home, &format!("{}-marketplace", mk.name), &dir, set_aside)
         {
             errors.push(m);
         }
     }
-    drop_created_dirs(&mk.files);
+    sweep_dirs(&home, ledger);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -921,10 +1208,11 @@ fn only_ours(dir: &Path, name: &str) -> bool {
 
 /// Turn the installed plugin on or off in Claude Code's settings.
 pub fn set_native_enabled(home: &Path, rec: &mut ClientRecord, on: bool) -> Result<(), String> {
+    let home = norm_home(home);
     let Some(nat) = &rec.native else {
         return Err("This record is not a native Claude Code install.".into());
     };
-    let file = claude_dir(home).join("settings.json");
+    let file = claude_dir(&home).join("settings.json");
     let value = json!(on);
     edit_file(
         &file,
@@ -935,7 +1223,7 @@ pub fn set_native_enabled(home: &Path, rec: &mut ClientRecord, on: bool) -> Resu
         false,
         &|_| {},
     )
-    .map_err(|e| e.message(&label(home, &file)))?;
+    .map_err(|e| e.message(&label(&home, &file)))?;
     rec.enabled = on;
     Ok(())
 }

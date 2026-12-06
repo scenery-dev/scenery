@@ -531,3 +531,31 @@ fn shared_created_parent_round_trips_to_the_original_bytes() {
     let (d, _) = rm(&c, &[EP, "a@m"], oa.created_parents);
     assert_eq!(d, src);
 }
+
+#[test]
+fn stacked_inserts_come_out_in_any_order_to_the_original_bytes() {
+    for src in [
+        "{\n  \"model\": \"x\"\n}\n",
+        "{ \"model\": 1 }",
+        "{\"model\":1}",
+        "{\n    \"m\" : 1 ,\n  \"n\": 2\n}",
+    ] {
+        let (a, _) = ins(src, &["pa"], json!(1));
+        let (b, _) = ins(&a, &["pb"], json!(2));
+        let (c, _) = ins(&b, &["pc"], json!(3));
+        for order in [
+            ["pa", "pb", "pc"],
+            ["pa", "pc", "pb"],
+            ["pb", "pa", "pc"],
+            ["pb", "pc", "pa"],
+            ["pc", "pa", "pb"],
+            ["pc", "pb", "pa"],
+        ] {
+            let mut cur = c.clone();
+            for k in order {
+                cur = rm(&cur, &[k], 0).0;
+            }
+            assert_eq!(cur, src, "order {order:?}");
+        }
+    }
+}

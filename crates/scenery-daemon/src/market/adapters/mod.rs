@@ -1,7 +1,7 @@
 //! Per-client plans for installing one plugin. A planner reads files and
 //! writes nothing; the installers (later tasks) act on the same shapes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use scenery_core::basic_check::CheckResult;
@@ -269,7 +269,7 @@ pub(crate) fn absent_plan(client: ClientId, desc: &PluginDescription) -> ClientP
 pub struct WrittenPath {
     /// Absolute.
     pub path: String,
-    /// "file" | "dir" | "created_dir" (a folder Scenery made, removed when empty)
+    /// "file" | "dir"
     pub kind: String,
     /// sha256, or the tree hash at write time.
     pub hash: String,
@@ -334,6 +334,25 @@ pub struct MarketplaceRecord {
     pub dir: String,
     pub files: Vec<WrittenPath>,
     pub edits: Vec<ConfigEdit>,
+}
+
+/// What Scenery itself created in one home, kept once per home (not per
+/// plugin) so the fact survives removal of the item that first created it:
+/// when an item is removed, a folder, file or JSON parent goes only if it is
+/// in the ledger AND it is now empty. Paths are absolute strings.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq, Debug)]
+pub struct CreatedLedger {
+    /// Folders Scenery made.
+    pub dirs: BTreeSet<String>,
+    /// Files that did not exist; deleted once they are `{}` again.
+    pub files: BTreeSet<String>,
+    /// Files that were blank: their original bytes, written back once the
+    /// file is `{}` again.
+    pub blanks: BTreeMap<String, Vec<u8>>,
+    /// `(file, path)` of JSON objects Scenery made inside a file.
+    pub members: BTreeSet<(String, Vec<String>)>,
+    /// Registry files where Scenery added `"version"`.
+    pub seeded_version: BTreeSet<String>,
 }
 
 #[cfg(test)]
