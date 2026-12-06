@@ -202,11 +202,12 @@ fn fold_market_plugins(
             && !(i.kind == "skill" && i.client == "shared" && part_skills.contains(&i.id))
     });
     for p in installs {
-        items.push(plugin_item(home, root, &p));
+        items.push(plugin_item(conn, home, root, &p));
     }
 }
 
 fn plugin_item(
+    conn: &Connection,
     home: &Path,
     root: Option<&Path>,
     p: &super::local::MarketPluginInstall,
@@ -221,23 +222,71 @@ fn plugin_item(
     let has_claude = rec.clients.iter().any(|c| c.native.is_some());
     let shared = home.join(".agents").join("skills");
     let shown = |path: &Path| mask(&path.to_string_lossy(), home);
-    let check = if has_claude && claude_dir.is_dir() {
-        check_tree(&claude_dir)
-    } else {
-        let trees: Vec<PathBuf> = rec
-            .shared_skills
-            .iter()
-            .map(|s| {
-                let live = shared.join(s);
-                match root {
-                    Some(r) if !live.exists() => r.join("disabled").join(s),
-                    _ => live,
+    // What is hashed and checked is what the AI client loads: Claude Code's
+    // cache folder when it has a native install, else the part skills.
+    let cache = rec.clients.iter().find_map(|c| c.native.as_ref()).map(|n| {
+        home.join(".claude/plugins/cache")
+            .join(&n.marketplace)
+            .join(&rec.name)
+            .join(&n.version)
+    });
+    let (check, content_hash, unchanged) = match cache {
+        Some(cache) => {
+            let live = cache
+                .is_dir()
+                .then(|| scenery_core::safe_copy::tree_fingerprint(&cache, &[]).ok())
+                .flatten();
+            let written = rec
+                .clients
+                .iter()
+                .flat_map(|c| &c.files)
+                .any(|w| Path::new(&w.path) == cache && Some(&w.hash) == live.as_ref());
+            let check = if cache.is_dir() {
+                check_tree(&cache)
+            } else {
+                not_checked()
+            };
+            (check, live, written)
+        }
+        None => {
+            let installs: Vec<_> = super::local::market_installs(conn)
+                .into_iter()
+                .filter(|m| m.provenance.part_of.as_deref() == Some(p.row_id.as_str()))
+                .collect();
+            let trees: Vec<PathBuf> = installs
+                .iter()
+                .map(|m| {
+                    let live = shared.join(&m.slug);
+                    match root {
+                        Some(r) if !live.exists() => r.join("disabled").join(&m.slug),
+                        _ => live,
+                    }
+                })
+                .filter(|t| t.is_dir())
+                .collect();
+            let hash = (!trees.is_empty() && trees.len() == installs.len()).then(|| {
+                use sha2::{Digest, Sha256};
+                let mut h = Sha256::new();
+                for (m, t) in installs.iter().zip(&trees) {
+                    let one = scenery_core::skill_tree::survey_full(t)
+                        .map(|s| s.tree_hash)
+                        .unwrap_or_default();
+                    h.update(format!("{}:{one}\n", m.slug));
                 }
-            })
-            .filter(|t| t.is_dir())
-            .collect();
-        merge_checks(trees.iter().map(|t| check_tree(t)).collect())
+                hex::encode(h.finalize())
+            });
+            let same = hash.is_some()
+                && installs
+                    .iter()
+                    .all(|m| super::local::tree_is_as_installed(home, root, m));
+            (
+                merge_checks(trees.iter().map(|t| check_tree(t)).collect()),
+                hash,
+                same,
+            )
+        }
     };
+    let accepted = rec.provenance.accepted_findings && unchanged;
     let clients = rec
         .clients
         .iter()
@@ -276,7 +325,7 @@ fn plugin_item(
         } else {
             String::new()
         },
-        content_hash: Some(rec.provenance.content_hash.clone()),
+        content_hash: content_hash.clone(),
         state: if on { "managed" } else { "disabled" }.to_string(),
         enabled: Some(on),
         marketplace: Some(rec.marketplace.clone()),
@@ -289,10 +338,7 @@ fn plugin_item(
             commit: rec.provenance.commit.clone(),
             item_id: rec.provenance.item_id.clone(),
             accepted_findings: rec.provenance.accepted_findings,
-            accepted_content_hash: rec
-                .provenance
-                .accepted_findings
-                .then(|| rec.provenance.content_hash.clone()),
+            accepted_content_hash: if accepted { content_hash } else { None },
         }),
         clients,
         parts: rec.parts.clone(),

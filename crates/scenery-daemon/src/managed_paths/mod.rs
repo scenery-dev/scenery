@@ -469,17 +469,9 @@ impl ManagedPathsReconciler {
                 vec![]
             }
         };
-        // Marketplaces Scenery made for linked repos (free mode's records) are
-        // not the user's plugins.
-        let own_marketplaces: std::collections::HashSet<String> =
-            rusqlite::Connection::open(&self.state.db_path)
-                .map(|c| {
-                    local::market_marketplaces(&c)
-                        .into_iter()
-                        .map(|m| m.name)
-                        .collect()
-                })
-                .unwrap_or_default();
+        // Marketplaces Scenery made for linked repos are not the user's
+        // plugins (see `own_marketplace_names`).
+        let own_marketplaces = own_marketplace_names(&self.state.db_path, &plugins_dir, &home);
         match scanner::scan_plugin_marketplaces(&plugins_dir, &own_marketplaces) {
             Ok(items) => plugin_items.extend(items),
             Err(e) => {
@@ -552,6 +544,44 @@ impl ManagedPathsReconciler {
 
         Ok(report)
     }
+}
+
+/// The marketplaces Scenery made in Claude Code for linked repos: those its
+/// records name, and, so a `state.db` that will not open cannot make the
+/// answer smaller, every `scn-*` marketplace that `known_marketplaces.json`
+/// registers as a `directory` under `<home>/.claude/plugins/marketplaces/`.
+fn own_marketplace_names(
+    db_path: &camino::Utf8Path,
+    plugins_dir: &std::path::Path,
+    home: &std::path::Path,
+) -> std::collections::HashSet<String> {
+    let mut names: std::collections::HashSet<String> = rusqlite::Connection::open(db_path)
+        .map(|c| {
+            local::market_marketplaces(&c)
+                .into_iter()
+                .map(|m| m.name)
+                .collect()
+        })
+        .unwrap_or_default();
+    let base = home.join(".claude/plugins/marketplaces");
+    let known = std::fs::read_to_string(plugins_dir.join("known_marketplaces.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    if let Some(map) = known.as_ref().and_then(|v| v.as_object()) {
+        for (name, entry) in map {
+            let src = entry.get("source");
+            let is_dir =
+                src.and_then(|s| s.get("source")).and_then(|v| v.as_str()) == Some("directory");
+            let under_base = src
+                .and_then(|s| s.get("path"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| std::path::Path::new(p).starts_with(&base));
+            if name.starts_with("scn-") && is_dir && under_base {
+                names.insert(name.clone());
+            }
+        }
+    }
+    names
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

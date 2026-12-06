@@ -17,10 +17,10 @@ use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     install_market_plugin, install_market_skill, market_installs, market_plugin_installs,
-    plan_inputs, uninstall_market_plugin, uninstall_market_skill, update_market_plugin,
-    update_market_skill, MarketInstallRequest, PluginRequest,
+    missing_clients, plan_inputs, uninstall_market_plugin, uninstall_market_skill,
+    update_market_plugin, update_market_skill, MarketInstallRequest, PluginRequest,
 };
-use scenery_daemon::market::adapters::{plan_plugin, ClientId, PlanCtx, PluginPlan};
+use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
 use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
 use scenery_daemon::market::fetch::{FetchError, GithubEndpoints, GithubFetcher, RepoFetcher};
 use scenery_daemon::market::input::{parse_repo_input, RepoRef};
@@ -345,10 +345,8 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
     };
     let plugins = market_plugin_installs(&conn).into_iter().map(|p| {
         // Present clients (their folder exists) that hold no record of it.
-        let missing: Vec<String> = ClientId::ALL
+        let missing: Vec<String> = missing_clients(&env.home, &conn, &p)
             .iter()
-            .filter(|c| c.is_present(&env.home))
-            .filter(|c| !p.record.clients.iter().any(|r| r.client == **c))
             .filter_map(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_string))
             .collect();
         (

@@ -50,7 +50,7 @@ use crate::market::adapters::claude::{
 use crate::market::adapters::{
     plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
     MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx, PluginParts,
-    PluginPlan, SkipReason,
+    PluginPlan,
 };
 use crate::market::plugin::{
     marketplace_name, materialise, plugin_check, plugin_hash, PluginDescription, SkillPart,
@@ -321,7 +321,11 @@ pub struct PlanInputs {
 /// counts, or a live skill row that is not one of this plugin's parts), the
 /// marketplaces Scenery made, and this plugin's record when it is installed.
 pub fn plan_inputs(home: &Path, conn: Option<&Connection>, desc: &PluginDescription) -> PlanInputs {
-    let row_id = plugin_row_id(&desc.name, &marketplace_name(&desc.repo));
+    inputs_for(home, conn, &desc.name, &desc.repo)
+}
+
+fn inputs_for(home: &Path, conn: Option<&Connection>, name: &str, repo: &str) -> PlanInputs {
+    let row_id = plugin_row_id(name, &marketplace_name(repo));
     let installed = conn
         .and_then(|c| find_plugin(c, &row_id))
         .filter(|p| p.item.state == "managed" || p.item.state == "disabled")
@@ -369,6 +373,27 @@ pub fn plan_inputs(home: &Path, conn: Option<&Connection>, desc: &PluginDescript
         owned_marketplaces: owned,
         installed,
     }
+}
+
+/// The clients that are on this Mac, hold no record of the installed plugin,
+/// and would be given something by an install now: Claude Code always (it
+/// takes the plugin whole), another client only when one of the plugin's
+/// skills is not installed alone. Read-only.
+pub fn missing_clients(home: &Path, conn: &Connection, p: &MarketPluginInstall) -> Vec<ClientId> {
+    let inputs = inputs_for(home, Some(conn), &p.record.name, &p.record.provenance.repo);
+    let skills = p.record.parts.as_ref().map(|x| x.skills.clone());
+    ClientId::ALL
+        .iter()
+        .copied()
+        .filter(|c| c.is_present(home))
+        .filter(|c| !p.record.clients.iter().any(|r| r.client == *c))
+        .filter(|c| {
+            *c == ClientId::ClaudeCode
+                || skills
+                    .as_ref()
+                    .is_some_and(|l| l.iter().any(|n| !inputs.shared_taken.contains(n)))
+        })
+        .collect()
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -810,10 +835,6 @@ fn install_locked_plugin(
     let mut place: Vec<ClientId> = Vec::new();
     for s in &mut slots {
         let c = &s.plan;
-        let alone = c
-            .parts
-            .iter()
-            .any(|p| p.kind == PartKind::Skill && p.reason == Some(SkipReason::InstalledAlone));
         if c.installed {
             s.result = Some(client_result(
                 c.client,
@@ -842,7 +863,7 @@ fn install_locked_plugin(
             if c.delivery == Delivery::Native {
                 do_claude = true;
             }
-        } else if c.delivery == Delivery::SkillsOnly || alone {
+        } else if c.delivery == Delivery::SkillsOnly {
             place.push(c.client);
         } else {
             s.result = Some(client_result(
@@ -1539,7 +1560,7 @@ pub(super) fn restore_kept_scratch(ctx: &Locked, set_aside: &mut Vec<String>) ->
                 let shown = tilde(ctx.home, &dest);
                 set_aside.push(shown.clone());
                 out.push(LocalResult::new(
-                    "market:plugin-copy",
+                    &format!("market:plugin-copy:{name}"),
                     LocalOutcome::Removed,
                     format!("Your changes to a plugin copy that could not be set aside earlier are kept at {shown}."),
                 ));
@@ -1547,7 +1568,7 @@ pub(super) fn restore_kept_scratch(ctx: &Locked, set_aside: &mut Vec<String>) ->
             Err(e) => {
                 let _ = fs::write(folder.join(KEEP_MARK), "");
                 out.push(LocalResult::new(
-                    "market:plugin-copy",
+                    &format!("market:plugin-copy:{name}"),
                     LocalOutcome::Failed,
                     format!(
                         "Not restored: {} It was left where it is.",

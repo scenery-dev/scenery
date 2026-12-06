@@ -258,11 +258,24 @@ fn skill_installed_alone_is_left_alone() {
         "mine\n"
     );
     assert!(!theirs.join(SIDECAR).exists());
+    // The plan said `nothing_yet` for Codex: no record, a `skipped` result.
     let codex = by(&r, ClientId::Codex);
-    assert_eq!(codex.result, "partial");
+    assert_eq!(codex.result, "skipped");
+    assert_eq!(codex.reason.as_deref(), Some("nothing_yet"));
     assert!(codex.skipped.iter().any(|p| p.kind == PartKind::Skill
         && p.name == "proof-skill"
         && p.reason == Some(SkipReason::InstalledAlone)));
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(
+        installs[0]
+            .record
+            .clients
+            .iter()
+            .map(|c| c.client)
+            .collect::<Vec<_>>(),
+        [ClientId::ClaudeCode],
+        "no record for a client that got nothing"
+    );
     assert_eq!(by(&r, ClientId::ClaudeCode).result, "installed");
     assert!(f
         .claude(&format!(
@@ -1407,4 +1420,23 @@ fn a_part_skill_cut_off_after_its_folder_was_written_is_undone_by_its_row() {
     assert!(gone(&f.env.agents("proof-skill")));
     assert!(row(&f.env, "proof-skill").is_none());
     assert_eq!(snapshot(&f.env.home), before);
+}
+
+#[test]
+fn a_client_that_gets_nothing_is_not_missing_until_a_skill_is_free() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let theirs = f.env.agents("proof-skill");
+    write(&theirs.join("SKILL.md"), "mine\n");
+    f.install("scn-proof");
+    let installs = market_plugin_installs(&f.conn());
+    assert!(
+        missing_clients(&f.env.home, &f.conn(), &installs[0]).is_empty(),
+        "nothing would be delivered to Codex"
+    );
+    // The user's own skill goes away: now an install would deliver it.
+    fs::remove_dir_all(&theirs).unwrap();
+    assert_eq!(
+        missing_clients(&f.env.home, &f.conn(), &installs[0]),
+        [ClientId::Codex]
+    );
 }

@@ -931,3 +931,32 @@ fn restore_after_plugin_and_skill_installs_leaves_nothing_of_scenery_behind() {
         assert_eq!(n, 0, "records left behind");
     }
 }
+
+#[test]
+fn a_kept_scratch_folder_that_cannot_be_moved_is_never_deleted_by_a_failed_restore() {
+    use crate::uninstall::free::restore_free_mode;
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let kept = e.root.as_std_path().join("market/plugin-tmp/old-abc");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("SKILL.md"), "the user's edit\n").unwrap();
+    std::fs::write(kept.join(".scenery-keep"), "").unwrap();
+    // `~/Scenery-restored` is a file: nothing can be moved into it.
+    std::fs::write(e.home.join("Scenery-restored"), "not a folder").unwrap();
+    let state = AppState::bootstrap_in(e.root.clone()).unwrap();
+    let done = restore_free_mode(&state, &e.home, true);
+    assert!(done.failed, "{:?}", done.report.results);
+    let ids: Vec<&str> = done.report.results.iter().map(|r| r.id.as_str()).collect();
+    assert!(
+        ids.iter()
+            .any(|i| i.starts_with("market:plugin-copy:old-abc")),
+        "{ids:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(kept.join("SKILL.md")).unwrap(),
+        "the user's edit\n",
+        "the user's copy was deleted"
+    );
+}

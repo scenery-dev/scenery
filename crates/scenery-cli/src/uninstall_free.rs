@@ -339,6 +339,11 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
             if root.join(MERGES).exists() {
                 keep.push(MERGES);
             }
+            // A plugin copy of the user's that could not be set aside lives in
+            // the linked-repositories folder: it stays with it.
+            if has_kept_plugin_copy(root) {
+                keep.push("market");
+            }
             if let Err(e) = purge_data_dir_keeping(root, &keep) {
                 note_err(e);
             }
@@ -432,6 +437,17 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
             .then(|| mask_home(home, &root.display().to_string())),
         purge_error,
     }
+}
+
+/// Does `<root>/market/plugin-tmp` hold a folder marked as the user's changes
+/// (`.scenery-keep`)? Read-only.
+fn has_kept_plugin_copy(root: &Path) -> bool {
+    std::fs::read_dir(market_dir(root).join("plugin-tmp"))
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.path().join(".scenery-keep").exists())
+        })
+        .unwrap_or(false)
 }
 
 /// `state.db` holds nothing at all of the full runner's and no free-mode

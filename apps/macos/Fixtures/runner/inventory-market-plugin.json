@@ -38,32 +38,9 @@
           "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
           "result": "installed",
           "skipped": []
-        },
-        {
-          "client": "codex",
-          "enabled": true,
-          "path": null,
-          "result": "partial",
-          "skipped": [
-            {
-              "kind": "skill",
-              "name": "proofread",
-              "reason": "installed_alone"
-            },
-            {
-              "kind": "command",
-              "name": "edit",
-              "reason": "not_yet"
-            },
-            {
-              "kind": "mcp_server",
-              "name": "lint",
-              "reason": "not_yet"
-            }
-          ]
         }
       ],
-      "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+      "content_hash": "31a69a70511660f8cdcfafd5ad04601ca8a64c4ea5426ec004db8244439a7857",
       "enabled": true,
       "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
       "kind": "plugin",

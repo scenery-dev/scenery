@@ -657,7 +657,13 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
             .unwrap_or_else(|| panic!("no {c}: {v}"))
     };
     assert_eq!(by_client("claude-code")["result"], "installed", "{v}");
-    assert_eq!(by_client("codex")["result"], "partial", "{v}");
+    // Codex's only skill is installed alone: nothing for it, no record.
+    assert_eq!(by_client("codex")["result"], "skipped", "{v}");
+    assert_eq!(by_client("codex")["reason"], "nothing_yet", "{v}");
+    assert_eq!(
+        by_client("codex")["skipped"][0]["reason"],
+        "installed_alone"
+    );
     let v = rec.capture(
         &home,
         "inventory-market-plugin.json",
@@ -665,7 +671,10 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
         0,
     );
     let one = item_of(&v, plugin_row);
-    assert_eq!(one["clients"].as_array().unwrap().len(), 2, "{one}");
+    // Only Claude Code holds a record; Codex got nothing and is not listed.
+    assert_eq!(one["clients"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["clients"][0]["client"], "claude-code");
+    assert!(one["content_hash"].as_str().is_some_and(|h| h.len() == 64));
     assert!(
         v["items"]
             .as_array()

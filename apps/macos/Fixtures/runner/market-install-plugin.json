@@ -13,9 +13,9 @@
         },
         {
           "client": "codex",
-          "message": "Installed 0 skills in the shared skills folder.",
-          "reason": null,
-          "result": "partial",
+          "message": "Nothing in this plugin can be installed in this client yet.",
+          "reason": "nothing_yet",
+          "result": "skipped",
           "skipped": [
             {
               "delivery": "skipped",
@@ -87,7 +87,7 @@
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:writing",
       "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
-      "message": "Installed writing in Claude Code, Codex.",
+      "message": "Installed writing in Claude Code.",
       "result": "installed"
     }
   ],

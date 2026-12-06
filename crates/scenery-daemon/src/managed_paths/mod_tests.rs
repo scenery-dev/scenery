@@ -102,3 +102,54 @@ async fn startup_migration_leaves_tracked_and_auto_managed_skills_alone_across_r
         None => std::env::remove_var("HOME"),
     }
 }
+
+/// A marketplace Scenery made for a linked repo is never offered for
+/// adoption, even when `state.db` cannot be opened (the skip fails closed).
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn startup_migration_skips_scenery_made_marketplace_even_without_a_readable_state_db() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("HOME");
+    std::env::set_var("HOME", home.path());
+    let root = camino::Utf8PathBuf::from_path_buf(home.path().join("state")).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let state = Arc::new(AppState::bootstrap_in(root).unwrap());
+
+    let plugins = home.path().join(".claude/plugins");
+    let mp = plugins.join("marketplaces/scn-o-r");
+    let tool = mp.join("plugins/tool/.claude-plugin");
+    std::fs::create_dir_all(&tool).unwrap();
+    std::fs::write(tool.join("plugin.json"), r#"{"name":"tool"}"#).unwrap();
+    std::fs::write(
+        plugins.join("known_marketplaces.json"),
+        serde_json::json!({"scn-o-r": {
+            "installLocation": mp.to_string_lossy(),
+            "source": {"source": "directory", "path": mp.to_string_lossy()}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    // state.db cannot be opened: a folder where the file was.
+    std::fs::remove_file(&state.db_path).unwrap();
+    std::fs::create_dir(&state.db_path).unwrap();
+
+    let mut server = mockito::Server::new_async().await;
+    let migrate = server
+        .mock("POST", "/portal/managed-paths/migrate")
+        .expect(0)
+        .create_async()
+        .await;
+    let reconciler = ManagedPathsReconciler::new(state.clone(), server.url()).unwrap();
+    let report = reconciler.migrate_existing().await.unwrap();
+    assert_eq!(report.plugins_migrated, 0);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    migrate.assert_async().await;
+    assert!(!home.path().join(".claude/.scenery-backup").exists());
+    assert!(!mp.join("plugins/tool/.scenery-managed.json").exists());
+
+    match prev {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+}
