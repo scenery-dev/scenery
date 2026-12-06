@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let bundleURL = Bundle.main.bundleURL
         let home = FileManager.default.homeDirectoryForCurrentUser
         let runner = LiveRunner.make(bundleURL: bundleURL, environment: environment, registry: registry)
+        let market = LiveRunner.makeMarket(bundleURL: bundleURL, environment: environment, registry: registry)
         // Status and agent removal through the bundled runner.
         let handover: HandoverClient? = HelperLocator.resolve(bundleURL: bundleURL, environment: environment).map {
             ProcessHandoverClient(helper: $0, registry: registry, baseEnvironment: environment)
@@ -64,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 guard let window else { return false }
                 return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
                     && !NSApp.isHidden && window.canBecomeKey
-            }))
+            }),
+            market: market, marketStore: MarketStore(folder: folder))
         Task { @MainActor in await model.start() }
         self.model = model
         shell.install(model: model)

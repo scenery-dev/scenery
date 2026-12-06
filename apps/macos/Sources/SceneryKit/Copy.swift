@@ -75,6 +75,20 @@ public enum CopyKey: String, CaseIterable {
     case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
 
+    // Marketplace
+    case sidebarMarketplace, addRepository, addRepositoryTitle, addRepositoryHint, addRepositoryPlaceholder
+    case addRepositoryButton, addRepositoryProgress, refreshRepository, removeRepository
+    case removeRepositoryTitle, removeRepositoryBody
+    case catalogInstall, catalogInstalled, catalogUpdate, catalogNotSupported, catalogNameTaken, catalogInstallMany
+    case catalogKindSkill, catalogKindPlugin, catalogRepoLine, catalogFetchedAt
+    case catalogInstallsToSkill, catalogPluginLater, catalogContains, catalogMcpListed, catalogUpdateHint
+    case catalogTruncated, catalogUninstall, catalogEmpty, catalogNameTakenNote
+    case catalogReasonInvalidName, catalogReasonSymlink, catalogReasonExternal, catalogReasonUnsupported
+    case catalogReasonMissing, catalogReasonRootTooLarge, catalogReasonRootInPlugin, catalogReasonGeneric
+    case catalogCountCommands, catalogCountAgents, catalogCountSkills, catalogCountHooks, catalogCountMcp
+    case installFindingsTitleOne, installFindingsTitleMany, installFindingsBody, installAnyway
+    case detailInstalledFrom
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -365,6 +379,57 @@ public enum Copy {
         case .registryNotice: return "Uses %@"
         case .statusRestoreFailed:
             return "Restore original setup did not finish (exit code %d). The list is updated. The runner said: %@"
+
+        case .sidebarMarketplace: return "Marketplace"
+        case .addRepository: return "Add Repository…"
+        case .addRepositoryTitle: return "Add a repository"
+        case .addRepositoryHint: return "Only public GitHub repositories work in the free version."
+        case .addRepositoryPlaceholder: return "github.com/owner/repo or owner/repo"
+        case .addRepositoryButton: return "Add"
+        case .addRepositoryProgress: return "Downloading %@…"
+        case .refreshRepository: return "Refresh Repository"
+        case .removeRepository: return "Remove Repository"
+        case .removeRepositoryTitle: return "Remove %@?"
+        case .removeRepositoryBody:
+            return "Scenery forgets this repository and its downloaded copy. Skills you installed from it stay installed."
+        case .catalogInstall: return "Install"
+        case .catalogInstalled: return "Installed"
+        case .catalogUpdate: return "Update"
+        case .catalogNotSupported: return "Not supported"
+        case .catalogNameTaken: return "Name in use"
+        case .catalogInstallMany: return "Install (%d)"
+        case .catalogKindSkill: return "Skill"
+        case .catalogKindPlugin: return "Plugin"
+        case .catalogRepoLine: return "%@ at %@"
+        case .catalogFetchedAt: return "Downloaded %@"
+        case .catalogInstallsToSkill: return "Every client: the shared skills folder, linked for Claude Code."
+        case .catalogPluginLater: return "Installing a whole plugin comes later. Install its skills one by one."
+        case .catalogContains: return "Contains"
+        case .catalogMcpListed: return "MCP servers in this plugin"
+        case .catalogUpdateHint: return "New versions show after Refresh Repository."
+        case .catalogTruncated: return "This repository lists more than Scenery shows (%d skills found)."
+        case .catalogUninstall: return "Uninstall"
+        case .catalogEmpty: return "This repository has no skills or plugins Scenery can list."
+        case .catalogNameTakenNote: return "A skill with this name is already on this Mac. Scenery leaves it as it is."
+        case .catalogReasonInvalidName: return "Its folder name cannot be used as a skill name."
+        case .catalogReasonSymlink: return "It contains a link to another file, which Scenery does not install."
+        case .catalogReasonExternal: return "It lives in another repository."
+        case .catalogReasonUnsupported: return "Its source type is not supported."
+        case .catalogReasonMissing: return "Its folder is missing from the repository."
+        case .catalogReasonRootTooLarge: return "It is the whole repository, which is too large to install as one skill."
+        case .catalogReasonRootInPlugin: return "It is the root of a plugin repository. Install the plugin's skills instead."
+        case .catalogReasonGeneric: return "Scenery cannot install this yet."
+        case .catalogCountCommands: return "Commands"
+        case .catalogCountAgents: return "Agents"
+        case .catalogCountSkills: return "Skills"
+        case .catalogCountHooks: return "Hooks"
+        case .catalogCountMcp: return "MCP servers"
+        case .installFindingsTitleOne: return "%@ has check findings"
+        case .installFindingsTitleMany: return "%d skills have check findings"
+        case .installFindingsBody:
+            return "The basic check found what is listed below. A basic check can miss things, and a finding is not proof of harm. You decide."
+        case .installAnyway: return "Install anyway"
+        case .detailInstalledFrom: return "Installed from %@ (%@)"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

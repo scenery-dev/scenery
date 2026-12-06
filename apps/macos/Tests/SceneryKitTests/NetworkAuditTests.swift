@@ -11,6 +11,7 @@ struct NetworkAuditTests {
     private static let contentsOfAllowlist: Set<String> = [
         "SceneryKit/Lead/PendingLeadStore.swift", "SceneryKit/Store/ScanStore.swift",
         "SceneryKit/Store/AppStateStore.swift", "SceneryKit/Handover/EnableRecordStore.swift",
+        "SceneryKit/Store/MarketStore.swift",
     ]
 
     /// Every file under Sources (any extension) and the packaging scripts.

@@ -58,6 +58,8 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let stateControl: StateControl
     public let actions: [RowAction]
     public let moreActions: [RowAction]
+    /// "Installed from owner/repo (0123456)" for a skill installed from the Marketplace; nil otherwise.
+    public let sourceLine: String?
 }
 
 public enum DetailPresenter {
@@ -94,10 +96,23 @@ public enum DetailPresenter {
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
             notFullyCheckedNote: note, scopeNote: Copy.text(.basicCheckScope),
-            stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions)
+            stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions, sourceLine: sourceLine(items))
+    }
+
+    private static func sourceLine(_ items: [InventoryItem]) -> String? {
+        guard let source = items.compactMap(\.source).first else { return nil }
+        return Copy.format(.detailInstalledFrom, source.repo, String(source.commit.prefix(7)))
     }
 
     private static func rank(_ s: Severity) -> Int { s == .critical ? 2 : (s == .high ? 1 : 0) }
+
+    /// A check's findings, highest severity first, as the detail page shows them (also the Marketplace's).
+    static func detailFindings(_ check: CheckResult) -> [DetailFinding] {
+        check.findings.enumerated()
+            .sorted { rank($0.element.severity) != rank($1.element.severity)
+                ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }
+            .map { present($0.element) }
+    }
 
     private static func present(_ f: Finding) -> DetailFinding {
         let label = f.severity == .unknown ? Copy.text(.checkFinding) : f.severity.rawValue
@@ -113,13 +128,7 @@ public enum DetailPresenter {
 
     /// Per client copy only when the copies' findings differ.
     private static func findingGroups(_ items: [InventoryItem]) -> [DetailFindingGroup] {
-        func sorted(_ item: InventoryItem) -> [DetailFinding] {
-            item.check.findings.enumerated()
-                .sorted { rank($0.element.severity) != rank($1.element.severity)
-                    ? rank($0.element.severity) > rank($1.element.severity) : $0.offset < $1.offset }
-                .map { present($0.element) }
-        }
-        let perCopy = items.map { ($0, sorted($0)) }
+        let perCopy = items.map { ($0, detailFindings($0.check)) }
         let withFindings = perCopy.filter { !$0.1.isEmpty }
         guard let firstSet = withFindings.first?.1 else { return [] }
         func key(_ fs: [DetailFinding]) -> [String] { fs.map { $0.ruleId + "|" + $0.location } }

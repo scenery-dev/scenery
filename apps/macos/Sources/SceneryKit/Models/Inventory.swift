@@ -34,10 +34,12 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     public let `protected`: Bool
     public let paidOnly: Bool
     public let check: CheckResult
+    /// A skill installed from a linked repository (the Marketplace); nil otherwise.
+    public let source: InventorySource?
 
     public init(id: String, kind: ItemKind, client: String, name: String, path: String,
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
-                protected: Bool, paidOnly: Bool, check: CheckResult) {
+                protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -50,6 +52,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.protected = protected
         self.paidOnly = paidOnly
         self.check = check
+        self.source = source
     }
 }
 

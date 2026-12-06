@@ -3,9 +3,11 @@ import Foundation
 /// Runs the bundled `scenery` helper with `--json`. The parent environment
 /// is passed through unchanged (`HOME` included) plus
 /// `SCENERY_REGISTRY_URL`, and only output with `"schema": 1` is read.
-public struct ProcessRunnerClient: RunnerClient {
+public struct ProcessRunnerClient: RunnerClient, MarketClient {
     static let inventoryTimeout: TimeInterval = 120
     static let localTimeout: TimeInterval = 300
+    /// `market add` and `market refresh` download a repository.
+    static let marketFetchTimeout: TimeInterval = 600
 
     private let helper: URL
     private let registry: URL
@@ -75,6 +77,48 @@ public struct ProcessRunnerClient: RunnerClient {
         let report = try decode(LocalReport.self, out)
         guard (0...3).contains(out.exitCode) else { throw unreadable(out) }
         return LocalCommandResult(report: report, exitCode: out.exitCode)
+    }
+
+    // MARK: Market
+
+    public func marketList() async throws -> MarketCommandResult { try await market(["list"]) }
+
+    public func marketAdd(_ input: String) async throws -> MarketCommandResult {
+        try await market(["add", input], timeout: Self.marketFetchTimeout)
+    }
+
+    public func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult {
+        try await market(["refresh", sourceID], timeout: Self.marketFetchTimeout)
+    }
+
+    public func marketRemove(_ sourceID: String) async throws -> MarketCommandResult {
+        try await market(["remove", sourceID])
+    }
+
+    public func marketInstall(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult {
+        try await market(["install"] + itemIDs + (acceptFindings ? ["--accept-findings"] : []))
+    }
+
+    public func marketUpdate(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult {
+        try await market(["update"] + itemIDs + (acceptFindings ? ["--accept-findings"] : []))
+    }
+
+    public func marketUninstall(_ itemIDs: [String]) async throws -> MarketCommandResult {
+        try await market(["uninstall"] + itemIDs)
+    }
+
+    /// `scenery market <args> --json`. Exit 0 to 3 carry a report; exit 2
+    /// with nothing on stdout is a usage error.
+    private func market(_ args: [String], timeout: TimeInterval = ProcessRunnerClient.localTimeout) async throws -> MarketCommandResult {
+        let out = try await executor.run(
+            helper, ["market"] + args + ["--json"], environment: environment, timeout: timeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 && isBlank(out.stdout) {
+            throw RunnerError.usage(stderr: text(out.stderr))
+        }
+        let report = try decode(MarketReport.self, out)
+        guard (0...3).contains(out.exitCode) else { throw unreadable(out) }
+        return MarketCommandResult(report: report, exitCode: out.exitCode)
     }
 
     private struct SchemaProbe: Decodable {

@@ -65,7 +65,7 @@ public struct UninstallOutcome: Equatable {
 public final class AppModel: ObservableObject {
     @Published public private(set) var route: Route = .welcome
     @Published public private(set) var saved: SavedScan? { didSet { followScan(from: oldValue) } }
-    @Published public private(set) var isBusy = false
+    @Published public internal(set) var isBusy = false
     /// The last scan is on screen but could not be written to disk.
     @Published public private(set) var saveFailed = false
     @Published public var error: RunnerError?
@@ -74,7 +74,7 @@ public final class AppModel: ObservableObject {
     /// The plain line shown while the adoption run works ("Scanning this Mac...").
     @Published public private(set) var progress: String?
     /// Failing tools the user chose to turn on: item id -> content hash. Saved in app-state.json.
-    private var acceptedFailing: [String: String] = [:]
+    var acceptedFailing: [String: String] = [:]
     /// Copies the last automatic run could not manage (differing copies and the like): id -> content hash.
     /// Not tried again by the automatic step until their content changes; the user's own Manage still works.
     private var skippedByAuto: [String: String] = [:]
@@ -83,44 +83,67 @@ public final class AppModel: ObservableObject {
     /// content changes; such a copy offers no Manage and does not pin its row on Manage.
     private var cannotManage: [String: String] = [:]
     /// The last failure came from the adoption run (Retry runs it again); any other failure retries as a scan.
-    private var errorFromAdoption = false
+    var errorFromAdoption = false
     /// The sidebar row on the results screen. Not saved; every launch starts on All.
     @Published public var sidebarSelection: SidebarCategory = .all {
         didSet {
             pruneSelection()
             // Picking a category always shows the table of it.
             detailItemID = nil
+            // ... and leaves the Marketplace.
+            marketSourceID = nil
+            catalogDetailItemID = nil
+            marketSelection = []
         }
     }
     /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
     /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
     @Published public private(set) var selection: Set<String> = []
     /// The item whose detail page is open (a page, not a sheet). Not saved.
-    @Published public private(set) var detailItemID: String?
+    @Published public internal(set) var detailItemID: String?
     /// Set while the enable-failing confirm is up: exactly the ids it will turn on.
     public private(set) var pendingEnableIDs: [String]?
     /// The pending ids came from ticked rows (so a confirmed run clears the ticks).
     private var pendingEnableFromSelection = false
     private var pendingBulkRemove = false
     @Published public private(set) var lastSummary: ActionSummary?
+    // MARK: Marketplace state (logic in AppModel+Market.swift)
+
+    /// The last market report: loaded from the app's cache at launch, replaced after every market command.
+    @Published public internal(set) var marketReport: MarketReport?
+    /// Non-nil: the catalog of that repository is the screen.
+    @Published public internal(set) var marketSourceID: String?
+    /// The catalog item whose detail page is open (a page, not a sheet).
+    @Published public internal(set) var catalogDetailItemID: String?
+    /// The ticked catalog rows (item ids).
+    @Published public internal(set) var marketSelection: Set<String> = []
+    /// Non-nil while Add repository downloads ("Downloading owner/repo…").
+    @Published public internal(set) var addRepositoryProgress: String?
+    /// Why the last add failed, shown inside the Add sheet.
+    @Published public internal(set) var addRepositoryError: String?
+    /// What waits for "Install anyway": the ids to install and the ids to update.
+    var pendingInstallAnyway: (install: [String], update: [String])?
+    let market: MarketClient?
+    let marketStore: MarketStore?
+
     /// The one sheet on screen, and what waits to be shown next.
     public let presentations: PresentationCoordinator
     /// A message for a failed action that is not a runner error.
-    @Published public private(set) var actionMessage: String?
+    @Published public internal(set) var actionMessage: String?
     /// The report of the last restore, shown on the restore screen.
     @Published public private(set) var restoreReport: RestoreReportModel?
     /// The last restore threw (it may be partly done): the banner says so and retries Restore.
-    @Published public private(set) var restoreInterrupted = false
+    @Published public internal(set) var restoreInterrupted = false
     /// Presence from the last `scenery local` report (or status, later).
-    private var lastPresence: Presence? { didSet { pruneSelection() } }
+    var lastPresence: Presence? { didSet { pruneSelection() } }
     private var conflictQueue: [ConflictGroup] = []
     /// The group the user just chose a copy for. The runner reporting it as a
     /// conflict again is shown as a notice, never as the same sheet again.
     private var resolvingConflict: ConflictGroup?
 
-    private let runner: RunnerClient
+    let runner: RunnerClient
     private let scans: ScanStore
-    private let appState: AppStateStore
+    let appState: AppStateStore
     private let leads: LeadSending?
     private let pendingLeads: PendingLeadStore?
     private let reportDestination: ReportDestination?
@@ -163,7 +186,10 @@ public final class AppModel: ObservableObject {
                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
                 enableRecords: EnableRecordStore? = nil, fallbackStatus: RunnerStatusSource? = nil,
                 statusTimeout: UInt64 = 5_000_000_000,
-                presentations: PresentationCoordinator? = nil) {
+                presentations: PresentationCoordinator? = nil,
+                market: MarketClient? = nil, marketStore: MarketStore? = nil) {
+        self.market = market
+        self.marketStore = marketStore
         self.runner = runner
         self.scans = scans
         self.appState = appState
@@ -192,6 +218,10 @@ public final class AppModel: ObservableObject {
             pendingEnableFromSelection = false
         case .removeConfirm:
             pendingBulkRemove = false
+        case .installFindings:
+            pendingInstallAnyway = nil
+        case .addRepository:
+            addRepositoryError = nil
         default:
             break
         }
@@ -249,6 +279,8 @@ public final class AppModel: ObservableObject {
     /// saved scan without running the scan, and picks the first screen.
     public func start() async {
         saved = scans.load()
+        // The catalog shown at launch is the cache; no market command runs here.
+        marketReport = marketStore?.load()
         acceptedFailing = appState.load().acceptedFailing
         status = await readStatus()
         await finishLeftoverEnable()
@@ -400,7 +432,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func adopt(_ snapshot: InventorySnapshot) {
+    func adopt(_ snapshot: InventorySnapshot) {
         do {
             saved = try scans.save(snapshot)
             saveFailed = false
@@ -536,14 +568,17 @@ public final class AppModel: ObservableObject {
         detailItemID = id
     }
 
-    public func closeDetail() { detailItemID = nil }
+    public func closeDetail() {
+        detailItemID = nil
+        catalogDetailItemID = nil
+    }
 
     /// A detail page is the screen (the results route with an item open).
     public var detailPageShowing: Bool { resultsShowing && detail != nil }
 
     /// Back (toolbar button and View menu item): only on a detail page, and
     /// the menu item also waits for any sheet to close.
-    public var canGoBack: Bool { detailPageShowing }
+    public var canGoBack: Bool { detailPageShowing || catalogDetailShowing }
     public var canGoBackFromMenu: Bool { canGoBack && !presentationActive }
 
     /// The open detail page's content, or nil when none is open or the item is gone.
@@ -825,6 +860,7 @@ public final class AppModel: ObservableObject {
         if !report.adopted.isEmpty || !report.turnedOff.isEmpty || !report.needsChoice.isEmpty {
             adoptionReport = report
         }
+        await refreshMarketCatalog()
     }
 
     /// One entry per tool for these copies, named from the scan, in name order.
@@ -1054,6 +1090,9 @@ public final class AppModel: ObservableObject {
         case .statusRestoreConfirm:
             return Confirmation(title: Copy.text(.restoreConfirmTitle), message: Copy.text(.statusRestoreConfirmBody),
                                 confirmLabel: Copy.text(.restoreConfirmButton), cancelLabel: Copy.text(.cancel))
+        case .removeRepositoryConfirm(let id):
+            return Confirmation(title: Copy.format(.removeRepositoryTitle, id), message: Copy.text(.removeRepositoryBody),
+                                confirmLabel: Copy.text(.removeRepository), cancelLabel: Copy.text(.cancel))
         default:
             return nil
         }
@@ -1069,6 +1108,8 @@ public final class AppModel: ObservableObject {
         case (.restoreConfirm, .cancel): cancelRestore()
         case (.statusRestoreConfirm, .confirm): await runStatusRestore()
         case (.statusRestoreConfirm, .cancel): cancelStatusRestore()
+        case (.removeRepositoryConfirm(let id), .confirm): await confirmRemoveRepository(id)
+        case (.removeRepositoryConfirm, .cancel): presentations.dismiss(.removeRepositoryConfirm)
         default: break
         }
     }
@@ -1140,6 +1181,7 @@ public final class AppModel: ObservableObject {
             saved = nil
             saveFailed = false
             forgetAdoption()
+            forgetMarket()
             lastSummary = nil
             lastPresence = nil
         }
@@ -1288,6 +1330,7 @@ public final class AppModel: ObservableObject {
                 saved = nil
                 saveFailed = false
                 forgetAdoption()
+                forgetMarket()
                 lastSummary = nil
                 lastPresence = nil
                 handedOver = false
@@ -1309,6 +1352,12 @@ public final class AppModel: ObservableObject {
         adoptionReport = nil
         acceptedFailing = [:]
         skippedByAuto = [:]
+    }
+
+    /// Accepted findings from "Install anyway": the content hash the user saw, so a Refresh keeps the skill on.
+    func rememberAccepted(_ id: String, hash: String) {
+        acceptedFailing[id] = hash
+        try? appState.save(AppState(acceptedFailing: acceptedFailing))
     }
 
     public func dismissSummary() {

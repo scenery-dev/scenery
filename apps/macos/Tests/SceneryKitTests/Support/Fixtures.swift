@@ -58,3 +58,12 @@ extension Fixtures {
         return r
     }
 }
+
+extension Fixtures {
+    /// `scenery market … --json` (`market-*.json`), with the exit code the manifest recorded.
+    static func market(_ file: String) throws -> MarketCommandResult {
+        MarketCommandResult(
+            report: try RunnerJSON.decoder().decode(MarketReport.self, from: data(file)),
+            exitCode: try entry(file).exit)
+    }
+}

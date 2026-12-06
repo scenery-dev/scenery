@@ -52,11 +52,14 @@ struct PresentationHost: ViewModifier {
                 group: group, inventory: model.saved?.snapshot.inventory,
                 onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
                 onCancel: { model.cancelConflicts() })
-        case .removeConfirm, .restoreConfirm, .statusRestoreConfirm:
+        case .removeConfirm, .restoreConfirm, .statusRestoreConfirm, .removeRepositoryConfirm:
             if let confirmation = model.confirmation(for: p) {
                 ConfirmationSheet(confirmation: confirmation,
                                   onAnswer: { choice in Task { await model.answer(choice, to: p) } })
             }
+        case .addRepository, .installFindings:
+            // Their sheets arrive with the Marketplace views; nothing in the app presents them yet.
+            EmptyView()
         }
     }
 }
