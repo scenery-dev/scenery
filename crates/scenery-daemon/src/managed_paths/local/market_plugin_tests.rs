@@ -1440,3 +1440,60 @@ fn a_client_that_gets_nothing_is_not_missing_until_a_skill_is_free() {
         [ClientId::Codex]
     );
 }
+
+/// Finder leaves a `.DS_Store` in a folder it has shown.
+fn finder_visit(f: &Fx) {
+    for d in [
+        f.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0")),
+        f.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0/skills")),
+        f.claude(&format!("plugins/marketplaces/{M}/plugins/scn-proof")),
+        f.env.agents("proof-skill"),
+    ] {
+        fs::write(d.join(".DS_Store"), "finder").unwrap();
+    }
+}
+
+#[test]
+fn finder_noise_does_not_make_uninstall_set_anything_aside() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    finder_visit(&f);
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(!r.message.contains("Scenery-restored"), "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(gone(&f.env.home.join("Scenery-restored")));
+}
+
+#[test]
+fn finder_noise_does_not_make_an_update_back_up_or_set_aside() {
+    // What an update leaves of its own, without any Finder visit.
+    let baseline = {
+        let g = Fx::new(&[".claude", ".codex"]);
+        g.install("scn-proof");
+        change_proof_skill(&g, "Say proof two.");
+        assert_eq!(g.update("scn-proof").result, MarketOutcome::Updated);
+        fs::read_dir(g.env.root().join("restore-backups"))
+            .map(|rd| rd.count())
+            .unwrap_or(0)
+    };
+    let baseline_folders = baseline;
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    finder_visit(&f);
+    change_proof_skill(&f, "Say proof two.");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(!r.message.contains("Scenery-restored"), "{}", r.message);
+    assert!(!r.message.contains("Your edits"), "{}", r.message);
+    assert!(gone(&f.env.home.join("Scenery-restored")));
+    // The plain backup of the part skill's old tree (which now holds the
+    // `.DS_Store`) is the same one an update always takes; no other.
+    let folders = |f: &Fx| -> usize {
+        fs::read_dir(f.env.root().join("restore-backups"))
+            .map(|rd| rd.count())
+            .unwrap_or(0)
+    };
+    assert_eq!(folders(&f), baseline_folders);
+}

@@ -333,6 +333,11 @@ pub struct MarketPluginRecord {
     /// only, never a command line or an environment).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<PluginParts>,
+    /// The fingerprint of every live tree the plugin is loaded from (Claude
+    /// Code's cache and each part skill folder) as of the last install or
+    /// update: what the inventory compares to tell an edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_fingerprint: Option<String>,
 }
 
 /// The parts of a plugin by name.

@@ -837,7 +837,8 @@ mod plugins {
     use crate::market::plugin::plugin_hash;
     use crate::market::{MarketOutcome, MarketResult};
 
-    const M: &str = fx::MARKETPLACE;
+    pub(super) const MARKET: &str = fx::MARKETPLACE;
+    const M: &str = MARKET;
     const OTHER_M: &str = "scn-someone-else-repo";
 
     fn put(p: &Path, body: &str) {
@@ -845,8 +846,8 @@ mod plugins {
         fs::write(p, body).unwrap();
     }
 
-    struct World {
-        env: Env,
+    pub(super) struct World {
+        pub(super) env: Env,
         snap: PathBuf,
         other: PathBuf,
     }
@@ -901,7 +902,7 @@ mod plugins {
             r
         }
 
-        fn install(&self, name: &str) -> MarketResult {
+        pub(super) fn install(&self, name: &str) -> MarketResult {
             self.install_from(&self.snap, fx::OWNER, fx::REPO, name)
         }
 
@@ -923,6 +924,10 @@ mod plugins {
                 .find(|r| r.id == id)
                 .unwrap_or_else(|| panic!("no result for {id}: {:?}", rep.results))
         }
+    }
+
+    pub(super) fn world_for_noise() -> World {
+        World::new(&[".claude", ".codex"])
     }
 
     fn pid(name: &str, m: &str) -> String {
@@ -1263,5 +1268,37 @@ mod plugins {
         let report = serde_json::to_string(&rep).unwrap();
         assert!(!report.contains(w.env.home.to_str().unwrap()), "{report}");
         assert!(rows(&w.env).is_empty());
+    }
+}
+
+mod finder_noise {
+    use super::*;
+
+    #[test]
+    fn restore_after_a_finder_visit_ends_byte_identical_with_nothing_set_aside() {
+        let w = super::plugins::world_for_noise();
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        for d in [
+            format!(
+                ".claude/plugins/cache/{}/scn-proof/1.0.0",
+                super::plugins::MARKET
+            ),
+            format!(
+                ".claude/plugins/marketplaces/{}/plugins/scn-proof",
+                super::plugins::MARKET
+            ),
+            ".agents/skills/proof-skill".to_string(),
+        ] {
+            fs::write(w.env.home.join(d).join(".DS_Store"), "finder").unwrap();
+        }
+        let rep = restore_all(&w.env.state, &w.env.home);
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+        assert_eq!(snapshot(&w.env.home), before);
     }
 }

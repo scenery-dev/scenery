@@ -222,6 +222,17 @@ fn make_symlink(_target: &Path, _link: &Path) -> std::io::Result<()> {
 /// timestamp). Never follows links, skips special files, honours the default
 /// caps.
 pub fn tree_fingerprint(dir: &Path, skip_root: &[&str]) -> Result<String> {
+    fingerprint(dir, skip_root, false)
+}
+
+/// [`tree_fingerprint`] that ignores every `.DS_Store` file, at any depth
+/// (Finder writes one by looking at a folder, and that is not a change).
+/// Market plugins use it everywhere they hash a folder.
+pub fn tree_fingerprint_clean(dir: &Path) -> Result<String> {
+    fingerprint(dir, &[], true)
+}
+
+fn fingerprint(dir: &Path, skip_root: &[&str], skip_noise: bool) -> Result<String> {
     let limits = CopyLimits::default();
     let mut hasher = Sha256::new();
     let mut files = 0usize;
@@ -235,6 +246,7 @@ pub fn tree_fingerprint(dir: &Path, skip_root: &[&str]) -> Result<String> {
         &mut files,
         &mut bytes,
         &mut hasher,
+        skip_noise,
     )?;
     Ok(hex::encode(hasher.finalize()))
 }
@@ -249,6 +261,7 @@ fn hash_dir(
     files: &mut usize,
     bytes: &mut u64,
     hasher: &mut Sha256,
+    skip_noise: bool,
 ) -> Result<()> {
     if depth > limits.max_depth {
         bail!("fingerprint: {} nests deeper than the cap", root.display());
@@ -261,6 +274,9 @@ fn hash_dir(
     names.sort();
     for name in names {
         if depth == 0 && skip_root.iter().any(|s| name == *s) {
+            continue;
+        }
+        if skip_noise && name == ".DS_Store" {
             continue;
         }
         let rel_child = rel.join(&name);
@@ -281,6 +297,7 @@ fn hash_dir(
                 files,
                 bytes,
                 hasher,
+                skip_noise,
             )?;
         } else if ft.is_symlink() {
             *files += 1;

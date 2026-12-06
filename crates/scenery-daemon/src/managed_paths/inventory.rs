@@ -222,70 +222,32 @@ fn plugin_item(
     let has_claude = rec.clients.iter().any(|c| c.native.is_some());
     let shared = home.join(".agents").join("skills");
     let shown = |path: &Path| mask(&path.to_string_lossy(), home);
-    // What is hashed and checked is what the AI client loads: Claude Code's
-    // cache folder when it has a native install, else the part skills.
-    let cache = rec.clients.iter().find_map(|c| c.native.as_ref()).map(|n| {
-        home.join(".claude/plugins/cache")
-            .join(&n.marketplace)
-            .join(&rec.name)
-            .join(&n.version)
-    });
-    let (check, content_hash, unchanged) = match cache {
-        Some(cache) => {
-            let live = cache
-                .is_dir()
-                .then(|| scenery_core::safe_copy::tree_fingerprint(&cache, &[]).ok())
-                .flatten();
-            let written = rec
-                .clients
-                .iter()
-                .flat_map(|c| &c.files)
-                .any(|w| Path::new(&w.path) == cache && Some(&w.hash) == live.as_ref());
-            let check = if cache.is_dir() {
-                check_tree(&cache)
-            } else {
-                not_checked()
-            };
-            (check, live, written)
+    // What is hashed and checked is every place an AI client loads the plugin
+    // from: Claude Code's cache tree (native install) and each part skill
+    // folder this plugin installed. A skill the user installed alone is not
+    // one of them.
+    let live = super::local::live_trees(conn, home, root, rec, &p.row_id);
+    let mut checks: Vec<CheckResult> = Vec::new();
+    let mut tree_list: Vec<&Path> = Vec::new();
+    if let Some(c) = &live.cache {
+        tree_list.push(c);
+    }
+    tree_list.extend(live.skills.iter().map(|(_, t)| t.as_path()));
+    for t in tree_list {
+        if !t.is_dir() {
+            checks.push(not_checked());
+            continue;
         }
-        None => {
-            let installs: Vec<_> = super::local::market_installs(conn)
-                .into_iter()
-                .filter(|m| m.provenance.part_of.as_deref() == Some(p.row_id.as_str()))
-                .collect();
-            let trees: Vec<PathBuf> = installs
-                .iter()
-                .map(|m| {
-                    let live = shared.join(&m.slug);
-                    match root {
-                        Some(r) if !live.exists() => r.join("disabled").join(&m.slug),
-                        _ => live,
-                    }
-                })
-                .filter(|t| t.is_dir())
-                .collect();
-            let hash = (!trees.is_empty() && trees.len() == installs.len()).then(|| {
-                use sha2::{Digest, Sha256};
-                let mut h = Sha256::new();
-                for (m, t) in installs.iter().zip(&trees) {
-                    let one = scenery_core::skill_tree::survey_full(t)
-                        .map(|s| s.tree_hash)
-                        .unwrap_or_default();
-                    h.update(format!("{}:{one}\n", m.slug));
-                }
-                hex::encode(h.finalize())
-            });
-            let same = hash.is_some()
-                && installs
-                    .iter()
-                    .all(|m| super::local::tree_is_as_installed(home, root, m));
-            (
-                merge_checks(trees.iter().map(|t| check_tree(t)).collect()),
-                hash,
-                same,
-            )
+        let mut c = check_tree(t);
+        let at = shown(t);
+        for f in &mut c.findings {
+            f.location = format!("{at}/{}", f.location);
         }
-    };
+        checks.push(c);
+    }
+    let check = merge_checks(checks);
+    let content_hash = live.hash.clone();
+    let unchanged = content_hash.is_some() && content_hash == rec.installed_fingerprint;
     let accepted = rec.provenance.accepted_findings && unchanged;
     let clients = rec
         .clients

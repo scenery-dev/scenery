@@ -62,7 +62,7 @@ use scenery_core::{
     basic_check::Finding,
     local_state::{self, LocalItem},
     restore_journal::RestoreJournal,
-    safe_copy::{tree_fingerprint, unique_token},
+    safe_copy::{tree_fingerprint_clean, unique_token},
     skill_tree::survey_full,
     state::AppState,
 };
@@ -394,6 +394,82 @@ pub fn missing_clients(home: &Path, conn: &Connection, p: &MarketPluginInstall) 
                     .is_some_and(|l| l.iter().any(|n| !inputs.shared_taken.contains(n)))
         })
         .collect()
+}
+
+/// Every live tree a plugin is loaded from, and one fingerprint over all of
+/// them.
+pub struct LiveTrees {
+    /// Claude Code's cache folder, when there is a native install.
+    pub cache: Option<PathBuf>,
+    /// `(slug, folder)` of each part skill this plugin installed, where it is
+    /// now (the shared folder, or Scenery's folder while turned off).
+    pub skills: Vec<(String, PathBuf)>,
+    /// `None` when the plugin has no tree at all.
+    pub hash: Option<String>,
+}
+
+/// The trees of plugin `rec` (row `row_id`) and their combined fingerprint:
+/// the cache fingerprint (`.DS_Store` ignored) and each part skill's tree
+/// hash, sorted by slug. A tree that is gone or unreadable counts as such, so
+/// removing or breaking it changes the hash. `root` is Scenery's data folder.
+/// Read-only; used at install time and by the inventory, so both agree.
+pub fn live_trees(
+    conn: &Connection,
+    home: &Path,
+    root: Option<&Path>,
+    rec: &MarketPluginRecord,
+    row_id: &str,
+) -> LiveTrees {
+    let cache = rec.clients.iter().find_map(|c| c.native.as_ref()).map(|n| {
+        home.join(".claude/plugins/cache")
+            .join(&n.marketplace)
+            .join(&rec.name)
+            .join(&n.version)
+    });
+    let mut skills: Vec<(String, PathBuf)> = Vec::new();
+    for r in local_state::list(conn).unwrap_or_default() {
+        if r.kind != "skill"
+            || (r.state != "managed" && r.state != "disabled")
+            || market_of(&r).and_then(|m| m.part_of).as_deref() != Some(row_id)
+        {
+            continue;
+        }
+        let live = home.join(".agents").join("skills").join(&r.slug);
+        let path = match (r.state.as_str(), root) {
+            ("disabled", Some(root)) => root.join("disabled").join(&r.slug),
+            _ => live,
+        };
+        skills.push((r.slug, path));
+    }
+    skills.sort();
+    let hash = (cache.is_some() || !skills.is_empty()).then(|| {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        if let Some(c) = &cache {
+            let fp = if c.is_dir() {
+                tree_fingerprint_clean(c).unwrap_or_else(|_| "unreadable".into())
+            } else {
+                "missing".into()
+            };
+            h.update(format!("cache:{fp}\n"));
+        }
+        for (slug, p) in &skills {
+            let fp = if p.is_dir() {
+                survey_full(p)
+                    .map(|s| s.tree_hash)
+                    .unwrap_or_else(|_| "unreadable".into())
+            } else {
+                "missing".into()
+            };
+            h.update(format!("skill:{slug}:{fp}\n"));
+        }
+        hex::encode(h.finalize())
+    });
+    LiveTrees {
+        cache,
+        skills,
+        hash,
+    }
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -950,6 +1026,7 @@ fn install_locked_plugin(
             clients: Vec::new(),
             adding: None,
             parts: Some(PluginParts::of(desc)),
+            installed_fingerprint: None,
         },
     };
     let state_name = if fresh { "pending" } else { "managed" };
@@ -1173,7 +1250,11 @@ fn install_locked_plugin(
     if fresh && rec.clients.is_empty() {
         // Nothing was installed: no record either.
         let _ = local_state::delete(conn, row_id);
-    } else if let Err(e) = save_plugin(conn, "managed", &rec) {
+    } else if let Err(e) = {
+        rec.installed_fingerprint =
+            live_trees(conn, home, Some(state.root_dir.as_std_path()), &rec, row_id).hash;
+        save_plugin(conn, "managed", &rec)
+    } {
         return result_of(
             desc,
             MarketOutcome::Failed,
@@ -1725,7 +1806,7 @@ fn update_locked_plugin(
             let p = Path::new(&w.path);
             // Edited means: it holds none of the hashes the old record names
             // for it (after a crash the record also names the new one).
-            let now = tree_fingerprint(p, &[]).ok();
+            let now = tree_fingerprint_clean(p).ok();
             let edited = fs::symlink_metadata(p).is_ok()
                 && !old
                     .files
@@ -2031,6 +2112,8 @@ fn update_locked_plugin(
         rec.provenance.edited_backups = new_prov.edited_backups;
     }
     rec.adding = None;
+    rec.installed_fingerprint =
+        live_trees(conn, home, Some(state.root_dir.as_std_path()), &rec, row_id).hash;
     let saved = save_plugin(conn, "managed", &rec);
     drop(staging);
     let outcome = match (&problem, &saved) {
@@ -2056,7 +2139,7 @@ fn back_up_plugin_folder(state: &AppState, name: &str, folder: &Path) -> Result<
         .map(camino::Utf8PathBuf::into_std_path_buf)
         .map_err(|e| format!("Could not back up the plugin folder: {e:#}"))?;
     sync_dir_modes(folder, &backup);
-    if tree_fingerprint(folder, &[]).ok() != tree_fingerprint(&backup, &[]).ok() {
+    if tree_fingerprint_clean(folder).ok() != tree_fingerprint_clean(&backup).ok() {
         return Err(
             "The plugin folder changed while it was being backed up, so nothing was updated. Try again."
                 .into(),

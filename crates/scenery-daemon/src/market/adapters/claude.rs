@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scenery_core::atomic_file::write_atomic;
-use scenery_core::safe_copy::{tree_fingerprint, unique_token};
+use scenery_core::safe_copy::{tree_fingerprint_clean, unique_token};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -629,7 +629,7 @@ pub fn apply_native(
     // -- Everything that will exist, worked out first. --
     // The plugin tree (a manifest is generated when it has none).
     prepare_manifest(staged, desc)?;
-    let tree_hash = tree_fingerprint(staged, &[])
+    let tree_hash = tree_fingerprint_clean(staged)
         .map_err(|e| failed(format!("Could not read the plugin: {e:#}")))?;
     // The marketplace listing.
     let initial_listing = listing_bytes(&json!({
@@ -1130,7 +1130,7 @@ pub fn remove_native(
     // A record may name several hashes for one folder (an update in flight
     // keeps the old one beside the new one).
     let unchanged = |p: &Path| {
-        let now = tree_fingerprint(p, &[]).ok();
+        let now = tree_fingerprint_clean(p).ok();
         now.is_some()
             && rec
                 .files
@@ -1312,7 +1312,7 @@ pub struct UpdateDone {
 /// Does `p` still hold what the record says Scenery wrote there (any of the
 /// hashes it names for that path)?
 fn matches_record(files: &[WrittenPath], p: &Path) -> bool {
-    let now = tree_fingerprint(p, &[]).ok();
+    let now = tree_fingerprint_clean(p).ok();
     now.is_some()
         && files
             .iter()
@@ -1413,7 +1413,7 @@ fn update_native_inner(
     }
 
     prepare_manifest(staged, desc)?;
-    let tree_hash = tree_fingerprint(staged, &[])
+    let tree_hash = tree_fingerprint_clean(staged)
         .map_err(|e| failed(format!("Could not read the plugin: {e:#}")))?;
     let installed_value = installed_plugin_entry(&s(&new_cache), new_version, ctx.now);
     let mut new = rec.clone();
@@ -1582,7 +1582,7 @@ fn update_native_inner(
                 let parked_copy = *o == parked.join("cache");
                 // The parked copy of the same path is compared against that path.
                 let recorded_as = if parked_copy { &new_cache } else { o };
-                let now = tree_fingerprint(o, &[]).ok();
+                let now = tree_fingerprint_clean(o).ok();
                 let same = now.is_some()
                     && rec.files.iter().any(|w| {
                         Path::new(&w.path) == recorded_as.as_path() && Some(&w.hash) == now.as_ref()

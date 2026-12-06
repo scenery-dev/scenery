@@ -96,9 +96,9 @@ pub use market_install::{
     uninstall_market_skill, update_market_skill, MarketInstall, MarketInstallRequest,
 };
 pub use market_plugin::{
-    install_market_plugin, market_marketplaces, market_plugin_installs, missing_clients,
-    plan_inputs, set_market_plugin_enabled, uninstall_market_plugin, update_market_plugin,
-    MarketPluginInstall, PlanInputs, PluginRequest,
+    install_market_plugin, live_trees, market_marketplaces, market_plugin_installs,
+    missing_clients, plan_inputs, set_market_plugin_enabled, uninstall_market_plugin,
+    update_market_plugin, LiveTrees, MarketPluginInstall, PlanInputs, PluginRequest,
 };
 use paths::mask;
 pub use record::MarketProvenance;
