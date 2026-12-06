@@ -32,7 +32,12 @@
 //!
 //! A symlinked settings file is never followed (`Unsupported`).
 
-use super::{lock::try_lock_commands, paths::mask, LocalOutcome, LocalResult};
+use super::{
+    json_edit::{scan_object, skip_ws, Obj, SCAN_FAIL},
+    lock::try_lock_commands,
+    paths::mask,
+    LocalOutcome, LocalResult,
+};
 use crate::managed_paths::conversion::recover_interrupted;
 use rusqlite::Connection;
 use scenery_core::{atomic_file::write_atomic, local_state, state::AppState};
@@ -451,120 +456,6 @@ fn edit_settings(
             .map_err(|e| format!("Could not write ~/.claude/settings.json: {e}."));
     }
     Err("~/.claude/settings.json kept changing while it was being edited.".to_string())
-}
-
-// ── Byte-span scanner ─────────────────────────────────────────────────────────
-
-const MAX_DEPTH: usize = 128;
-
-struct Member {
-    key: String,
-    key_start: usize,
-    val_start: usize,
-    val_end: usize,
-}
-
-struct Obj {
-    open: usize,
-    members: Vec<Member>,
-}
-
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
-    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
-        i += 1;
-    }
-    i
-}
-
-/// `i` is at the opening quote; returns the index after the closing quote.
-fn scan_string(b: &[u8], mut i: usize) -> Result<usize, String> {
-    i += 1;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'"' => return Ok(i + 1),
-            _ => i += 1,
-        }
-    }
-    Err(SCAN_FAIL.into())
-}
-
-const SCAN_FAIL: &str = "~/.claude/settings.json could not be read safely for a byte-exact edit.";
-
-/// End index of the value starting at `i`.
-fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
-    if depth > MAX_DEPTH || i >= b.len() {
-        return Err(SCAN_FAIL.into());
-    }
-    match b[i] {
-        b'"' => scan_string(b, i),
-        b'{' => {
-            let (_, close) = scan_object(b, i, depth + 1)?;
-            Ok(close + 1)
-        }
-        b'[' => {
-            let mut j = skip_ws(b, i + 1);
-            if b.get(j) == Some(&b']') {
-                return Ok(j + 1);
-            }
-            loop {
-                j = skip_ws(b, skip_value(b, j, depth + 1)?);
-                match b.get(j) {
-                    Some(b',') => j = skip_ws(b, j + 1),
-                    Some(b']') => return Ok(j + 1),
-                    _ => return Err(SCAN_FAIL.into()),
-                }
-            }
-        }
-        _ => {
-            let mut j = i;
-            while j < b.len() && !matches!(b[j], b',' | b']' | b'}' | b' ' | b'\t' | b'\r' | b'\n')
-            {
-                j += 1;
-            }
-            if j == i {
-                Err(SCAN_FAIL.into())
-            } else {
-                Ok(j)
-            }
-        }
-    }
-}
-
-/// Members of the object whose `{` is at `open`, and the index of its `}`.
-fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, usize), String> {
-    let mut members = Vec::new();
-    let mut i = skip_ws(b, open + 1);
-    if b.get(i) == Some(&b'}') {
-        return Ok((Obj { open, members }, i));
-    }
-    loop {
-        if b.get(i) != Some(&b'"') {
-            return Err(SCAN_FAIL.into());
-        }
-        let key_start = i;
-        let key_end = scan_string(b, i)?;
-        let raw = std::str::from_utf8(&b[key_start..key_end]).map_err(|_| SCAN_FAIL)?;
-        let key: String = serde_json::from_str(raw).map_err(|_| SCAN_FAIL)?;
-        i = skip_ws(b, key_end);
-        if b.get(i) != Some(&b':') {
-            return Err(SCAN_FAIL.into());
-        }
-        let val_start = skip_ws(b, i + 1);
-        let val_end = skip_value(b, val_start, depth)?;
-        members.push(Member {
-            key,
-            key_start,
-            val_start,
-            val_end,
-        });
-        i = skip_ws(b, val_end);
-        match b.get(i) {
-            Some(b',') => i = skip_ws(b, i + 1),
-            Some(b'}') => return Ok((Obj { open, members }, i)),
-            _ => return Err(SCAN_FAIL.into()),
-        }
-    }
 }
 
 /// The `enabledPlugins` object of the settings text and the index of

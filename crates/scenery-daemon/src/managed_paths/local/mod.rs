@@ -69,6 +69,7 @@
 mod compare;
 mod fsops;
 mod handover;
+pub(crate) mod json_edit;
 mod lock;
 mod manage;
 mod market_install;
@@ -421,6 +422,9 @@ impl Hooks {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod json_edit_tests;
 
 #[cfg(test)]
 mod ops_tests;
