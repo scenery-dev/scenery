@@ -73,6 +73,7 @@ mod instance_lock;
 pub mod launch_gate;
 pub mod legacy_pending;
 pub mod managed_paths;
+pub mod market;
 mod mcp_http;
 pub mod oauth_listener;
 mod oauth_state;

@@ -202,3 +202,124 @@ fn owner_execute_bit_survives_unpack_and_binary_is_exact() {
     assert_eq!(mode("assets/logo.bin") & 0o111, 0);
     assert_eq!(fs::read(dest.join("assets/logo.bin")).unwrap(), bin);
 }
+
+fn gh_tar<F: FnOnce(&mut tar::Builder<flate2::write::GzEncoder<fs::File>>)>(
+    root: &Utf8Path,
+    f: F,
+) -> Utf8PathBuf {
+    tar_with(root, f)
+}
+
+fn add_raw_name<W: Write>(b: &mut tar::Builder<W>, name: &[u8], body: &[u8]) {
+    let mut h = tar::Header::new_gnu();
+    h.set_size(body.len() as u64);
+    h.set_mode(0o644);
+    h.as_old_mut().name[..name.len()].copy_from_slice(name);
+    h.set_cksum();
+    b.append(&h, body).unwrap();
+}
+
+#[test]
+fn github_tarball_strips_top_folder() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-0123abc/skills/a/SKILL.md", b"hi");
+    });
+    let dest = root.join("out");
+    let r = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap();
+    assert_eq!(r.files, 1);
+    assert_eq!(
+        fs::read_to_string(dest.join("skills/a/SKILL.md")).unwrap(),
+        "hi"
+    );
+}
+
+#[test]
+fn tarball_symlink_is_skipped() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-x/AGENTS.md", b"a");
+        add_symlink(b, "repo-x/CLAUDE.md", "AGENTS.md");
+    });
+    let dest = root.join("out");
+    let r = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap();
+    assert_eq!(r.skipped_links, vec!["CLAUDE.md".to_string()]);
+    assert!(fs::symlink_metadata(dest.join("CLAUDE.md")).is_err());
+    assert!(dest.join("AGENTS.md").exists());
+}
+
+#[test]
+fn tarball_parent_dir_fails() {
+    let (_d, root) = tmp();
+    let path = root.join("evil.tar.gz");
+    let gz = flate2::write::GzEncoder::new(
+        fs::File::create(&path).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut b = tar::Builder::new(gz);
+    add_file(&mut b, "repo-x/ok", b"x");
+    add_raw_name(&mut b, b"repo-x/../evil", b"x");
+    b.into_inner().unwrap().finish().unwrap();
+    let dest = root.join("out");
+    let err = unpack_github_tarball(path.as_std_path(), dest.as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::Unsafe(_)), "{err:?}");
+    assert!(!root.join("evil").exists());
+    assert!(!dest.join("evil").exists());
+}
+
+#[test]
+fn tarball_mixed_top_folders_fail() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "a/x", b"1");
+        add_file(b, "b/y", b"2");
+    });
+    let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::Unsafe(_)), "{err:?}");
+}
+
+#[test]
+fn rejects_more_than_2000_files() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        for i in 0..=MAX_REPO_FILES {
+            add_file(b, &format!("repo-x/f{i}.txt"), b"");
+        }
+    });
+    let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::TooManyFiles), "{err:?}");
+}
+
+#[test]
+fn directories_do_not_count_as_files() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        for i in 0..1500 {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_size(0);
+            h.set_mode(0o755);
+            b.append_data(&mut h, format!("repo-x/d{i}/"), &b""[..])
+                .unwrap();
+        }
+        for i in 0..1500 {
+            add_file(b, &format!("repo-x/d{}/f.txt", i), b"x");
+        }
+    });
+    let r = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap();
+    assert_eq!(r.files, 1500);
+}
+
+#[test]
+fn unpacked_bytes_over_200_mb_fail() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        let chunk = vec![0u8; 41 * 1024 * 1024];
+        for i in 0..5 {
+            add_file(b, &format!("repo-x/z{i}.bin"), &chunk);
+        }
+    });
+    let dest = root.join("out");
+    let err = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::TooBig), "{err:?}");
+}

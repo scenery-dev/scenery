@@ -270,6 +270,119 @@ fn unpack_tar_gz(archive_path: &Utf8Path, dest: &Utf8Path) -> Result<()> {
     Ok(())
 }
 
+pub const MAX_REPO_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
+/// Regular files.
+pub const MAX_REPO_FILES: usize = 2_000;
+pub const MAX_REPO_DIRS: usize = 10_000;
+pub const MAX_REPO_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
+
+/// What a GitHub tarball unpack wrote and skipped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoUnpack {
+    pub files: usize,
+    pub bytes: u64,
+    /// Skipped symlink and hard-link entries, `/`-joined, top folder stripped.
+    pub skipped_links: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RepoUnpackError {
+    #[error("the repository has more than {MAX_REPO_FILES} files")]
+    TooManyFiles,
+    #[error("the repository has more than {MAX_REPO_DIRS} folders")]
+    TooManyDirs,
+    #[error("the repository is larger than {MAX_REPO_UNPACKED_BYTES} bytes unpacked")]
+    TooBig,
+    #[error("unsafe archive: {0}")]
+    Unsafe(String),
+    #[error("{0}")]
+    Io(String),
+}
+
+/// Unpack a GitHub `tar.gz` (`<repo>-<sha>/...`) into `dest`, always stripping
+/// the single top folder. Regular files and directories are written; symlink
+/// and hard-link entries are skipped and reported; `..`, roots, prefixes and
+/// device/FIFO entries fail the whole unpack. Caps: [`MAX_REPO_FILES`],
+/// [`MAX_REPO_DIRS`], [`MAX_REPO_UNPACKED_BYTES`].
+pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, RepoUnpackError> {
+    let io = |e: &dyn std::fmt::Display| RepoUnpackError::Io(e.to_string());
+    let file = fs::File::open(archive).map_err(|e| io(&e))?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    fs::create_dir_all(dest).map_err(|e| io(&e))?;
+    let mut out = RepoUnpack::default();
+    let mut budget = Budget::default();
+    let mut top: Option<std::ffi::OsString> = None;
+    let mut dirs = 0usize;
+    for entry in tar.entries().map_err(|e| io(&e))? {
+        let mut entry = entry.map_err(|e| io(&e))?;
+        let ty = entry.header().entry_type();
+        if ty.is_pax_global_extensions() || ty.is_pax_local_extensions() {
+            continue;
+        }
+        let path = entry.path().map_err(|e| io(&e))?.into_owned();
+        let mut comps =
+            normal_components(&path).map_err(|e| RepoUnpackError::Unsafe(e.to_string()))?;
+        if comps.is_empty() {
+            continue;
+        }
+        let first = comps.remove(0);
+        match &top {
+            None => top = Some(first),
+            Some(t) if *t == first => {}
+            Some(_) => return Err(RepoUnpackError::Unsafe("not a GitHub tarball".into())),
+        }
+        if comps.is_empty() {
+            if ty.is_dir() {
+                continue; // the wrapper folder itself
+            }
+            return Err(RepoUnpackError::Unsafe("not a GitHub tarball".into()));
+        }
+        let rel = comps
+            .iter()
+            .map(|c| c.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if ty.is_symlink() || ty.is_hard_link() {
+            out.skipped_links.push(rel);
+        } else if ty.is_dir() {
+            dirs += 1;
+            if dirs > MAX_REPO_DIRS {
+                return Err(RepoUnpackError::TooManyDirs);
+            }
+            ensure_dirs(dest, &comps).map_err(|e| RepoUnpackError::Unsafe(e.to_string()))?;
+        } else if ty.is_file() {
+            if out.files >= MAX_REPO_FILES {
+                return Err(RepoUnpackError::TooManyFiles);
+            }
+            let executable = entry
+                .header()
+                .mode()
+                .map(|m| m & 0o100 != 0)
+                .unwrap_or(false);
+            write_file(dest, &comps, &mut entry, &mut budget, executable).map_err(|e| {
+                let msg = format!("{e:#}");
+                if msg.contains("exceeds") || msg.contains("expands beyond") {
+                    RepoUnpackError::TooBig
+                } else if msg.contains("symlink in unpack path")
+                    || msg.contains("not a directory")
+                    || msg.contains("not a file")
+                {
+                    RepoUnpackError::Unsafe(msg)
+                } else {
+                    RepoUnpackError::Io(msg)
+                }
+            })?;
+            out.files += 1;
+        } else {
+            return Err(RepoUnpackError::Unsafe(format!(
+                "unsupported entry type for {rel}"
+            )));
+        }
+    }
+    out.bytes = budget.total;
+    Ok(out)
+}
+
 /// Unpack a ZIP archive into `dest`.
 fn unpack_zip(archive_path: &Utf8Path, dest: &Utf8Path) -> Result<()> {
     let file = fs::File::open(archive_path)
