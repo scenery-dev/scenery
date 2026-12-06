@@ -231,6 +231,49 @@ fn restore_with_nothing_is_a_no_op() {
     assert!(!env.root.as_std_path().exists());
 }
 
+#[test]
+fn restore_with_presence_none_forgets_linked_repos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::None, tmp.path());
+    let market = env.root.as_std_path().join("market");
+    std::fs::create_dir_all(market.join("snapshots")).unwrap();
+    std::fs::write(market.join("sources.json"), "{}").unwrap();
+    let d = restore(&env);
+    assert_eq!(d.results.len(), 1);
+    assert_eq!(d.results[0].id, "market");
+    assert_eq!(d.results[0].result, LocalOutcome::Removed);
+    assert_eq!(d.results[0].message, "Linked repositories forgotten.");
+    assert!(
+        !env.root.as_std_path().exists(),
+        "the empty data dir goes too"
+    );
+    assert!(d.notes.is_empty());
+}
+
+#[test]
+fn restore_with_presence_none_keeps_other_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::None, tmp.path());
+    let root = env.root.as_std_path();
+    std::fs::create_dir_all(root.join("market")).unwrap();
+    std::fs::write(root.join("market/sources.json"), "{}").unwrap();
+    std::fs::write(root.join("other"), "x").unwrap();
+    let d = restore(&env);
+    assert_eq!(d.results[0].id, "market");
+    assert!(!root.join("market").exists());
+    assert!(root.join("other").exists());
+}
+
+#[test]
+fn restore_with_nothing_still_creates_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::None, tmp.path());
+    let d = restore(&env);
+    assert!(d.results.is_empty());
+    assert!(!env.root.as_std_path().exists());
+    assert!(!env.home.exists());
+}
+
 fn plugin_fixture(settings: &str) -> (tempfile::TempDir, LocalEnv) {
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::None, tmp.path());

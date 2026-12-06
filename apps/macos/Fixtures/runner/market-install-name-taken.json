@@ -1,0 +1,194 @@
+{
+  "command": "install",
+  "presence": "free_mode",
+  "results": [
+    {
+      "content_hash": null,
+      "findings": [],
+      "id": "market:scenery-fixtures/market-demo:skill:skills/notes",
+      "inventory_id": null,
+      "message": "A skill named notes already exists on this Mac. Scenery left it alone and installed nothing.",
+      "result": "name_taken"
+    }
+  ],
+  "schema": 1,
+  "sources": [
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "fetched_at": "2026-12-02T14:02:00.000000Z",
+      "id": "scenery-fixtures/market-demo",
+      "items": [
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
+          "contents": null,
+          "description": "proofread skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+          "install_name": "proofread",
+          "installed": {
+            "accepted_findings": false,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
+            "inventory_id": "skill:shared:proofread",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "proofread",
+          "path": "plugins/writing/skills/proofread",
+          "plugins": [
+            "market:scenery-fixtures/market-demo:plugin:writing"
+          ],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [
+              {
+                "location": "SKILL.md:5",
+                "message": "downloads content and pipes it to a shell or interpreter",
+                "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+                "rule_id": "skill.download_and_execute",
+                "severity": "critical"
+              }
+            ],
+            "ruleset_version": "1",
+            "status": "findings",
+            "worst": "critical"
+          },
+          "content_hash": "ad2d90f9abaf75aba048c12899a76d283d980b62be77a5ce4584712cfbde15c2",
+          "contents": null,
+          "description": "fetcher skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:skills/fetcher",
+          "install_name": "fetcher",
+          "installed": {
+            "accepted_findings": true,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "ad2d90f9abaf75aba048c12899a76d283d980b62be77a5ce4584712cfbde15c2",
+            "inventory_id": "skill:shared:fetcher",
+            "state": "managed"
+          },
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "fetcher",
+          "path": "skills/fetcher",
+          "plugins": [],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "installed"
+        },
+        {
+          "check": {
+            "files_checked": 1,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": "e0f6c73c63a2b6f2f53b6ebfda8e61171649a3cee1dd76f42e43ef4c767dce0e",
+          "contents": null,
+          "description": "notes skill.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:skill:skills/notes",
+          "install_name": "notes",
+          "installed": null,
+          "kind": "skill",
+          "mcp_servers": [],
+          "name": "notes",
+          "path": "skills/notes",
+          "plugins": [],
+          "reason": null,
+          "skills": [],
+          "source_kind": null,
+          "state": "name_taken"
+        },
+        {
+          "check": {
+            "files_checked": 2,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "no_known_indicators",
+            "worst": null
+          },
+          "content_hash": null,
+          "contents": {
+            "agents": 0,
+            "commands": 1,
+            "hooks": 0,
+            "mcp_servers": 0,
+            "skills": 1
+          },
+          "description": "Writing helpers.",
+          "external": null,
+          "id": "market:scenery-fixtures/market-demo:plugin:writing",
+          "install_name": null,
+          "installed": null,
+          "kind": "plugin",
+          "mcp_servers": [],
+          "name": "writing",
+          "path": "plugins/writing",
+          "plugins": [],
+          "reason": "plugin_install_later",
+          "skills": [
+            "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
+          ],
+          "source_kind": "folder",
+          "state": "contents_only"
+        },
+        {
+          "check": {
+            "files_checked": 0,
+            "files_skipped": 0,
+            "findings": [],
+            "ruleset_version": "1",
+            "status": "not_checked",
+            "worst": null
+          },
+          "content_hash": null,
+          "contents": null,
+          "description": null,
+          "external": {
+            "path": null,
+            "repo": "someone/elsewhere",
+            "sha": null,
+            "url": null
+          },
+          "id": "market:scenery-fixtures/market-demo:plugin:elsewhere",
+          "install_name": null,
+          "installed": null,
+          "kind": "plugin",
+          "mcp_servers": [],
+          "name": "elsewhere",
+          "path": "",
+          "plugins": [],
+          "reason": "external_source",
+          "skills": [],
+          "source_kind": "github",
+          "state": "not_supported"
+        }
+      ],
+      "plugins_found": 2,
+      "skills_found": 3,
+      "truncated": false,
+      "url": "https://github.com/scenery-fixtures/market-demo",
+      "warnings": []
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 //! `tests.rs`); the "snapshot" folders are written directly.
 #![allow(clippy::unwrap_used)]
 
-use super::market_install::{install_with, market_installs};
+use super::market_install::{install_with, market_installs, update_with};
 use super::tests::{only, row_origin, snapshot, Env};
 use super::*;
 use crate::market::{MarketOutcome, MarketResult};
@@ -12,12 +12,12 @@ use std::path::Path;
 const REPO: &str = "o/r";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn item_id(name: &str) -> String {
+pub(super) fn item_id(name: &str) -> String {
     format!("market:{REPO}:skill:skills/{name}")
 }
 
 /// A snapshot folder for `name` under the data dir; returns it with its hash.
-fn snap(env: &Env, tag: &str, name: &str, body: &str) -> (PathBuf, String) {
+pub(super) fn snap(env: &Env, tag: &str, name: &str, body: &str) -> (PathBuf, String) {
     let dir = env.root().join("snaps").join(tag).join(name);
     fs::create_dir_all(dir.join("scripts")).unwrap();
     fs::write(
@@ -48,7 +48,7 @@ fn request<'a>(
     }
 }
 
-fn install(env: &Env, name: &str, body: &str) -> (MarketResult, String, PathBuf) {
+pub(super) fn install(env: &Env, name: &str, body: &str) -> (MarketResult, String, PathBuf) {
     let (dir, h) = snap(env, "a", name, body);
     let item = item_id(name);
     let r = install_market_skill(
@@ -59,7 +59,7 @@ fn install(env: &Env, name: &str, body: &str) -> (MarketResult, String, PathBuf)
     (r, h, dir)
 }
 
-fn row(env: &Env, name: &str) -> Option<scenery_core::local_state::LocalItem> {
+pub(super) fn row(env: &Env, name: &str) -> Option<scenery_core::local_state::LocalItem> {
     scenery_core::local_state::get(&env.conn(), &format!("skill:shared:{name}")).unwrap()
 }
 
@@ -242,10 +242,14 @@ fn hooks_crashing_at(stage: Stage) -> Hooks {
     fn after_swap(s: Stage) -> bool {
         s == Stage::AfterSwap
     }
+    fn after_commit_recorded(s: Stage) -> bool {
+        s == Stage::AfterCommitRecorded
+    }
     let mut h = Hooks::real();
     h.crash = match stage {
         Stage::AfterPendingRow => after_pending,
         Stage::AfterSwap => after_swap,
+        Stage::AfterCommitRecorded => after_commit_recorded,
         _ => panic!("no hook for this stage"),
     };
     h
@@ -295,7 +299,7 @@ fn crash_after_swap_is_rolled_back_too() {
     assert!(!env.home.join("Scenery-restored").exists());
 }
 
-fn update_to(env: &Env, tag: &str, name: &str, body: &str) -> MarketResult {
+pub(super) fn update_to(env: &Env, tag: &str, name: &str, body: &str) -> MarketResult {
     let (dir, h) = snap(env, tag, name, body);
     let item = item_id(name);
     update_market_skill(
@@ -462,4 +466,166 @@ fn paid_paths_treat_it_as_free_mode() {
         &conn,
         &env.agents("notes")
     ));
+}
+
+/// Tree content of a directory without the sidecar, for "fully old / new".
+fn body(env: &Env, name: &str) -> String {
+    fs::read_to_string(env.agents(name).join("SKILL.md")).unwrap()
+}
+
+fn crashing_update(env: &Env, stage: Stage) {
+    crashing_update_of(env, "notes", stage);
+}
+
+fn crashing_update_of(env: &Env, name: &str, stage: Stage) {
+    let (dir, h) = snap(env, "b", name, "v2");
+    let item = item_id(name);
+    let r = update_with(
+        &env.state,
+        &env.home,
+        &request(name, &item, &dir, &h, false),
+        &hooks_crashing_at(stage),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+}
+
+#[test]
+fn update_crash_at_swap_leaves_the_old_tree_and_the_backup() {
+    let env = Env::new();
+    install(&env, "notes", "v1");
+    crashing_update(&env, Stage::AfterSwap);
+    // The next command recovers the conversion.
+    let r = uninstall_market_skill(&env.state, &env.home, &item_id("notes"));
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    let m = super::record::market_of(&row(&env, "notes").unwrap()).unwrap();
+    assert_eq!(m.update_backups.len(), 1);
+    assert!(
+        fs::read_to_string(Path::new(&m.update_backups[0]).join("SKILL.md"))
+            .unwrap()
+            .contains("v1")
+    );
+}
+
+#[test]
+fn update_crash_at_swap_recovers_to_fully_old_then_update_succeeds() {
+    let env = Env::new();
+    install(&env, "notes", "v1");
+    crashing_update(&env, Stage::AfterSwap);
+    assert!(
+        body(&env, "notes").contains("v2"),
+        "swapped in before the crash"
+    );
+    recover_interrupted(&env.state);
+    assert!(
+        body(&env, "notes").contains("v1"),
+        "rolled back to the old tree"
+    );
+    assert!(env.agents("notes").join(SIDECAR).is_file());
+    // Any free-mode command recovers first; a repeated update shows the state.
+    let (dir, h) = snap(&env, "b", "notes", "v2");
+    let item = item_id("notes");
+    let r = update_market_skill(
+        &env.state,
+        &env.home,
+        &request("notes", &item, &dir, &h, false),
+    );
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(body(&env, "notes").contains("v2"));
+    let m = super::record::market_of(&row(&env, "notes").unwrap()).unwrap();
+    assert_eq!(m.content_hash, h);
+    assert!(env.agents("notes").join(SIDECAR).is_file());
+    // The v1 tree is in a backup, and nothing was set aside.
+    assert!(m
+        .update_backups
+        .iter()
+        .any(|b| fs::read_to_string(Path::new(b).join("SKILL.md"))
+            .unwrap()
+            .contains("v1")));
+    assert!(!env.home.join("Scenery-restored").exists());
+    assert!(super::tests::hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
+}
+
+#[test]
+fn update_crash_after_commit_recorded_is_consistent_after_recovery() {
+    let env = Env::new();
+    install(&env, "notes", "v1");
+    crashing_update(&env, Stage::AfterCommitRecorded);
+    // The next market command settles it (an install of the same item is a
+    // no-op that still recovers first).
+    let (dir, h) = snap(&env, "a", "notes", "v1");
+    let item = item_id("notes");
+    install_market_skill(
+        &env.state,
+        &env.home,
+        &request("notes", &item, &dir, &h, false),
+    );
+    // Either fully old or fully new, and the row agrees with the tree.
+    let tree = survey(&env.agents("notes")).unwrap().tree_hash;
+    let m = super::record::market_of(&row(&env, "notes").unwrap()).unwrap();
+    assert_eq!(
+        m.content_hash,
+        tree,
+        "row and tree disagree: {}",
+        body(&env, "notes")
+    );
+    assert_eq!(
+        row_origin(&env, &env.agents("notes")).as_deref(),
+        Some("local_managed")
+    );
+}
+
+pub(super) fn crashing_update_for_restore(env: &Env) {
+    crashing_update_of(env, "x", Stage::AfterCommitRecorded);
+}
+
+fn inventory_json(env: &Env) -> serde_json::Value {
+    let inv = crate::managed_paths::inventory::collect(
+        &env.home,
+        Some(env.state.db_path.as_std_path()),
+        time::OffsetDateTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    serde_json::to_value(&inv).unwrap()
+}
+
+#[test]
+fn market_skill_has_source() {
+    let env = Env::new();
+    install(&env, "notes", "v1");
+    super::tests::skill(&env.claude("mine"), "own");
+    let json = inventory_json(&env);
+    let find = |id: &str| {
+        json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let src = &find("skill:shared:notes")["source"];
+    assert_eq!(src["origin"], "local_market");
+    assert_eq!(src["repo"], REPO);
+    assert_eq!(src["commit"], COMMIT);
+    assert_eq!(src["item_id"], item_id("notes"));
+    // Turned off, it keeps its source.
+    disable_skill(&env.state, &env.home, "skill:shared:notes");
+    let json = inventory_json(&env);
+    let off = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "skill:shared:notes")
+        .unwrap();
+    assert_eq!(off["state"], "disabled");
+    assert_eq!(off["source"]["repo"], REPO);
+}
+
+#[test]
+fn other_items_have_no_source_key() {
+    let env = Env::new();
+    super::tests::skill(&env.claude("mine"), "own");
+    let text = serde_json::to_string(&inventory_json(&env)).unwrap();
+    assert!(text.contains("skill:claude-code:mine"), "{text}");
+    assert!(!text.contains("\"source\""), "{text}");
 }

@@ -179,6 +179,15 @@ pub fn build_catalog(repo: &RepoRef, snapshot: &Path, skipped_links: &[String]) 
         }
     }
 
+    // A skill at the repo root would copy the whole snapshot: only a small
+    // single-skill repo qualifies.
+    for sk in skills.iter_mut().filter(|s| s.path.is_empty()) {
+        if sk.state == "available" && plugins_found > 0 {
+            sk.state = "not_supported".into();
+            sk.reason = Some("root_skill_in_plugin_repo".into());
+        }
+    }
+
     let mut items = skills;
     items.extend(plugins.into_iter().map(|p| p.item));
     Catalog {
@@ -191,6 +200,10 @@ pub fn build_catalog(repo: &RepoRef, snapshot: &Path, skipped_links: &[String]) 
 }
 
 // ---------------------------------------------------------------- skills
+
+/// A skill at the repo root is installable only as a small single-skill repo.
+const ROOT_SKILL_MAX_FILES: usize = 200;
+const ROOT_SKILL_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 fn find_skill_dirs(root: &Path, rel: &str, out: &mut Vec<SkillDir>) {
     let dir = if rel.is_empty() {
@@ -254,8 +267,14 @@ fn skill_item(
     let (fm_name, description) = fs::read_to_string(folder.join("SKILL.md"))
         .map(|c| frontmatter_name_description(&c))
         .unwrap_or((None, None));
+    let root_too_large = d.path.is_empty()
+        && survey(&folder)
+            .map(|sv| sv.files > ROOT_SKILL_MAX_FILES || sv.bytes > ROOT_SKILL_MAX_BYTES)
+            .unwrap_or(true);
     let (state, reason) = if !valid_install_name(&folder_name) {
         ("not_supported", Some("invalid_name"))
+    } else if root_too_large {
+        ("not_supported", Some("root_skill_too_large"))
     } else if skipped_links.iter().any(|l| within(l, &d.path)) {
         ("not_supported", Some("has_symlink"))
     } else {

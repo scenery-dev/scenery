@@ -54,6 +54,34 @@ fn root_skill_md_uses_repo_name() {
 }
 
 #[test]
+fn root_skill_in_a_big_repo_is_not_supported() {
+    let d = tempfile::tempdir().unwrap();
+    skill(d.path(), ".");
+    for i in 0..250 {
+        write(d.path(), &format!("docs/{i}.md"), "x");
+    }
+    let c = build(d.path());
+    let i = by_id(&c, "market:o/r:skill:.");
+    assert_eq!(i.state, "not_supported");
+    assert_eq!(i.reason.as_deref(), Some("root_skill_too_large"));
+}
+
+#[test]
+fn root_skill_in_a_plugin_repo_is_not_supported() {
+    let d = tempfile::tempdir().unwrap();
+    skill(d.path(), ".");
+    write(
+        d.path(),
+        ".claude-plugin/plugin.json",
+        r#"{"name":"solo","description":"d"}"#,
+    );
+    let c = build(d.path());
+    let i = by_id(&c, "market:o/r:skill:.");
+    assert_eq!(i.state, "not_supported");
+    assert_eq!(i.reason.as_deref(), Some("root_skill_in_plugin_repo"));
+}
+
+#[test]
 fn frontmatter_gives_name_and_description() {
     let d = tempfile::tempdir().unwrap();
     write(

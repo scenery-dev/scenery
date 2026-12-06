@@ -81,7 +81,7 @@ use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, inside, mask, recorded_original_ok,
     same_path, skey, tilde,
 };
-use super::record::{validate_info, PendingInfo};
+use super::record::{market_of, validate_info, MarketProvenance, PendingInfo};
 use super::recover::recover_pending_locked;
 use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
@@ -91,6 +91,7 @@ use scenery_core::{
     restore_journal::RestoreJournal,
     safe_copy::{copy_tree, unique_token},
     safe_path::validate_single_component,
+    skill_tree::survey,
     state::AppState,
 };
 use std::{
@@ -272,17 +273,17 @@ pub(super) fn restore_all_with(
                 ));
                 continue;
             }
-            let restored = if row.kind == REMOVED_STASH_KIND {
+            let market = market_of(row);
+            let restored = if let Some(prov) = &market {
+                restore_market(&ctx, row, prov, &mut report.set_aside)
+            } else if row.kind == REMOVED_STASH_KIND {
                 restore_stashed(&ctx, row, &mut report.set_aside)
+                    .map(|m| (LocalOutcome::Restored, m))
             } else {
-                restore_skill(&ctx, row, &mut report.set_aside)
+                restore_skill(&ctx, row, &mut report.set_aside).map(|m| (LocalOutcome::Restored, m))
             };
             match restored {
-                Ok(msg) => {
-                    report
-                        .results
-                        .push(LocalResult::new(&row.id, LocalOutcome::Restored, msg))
-                }
+                Ok((outcome, msg)) => report.results.push(LocalResult::new(&row.id, outcome, msg)),
                 Err(Stop::Crash) => {
                     report.results.push(LocalResult::new(
                         &row.id,
@@ -453,6 +454,100 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
     }
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
     Ok(restored_message(&placed, notes))
+}
+
+/// Restore one skill installed from a linked repo: never copied back to an
+/// original path (there is none), so it is removed. A tree that still equals
+/// what was installed is deleted; an edited one is moved to
+/// `~/Scenery-restored/<slug>[-N]`. Its backups are named by the row, so the
+/// purge deletes them. Every step is decided from the disk, so a run cut
+/// short is finished by the next one. `Ok` carries the result of the item.
+fn restore_market(
+    ctx: &Ctx,
+    row: &LocalItem,
+    prov: &MarketProvenance,
+    set_aside: &mut Vec<String>,
+) -> Step<(LocalOutcome, String)> {
+    let slug = row.slug.as_str();
+    validate_single_component("skill name", slug).map_err(|e| ctx.m(e))?;
+    let from = format!("Installed from {}", prov.repo);
+    if row.kind == REMOVED_STASH_KIND {
+        if !row.id.starts_with(&format!("removed:{slug}:")) {
+            return Err(Stop::Fail("the record does not match this skill.".into()));
+        }
+        local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+        return Ok((LocalOutcome::Removed, format!("{from}; removed earlier.")));
+    }
+    validate_row(row, slug, ctx.root, ctx.home).map_err(|why| {
+        format!(
+            "the saved record for this skill is not usable ({}).",
+            mask(ctx.home, &why)
+        )
+    })?;
+    if parse_record(row.prev_value.as_deref()).is_some_and(|r| r.op.is_some())
+        || row.state == "pending"
+    {
+        return Err(Stop::Fail(
+            "an earlier interrupted command on this skill could not be finished.".into(),
+        ));
+    }
+    let canonical = canonical_path(ctx.home, slug);
+    let key = skey(&canonical);
+    let message = match row.state.as_str() {
+        "removed" => format!("{from}; removed earlier."),
+        "managed" | "disabled" => {
+            let managed = row.state == "managed";
+            let claude_link = claude_link_path(ctx.home, slug);
+            if points_at(&claude_link, &canonical) {
+                fs::remove_file(&claude_link)
+                    .map_err(|e| format!("could not remove the Claude Code link: {}.", ctx.m(e)))?;
+            }
+            let src = if managed {
+                canonical.clone()
+            } else {
+                ctx.root.join("disabled").join(slug)
+            };
+            let ours =
+                is_real_dir(&src) && (has_our_sidecar(&src) || marker_is_ours(ctx.conn, &key, row));
+            if !is_real_dir(&src) {
+                format!("{from}; removed.")
+            } else if !ours {
+                format!(
+                    "{from}; {} is not Scenery's copy, so it was left as it is.",
+                    ctx.t(&src)
+                )
+            } else {
+                let hash = survey(&src).map(|sv| sv.tree_hash).ok();
+                let unedited = hash.as_deref().is_some_and(|h| {
+                    h == prov.content_hash
+                        || prov
+                            .updating_to
+                            .as_ref()
+                            .is_some_and(|u| h == u.content_hash)
+                });
+                if unedited {
+                    remove_tree(&src).map_err(|e| ctx.m(e))?;
+                    format!("{from}; removed.")
+                } else {
+                    let dest = set_aside_dir(ctx.home, slug, &src).map_err(|e| ctx.m(e))?;
+                    let shown = ctx.t(&dest);
+                    set_aside.push(shown.clone());
+                    format!("{from}; your edited copy is at {shown}.")
+                }
+            }
+        }
+        other => {
+            return Err(Stop::Fail(format!(
+                "its record is in an unknown state ({other})."
+            )))
+        }
+    };
+    if marker_is_ours(ctx.conn, &key, row) {
+        delete_marker_row(ctx.conn, &key).map_err(|e| ctx.m(e))?;
+    }
+    ctx.crash(RestoreStage::AfterMarker)?;
+    local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+    Ok((LocalOutcome::Removed, message))
 }
 
 /// Is the canonical marker row Scenery's for this row: free mode's, or, for a

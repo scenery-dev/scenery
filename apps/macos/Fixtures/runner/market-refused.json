@@ -1,0 +1,16 @@
+{
+  "command": "list",
+  "presence": "full_runner",
+  "results": [
+    {
+      "content_hash": null,
+      "findings": [],
+      "id": "*",
+      "inventory_id": null,
+      "message": "Scenery is already managing this Mac",
+      "result": "refused"
+    }
+  ],
+  "schema": 1,
+  "sources": []
+}

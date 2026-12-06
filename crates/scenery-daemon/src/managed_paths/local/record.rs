@@ -31,6 +31,17 @@ pub struct MarketProvenance {
     /// Backups taken by updates; named so restore's purge knows them.
     #[serde(default)]
     pub update_backups: Vec<String>,
+    /// Set while an update is swapping the tree in, so a crash between the
+    /// swap and the record leaves a row the next command can settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updating_to: Option<PendingUpdate>,
+}
+
+/// The version an update is moving a market skill to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingUpdate {
+    pub commit: String,
+    pub content_hash: String,
 }
 
 /// The `local_items` row as it was before this run (restored on undo).

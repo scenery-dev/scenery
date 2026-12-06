@@ -207,6 +207,7 @@ mod tests {
                 files_checked: 1,
                 files_skipped: 0,
             },
+            source: None,
         }
     }
 

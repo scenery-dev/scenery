@@ -478,7 +478,24 @@ fn restore_inner(env: &LocalEnv) -> Done {
         RunnerPresence::None => {
             let mut d = Done::new("restore", Vec::new());
             d.set_aside = Some(Vec::new());
-            d.notes.push("nothing to restore".to_string());
+            // Linked repositories with nothing installed: forget them.
+            let root = env.root.as_std_path();
+            match crate::uninstall::free::forget_market(root) {
+                Ok(true) => {
+                    let _ = std::fs::remove_dir(root); // only if empty
+                    d.results.push(LocalResult::new(
+                        "market",
+                        LocalOutcome::Removed,
+                        "Linked repositories forgotten.",
+                    ));
+                }
+                Ok(false) => d.notes.push("nothing to restore".to_string()),
+                Err(e) => d.results.push(LocalResult::new(
+                    "market",
+                    LocalOutcome::Failed,
+                    format!("Could not forget the linked repositories: {e}."),
+                )),
+            }
             d
         }
         RunnerPresence::FullRunner => {

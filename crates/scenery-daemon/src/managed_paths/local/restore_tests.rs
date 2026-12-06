@@ -613,3 +613,111 @@ fn a_crash_after_stashing_the_removed_record_loses_nothing() {
         assert_clean(&env);
     }
 }
+
+// ── market installs ─────────────────────────────────────────────────────────
+
+use super::market_install_tests::{install as market_install, item_id, update_to};
+
+#[test]
+fn restore_deletes_unedited_market_skill() {
+    let env = Env::new();
+    let (r, _, _) = market_install(&env, "x", "v1");
+    assert_eq!(
+        r.result,
+        crate::market::MarketOutcome::Installed,
+        "{}",
+        r.message
+    );
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 1, "{rep:?}");
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert!(rep.results[0].message.contains("o/r"), "{rep:?}");
+    assert!(!env.agents("x").exists());
+    assert!(fs::symlink_metadata(env.claude("x")).is_err());
+    assert!(!env.home.join("Scenery-restored").exists());
+    assert!(rep.set_aside.is_empty());
+    assert!(rows(&env).is_empty());
+    assert_eq!(local_markers(&env), 0);
+}
+
+#[test]
+fn restore_sets_aside_edited_market_skill() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    fs::write(env.agents("x").join("mine.md"), "my edit").unwrap();
+    let rep = restore(&env);
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert!(
+        rep.results[0].message.contains("Scenery-restored"),
+        "{rep:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(env.home.join("Scenery-restored/x/mine.md")).unwrap(),
+        "my edit"
+    );
+    assert_eq!(rep.set_aside.len(), 1, "{rep:?}");
+    assert!(!env.agents("x").exists());
+    assert!(rows(&env).is_empty());
+}
+
+#[test]
+fn restore_handles_a_turned_off_market_skill() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    assert_eq!(
+        only(vec![disable_skill(&env.state, &env.home, &id("x"))]).result,
+        LocalOutcome::Disabled
+    );
+    let rep = restore(&env);
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert!(!env.root().join("disabled/x").exists());
+    assert!(!env.home.join("Scenery-restored").exists());
+    assert!(rows(&env).is_empty());
+}
+
+#[test]
+fn restore_drops_removed_market_rows_and_their_backups() {
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    update_to(&env, "b", "x", "v2");
+    uninstall_market_skill(&env.state, &env.home, &item_id("x"));
+    // Install it again: the removed record moves to a stash row.
+    market_install(&env, "x", "v1");
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 2, "{rep:?}");
+    for r in &rep.results {
+        assert_eq!(r.result, LocalOutcome::Removed, "{r:?}");
+    }
+    assert!(rows(&env).is_empty());
+    assert!(!env.home.join("Scenery-restored").exists());
+    assert!(!env.agents("x").exists());
+}
+
+#[test]
+fn restore_mixes_market_and_managed_skills() {
+    let env = Env::new();
+    skill(&env.claude("own"), "mine");
+    manage(&env, "own", &[env.claude("own")]);
+    market_install(&env, "x", "v1");
+    let rep = restore(&env);
+    assert_eq!(rep.results.len(), 2, "{rep:?}");
+    let by = |id_: &str| rep.results.iter().find(|r| r.id == id_).unwrap();
+    assert_eq!(by(&id("own")).result, LocalOutcome::Restored);
+    assert_eq!(by(&id("x")).result, LocalOutcome::Removed);
+    assert!(is_real_dir(&env.claude("own")));
+    assert!(!env.agents("x").exists());
+    assert!(rows(&env).is_empty());
+}
+
+#[test]
+fn restore_after_an_update_crash_leaves_no_edited_copy() {
+    // The update died after its commit: the row still names the old version,
+    // the tree is the new one. That is not the user's edit.
+    let env = Env::new();
+    market_install(&env, "x", "v1");
+    super::market_install_tests::crashing_update_for_restore(&env);
+    let rep = restore(&env);
+    assert_eq!(rep.results[0].result, LocalOutcome::Removed, "{rep:?}");
+    assert!(!env.home.join("Scenery-restored").exists(), "{rep:?}");
+    assert!(rep.set_aside.is_empty());
+}

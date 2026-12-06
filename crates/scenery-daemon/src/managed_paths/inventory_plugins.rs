@@ -79,6 +79,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         protected: p.protected,
         paid_only: false,
         check,
+        source: None,
     }
 }
 

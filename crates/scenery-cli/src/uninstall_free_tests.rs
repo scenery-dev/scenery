@@ -916,3 +916,53 @@ async fn an_orphaned_hand_over_is_forgotten_by_the_next_uninstall() {
     result.expect("the uninstall succeeds");
     assert_eq!(left, NO_LEFTOVERS);
 }
+
+#[test]
+fn market_dir_alone_counts_as_free_items() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("free-mode-market-only");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    assert!(!has_free_items(&root));
+    fs::create_dir_all(root.join("market")).unwrap();
+    assert!(!has_free_items(&root), "an empty market folder is nothing");
+    fs::write(root.join("market/sources.json"), "{}").unwrap();
+    let found = has_free_items(&root);
+    let _ = fs::remove_dir_all(&home);
+    assert!(found);
+}
+
+#[test]
+fn restore_free_mode_deletes_market_dir() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("free-mode-market-dir");
+    manage_b(&home, &state);
+    let root = state.root_dir.as_std_path().to_path_buf();
+    fs::create_dir_all(root.join("market/snapshots")).unwrap();
+    fs::write(root.join("market/sources.json"), "{}").unwrap();
+
+    let done = restore_free_mode(&state, &home, false);
+
+    let market = root.join("market").exists();
+    let _ = fs::remove_dir_all(&home);
+    assert!(!done.failed, "{:?}", done.purge_error);
+    assert!(!market, "linked repositories and snapshots are deleted");
+}
+
+#[test]
+fn a_failed_restore_keeps_the_market_dir() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("free-mode-market-failed");
+    manage_b(&home, &state);
+    let root = state.root_dir.as_std_path().to_path_buf();
+    fs::create_dir_all(root.join("market")).unwrap();
+    fs::write(root.join("market/sources.json"), "{}").unwrap();
+    fs::create_dir_all(root.join("disabled/z")).unwrap();
+    fs::write(root.join("disabled/z/SKILL.md"), "only copy").unwrap();
+
+    let done = restore_free_mode(&state, &home, false);
+
+    let market = root.join("market/sources.json").exists();
+    let _ = fs::remove_dir_all(&home);
+    assert!(done.failed);
+    assert!(market, "nothing is deleted when an item failed");
+}

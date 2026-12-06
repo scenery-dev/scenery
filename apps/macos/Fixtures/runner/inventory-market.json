@@ -1,0 +1,90 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "82d49676657612e97992ae3fb3566022c1f6b30155e59fb59bafcf6fe54c4d24",
+      "enabled": null,
+      "id": "skill:claude-code:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.claude/skills/notes",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [
+          {
+            "location": "SKILL.md:5",
+            "message": "downloads content and pipes it to a shell or interpreter",
+            "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+            "rule_id": "skill.download_and_execute",
+            "severity": "critical"
+          }
+        ],
+        "ruleset_version": "1",
+        "status": "findings",
+        "worst": "critical"
+      },
+      "client": "shared",
+      "content_hash": "ad2d90f9abaf75aba048c12899a76d283d980b62be77a5ce4584712cfbde15c2",
+      "enabled": null,
+      "id": "skill:shared:fetcher",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "fetcher",
+      "paid_only": false,
+      "path": "~/.agents/skills/fetcher",
+      "protected": false,
+      "source": {
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "item_id": "market:scenery-fixtures/market-demo:skill:skills/fetcher",
+        "origin": "local_market",
+        "repo": "scenery-fixtures/market-demo"
+      },
+      "state": "managed"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
+      "enabled": null,
+      "id": "skill:shared:proofread",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "proofread",
+      "paid_only": false,
+      "path": "~/.agents/skills/proofread",
+      "protected": false,
+      "source": {
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "item_id": "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+        "origin": "local_market",
+        "repo": "scenery-fixtures/market-demo"
+      },
+      "state": "managed"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

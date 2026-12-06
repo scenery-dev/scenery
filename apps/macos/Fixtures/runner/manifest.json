@@ -186,6 +186,142 @@
   },
   {
     "argv": [
+      "market",
+      "list",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-list-empty.json"
+  },
+  {
+    "argv": [
+      "market",
+      "add",
+      "scenery-fixtures/market-demo",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-add.json"
+  },
+  {
+    "argv": [
+      "market",
+      "add",
+      "scenery-fixtures/missing",
+      "--json"
+    ],
+    "exit": 1,
+    "file": "market-add-not-found.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:skill:skills/fetcher",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "market-install-findings.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:skill:skills/fetcher",
+      "--accept-findings",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install-accepted.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:skill:skills/notes",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "market-install-name-taken.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-market.json"
+  },
+  {
+    "argv": [
+      "market",
+      "refresh",
+      "scenery-fixtures/market-demo",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-refresh.json"
+  },
+  {
+    "argv": [
+      "market",
+      "update",
+      "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-update.json"
+  },
+  {
+    "argv": [
+      "market",
+      "uninstall",
+      "market:scenery-fixtures/market-demo:skill:skills/fetcher",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-uninstall.json"
+  },
+  {
+    "argv": [
+      "market",
+      "remove",
+      "scenery-fixtures/market-demo",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-remove.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-restore-market.json"
+  },
+  {
+    "argv": [
+      "market",
+      "list",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "market-refused.json"
+  },
+  {
+    "argv": [
       "local",
       "manage",
       "--from",

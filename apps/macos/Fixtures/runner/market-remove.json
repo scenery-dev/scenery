@@ -1,0 +1,16 @@
+{
+  "command": "remove",
+  "presence": "free_mode",
+  "results": [
+    {
+      "content_hash": null,
+      "findings": [],
+      "id": "scenery-fixtures/market-demo",
+      "inventory_id": null,
+      "message": "Forgot scenery-fixtures/market-demo. Skills installed from it stay.",
+      "result": "removed"
+    }
+  ],
+  "schema": 1,
+  "sources": []
+}

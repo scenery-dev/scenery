@@ -1,0 +1,21 @@
+{
+  "command": "restore",
+  "data_kept": null,
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:fetcher",
+      "message": "Installed from scenery-fixtures/market-demo; removed earlier.",
+      "result": "removed"
+    },
+    {
+      "candidates": [],
+      "id": "skill:shared:proofread",
+      "message": "Installed from scenery-fixtures/market-demo; removed.",
+      "result": "removed"
+    }
+  ],
+  "schema": 1,
+  "set_aside": []
+}

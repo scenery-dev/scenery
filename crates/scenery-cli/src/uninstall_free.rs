@@ -31,6 +31,7 @@ use scenery_daemon::managed_paths::local::{
     backups_named_by, drop_used_backup, forget_paid_copy, is_local_entry, orphaned_handovers,
     restore_all, LocalOutcome, RestoreReport,
 };
+use scenery_daemon::market::store::market_dir;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -114,8 +115,27 @@ pub(crate) fn has_free_items(root: &Path) -> bool {
         .ok()
     })
     .is_some_and(|n| n != 0);
-    rows || !is_empty_or_missing(&root.join("disabled"))
+    rows || !is_empty_or_missing(&market_dir(root))
+        || !is_empty_or_missing(&root.join("disabled"))
         || !is_empty_or_missing(&root.join("asides"))
+}
+
+/// Delete the linked repositories and their downloaded copies
+/// (`<root>/market`). `Ok(true)` when something was there.
+pub(crate) fn forget_market(root: &Path) -> std::io::Result<bool> {
+    let dir = market_dir(root);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.file_type().is_dir() => {
+            std::fs::remove_dir_all(&dir)?;
+            Ok(true)
+        }
+        Ok(_) => {
+            std::fs::remove_file(&dir)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Does the data dir at `root` hold only what free mode creates? No row in a
@@ -313,6 +333,11 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
             kept_at: Some(mask_home(home, &root.display().to_string())),
             purge_error,
         };
+    }
+
+    // Every item is back: the linked repositories and snapshots go too.
+    if let Err(e) = forget_market(root) {
+        note_err(e.into());
     }
 
     // The exact backups the rows this run restored named.

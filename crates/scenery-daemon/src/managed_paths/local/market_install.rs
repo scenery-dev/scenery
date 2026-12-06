@@ -43,7 +43,9 @@ use super::ops::{link_status, recover_ops, LinkStatus, OpHooks};
 use super::paths::{
     canonical_path, claude_link_path, exists_no_follow, mask, missing_ancestors, skey, tilde,
 };
-use super::record::{managed_record, market_of, persist, row_id, MarketProvenance, PendingInfo};
+use super::record::{
+    managed_record, market_of, persist, row_id, MarketProvenance, PendingInfo, PendingUpdate,
+};
 use super::recover::{recover_pending_locked, rollback_info};
 use super::{is_local_entry, remove_skill, Hooks, LocalOutcome, Stage};
 use crate::market::{MarketOutcome, MarketResult};
@@ -187,7 +189,71 @@ fn ready(state: &AppState, home: &Path, id: &str, slug: &str) -> Result<Ready, B
             ))));
         }
     }
+    settle_interrupted_update(home, &conn, slug);
     Ok(Ready { _lock: lock, conn })
+}
+
+/// An update that died after the swap leaves a `managed` row that names the
+/// version it was moving to (`updating_to`). Once the conversion was
+/// recovered, the tree is either the new version (the row catches up) or the
+/// old one (the mark is dropped). Best effort; a failure leaves the row as it
+/// is for the next command.
+fn settle_interrupted_update(home: &Path, conn: &Connection, slug: &str) {
+    let Ok(Some(row)) = local_state::get(conn, &row_id(slug)) else {
+        return;
+    };
+    let Some(prov) = market_of(&row).filter(|m| m.updating_to.is_some()) else {
+        return;
+    };
+    if row.state != "managed" {
+        return;
+    }
+    let Some(target) = prov.updating_to.clone() else {
+        return;
+    };
+    let canonical = canonical_path(home, slug);
+    let landed = survey(&canonical).is_ok_and(|sv| sv.tree_hash == target.content_hash);
+    let settled = MarketProvenance {
+        commit: if landed {
+            target.commit
+        } else {
+            prov.commit.clone()
+        },
+        content_hash: if landed {
+            target.content_hash.clone()
+        } else {
+            prov.content_hash.clone()
+        },
+        updating_to: None,
+        ..prov
+    };
+    let mut record: PendingInfo = row
+        .prev_value
+        .as_deref()
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default();
+    record.market = Some(settled.clone());
+    let Ok(json) = serde_json::to_string(&record) else {
+        return;
+    };
+    if landed {
+        let sha = fs::read(canonical.join("SKILL.md")).map(|b| sha256_hex(&b));
+        let now = scenery_core::timefmt::now_rfc3339();
+        match sha {
+            Ok(sha)
+                if write_marker_row(conn, slug, &canonical, &sha, &settled.content_hash, &now)
+                    .is_ok() => {}
+            _ => return,
+        }
+    }
+    let _ = local_state::upsert(
+        conn,
+        &LocalItem {
+            prev_value: Some(json),
+            changed_at: scenery_core::timefmt::now_rfc3339(),
+            ..row
+        },
+    );
 }
 
 fn valid_name(name: &str) -> bool {
@@ -324,6 +390,7 @@ pub(super) fn install_with(
         accepted_findings: !findings.is_empty(),
         installed_at: now.clone(),
         update_backups: Vec::new(),
+        updating_to: None,
     };
     let mut info = PendingInfo {
         canonical_touched: true,
@@ -776,6 +843,10 @@ pub(super) fn update_with(
         commit: prov.commit.clone(),
         content_hash: prov.content_hash.clone(),
         update_backups: new_prov.update_backups.clone(),
+        updating_to: Some(PendingUpdate {
+            commit: req.commit.to_string(),
+            content_hash: req.expected_hash.to_string(),
+        }),
         ..prov.clone()
     };
     if let Err(e) = write_row(&named) {

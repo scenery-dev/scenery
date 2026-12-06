@@ -56,6 +56,37 @@ pub struct InventoryItem {
     pub protected: bool,
     pub paid_only: bool,
     pub check: CheckResult,
+    /// A skill installed from a linked repo: where it came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<InventorySource>,
+}
+
+/// Where an installed skill came from (free-mode marketplace).
+#[derive(Debug, Clone, Serialize)]
+pub struct InventorySource {
+    /// Always `local_market`.
+    pub origin: String,
+    /// `owner/repo`.
+    pub repo: String,
+    pub commit: String,
+    pub item_id: String,
+}
+
+/// Fill `source` on the shared skills that came from a linked repo.
+fn mark_market_sources(conn: &Connection, items: &mut [InventoryItem]) {
+    for m in super::local::market_installs(conn) {
+        for it in items
+            .iter_mut()
+            .filter(|i| i.kind == "skill" && i.client == "shared" && i.id == m.inventory_id)
+        {
+            it.source = Some(InventorySource {
+                origin: m.provenance.origin.clone(),
+                repo: m.provenance.repo.clone(),
+                commit: m.provenance.commit.clone(),
+                item_id: m.provenance.item_id.clone(),
+            });
+        }
+    }
 }
 
 /// Collect the inventory. `state_db` is `Some(path)` when `state.db` exists;
@@ -71,6 +102,7 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
     let mut plugins = inventory_plugins::collect(home);
     mark_plugins_turned_off(&conn, &mut plugins);
     items.extend(plugins);
+    mark_market_sources(&conn, &mut items);
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))
@@ -174,6 +206,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 protected: false,
                 paid_only: false,
                 check: check_tree(&real),
+                source: None,
             });
         }
     }
@@ -249,6 +282,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             protected: false,
             paid_only: false,
             check: check_tree(&tree),
+            source: None,
         });
     }
     out
@@ -279,6 +313,7 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 protected: m.scenery_entry,
                 paid_only: true,
                 check,
+                source: None,
             }
         })
         .collect()
