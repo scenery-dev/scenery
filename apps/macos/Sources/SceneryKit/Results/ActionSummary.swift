@@ -130,9 +130,16 @@ public enum ActionSummarizer {
     }
 
     /// The item's name from its id (`kind:client:name`).
+    /// A whole market plugin (`plugin:shared:<name>@scn-<owner>-<repo>`) reads as its name; the copy
+    /// restore kept (`market:plugin-copy:<name>`) is a folder, not a tool, and reads as its name too.
     public static func displayName(_ id: String) -> String {
         let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        return parts.count == 3 ? String(parts[2]) : id
+        guard parts.count == 3 else { return id }
+        let name = String(parts[2])
+        if parts[0] == "plugin", parts[1] == "shared", let at = name.range(of: "@scn-") {
+            return String(name[..<at.lowerBound])
+        }
+        return name
     }
 
     /// The summary as lines of plain text for the notice at the top of the results.

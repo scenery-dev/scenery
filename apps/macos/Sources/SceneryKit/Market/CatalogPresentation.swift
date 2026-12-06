@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the state cell of a catalog row shows. Plugins have no button.
+/// What the state cell of a catalog row shows. A plugin's Install opens its card (the card is the confirmation).
 public enum CatalogButton: Equatable { case install, installed, update, notSupported, nameTaken, none }
 
 /// One row of a repository's catalog table.
@@ -17,7 +17,7 @@ public struct CatalogRow: Equatable, Identifiable {
     /// The basic check found something: the table shows a warning icon.
     public let failing: Bool
     public let worst: Severity?
-    /// Offers Install or Update, so it can be ticked.
+    /// A skill that offers Install or Update, so it can be ticked.
     public let selectable: Bool
 }
 
@@ -77,7 +77,7 @@ public enum CatalogPresenter {
         }
         return CatalogDetail(
             item: item, repoLine: Copy.format(.catalogRepoLine, source.id, String(source.commit.prefix(7))),
-            installsTo: Copy.text(isPlugin ? .catalogPluginLater : .catalogInstallsToSkill),
+            installsTo: Copy.text(isPlugin ? .catalogInstallsToPlugin : .catalogInstallsToSkill),
             findings: DetailPresenter.detailFindings(item.check), contents: contents,
             memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item))
     }
@@ -98,7 +98,7 @@ public enum CatalogPresenter {
     }
 
     static func button(_ item: CatalogItem) -> CatalogButton {
-        guard item.kind == "skill" else { return .none }
+        guard item.kind == "skill" || item.kind == "plugin" else { return .none }
         switch item.state {
         case .available: return .install
         case .installed: return .installed
@@ -120,7 +120,9 @@ public enum CatalogPresenter {
             reason: item.state == .nameTaken ? Copy.text(.catalogNameTakenNote)
                 : (item.state == .notSupported ? reasonText(item.reason ?? "") : nil),
             button: b, failing: failing,
-            worst: failing ? worst(item.check) : nil, selectable: b == .install || b == .update)
+            worst: failing ? worst(item.check) : nil,
+            // A plugin is never ticked for a bulk install: its card asks first.
+            selectable: item.kind == "skill" && (b == .install || b == .update))
     }
 
     private static func worst(_ check: CheckResult) -> Severity? {

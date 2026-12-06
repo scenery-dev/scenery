@@ -8,6 +8,18 @@ public struct MarketReport: Codable, Equatable {
     public let presence: Presence
     public let sources: [MarketSource]
     public let results: [MarketResult]
+    /// `market plan` only: what installing the plugin would do in each client.
+    public let plan: PluginPlan?
+
+    public init(schema: Int, command: String, presence: Presence, sources: [MarketSource], results: [MarketResult],
+                plan: PluginPlan? = nil) {
+        self.schema = schema
+        self.command = command
+        self.presence = presence
+        self.sources = sources
+        self.results = results
+        self.plan = plan
+    }
 }
 
 /// One linked repository: `id` is `owner/repo`.
@@ -90,6 +102,28 @@ public struct InstalledInfo: Codable, Equatable {
     public let contentHash: String
     public let acceptedFindings: Bool
     public let state: String
+    /// Plugins only: AI clients on this Mac that could still get the plugin. Absent from an older runner.
+    public let missingClients: [ClientID]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        inventoryId = try c.decode(String.self, forKey: .inventoryId)
+        commit = try c.decode(String.self, forKey: .commit)
+        contentHash = try c.decode(String.self, forKey: .contentHash)
+        acceptedFindings = try c.decode(Bool.self, forKey: .acceptedFindings)
+        state = try c.decode(String.self, forKey: .state)
+        missingClients = try c.decodeIfPresent([ClientID].self, forKey: .missingClients) ?? []
+    }
+
+    public init(inventoryId: String, commit: String, contentHash: String, acceptedFindings: Bool, state: String,
+                missingClients: [ClientID] = []) {
+        self.inventoryId = inventoryId
+        self.commit = commit
+        self.contentHash = contentHash
+        self.acceptedFindings = acceptedFindings
+        self.state = state
+        self.missingClients = missingClients
+    }
 }
 
 public struct MarketResult: Codable, Equatable {
@@ -100,10 +134,34 @@ public struct MarketResult: Codable, Equatable {
     public let inventoryId: String?
     public let contentHash: String?
     public let findings: [Finding]
+    /// A whole-plugin install, update or uninstall: one result per AI client. Empty for a skill.
+    public let clients: [ClientResult]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        result = try c.decode(MarketOutcome.self, forKey: .result)
+        message = try c.decode(String.self, forKey: .message)
+        inventoryId = try c.decodeIfPresent(String.self, forKey: .inventoryId)
+        contentHash = try c.decodeIfPresent(String.self, forKey: .contentHash)
+        findings = try c.decode([Finding].self, forKey: .findings)
+        clients = try c.decodeIfPresent([ClientResult].self, forKey: .clients) ?? []
+    }
+
+    public init(id: String, result: MarketOutcome, message: String, inventoryId: String?, contentHash: String?,
+                findings: [Finding], clients: [ClientResult] = []) {
+        self.id = id
+        self.result = result
+        self.message = message
+        self.inventoryId = inventoryId
+        self.contentHash = contentHash
+        self.findings = findings
+        self.clients = clients
+    }
 }
 
 public enum MarketOutcome: String, Codable {
-    case added, refreshed
+    case added, refreshed, planned
     case upToDate = "up_to_date"
     case removed, installed, updated, uninstalled
     case hasFindings = "has_findings"

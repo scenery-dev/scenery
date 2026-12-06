@@ -124,6 +124,13 @@ public final class AppModel: ObservableObject {
     /// Stops the running `market add` (Cancel in the Add repository sheet).
     var addRepositoryStop: (() -> Void)?
     var addRepositoryCancelled = false
+    /// The open plugin page's plan (what installing would do in each AI client); nil for anything else.
+    @Published public internal(set) var pluginPlan: PluginPlan?
+    /// Why the plan could not be read, shown on the plugin page; nil when it loaded or none was asked for.
+    @Published public internal(set) var pluginPlanError: String?
+    /// Catalog plugin id -> what the last install or update did in each client. In memory only.
+    @Published public internal(set) var pluginResults: [String: [ClientResult]] = [:]
+    var planTask: Task<Void, Never>?
     /// What waits for "Install anyway": the ids to install and the ids to update.
     var pendingInstallAnyway: (install: [String], update: [String])?
     let market: MarketClient?
@@ -457,7 +464,8 @@ public final class AppModel: ObservableObject {
     private var visibleRows: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
-                                    actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs)
+                                    actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
+                                    market: pluginMarketIndex)
     }
 
     /// For the header checkbox: none, some (a mix) or all selectable rows ticked.
@@ -574,6 +582,7 @@ public final class AppModel: ObservableObject {
     public func closeDetail() {
         detailItemID = nil
         catalogDetailItemID = nil
+        clearPluginPlan()
     }
 
     /// A detail page is the screen (the results route with an item open).
@@ -589,7 +598,7 @@ public final class AppModel: ObservableObject {
         guard let id = detailItemID, let inventory = saved?.snapshot.inventory else { return nil }
         return DetailPresenter.make(copies: ResultsSections.copies(of: id, in: inventory),
                                     managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
     }
 
     // MARK: Report and lead
@@ -674,7 +683,7 @@ public final class AppModel: ObservableObject {
     private var allRows: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         return ResultsSections.rows(inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
     }
 
     /// Copies of the saved scan the runner turned down for Manage, while their content is unchanged.
@@ -689,7 +698,7 @@ public final class AppModel: ObservableObject {
         let unmanageable = unmanageableIDs
         return Dictionary(inventory.items.map {
             ($0.id, RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                      unmanageable: unmanageable.contains($0.id)))
+                                      unmanageable: unmanageable.contains($0.id), market: pluginMarketIndex))
         }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -699,7 +708,7 @@ public final class AppModel: ObservableObject {
         let subset = Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
                                scannedAt: inventory.scannedAt, items: inventory.items.filter { ids.contains($0.id) })
         return ResultsSections.rows(subset, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
     }
 
     /// The user accepted this tool's findings: in the app (Enable anyway), or
@@ -1029,13 +1038,41 @@ public final class AppModel: ObservableObject {
                 }
                 return await turnOn(eligible, remember: false)
             }
+            if action == .remove {
+                // A market plugin is removed whole, from every client, by the market's own uninstall.
+                let plugins = marketPluginItemIDs(for: eligible)
+                if !plugins.isEmpty {
+                    let others = eligible.filter { id in !plugins.keys.contains(id) }
+                    if !others.isEmpty { await run(needsFile: false) { runner, _ in try await runner.remove(others) } }
+                    await uninstall(Array(Set(plugins.values)).sorted())
+                    return true
+                }
+            }
             return await run(needsFile: false) { runner, _ in
                 switch action {
                 case .turnOff: return try await runner.disable(eligible)
                 default: return try await runner.remove(eligible)
                 }
             }
+        case .update, .finishInstall:
+            let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
+            let catalogIDs = Array(Set(marketPluginItemIDs(for: eligible).values)).sorted()
+            guard !catalogIDs.isEmpty else { return false }
+            for id in catalogIDs {
+                if action == .update { await updatePlugin(id) } else { await installPlugin(id) }
+            }
+            return true
         }
+    }
+
+    /// Inventory id -> catalog item id, for the whole market plugins among these inventory items.
+    private func marketPluginItemIDs(for ids: [String]) -> [String: String] {
+        guard marketplaceVisible, let items = saved?.snapshot.inventory.items else { return [:] }
+        var out: [String: String] = [:]
+        for item in items where ids.contains(item.id) && RowPresenter.isSharedPlugin(item) {
+            if let catalogID = item.source?.itemId { out[item.id] = catalogID }
+        }
+        return out
     }
 
     /// An MCP row that is not built in opens the teams prompt; anything else

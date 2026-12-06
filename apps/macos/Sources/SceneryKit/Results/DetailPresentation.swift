@@ -60,23 +60,29 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let moreActions: [RowAction]
     /// "Installed from owner/repo (0123456)" for a skill installed from the Marketplace; nil otherwise.
     public let sourceLine: String?
+    /// An installed market plugin: one line per AI client it is installed in (instead of `installedIn`). Empty otherwise.
+    public let clientLines: [ClientLine]
+    /// An installed market plugin's contents (all five counts). Empty otherwise.
+    public let parts: [LabelledCount]
 }
 
 public enum DetailPresenter {
-    public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true) -> DetailPresentation {
-        make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed)!
+    public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
+                            market: [String: PluginMarketState] = [:]) -> DetailPresentation {
+        make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed, market: market)!
     }
 
     /// The page of one tool from all its copies (non-empty; nil when empty).
     public static func make(copies items: [InventoryItem], managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Set<String> = []) -> DetailPresentation? {
+                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:]) -> DetailPresentation? {
         let items = items.sorted { $0.id < $1.id }
         guard let first = items.first else { return nil }
         let row = RowPresenter.merge(items.map {
             RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
-                              unmanageable: unmanageable.contains($0.id))
+                              unmanageable: unmanageable.contains($0.id), market: market)
         })
-        let installed = items.map {
+        let plugin = items.first { RowPresenter.isSharedPlugin($0) }
+        let installed = plugin != nil ? [] : items.map {
             InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: $0.path,
                           note: unmanageable.contains($0.id) ? Copy.text(.detailNotManagedClient) : nil)
         }
@@ -96,7 +102,18 @@ public enum DetailPresenter {
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
             notFullyCheckedNote: note, scopeNote: Copy.text(.basicCheckScope),
-            stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions, sourceLine: sourceLine(items))
+            stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions,
+            sourceLine: sourceLine(items),
+            clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
+            parts: plugin?.parts.map(partCounts) ?? [])
+    }
+
+    private static func partCounts(_ p: PluginParts) -> [LabelledCount] {
+        [LabelledCount(label: Copy.text(.pluginPartKindSkills), count: p.skills.count),
+         LabelledCount(label: Copy.text(.pluginPartsCommands), count: p.commands.count),
+         LabelledCount(label: Copy.text(.pluginPartsAgents), count: p.agents.count),
+         LabelledCount(label: Copy.text(.pluginPartsHooks), count: p.hooks),
+         LabelledCount(label: Copy.text(.pluginPartsMcp), count: p.mcpServers.count)]
     }
 
     private static func sourceLine(_ items: [InventoryItem]) -> String? {

@@ -36,10 +36,15 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     public let check: CheckResult
     /// A skill installed from a linked repository (the Marketplace); nil otherwise.
     public let source: InventorySource?
+    /// A whole plugin installed from a repository (client `shared`): where it is installed. Nil for any other item.
+    public let clients: [InventoryClient]?
+    /// The same plugin's contents. Nil for any other item.
+    public let parts: PluginParts?
 
     public init(id: String, kind: ItemKind, client: String, name: String, path: String,
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
-                protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil) {
+                protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil,
+                clients: [InventoryClient]? = nil, parts: PluginParts? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -53,6 +58,8 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.paidOnly = paidOnly
         self.check = check
         self.source = source
+        self.clients = clients
+        self.parts = parts
     }
 }
 

@@ -228,3 +228,61 @@ struct ErrorCopyTests {
         #expect(Copy.message(for: .helperMissing) != Copy.message(for: .rootRefused))
     }
 }
+
+
+struct SharedPluginRowTests {
+    private func pluginItem(state: ItemState = .managed, enabled: Bool? = true) throws -> InventoryItem {
+        let p = try #require(try Fixtures.inventory("inventory-market-plugin.json").items.first { $0.kind == .plugin })
+        return InventoryItem(
+            id: p.id, kind: p.kind, client: p.client, name: p.name, path: p.path, contentHash: p.contentHash,
+            state: state, enabled: enabled, marketplace: p.marketplace, protected: false, paidOnly: false,
+            check: p.check, source: p.source, clients: p.clients, parts: p.parts)
+    }
+
+    private let itemID = "market:scenery-fixtures/market-demo:plugin:writing"
+
+    @Test func shared_plugin_row_offers_turn_off_and_remove() throws {
+        let row = RowPresenter.make(try pluginItem(), managementAllowed: true)
+        #expect(row.actions == [.turnOff, .remove])
+        #expect(row.stateControl == .disable)
+        // The state text no longer says "listed only".
+        #expect(!row.stateText.contains(Copy.text(.stateListedOnly)))
+        let off = RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true)
+        #expect(off.actions == [.turnOn, .remove])
+        #expect(!off.stateText.contains(Copy.text(.stateListedOnly)))
+    }
+
+    @Test func shared_plugin_row_offers_update_when_catalog_says_so() throws {
+        let market = [itemID: PluginMarketState(updateAvailable: true, missingClients: [])]
+        let row = RowPresenter.make(try pluginItem(), managementAllowed: true, market: market)
+        #expect(row.actions == [.turnOff, .remove, .update])
+        let finish = [itemID: PluginMarketState(updateAvailable: false, missingClients: [.codex])]
+        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true, market: finish).actions
+                == [.turnOff, .remove, .finishInstall])
+        let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
+        #expect(RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both).actions
+                == [.turnOn, .remove, .update, .finishInstall])
+        // Nothing missing and no update: just the two.
+        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true,
+                                  market: [itemID: PluginMarketState(updateAvailable: false, missingClients: [])]).actions
+                == [.turnOff, .remove])
+    }
+
+    @Test func detail_shows_client_lines_and_parts_instead_of_installed_in() throws {
+        let d = try #require(DetailPresenter.make(copies: [try pluginItem()], managementAllowed: true))
+        #expect(d.installedIn.isEmpty)
+        #expect(d.clientLines.map(\.id) == [.claudeCode] && d.clientLines[0].status == Copy.text(.planInstalled))
+        #expect(d.parts.map(\.label) == [Copy.text(.pluginPartKindSkills), Copy.text(.pluginPartsCommands),
+                                         Copy.text(.pluginPartsAgents), Copy.text(.pluginPartsHooks), Copy.text(.pluginPartsMcp)])
+        #expect(d.parts.map(\.count) == [1, 1, 0, 0, 1])
+        // Any other item keeps its list and has no client lines.
+        let skill = DetailPresenter.make(makeItem(name: "s"), managementAllowed: true)
+        #expect(skill.clientLines.isEmpty && skill.parts.isEmpty && skill.installedIn.count == 1)
+    }
+
+    @Test func catalog_state_is_never_compared_with_the_inventory_hash() throws {
+        // The index is built from the catalog item's own state, whatever hash either side carries.
+        let report = try Fixtures.market("market-install-plugin.json").report
+        #expect(report.pluginMarketIndex[itemID] == PluginMarketState(updateAvailable: false, missingClients: []))
+    }
+}

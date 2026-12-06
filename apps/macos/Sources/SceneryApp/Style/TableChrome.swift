@@ -31,6 +31,8 @@ enum RowActionTitle {
         case .shareWithTeam: return Copy.text(.shareWithTeam)
         case .teamsFeature: return Copy.text(.stateTeamsFeature)
         case .details: return Copy.text(.details)
+        case .update: return Copy.text(.pluginUpdate)
+        case .finishInstall: return Copy.text(.pluginFinishInstall)
         }
     }
 }

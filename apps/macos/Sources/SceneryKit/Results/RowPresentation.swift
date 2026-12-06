@@ -2,7 +2,9 @@ import Foundation
 
 /// `turnOff` / `turnOn` are the user-facing Disable / Enable (identifiers kept).
 /// `details` is never in `RowPresentation.actions`; it only heads `moreActions`.
-public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature, details }
+/// `update` and `finishInstall` are for an installed market plugin: its catalog item has a newer
+/// version, or an AI client on this Mac could still get it.
+public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature, details, update, finishInstall }
 
 public enum VerdictSeverity: Equatable { case warning, critical }
 
@@ -65,10 +67,11 @@ public enum RowPresenter {
     /// `actionsAllowed` false offers nothing at all (an outdated runner on this Mac).
     /// `unmanageable` is set for a copy the runner turned down when asked to manage it (a client it
     /// does not manage, a link to elsewhere): it offers no Manage and never pins its row on Manage.
+    /// `market` is what the catalog says about installed plugins (`MarketReport.pluginMarketIndex`).
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Bool = false) -> RowPresentation {
+                            unmanageable: Bool = false, market: [String: PluginMarketState] = [:]) -> RowPresentation {
         let (checkText, tone) = check(item.check)
-        var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed) : []
+        var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed, market: market) : []
         if unmanageable { acts.removeAll { $0 == .manage } }
         let text = stateText(item)
         return RowPresentation(
@@ -192,14 +195,19 @@ public enum RowPresenter {
                 else if item.state == .disabled { parts.append(Copy.text(.stateOff)) }
                 else { parts.append(Copy.text(.stateOffInClient)) }
             }
-            if item.client != "claude-code" { parts.append(Copy.text(.stateListedOnly)) }
+            // A market plugin is installed by Scenery in every client: never "listed only".
+            if item.client != "claude-code" && !isSharedPlugin(item) { parts.append(Copy.text(.stateListedOnly)) }
             return parts.joined(separator: " · ")
         case .mcp, .unknown:
             return ""
         }
     }
 
-    private static func actions(_ item: InventoryItem, managementAllowed: Bool) -> [RowAction] {
+    /// A whole plugin Scenery installed from a repository: one row for every client.
+    static func isSharedPlugin(_ item: InventoryItem) -> Bool { item.kind == .plugin && item.client == "shared" }
+
+    private static func actions(_ item: InventoryItem, managementAllowed: Bool,
+                                market: [String: PluginMarketState]) -> [RowAction] {
         if item.protected { return [] }
         if isTeamsFeature(item) { return [.teamsFeature] }
         switch item.kind {
@@ -214,6 +222,20 @@ public enum RowPresenter {
             case .synced, .unknown: return []
             }
         case .plugin:
+            if isSharedPlugin(item) {
+                // Acts on the whole plugin, in every client. Bundled MCP servers and hooks are never separate.
+                var acts: [RowAction]
+                switch item.state {
+                case .managed: acts = [.turnOff, .remove]
+                case .disabled: acts = [.turnOn, .remove]
+                case .unmanaged, .synced, .unknown: return []
+                }
+                if let state = item.source.flatMap({ market[$0.itemId] }) {
+                    if state.updateAvailable { acts.append(.update) }
+                    if !state.missingClients.isEmpty { acts.append(.finishInstall) }
+                }
+                return acts
+            }
             guard item.client == "claude-code" else { return [] }
             // Turn on only undoes a Turn off by Scenery; a plugin switched off
             // in the client's own settings is the user's choice and is left as is.

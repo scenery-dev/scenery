@@ -20,20 +20,21 @@ public enum ResultsSections {
     /// merge into one row. Rows sort by kind (skill, plugin, MCP server), then
     /// name (case-insensitive), so a single-kind category is just by name.
     public static func rows(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Set<String> = []) -> [RowPresentation] {
+                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:]) -> [RowPresentation] {
         groups(inventory.items).map { group in
             RowPresenter.merge(group.map {
                 RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
-                                  unmanageable: unmanageable.contains($0.id))
+                                  unmanageable: unmanageable.contains($0.id), market: market)
             })
         }
     }
 
     /// The same, for what the app lists (protected items left out) under one sidebar category.
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
-                            actionsAllowed: Bool = true, unmanageable: Set<String> = []) -> [RowPresentation] {
+                            actionsAllowed: Bool = true, unmanageable: Set<String> = [],
+                            market: [String: PluginMarketState] = [:]) -> [RowPresentation] {
         rows(filtered(visible(inventory), by: category), managementAllowed: managementAllowed,
-             actionsAllowed: actionsAllowed, unmanageable: unmanageable)
+             actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market)
     }
 
     /// The items grouped into tools, each group sorted by id, the groups in row order.
@@ -91,7 +92,9 @@ public enum ResultsSections {
         case "codex": return "Codex"
         case "gemini-cli": return "Gemini CLI"
         case "windsurf": return "Windsurf"
-        case "vscode": return "VS Code"
+        case "vscode", "vs-code": return Copy.text(.clientVsCode)
+        case "antigravity": return Copy.text(.clientAntigravity)
+        case "pi": return Copy.text(.clientPi)
         default: return client
         }
     }

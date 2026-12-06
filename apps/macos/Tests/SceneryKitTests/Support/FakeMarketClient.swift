@@ -5,6 +5,7 @@ import Foundation
 final class FakeMarketClient: MarketClient, @unchecked Sendable {
     enum Call: Equatable {
         case list
+        case plan(String)
         case add(String), refresh(String), remove(String)
         case install([String], Bool), update([String], Bool)
         case uninstall([String])
@@ -13,6 +14,7 @@ final class FakeMarketClient: MarketClient, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Call] = []
 
+    var planResult: Result<MarketCommandResult, RunnerError>
     var listResult: Result<MarketCommandResult, RunnerError>
     var addResult: Result<MarketCommandResult, RunnerError>
     var refreshResult: Result<MarketCommandResult, RunnerError>
@@ -25,7 +27,9 @@ final class FakeMarketClient: MarketClient, @unchecked Sendable {
 
     init(list: String = "market-add.json", add: String = "market-add.json", refresh: String = "market-refresh.json",
          remove: String = "market-remove.json", install: [String] = ["market-install.json"],
-         update: String = "market-update.json", uninstall: String = "market-uninstall.json") throws {
+         update: String = "market-update.json", uninstall: String = "market-uninstall.json",
+         plan: String = "market-plan.json") throws {
+        planResult = .success(try Fixtures.market(plan))
         listResult = .success(try Fixtures.market(list))
         addResult = .success(try Fixtures.market(add))
         refreshResult = .success(try Fixtures.market(refresh))
@@ -51,6 +55,7 @@ final class FakeMarketClient: MarketClient, @unchecked Sendable {
     }
 
     func marketList() async throws -> MarketCommandResult { await record(.list); return try listResult.get() }
+    func marketPlan(_ itemID: String) async throws -> MarketCommandResult { await record(.plan(itemID)); return try planResult.get() }
     func marketAdd(_ input: String) async throws -> MarketCommandResult { await record(.add(input)); return try addResult.get() }
     func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult {
         await record(.refresh(sourceID)); return try refreshResult.get()

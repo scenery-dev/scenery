@@ -92,6 +92,17 @@ public enum CopyKey: String, CaseIterable {
     case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
 
+    // Whole plugins
+    case pluginCardTitle, pluginInstall, planEverything, planSkillsOnly, planNothingYet, planNotOnThisMac, planInstalled
+    case partNotYet, partInstalledAlone, partNoClientSupport, partSkippedOther, partUnconfirmed
+    case planRunsHooks, planRunsOneHook, planStartsMcp, planBlockedFallback
+    case pluginResultFailed, pluginResultPartial, pluginResultInstalled, pluginFinishInstall, pluginUpdate, pluginClientOff
+    case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
+    case pluginPartKindSkills, pluginPartKindCommands, pluginPartKindAgents, pluginPartKindHooks, pluginPartKindMcp
+    case catalogInstallsToPlugin
+    case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
+    case clientPi, clientOther
+
     // Errors
     case tryAgain
     case errorHelperMissing, errorSchema, errorUnreadable, errorRoot, errorTimedOut, errorLaunch, errorUsage
@@ -446,6 +457,48 @@ public enum Copy {
         case .catalogNotInstalled: return "Not installed"
         case .catalogEmptyHint: return "Refresh Repository downloads the latest copy."
         case .detailInstalledFrom: return "Installed from %@ (%@)"
+
+        case .pluginCardTitle: return "Install for every client"
+        case .pluginInstall: return "Install"
+        case .planEverything: return "Everything"
+        case .planSkillsOnly: return "Skills only for now"
+        case .planNothingYet: return "Nothing yet"
+        case .planNotOnThisMac: return "Not on this Mac"
+        case .planInstalled: return "Installed"
+        case .partNotYet: return "%@: not yet in this client"
+        case .partInstalledAlone: return "%@: you already have this skill; Scenery leaves it as it is"
+        case .partNoClientSupport: return "%@: this client has no such feature"
+        case .partSkippedOther: return "%@: not installed in this client"
+        case .partUnconfirmed: return "Skills: this client reading the shared skills folder is not yet confirmed"
+        case .planRunsHooks: return "Runs %d hooks"
+        case .planRunsOneHook: return "Runs 1 hook"
+        case .planStartsMcp: return "Starts MCP server %@: %@"
+        case .planBlockedFallback: return "Not installed in this client"
+        case .pluginResultFailed: return "Failed: %@"
+        case .pluginResultPartial: return "Skills only for now"
+        case .pluginResultInstalled: return "Installed"
+        case .pluginFinishInstall: return "Finish install"
+        case .pluginUpdate: return "Update"
+        case .pluginClientOff: return "Turned off"
+        case .pluginPartsCommands: return "Commands"
+        case .pluginPartsAgents: return "Agents"
+        case .pluginPartsHooks: return "Hooks"
+        case .pluginPartsMcp: return "MCP servers"
+        case .pluginPartKindSkills: return "Skills"
+        case .pluginPartKindCommands: return "Commands"
+        case .pluginPartKindAgents: return "Agents"
+        case .pluginPartKindHooks: return "Hooks"
+        case .pluginPartKindMcp: return "MCP servers"
+        case .catalogInstallsToPlugin: return "Every AI client on this Mac"
+        case .clientClaudeCode: return "Claude Code"
+        case .clientCodex: return "Codex"
+        case .clientCursor: return "Cursor"
+        case .clientGeminiCli: return "Gemini CLI"
+        case .clientAntigravity: return "Antigravity"
+        case .clientVsCode: return "VS Code"
+        case .clientWindsurf: return "Windsurf"
+        case .clientPi: return "pi"
+        case .clientOther: return "Another client"
 
         case .tryAgain: return "Try again"
         case .errorHelperMissing:

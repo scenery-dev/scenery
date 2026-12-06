@@ -5,6 +5,8 @@ import Foundation
 public protocol MarketClient: Sendable {
     /// Offline: the linked repositories and their catalogs.
     func marketList() async throws -> MarketCommandResult
+    /// Offline, read-only: what installing this plugin would do in each client (`market plan`).
+    func marketPlan(_ itemID: String) async throws -> MarketCommandResult
     /// Downloads a public GitHub repository (`owner/repo` or any GitHub URL) and links it.
     func marketAdd(_ input: String) async throws -> MarketCommandResult
     func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult

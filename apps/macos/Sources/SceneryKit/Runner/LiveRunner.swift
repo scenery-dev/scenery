@@ -15,6 +15,7 @@ public struct MissingHelperRunner: RunnerClient, MarketClient {
     public func restore() async throws -> LocalCommandResult { throw RunnerError.helperMissing }
 
     public func marketList() async throws -> MarketCommandResult { throw RunnerError.helperMissing }
+    public func marketPlan(_ itemID: String) async throws -> MarketCommandResult { throw RunnerError.helperMissing }
     public func marketAdd(_ input: String) async throws -> MarketCommandResult { throw RunnerError.helperMissing }
     public func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { throw RunnerError.helperMissing }
     public func marketRemove(_ sourceID: String) async throws -> MarketCommandResult { throw RunnerError.helperMissing }

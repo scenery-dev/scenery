@@ -1,0 +1,210 @@
+import Foundation
+
+/// An AI client the runner can install a plugin into. A value this app does not know decodes as `unknown`.
+public enum ClientID: String, Codable, CaseIterable {
+    case claudeCode = "claude-code"
+    case codex
+    case cursor
+    case geminiCli = "gemini-cli"
+    case antigravity
+    case vsCode = "vs-code"
+    case windsurf
+    case pi
+    case unknown
+
+    public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
+
+    /// The name shown to the user.
+    public var title: String {
+        switch self {
+        case .claudeCode: return Copy.text(.clientClaudeCode)
+        case .codex: return Copy.text(.clientCodex)
+        case .cursor: return Copy.text(.clientCursor)
+        case .geminiCli: return Copy.text(.clientGeminiCli)
+        case .antigravity: return Copy.text(.clientAntigravity)
+        case .vsCode: return Copy.text(.clientVsCode)
+        case .windsurf: return Copy.text(.clientWindsurf)
+        case .pi: return Copy.text(.clientPi)
+        case .unknown: return Copy.text(.clientOther)
+        }
+    }
+}
+
+/// `scenery market plan <plugin> --json`, `plan`: what installing a whole plugin would do in every client.
+public struct PluginPlan: Codable, Equatable {
+    public let itemId: String
+    public let name: String
+    public let version: String
+    public let repo: String
+    public let commit: String
+    /// The catalog item's hash (never comparable with the inventory item's `content_hash`).
+    public let contentHash: String
+    public let check: CheckResult
+    public let clients: [ClientPlan]
+}
+
+public struct ClientPlan: Codable, Equatable {
+    public let client: ClientID
+    /// The client is installed on this Mac.
+    public let present: Bool
+    /// `native`, `parts`, `skills_only` or `none` (kept as the runner's text).
+    public let delivery: String
+    public let summary: PlanSummary
+    public let parts: [PartPlan]
+    /// Hooks the plugin would run in this client.
+    public let runsHooks: [HookPart]
+    /// MCP servers the plugin would start in this client.
+    public let startsMcp: [McpPart]
+    public let blocked: Blocked?
+    public let installed: Bool
+}
+
+public enum PlanSummary: String, Codable {
+    case everything
+    case someParts = "some_parts"
+    case skillsOnly = "skills_only"
+    case nothingYet = "nothing_yet"
+    case notOnThisMac = "not_on_this_mac"
+    case blocked, installed, unknown
+
+    public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
+}
+
+/// One part of a plugin in one client. `kind` is `skill`, `command`, `agent`, `hook`, `mcp_server` or `lsp_server`;
+/// `delivery` is `native`, `skipped` or what the runner says; `reason` is why a part is skipped
+/// (`not_yet`, `installed_alone`, `no_client_support`, `client_absent`, `blocked`); `note` may be `unconfirmed`.
+/// Values this app does not know are kept as text.
+public struct PartPlan: Codable, Equatable {
+    public let kind: String
+    public let name: String
+    public let delivery: String
+    public let reason: String?
+    public let note: String?
+
+    public init(kind: String, name: String, delivery: String, reason: String?, note: String?) {
+        self.kind = kind
+        self.name = name
+        self.delivery = delivery
+        self.reason = reason
+        self.note = note
+    }
+
+    /// The runner's inventory lists a skipped part with only `kind`, `name` and `reason`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        name = try c.decode(String.self, forKey: .name)
+        delivery = try c.decodeIfPresent(String.self, forKey: .delivery) ?? "skipped"
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+    }
+
+    var isSkipped: Bool { delivery == "skipped" }
+}
+
+public struct HookPart: Codable, Equatable {
+    public let event: String
+    public let commands: [String]
+
+    public init(event: String, commands: [String]) {
+        self.event = event
+        self.commands = commands
+    }
+}
+
+public struct McpPart: Codable, Equatable {
+    public let name: String
+    public let command: String
+
+    public init(name: String, command: String) {
+        self.name = name
+        self.command = command
+    }
+}
+
+public struct Blocked: Codable, Equatable {
+    public let reason: String
+    public let message: String
+
+    public init(reason: String, message: String) {
+        self.reason = reason
+        self.message = message
+    }
+}
+
+/// What an install, update or uninstall did in one client. `result` is `installed`, `partial`, `skipped`,
+/// `failed` or `removed`; a client that gets nothing is `skipped` with reason `nothing_yet` (or `client_absent`).
+public struct ClientResult: Codable, Equatable {
+    public let client: ClientID
+    public let result: String
+    public let reason: String?
+    public let message: String
+    public let skipped: [PartPlan]
+
+    public init(client: ClientID, result: String, reason: String?, message: String, skipped: [PartPlan]) {
+        self.client = client
+        self.result = result
+        self.reason = reason
+        self.message = message
+        self.skipped = skipped
+    }
+}
+
+/// One client in an installed plugin's inventory item. A client that got nothing is not listed.
+public struct InventoryClient: Codable, Equatable {
+    public let client: ClientID
+    public let result: String
+    public let enabled: Bool
+    public let path: String?
+    public let skipped: [PartPlan]
+
+    public init(client: ClientID, result: String, enabled: Bool, path: String?, skipped: [PartPlan]) {
+        self.client = client
+        self.result = result
+        self.enabled = enabled
+        self.path = path
+        self.skipped = skipped
+    }
+}
+
+/// What an installed plugin contains.
+public struct PluginParts: Codable, Equatable {
+    public let skills: [String]
+    public let commands: [String]
+    public let agents: [String]
+    public let hooks: Int
+    public let mcpServers: [String]
+
+    public init(skills: [String], commands: [String], agents: [String], hooks: Int, mcpServers: [String]) {
+        self.skills = skills
+        self.commands = commands
+        self.agents = agents
+        self.hooks = hooks
+        self.mcpServers = mcpServers
+    }
+}
+
+/// What the catalog says about an installed plugin; the only source of "update available" and "finish install".
+public struct PluginMarketState: Equatable {
+    public let updateAvailable: Bool
+    public let missingClients: [ClientID]
+
+    public init(updateAvailable: Bool, missingClients: [ClientID]) {
+        self.updateAvailable = updateAvailable
+        self.missingClients = missingClients
+    }
+}
+
+extension MarketReport {
+    /// Catalog item id -> state, for every installed plugin. Built from the catalog item alone: its
+    /// `content_hash` is never compared with the inventory's (they are different fingerprints).
+    public var pluginMarketIndex: [String: PluginMarketState] {
+        var out: [String: PluginMarketState] = [:]
+        for item in sources.flatMap(\.items) where item.kind == "plugin" {
+            guard let installed = item.installed else { continue }
+            out[item.id] = PluginMarketState(updateAvailable: item.state == .updateAvailable,
+                                             missingClients: installed.missingClients)
+        }
+        return out
+    }
+}

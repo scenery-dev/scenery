@@ -37,14 +37,54 @@ extension AppModel {
         guard marketplaceVisible, marketReport?.sources.contains(where: { $0.id == id }) == true else { return }
         detailItemID = nil
         catalogDetailItemID = nil
+        clearPluginPlan()
         marketSelection = []
         marketSourceID = id
     }
 
+    /// Opens an item's page. A plugin's page also reads what installing it would do in each AI client
+    /// (`pluginPlan`); `pluginPlanSettled()` waits for that.
     public func showCatalogDetail(_ id: String) {
-        guard let source = currentSource, source.items.contains(where: { $0.id == id }) else { return }
+        guard let source = currentSource, let item = source.items.first(where: { $0.id == id }) else { return }
+        clearPluginPlan()
         catalogDetailItemID = id
+        guard item.kind == "plugin", item.state != .notSupported, let market else { return }
+        planTask = Task { [weak self] in await self?.loadPluginPlan(id, market) }
     }
+
+    /// Waits until the plan the page asked for has loaded (or failed).
+    public func pluginPlanSettled() async { await planTask?.value }
+
+    func clearPluginPlan() {
+        planTask?.cancel()
+        planTask = nil
+        pluginPlan = nil
+        pluginPlanError = nil
+    }
+
+    private func loadPluginPlan(_ id: String, _ market: MarketClient) async {
+        let result: Result<MarketCommandResult, Error>
+        do { result = .success(try await market.marketPlan(id)) } catch { result = .failure(error) }
+        // The page moved on while the runner worked.
+        guard !Task.isCancelled, catalogDetailItemID == id else { return }
+        switch result {
+        case .success(let r):
+            lastPresence = r.report.presence
+            if let plan = r.report.plan, plan.itemId == id {
+                pluginPlan = plan
+                pluginPlanError = nil
+            } else {
+                pluginPlan = nil
+                pluginPlanError = r.report.results.first?.message ?? Copy.text(.errorUnreadable)
+            }
+        case .failure(let e):
+            pluginPlan = nil
+            pluginPlanError = Copy.message(for: (e as? RunnerError) ?? .launchFailed(e.localizedDescription))
+        }
+    }
+
+    /// What the catalog says about each installed plugin (update available, clients still missing).
+    public var pluginMarketIndex: [String: PluginMarketState] { marketReport?.pluginMarketIndex ?? [:] }
 
     // MARK: Ticked rows
 
@@ -73,7 +113,7 @@ extension AppModel {
         try? marketStore?.save(report)
         marketReport = report
         if marketSourceID != nil && currentSource == nil { marketSourceID = nil }
-        if catalogDetailItemID != nil && catalogDetail == nil { catalogDetailItemID = nil }
+        if catalogDetailItemID != nil && catalogDetail == nil { catalogDetailItemID = nil; clearPluginPlan() }
         let keep = Set(selectableMarketIDs)
         if !marketSelection.isSubset(of: keep) { marketSelection = marketSelection.intersection(keep) }
     }
@@ -84,6 +124,8 @@ extension AppModel {
         marketReport = nil
         marketSourceID = nil
         catalogDetailItemID = nil
+        clearPluginPlan()
+        pluginResults = [:]
         marketSelection = []
         pendingInstallAnyway = nil
         addRepositoryError = nil
@@ -227,12 +269,30 @@ extension AppModel {
 
     // MARK: Install, update, uninstall
 
+    /// A plugin's Install opens its card (the card is the confirmation); only skills install from here.
     public func install(_ ids: [String]) async {
-        _ = await installOrUpdate(install: ids, update: [], accept: false)
+        let (plugins, skills) = splitPlugins(ids)
+        if let first = plugins.first { showCatalogDetail(first) }
+        _ = await installOrUpdate(install: skills, update: [], accept: false)
     }
 
     public func update(_ ids: [String]) async {
         _ = await installOrUpdate(install: [], update: ids, accept: false)
+    }
+
+    /// Installs a whole plugin into every AI client on this Mac (the card's Install, and Finish install).
+    /// Findings ask first; "Install anyway" then runs it again accepting them.
+    public func installPlugin(_ itemID: String) async {
+        _ = await installOrUpdate(install: [itemID], update: [], accept: false)
+    }
+
+    public func updatePlugin(_ itemID: String) async {
+        _ = await installOrUpdate(install: [], update: [itemID], accept: false)
+    }
+
+    private func splitPlugins(_ ids: [String]) -> (plugins: [String], others: [String]) {
+        let plugins = Set((marketReport?.sources.flatMap(\.items) ?? []).filter { $0.kind == "plugin" }.map(\.id))
+        return (ids.filter(plugins.contains), ids.filter { !plugins.contains($0) })
     }
 
     /// Installs the ticked rows that can be installed and updates the ones that can be updated, then clears the ticks.
@@ -262,7 +322,12 @@ extension AppModel {
         switch await runMarket(rescanAfter: [.uninstalled], { try await $0.marketUninstall(ids) }) {
         case nil: return
         case .failure(let e): showFailure(e)
-        case .success(let result): noteFailures(result.report.results)
+        case .success(let result):
+            // The last install result is stale once the plugin is gone (unless the runner said it failed).
+            for id in ids where result.report.results.filter({ $0.id == id }).allSatisfy({ $0.result == .uninstalled }) {
+                pluginResults[id] = nil
+            }
+            noteFailures(result.report.results)
         }
     }
 
@@ -297,16 +362,27 @@ extension AppModel {
             return true
         case .success(let result):
             let results = result.report.results
+            for r in results where !r.clients.isEmpty { pluginResults[r.id] = r.clients }
             if accept {
                 // What the user accepted stays on: a Refresh does not turn it off while its content is unchanged.
+                // The hash is the one the rescan now shows for the installed item: for a plugin it is a live
+                // fingerprint of what Claude Code loads, not the catalog's.
+                let scanned = Dictionary((saved?.snapshot.inventory.items ?? []).map { ($0.id, $0) },
+                                         uniquingKeysWith: { a, _ in a })
                 for r in results where (r.result == .installed || r.result == .updated) && !r.findings.isEmpty {
-                    if let id = r.inventoryId { rememberAccepted(id, hash: r.contentHash ?? "") }
+                    if let id = r.inventoryId {
+                        rememberAccepted(id, hash: scanned[id]?.contentHash ?? r.contentHash ?? "")
+                    }
                 }
             }
             let asking = results.filter { $0.result == .hasFindings }
             if !asking.isEmpty {
                 let all = result.report.sources.flatMap(\.items)
-                let items = asking.compactMap { r in all.first { $0.id == r.id } }
+                let items = asking.compactMap { r in all.first { $0.id == r.id } }.map { item -> CatalogItem in
+                    // A plugin's sheet shows the check of the plan the user just read.
+                    guard item.kind == "plugin", let plan = pluginPlan, plan.itemId == item.id else { return item }
+                    return item.replacingCheck(plan.check)
+                }
                 if !items.isEmpty {
                     pendingInstallAnyway = (install: asking.map(\.id).filter(install.contains),
                                             update: asking.map(\.id).filter(update.contains))
@@ -314,7 +390,18 @@ extension AppModel {
                 }
             }
             noteFailures(results)
+            // A plugin touched several clients: the catalog (installed state, clients still missing) is read again.
+            if results.contains(where: { !$0.clients.isEmpty }) { await refreshMarketCatalog() }
             return true
         }
+    }
+}
+
+extension CatalogItem {
+    func replacingCheck(_ check: CheckResult) -> CatalogItem {
+        CatalogItem(id: id, kind: kind, name: name, description: description, path: path, installName: installName,
+                    plugins: plugins, contentHash: contentHash, check: check, state: state, reason: reason,
+                    sourceKind: sourceKind, external: external, contents: contents, skills: skills,
+                    mcpServers: mcpServers, installed: installed)
     }
 }

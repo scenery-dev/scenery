@@ -86,6 +86,10 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
 
     public func marketList() async throws -> MarketCommandResult { try await market(["list"]) }
 
+    public func marketPlan(_ itemID: String) async throws -> MarketCommandResult {
+        try await market(["plan"], values: [itemID])
+    }
+
     public func marketAdd(_ input: String) async throws -> MarketCommandResult {
         try await market(["add"], values: [input], timeout: Self.marketFetchTimeout)
     }

@@ -211,6 +211,7 @@ enum SnapshotRenderer {
             MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, file), exitCode: 0)
         }
         func marketList() async throws -> MarketCommandResult { try answer() }
+        func marketPlan(_ itemID: String) async throws -> MarketCommandResult { try answer() }
         func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
         func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
         func marketRemove(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
