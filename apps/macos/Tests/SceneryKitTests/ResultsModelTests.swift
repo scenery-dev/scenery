@@ -267,6 +267,14 @@ struct SharedPluginRowTests {
                 == [.turnOff, .remove])
     }
 
+    @Test func the_menu_lists_update_and_finish_install_after_details_and_before_remove() throws {
+        let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
+        let row = RowPresenter.make(try pluginItem(), managementAllowed: true, market: both)
+        #expect(row.menuActions == [.details, .update, .finishInstall, .remove])
+        #expect(row.moreActions == [.details, .remove])
+        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true).menuActions == [.details, .remove])
+    }
+
     @Test func with_a_full_runner_the_shared_plugin_row_is_read_only() throws {
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         for state in [ItemState.managed, .disabled] {

@@ -9,9 +9,20 @@ public struct ClientLine: Equatable, Identifiable {
     /// Muted lines under it: parts left out, and why.
     public let detail: [String]
     /// Things the user should know before installing: hooks that run, MCP servers that start.
-    public let discloses: [String]
+    public let disclosures: [Disclosure]
     /// A quiet line: nothing to install yet, not on this Mac. Never an error.
     public let muted: Bool
+}
+
+/// One thing a plugin would run: a headline ("Runs hooks on 2 events") and, under it, every command.
+public struct Disclosure: Equatable {
+    public let headline: String
+    public let lines: [String]
+}
+
+extension ClientLine {
+    /// The headlines and their command lines as one flat list, in reading order.
+    public var discloses: [String] { disclosures.flatMap { [$0.headline] + $0.lines } }
 }
 
 public enum PluginCardPresenter {
@@ -21,7 +32,7 @@ public enum PluginCardPresenter {
             let (status, muted) = planStatus(c)
             let detail: [String] = c.summary == .notOnThisMac ? [] : skipLines(c.parts)
             return ClientLine(id: c.client, title: c.client.title, status: status, detail: detail,
-                              discloses: discloses(hooks: c.runsHooks, mcp: c.startsMcp), muted: muted)
+                              disclosures: discloses(hooks: c.runsHooks, mcp: c.startsMcp), muted: muted)
         }
     }
 
@@ -48,7 +59,7 @@ public enum PluginCardPresenter {
             default: status = r.message
             }
             let detail = r.reason == "client_absent" ? [] : skipLines(r.skipped)
-            return ClientLine(id: r.client, title: r.client.title, status: status, detail: detail, discloses: [], muted: muted)
+            return ClientLine(id: r.client, title: r.client.title, status: status, detail: detail, disclosures: [], muted: muted)
         }
     }
 
@@ -60,7 +71,7 @@ public enum PluginCardPresenter {
             else if !c.enabled { status = Copy.text(.pluginClientOff) }
             else { status = Copy.text(.planInstalled) }
             return ClientLine(id: c.client, title: c.client.title, status: status, detail: skipLines(c.skipped),
-                              discloses: [], muted: false)
+                              disclosures: [], muted: false)
         }
     }
 
@@ -89,15 +100,23 @@ public enum PluginCardPresenter {
     }
 
     /// Hooks and MCP servers the plugin would start: always said, never hidden behind a count alone.
-    /// A hook is counted the way the runner counts it everywhere (the catalog's and the installed page's
-    /// numbers too): one per hook event. What each event runs is listed under the count.
-    private static func discloses(hooks: [HookPart], mcp: [McpPart]) -> [String] {
-        var out: [String] = []
+    /// The hook number counts events, the way the runner counts hooks everywhere (the catalog's and the
+    /// installed page's numbers too); every command of every event is listed under it, one line each.
+    /// An event with no command text adds no line.
+    private static func discloses(hooks: [HookPart], mcp: [McpPart]) -> [Disclosure] {
+        var out: [Disclosure] = []
         if !hooks.isEmpty {
-            out.append(hooks.count == 1 ? Copy.text(.planRunsOneHook) : Copy.format(.planRunsHooks, hooks.count))
-            for h in hooks { out.append(Copy.format(.planHookRuns, h.event, h.commands.joined(separator: "; "))) }
+            let lines = hooks.flatMap { h in
+                h.commands.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    .map { Copy.format(.planHookRuns, h.event, $0) }
+            }
+            out.append(Disclosure(headline: hooks.count == 1 ? Copy.text(.planRunsOneHook) : Copy.format(.planRunsHooks, hooks.count),
+                                  lines: lines))
         }
-        for m in mcp { out.append(Copy.format(.planStartsMcp, m.name, m.command)) }
+        if !mcp.isEmpty {
+            out.append(Disclosure(headline: mcp.count == 1 ? Copy.text(.planStartsOneMcp) : Copy.format(.planStartsMcp, mcp.count),
+                                  lines: mcp.map { Copy.format(.planMcpCommand, $0.name, $0.command) }))
+        }
         return out
     }
 

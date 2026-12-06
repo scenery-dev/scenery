@@ -658,8 +658,26 @@ struct PluginModelTests {
         let finish = try await model(runner, market, folder2, inventory: "inventory-market-plugin.json",
                                      cache: "market-list-missing-clients.json")
         #expect(try rows(finish).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .finishInstall])
-        await finish.perform(.finishInstall, on: [writingRow])
+        // Finish install opens the card with a fresh plan and runs nothing until the card's button is used.
+        let ran = await finish.perform(.finishInstall, on: [writingRow])
+        await finish.pluginPlanSettled()
+        #expect(!ran && finish.catalogDetailItemID == planID && market.calls == [.plan(planID)])
+        await finish.runPluginCardAction(.finishInstall)
         #expect(market.calls.contains(.install([planID], false)))
+    }
+
+    @Test func results_belong_to_one_visit_to_the_page() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(install: ["market-install-plugin.json"])
+        let m = try await model(ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")]), market, folder)
+        m.showCatalogDetail(planID)
+        await m.pluginPlanSettled()
+        await m.runPluginCardAction(.install)
+        #expect(m.pluginResults[planID] != nil)
+        // Leaving and opening the page again starts from the plan, not from the old result.
+        m.closeDetail()
+        m.showCatalogDetail(planID)
+        #expect(m.pluginResults[planID] == nil)
     }
 
     @Test func a_full_runner_makes_the_plugin_row_read_only() async throws {

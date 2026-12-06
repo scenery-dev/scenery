@@ -47,6 +47,8 @@ extension AppModel {
     public func showCatalogDetail(_ id: String) {
         guard let source = currentSource, let item = source.items.first(where: { $0.id == id }) else { return }
         clearPluginPlan()
+        // What the last install did belongs to the visit it happened in; a new visit starts from the plan.
+        pluginResults[id] = nil
         catalogDetailItemID = id
         // Only a plugin Scenery can install has a plan (not one from another repository, not contents-only).
         guard item.kind == "plugin", item.external == nil,

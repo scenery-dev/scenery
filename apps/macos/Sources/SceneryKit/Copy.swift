@@ -95,10 +95,11 @@ public enum CopyKey: String, CaseIterable {
     // Whole plugins
     case pluginCardTitle, pluginInstall, planEverything, planSkillsOnly, planNothingYet, planNotOnThisMac, planInstalled
     case partNotYet, partInstalledAlone, partNoClientSupport, partSkippedOther, partUnconfirmed
-    case planRunsHooks, planRunsOneHook, planStartsMcp, planBlockedFallback
+    case planRunsHooks, planRunsOneHook, planStartsMcp, planStartsOneMcp, planMcpCommand, planBlockedFallback
     case pluginResultFailed, pluginResultPartial, pluginResultInstalled, pluginFinishInstall, pluginUpdate, pluginClientOff
     case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
     case pluginPartKindSkills, pluginPartKindCommands, pluginPartKindAgents, pluginPartKindHooks, pluginPartKindMcp
+    case pluginCardIntro, pluginPlanLoadingLabel, pluginResultsTitle, pluginNothingDeliverable
     case catalogInstallsToPlugin, pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
     case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
     case clientPi, clientOther
@@ -470,9 +471,11 @@ public enum Copy {
         case .partNoClientSupport: return "%@: this client has no such feature"
         case .partSkippedOther: return "%@: not installed in this client"
         case .partUnconfirmed: return "Skills: this client reading the shared skills folder is not yet confirmed"
-        case .planRunsHooks: return "Runs %d hooks"
-        case .planRunsOneHook: return "Runs 1 hook"
-        case .planStartsMcp: return "Starts MCP server %@: %@"
+        case .planRunsHooks: return "Runs hooks on %d events"
+        case .planRunsOneHook: return "Runs hooks on 1 event"
+        case .planStartsMcp: return "Starts %d MCP servers"
+        case .planStartsOneMcp: return "Starts 1 MCP server"
+        case .planMcpCommand: return "%@: %@"
         case .planBlockedFallback: return "Not installed in this client"
         case .pluginResultFailed: return "Failed: %@"
         case .pluginResultPartial: return "Skills only for now"
@@ -494,6 +497,10 @@ public enum Copy {
         case .pluginResultOn: return "Turned on"
         case .pluginResultRemoved: return "Removed"
         case .planHookRuns: return "%@ runs: %@"
+        case .pluginCardIntro: return "Installs the whole plugin in every AI client on this Mac that can use it. This is what each one gets."
+        case .pluginPlanLoadingLabel: return "Reading what each client would get"
+        case .pluginResultsTitle: return "What happened in each client"
+        case .pluginNothingDeliverable: return "Nothing in this plugin can be installed in an AI client on this Mac yet."
         case .catalogInstallsToPlugin: return "Every AI client on this Mac"
         case .clientClaudeCode: return "Claude Code"
         case .clientCodex: return "Codex"

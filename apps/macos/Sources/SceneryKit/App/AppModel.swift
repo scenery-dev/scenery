@@ -1060,13 +1060,10 @@ public final class AppModel: ObservableObject {
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             let catalogIDs = Array(Set(marketPluginItemIDs(for: eligible).values)).sorted()
             guard !catalogIDs.isEmpty else { return false }
-            if action == .update {
-                // An update can add a hook or an MCP server: its card (with the fresh plan) asks first.
-                openPluginCard(catalogIDs[0])
-                return false
-            }
-            for id in catalogIDs { await installPlugin(id) }
-            return true
+            // An update can add a hook or an MCP server, and finishing an install starts them in more clients:
+            // either way the card (with the fresh plan) asks first and runs nothing until its button is used.
+            openPluginCard(catalogIDs[0])
+            return false
         }
     }
 

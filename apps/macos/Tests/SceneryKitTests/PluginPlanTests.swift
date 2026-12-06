@@ -47,7 +47,7 @@ struct PluginPlanTests {
         let lines = PluginCardPresenter.planLines(try plan())
         let claude = try #require(lines.first { $0.id == .claudeCode })
         #expect(claude.title == "Claude Code" && claude.status == Copy.text(.planEverything) && !claude.muted)
-        #expect(claude.discloses == ["Starts MCP server lint: npx -y lint-mcp"])
+        #expect(claude.discloses == ["Starts 1 MCP server", "lint: npx -y lint-mcp"])
         #expect(claude.detail.isEmpty)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == Copy.text(.planNothingYet) && codex.muted)
@@ -99,7 +99,9 @@ struct PluginPlanTests {
             ])
         let lines = PluginCardPresenter.planLines(custom)
         #expect(lines[0].status == "Skills, Commands")
-        #expect(lines[0].discloses == ["Runs 2 hooks", "PreToolUse runs: a; b", "Stop runs: c"])
+        #expect(lines[0].discloses == ["Runs hooks on 2 events", "PreToolUse runs: a", "PreToolUse runs: b", "Stop runs: c"])
+        #expect(lines[0].disclosures.map(\.headline) == ["Runs hooks on 2 events"])
+        #expect(lines[0].disclosures[0].lines == ["PreToolUse runs: a", "PreToolUse runs: b", "Stop runs: c"])
         #expect(lines[1].status == "Claude Code is open." && !lines[1].muted)
         #expect(lines[2].status == Copy.text(.planInstalled))
     }
@@ -135,7 +137,8 @@ struct PluginPlanTests {
     @Test func new_copy_keys_have_the_brief_text() {
         #expect(Copy.text(.pluginCardTitle) == "Install for every client")
         #expect(Copy.text(.partNotYet) == "%@: not yet in this client")
-        #expect(Copy.text(.planRunsHooks) == "Runs %d hooks")
+        #expect(Copy.text(.planRunsHooks) == "Runs hooks on %d events")
+        #expect(Copy.text(.planRunsOneHook) == "Runs hooks on 1 event")
         #expect(Copy.text(.pluginFinishInstall) == "Finish install")
         #expect(Copy.text(.pluginUpdate) == "Update")
         #expect(Copy.text(.pluginPartKindMcp) == "MCP servers")
@@ -172,7 +175,8 @@ struct PluginPlanTests {
         let lines = PluginCardPresenter.planLines(hooks)
         let claude = try #require(lines.first { $0.id == .claudeCode })
         #expect(claude.discloses.first == Copy.text(.planRunsOneHook))
-        #expect(claude.discloses.contains("Starts MCP server tidy: npx -y tidy-mcp"))
+        #expect(claude.discloses.contains("Starts 1 MCP server") && claude.discloses.contains("tidy: npx -y tidy-mcp"))
+        #expect(claude.discloses.contains("PreToolUse runs: echo checking"))
         let cursor = try #require(lines.first { $0.id == .cursor })
         #expect(cursor.status == Copy.text(.planSkillsOnly))
         #expect(cursor.detail.contains(Copy.text(.partUnconfirmed)))
@@ -182,10 +186,24 @@ struct PluginPlanTests {
         let source = try #require(try Fixtures.market("market-plan-hooks.json").report.sources.first)
         let contents = try #require(source.items.first { $0.id == hooks.itemId }?.contents)
         #expect(contents.hooks == hooks.clients[0].runsHooks.count)
-        #expect(Copy.format(.planRunsHooks, 2) == "Runs 2 hooks")
+        #expect(Copy.format(.planRunsHooks, 2) == "Runs hooks on 2 events")
         let blocked = try #require(try Fixtures.market("market-plan-blocked.json").report.plan)
         let b = try #require(PluginCardPresenter.planLines(blocked).first { $0.id == .claudeCode })
         #expect(b.status == blocked.clients[0].blocked?.message && !b.muted && b.discloses.isEmpty)
+    }
+
+    @Test func an_event_without_command_text_has_no_dangling_line_and_servers_are_counted() throws {
+        let p = try plan()
+        let blank = ClientPlan(
+            client: .claudeCode, present: true, delivery: "native", summary: .everything, parts: [],
+            runsHooks: [HookPart(event: "Stop", commands: []), HookPart(event: "PreToolUse", commands: ["  ", "echo hi"])],
+            startsMcp: [McpPart(name: "a", command: "npx a"), McpPart(name: "b", command: "npx b")],
+            blocked: nil, installed: false)
+        let custom = PluginPlan(itemId: p.itemId, name: p.name, version: p.version, repo: p.repo, commit: p.commit,
+                                contentHash: p.contentHash, check: p.check, clients: [blank])
+        let d = PluginCardPresenter.planLines(custom)[0].discloses
+        #expect(d == ["Runs hooks on 2 events", "PreToolUse runs: echo hi", "Starts 2 MCP servers", "a: npx a", "b: npx b"])
+        #expect(!d.contains { $0.hasSuffix("runs: ") || $0.hasSuffix("runs:") })
     }
 
     @Test func the_plan_of_an_installed_plugin_reads_installed() throws {

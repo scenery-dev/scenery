@@ -55,6 +55,12 @@ public struct RowPresentation: Equatable, Identifiable {
     public let stateControl: StateControl
     /// For the "..." menu: always `.details` first, then `.shareWithTeam` (when offered), then `.remove` last (when offered).
     public let moreActions: [RowAction]
+    /// The "..." menu: Details, then a plugin's Update and Finish install (each opens the plugin's card), then the rest.
+    public var menuActions: [RowAction] {
+        let plugin = actions.filter { $0 == .update || $0 == .finishInstall }
+        guard let first = moreActions.first, first == .details else { return plugin + moreActions }
+        return [first] + plugin + moreActions.dropFirst()
+    }
     /// The row is shown with findings (also when the check was incomplete).
     public var flagged: Bool { checkTone == .warning || checkTone == .critical }
     /// Any copy has a check finding (the Fail verdict): the table shows a warning icon by the name.

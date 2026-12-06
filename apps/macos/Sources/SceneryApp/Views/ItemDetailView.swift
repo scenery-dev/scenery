@@ -58,6 +58,39 @@ struct ItemDetailView<Banners: View>: View {
 
     private var detailsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            installedInFields
+            if let source = detail.sourceLine {
+                field(.catalogSourceLabel) {
+                    Text(source).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            field(.detailState) {
+                HStack(spacing: 10) {
+                    if !detail.stateText.isEmpty, !isLabel {
+                        Text(detail.stateText).font(Theme.Font.small).foregroundColor(Theme.text)
+                    }
+                    StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
+                                     isBusy: isBusy, onAction: onAction)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnCard()
+    }
+
+    /// "Installed in": a whole plugin lists one line per AI client and what it contains; anything else lists each copy's path.
+    @ViewBuilder private var installedInFields: some View {
+        if !detail.clientLines.isEmpty {
+            field(.detailInstalledIn) { ClientLinesView(lines: detail.clientLines) }
+            if !detail.parts.isEmpty {
+                field(.catalogContains) {
+                    Text(detail.parts.map { "\($0.label) \($0.count)" }.joined(separator: "  ·  "))
+                        .font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
             field(.detailInstalledIn) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(detail.installedIn, id: \.id) { copy in
@@ -79,24 +112,7 @@ struct ItemDetailView<Banners: View>: View {
                     }
                 }
             }
-            if let source = detail.sourceLine {
-                field(.catalogSourceLabel) {
-                    Text(source).font(Theme.Font.small).foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            field(.detailState) {
-                HStack(spacing: 10) {
-                    if !detail.stateText.isEmpty, !isLabel {
-                        Text(detail.stateText).font(Theme.Font.small).foregroundColor(Theme.text)
-                    }
-                    StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
-                                     isBusy: isBusy, onAction: onAction)
-                }
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
     }
 
     private var isLabel: Bool { if case .label = detail.stateControl { return true } else { return false } }
@@ -147,8 +163,19 @@ struct ItemDetailView<Banners: View>: View {
     @ViewBuilder private var actionsRow: some View {
         let share = detail.moreActions.contains(.shareWithTeam)
         let remove = detail.moreActions.contains(.remove)
-        if share || remove {
+        let update = detail.actions.contains(.update)
+        let finish = detail.actions.contains(.finishInstall)
+        if share || remove || update || finish {
             HStack(spacing: 12) {
+                // Both open the plugin's card with a fresh plan; nothing runs until its button is used.
+                if update {
+                    Button(RowActionTitle.text(.update)) { onAction(.update) }
+                        .buttonStyle(ScnButtonStyle(.primary))
+                }
+                if finish {
+                    Button(RowActionTitle.text(.finishInstall)) { onAction(.finishInstall) }
+                        .buttonStyle(ScnButtonStyle(update ? .secondary : .primary))
+                }
                 if share {
                     Button(RowActionTitle.text(.shareWithTeam)) { onAction(.shareWithTeam) }
                         .buttonStyle(ScnButtonStyle(.secondary))

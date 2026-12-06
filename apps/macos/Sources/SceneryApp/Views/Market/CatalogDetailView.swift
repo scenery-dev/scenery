@@ -13,6 +13,12 @@ struct CatalogDetailView<Banners: View>: View {
     let onInstall: ([String]) -> Void
     let onUpdate: ([String]) -> Void
     let onUninstall: ([String]) -> Void
+    /// A plugin's card: the plan, what the last action did, and the card's button.
+    var plan: PluginPlan? = nil
+    var planLoading = false
+    var planError: String? = nil
+    var results: [ClientResult] = []
+    var onRunPluginAction: (PluginCardAction) -> Void = { _ in }
     @ViewBuilder let banners: () -> Banners
 
     private var item: CatalogItem { detail.item }
@@ -32,8 +38,11 @@ struct CatalogDetailView<Banners: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             detailsCard
+            if hasCard { installCard }
             if isPlugin { pluginCard }
-            if item.check.status != .notChecked || !detail.findings.isEmpty { findingsCard }
+            if (item.check.status != .notChecked || !detail.findings.isEmpty) && !(hasCard && !detail.findings.isEmpty) {
+                findingsCard
+            }
             if let note = detail.note {
                 Text(note)
                     .font(Theme.Font.small)
@@ -101,6 +110,17 @@ struct CatalogDetailView<Banners: View>: View {
     }
 
     // MARK: Plugin
+
+    /// A plugin Scenery can install has the card (the card shows the findings itself).
+    private var hasCard: Bool {
+        isPlugin && item.external == nil && [.available, .installed, .updateAvailable].contains(item.state)
+    }
+
+    private var installCard: some View {
+        PluginInstallCard(plan: plan, results: results, loading: planLoading, error: planError,
+                          findings: detail.findings, actions: detail.pluginActions, isBusy: isBusy,
+                          onRun: onRunPluginAction, onRetry: { onOpen(item.id) })
+    }
 
     private var pluginCard: some View {
         VStack(alignment: .leading, spacing: 14) {

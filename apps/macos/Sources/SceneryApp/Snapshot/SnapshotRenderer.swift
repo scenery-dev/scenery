@@ -29,6 +29,8 @@ enum SnapshotRenderer {
         let name: String
         /// Sheets are drawn at their own fitted size (as a window sheet is), not stretched to the window.
         var fit = false
+        /// A long page: drawn 1400 high so the part under the fold is reviewed too.
+        var tall = false
         let make: () async throws -> AnyView
     }
 
@@ -58,7 +60,8 @@ enum SnapshotRenderer {
                 for (suffix, size) in sizes where !(scenario.fit && !suffix.isEmpty) {
                     let file = directory.appendingPathComponent("\(scenario.name)-\(dark ? "dark" : "light")\(suffix).png")
                     do {
-                        try await draw(view, size: scenario.fit ? nil : size, dark: dark, to: file)
+                        try await draw(view, size: scenario.fit ? nil : (scenario.tall ? CGSize(width: size.width, height: 1400) : size),
+                                       dark: dark, to: file)
                     } catch {
                         FileHandle.standardError.write(Data("failed \(file.lastPathComponent): \(error)\n".utf8))
                         failures += 1
@@ -207,11 +210,15 @@ enum SnapshotRenderer {
     /// Answers every market command with one fixture report (the screens are drawn, never clicked).
     private struct FixtureMarket: MarketClient {
         let file: String
+        /// What `market plan` answers; the same file unless a screen needs a different plan.
+        var planFile: String? = nil
         private func answer() throws -> MarketCommandResult {
             MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, file), exitCode: 0)
         }
         func marketList() async throws -> MarketCommandResult { try answer() }
-        func marketPlan(_ itemID: String) async throws -> MarketCommandResult { try answer() }
+        func marketPlan(_ itemID: String) async throws -> MarketCommandResult {
+            MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, planFile ?? file), exitCode: 0)
+        }
         func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
         func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
         func marketRemove(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
@@ -318,10 +325,11 @@ enum SnapshotRenderer {
 
         /// A model with the market report cached (as after a launch), the repository open when `open` is given.
         func marketModel(_ report: String, open: String? = nil, detail: String? = nil,
-                         inventory: String = "inventory-market.json") async throws -> AppModel {
-            let m = try await model(inventory: inventory, marketFile: report)
+                         inventory: String = "inventory-market.json", planFile: String? = nil) async throws -> AppModel {
+            let m = try await model(inventory: inventory, marketFile: report, planFile: planFile)
             if let open { m.showRepository(open) }
             if let detail { m.showCatalogDetail(detail) }
+            await m.pluginPlanSettled()
             return m
         }
 
@@ -329,7 +337,7 @@ enum SnapshotRenderer {
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
                    status: String? = nil, started: Bool = true, disable: String? = nil, later: [String] = [],
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
-                   marketFile: String? = nil) async throws -> AppModel {
+                   marketFile: String? = nil, planFile: String? = nil) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -349,7 +357,7 @@ enum SnapshotRenderer {
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
                 bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home,
-                market: marketFile.map { FixtureMarket(file: $0) }, marketStore: marketStore)
+                market: marketFile.map { FixtureMarket(file: $0, planFile: planFile) }, marketStore: marketStore)
             if started { await model.start() }
             return model
         }
@@ -447,6 +455,56 @@ enum SnapshotRenderer {
                     object["sources"] = sources
                 }
                 return root(try await c.marketModel(plugin, open: demoRepo, detail: item("plugin", "writing")))
+            },
+            Scenario(name: "market-detail-plugin-card", tall: true) {
+                root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing")))
+            },
+            Scenario(name: "market-detail-plugin-card-hooks", tall: true) {
+                root(try await c.marketModel("market-plan-hooks.json", open: demoRepo, detail: item("plugin", "hooky")))
+            },
+            Scenario(name: "market-detail-plugin-card-findings", tall: true) {
+                // The recorded hooks plan, with the findings the recorded `risky` plugin has on its check.
+                let risky = item("plugin", "risky")
+                let file = try c.marketFile("market-plan-hooks.json", name: "market-plan-findings.json") { object in
+                    var sources = object["sources"] as? [[String: Any]] ?? []
+                    var items = sources[0]["items"] as? [[String: Any]] ?? []
+                    let check = items.first { $0["id"] as? String == risky }?["check"]
+                    if let i = items.firstIndex(where: { $0["id"] as? String == item("plugin", "hooky") }), let check {
+                        items[i]["check"] = check
+                    }
+                    sources[0]["items"] = items
+                    object["sources"] = sources
+                    var plan = object["plan"] as? [String: Any] ?? [:]
+                    if let check { plan["check"] = check }
+                    object["plan"] = plan
+                }
+                return root(try await c.marketModel(file, open: demoRepo, detail: item("plugin", "hooky")))
+            },
+            Scenario(name: "market-detail-plugin-results", tall: true) {
+                let m = try await c.marketModel("market-install-plugin.json", open: demoRepo, detail: item("plugin", "writing"),
+                                                inventory: "inventory-market-plugin.json", planFile: "market-plan-installed.json")
+                await m.runPluginCardAction(.install)
+                return root(m)
+            },
+            Scenario(name: "market-detail-plugin-blocked", tall: true) {
+                root(try await c.marketModel("market-plan-blocked.json", open: demoRepo, detail: item("plugin", "hooky")))
+            },
+            Scenario(name: "market-detail-plugin-update", tall: true) {
+                root(try await c.marketModel("market-list-plugin-update.json", open: demoRepo, detail: item("plugin", "writing"),
+                                             inventory: "inventory-market-plugin.json", planFile: "market-plan-installed.json"))
+            },
+            Scenario(name: "detail-installed-market-plugin", tall: true) {
+                let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-install-plugin.json")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                return root(m)
+            },
+            Scenario(name: "detail-installed-market-plugin-update", tall: true) {
+                let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-list-plugin-update.json")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                return root(m)
+            },
+            Scenario(name: "results-market-plugin-row", tall: true) {
+                root(try await c.model(inventory: "inventory-market-plugin-accepted.json", marketFile: "market-list-plugin-update.json"))
             },
             Scenario(name: "market-detail-installed-update") {
                 root(try await c.marketModel("market-refresh.json", open: demoRepo, detail: item("skill", "plugins/writing/skills/proofread")))

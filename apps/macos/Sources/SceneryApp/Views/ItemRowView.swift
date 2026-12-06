@@ -49,7 +49,7 @@ struct ItemRowView: View {
                     Button(RowActionTitle.text(.teamsFeature)) { onAction(.teamsFeature) }.disabled(isBusy)
                 }
             }
-            ForEach(row.moreActions, id: \.self) { action in
+            ForEach(row.menuActions, id: \.self) { action in
                 Button(RowActionTitle.text(action)) { onAction(action) }.disabled(isBusy)
             }
         }
@@ -88,7 +88,7 @@ struct ItemRowView: View {
     private var moreCell: some View {
         PopUpMenuButton(
             title: Copy.text(.moreActions), variant: .secondary,
-            items: row.moreActions.map { action in
+            items: row.menuActions.map { action in
                 PopUpMenuButton.Item(title: RowActionTitle.text(action), isEnabled: !isBusy,
                                      action: { onAction(action) }, isDestructive: action == .remove)
             },
