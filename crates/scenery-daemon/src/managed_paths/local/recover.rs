@@ -513,6 +513,7 @@ fn undo_canonical(
         } else if winner_backup
             .as_deref()
             .is_some_and(|w| tree_equal(canonical, w, Some(SIDECAR), true))
+            || built_market_tree(info, canonical)
         {
             if let Err(e) = remove_tree(canonical) {
                 rb.errs.push(format!(
@@ -568,6 +569,16 @@ fn undo_canonical(
             ));
         }
     }
+}
+
+/// A market install built this tree: it still hashes to what was installed
+/// (the sidecar is not part of the hash).
+fn built_market_tree(info: &PendingInfo, canonical: &Path) -> bool {
+    info.market.as_ref().is_some_and(|m| {
+        scenery_core::skill_tree::survey(canonical)
+            .map(|sv| sv.tree_hash == m.content_hash)
+            .unwrap_or(false)
+    })
 }
 
 /// Directories this run created, if they are empty again (never anything

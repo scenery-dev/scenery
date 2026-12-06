@@ -15,7 +15,11 @@ use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
-use scenery_daemon::market::catalog::InstalledInfo;
+use scenery_daemon::managed_paths::local::{
+    install_market_skill, market_installs, uninstall_market_skill, update_market_skill,
+    MarketInstallRequest,
+};
+use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
 use scenery_daemon::market::fetch::{FetchError, GithubEndpoints, GithubFetcher, RepoFetcher};
 use scenery_daemon::market::input::{parse_repo_input, RepoRef};
 use scenery_daemon::market::store::{self, AddOutcome, StoredSource};
@@ -29,6 +33,7 @@ const BUSY: &str = "Another Scenery command is running; try again in a moment.";
 const TOO_LARGE: &str =
     "This repository is too large for Scenery (over 50 MB, 2000 files or 200 MB unpacked).";
 const ITEM_NOT_FOUND: &str = "No item with this id; nothing was changed.";
+const PLUGIN_LATER: &str = "Installing a whole plugin comes later. Install its skills one by one.";
 
 #[derive(Debug, Clone, Args)]
 pub struct MarketArgs {
@@ -242,11 +247,9 @@ pub(crate) fn run_to(
         MarketCommand::List(_) => Vec::new(),
         MarketCommand::Refresh(a) => refresh(a.source.as_deref(), env, fetcher),
         MarketCommand::Remove(a) => remove(a.source.as_deref().unwrap_or_default(), env),
-        MarketCommand::Install(a) | MarketCommand::Update(a) | MarketCommand::Uninstall(a) => a
-            .ids
-            .iter()
-            .map(|id| MarketResult::new(id, MarketOutcome::NotFound, ITEM_NOT_FOUND))
-            .collect(),
+        MarketCommand::Install(a) => items(Kind::Install, &a.ids, a.accept_findings, env),
+        MarketCommand::Update(a) => items(Kind::Update, &a.ids, a.accept_findings, env),
+        MarketCommand::Uninstall(a) => items(Kind::Uninstall, &a.ids, false, env),
     };
     let sources = current_sources(env);
     emit(&Done { command, results }, env, &sources, json, out)
@@ -295,9 +298,32 @@ fn current_sources(env: &MarketEnv) -> Vec<StoredSource> {
     sources
 }
 
-/// What is installed from linked repos (item id, what was installed).
-fn read_installs(_env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
-    Vec::new()
+/// What is installed from linked repos (item id, what was installed). Opens
+/// `state.db` read-only and only when it exists.
+fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
+    let db = env.root.as_std_path().join("state.db");
+    if !db.exists() {
+        return Vec::new();
+    }
+    let Ok(conn) = scenery_core::state::open_read_only_no_new_files(&db) else {
+        return Vec::new();
+    };
+    market_installs(&conn)
+        .into_iter()
+        .map(|m| {
+            let p = m.provenance;
+            (
+                p.item_id.clone(),
+                InstalledInfo {
+                    inventory_id: m.inventory_id,
+                    commit: p.commit,
+                    content_hash: p.content_hash,
+                    accepted_findings: p.accepted_findings,
+                    state: m.state,
+                },
+            )
+        })
+        .collect()
 }
 
 fn mask(env: &MarketEnv, text: &str) -> String {
@@ -511,6 +537,177 @@ fn remove(source: &str, env: &MarketEnv) -> Vec<MarketResult> {
             format!("Could not take the Scenery lock: {m}. Nothing was changed."),
         ),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Install,
+    Update,
+    Uninstall,
+}
+
+/// Opens Scenery's state the first time an item needs it, so a command that
+/// changes nothing never creates `state.db`.
+struct LazyState {
+    root: Utf8PathBuf,
+    state: Option<std::result::Result<AppState, String>>,
+}
+
+impl LazyState {
+    fn get(&mut self) -> std::result::Result<&AppState, String> {
+        let root = &self.root;
+        self.state
+            .get_or_insert_with(|| {
+                AppState::bootstrap_in(root.clone()).map_err(|e| format!("{e:#}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+fn items(kind: Kind, ids: &[String], accept: bool, env: &MarketEnv) -> Vec<MarketResult> {
+    let first = ids.first().map(String::as_str).unwrap_or("*");
+    let _held = match lock(env, false) {
+        Lock::Held(l) => Some(l),
+        Lock::Absent => None,
+        Lock::Busy => return fail(first, BUSY),
+        Lock::Error(m) => {
+            return fail(
+                first,
+                format!("Could not take the Scenery lock: {m}. Nothing was changed."),
+            )
+        }
+    };
+    let sources = current_sources(env);
+    let mut state = LazyState {
+        root: env.root.clone(),
+        state: None,
+    };
+    ids.iter()
+        .map(|id| match kind {
+            Kind::Uninstall => uninstall_one(id, env, &mut state),
+            _ => match find(&sources, id) {
+                None => MarketResult::new(id, MarketOutcome::NotFound, ITEM_NOT_FOUND),
+                Some((src, item)) => change_one(kind, src, item, accept, env, &mut state),
+            },
+        })
+        .collect()
+}
+
+fn find<'a>(sources: &'a [StoredSource], id: &str) -> Option<(&'a StoredSource, &'a CatalogItem)> {
+    sources
+        .iter()
+        .find_map(|s| s.items.iter().find(|i| i.id == id).map(|i| (s, i)))
+}
+
+fn state_failed(env: &MarketEnv, id: &str, why: &str) -> MarketResult {
+    MarketResult::new(
+        id,
+        MarketOutcome::Failed,
+        format!("Could not open Scenery's state: {}", mask(env, why)),
+    )
+}
+
+fn uninstall_one(id: &str, env: &MarketEnv, state: &mut LazyState) -> MarketResult {
+    // No `state.db`: nothing was installed, and nothing is created to say so.
+    if !env.root.as_std_path().join("state.db").exists() {
+        return MarketResult::new(id, MarketOutcome::NotFound, ITEM_NOT_FOUND);
+    }
+    match state.get() {
+        Ok(s) => {
+            let mut r = uninstall_market_skill(s, &env.home, id);
+            r.message = mask(env, &r.message);
+            r
+        }
+        Err(e) => state_failed(env, id, &e),
+    }
+}
+
+fn change_one(
+    kind: Kind,
+    src: &StoredSource,
+    item: &CatalogItem,
+    accept: bool,
+    env: &MarketEnv,
+    state: &mut LazyState,
+) -> MarketResult {
+    use MarketOutcome::*;
+    let id = item.id.as_str();
+    if item.kind != "skill" {
+        return MarketResult::new(id, NotSupported, PLUGIN_LATER);
+    }
+    let early = match (kind, item.state.as_str()) {
+        (Kind::Install, "available") | (Kind::Update, "update_available") => None,
+        (Kind::Install, "installed") => Some(MarketResult::new(id, UpToDate, "Already installed.")),
+        (Kind::Install, "update_available") => Some(MarketResult::new(
+            id,
+            UpToDate,
+            "Already installed. Run update to get the newer version.",
+        )),
+        (Kind::Update, "installed") => Some(MarketResult::new(id, UpToDate, "Already up to date.")),
+        (Kind::Update, _) => Some(MarketResult::new(
+            id,
+            NotFound,
+            "This skill is not installed; nothing was changed.",
+        )),
+        (_, "name_taken") => Some(MarketResult::new(
+            id,
+            NameTaken,
+            format!(
+                "A skill named {} already exists on this Mac. Scenery left it alone and installed nothing.",
+                item.install_name.as_deref().unwrap_or(&item.name)
+            ),
+        )),
+        (_, "not_supported") => Some(MarketResult::new(
+            id,
+            NotSupported,
+            match item.reason.as_deref() {
+                Some("invalid_name") => "This skill's folder name cannot be used as an install name.",
+                Some("has_symlink") => "This skill contains a link, which Scenery does not copy.",
+                _ => "Scenery cannot install this item yet.",
+            },
+        )),
+        _ => Some(MarketResult::new(id, NotSupported, "Scenery cannot install this item yet.")),
+    };
+    if let Some(r) = early {
+        return r;
+    }
+    let (Some(name), Some(hash)) = (item.install_name.as_deref(), item.content_hash.as_deref())
+    else {
+        return MarketResult::new(id, NotSupported, "Scenery cannot install this item yet.");
+    };
+    let plain = Path::new(&item.path)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let snapshot = store::snapshot_dir(env.root.as_std_path(), &src.id, &src.commit);
+    let staged = snapshot.join(&item.path);
+    if !plain || !staged.is_dir() {
+        return MarketResult::new(
+            id,
+            MarketOutcome::Failed,
+            "The saved copy of this repository is missing. Refresh it and try again.",
+        );
+    }
+    let req = MarketInstallRequest {
+        item_id: id,
+        repo: &src.id,
+        commit: &src.commit,
+        install_name: name,
+        staged_from: &staged,
+        expected_hash: hash,
+        accept_findings: accept,
+    };
+    let s = match state.get() {
+        Ok(s) => s,
+        Err(e) => return state_failed(env, id, &e),
+    };
+    let mut r = if kind == Kind::Install {
+        install_market_skill(s, &env.home, &req)
+    } else {
+        update_market_skill(s, &env.home, &req)
+    };
+    r.message = mask(env, &r.message);
+    r
 }
 
 fn not_linked(id: &str) -> MarketResult {

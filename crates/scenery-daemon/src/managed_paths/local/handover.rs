@@ -356,6 +356,8 @@ fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
     let rows: Vec<LocalItem> = rows
         .into_iter()
         .filter(|r| is_skill_row(r, "managed"))
+        // A skill from a linked repo stays free-mode: it is not the user's own.
+        .filter(|r| super::record::market_of(r).is_none())
         .filter(|r| parse_record(r.prev_value.as_deref()).map_or(true, |rec| rec.op.is_none()))
         .filter(|r| due(state, &r.slug, &canonical_path(&home, &r.slug)))
         .collect();
@@ -434,6 +436,8 @@ fn has_work(state: &AppState, home: &Path) -> bool {
             .and_then(|p| serde_json::from_str::<super::record::PendingInfo>(p).ok())
             .is_some_and(|i| !i.asides.is_empty());
         match r.state.as_str() {
+            // A skill from a linked repo is never handed over: nothing to do.
+            "managed" if super::record::market_of(r).is_some() => false,
             "managed" => asides || due(state, &r.slug, &canonical_path(home, &r.slug)),
             STATE_SYNCED => {
                 // Only a sidecar the finish step can actually write: a folder

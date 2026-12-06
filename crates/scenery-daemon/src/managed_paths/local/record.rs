@@ -13,6 +13,26 @@ use std::{
     path::{Component, Path},
 };
 
+/// Where a skill installed from a linked GitHub repo came from. Rides in the
+/// `local_items` row's record (see [`market_of`]); the marker row stays
+/// `local_managed`, so every free-mode skip applies to it unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketProvenance {
+    /// Always `local_market`.
+    pub origin: String,
+    pub item_id: String,
+    /// `owner/repo`.
+    pub repo: String,
+    pub commit: String,
+    /// Tree hash of what was installed (the sidecar is not part of it).
+    pub content_hash: String,
+    pub accepted_findings: bool,
+    pub installed_at: String,
+    /// Backups taken by updates; named so restore's purge knows them.
+    #[serde(default)]
+    pub update_backups: Vec<String>,
+}
+
 /// The `local_items` row as it was before this run (restored on undo).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PriorItem {
@@ -45,6 +65,9 @@ pub(super) struct PendingInfo {
     /// Directories this run creates (outermost first); removed again if empty.
     pub(super) created_dirs: Vec<String>,
     pub(super) prior: Option<PriorItem>,
+    /// Set on a skill installed from a linked repo (pending and managed rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) market: Option<MarketProvenance>,
 }
 
 /// The `local_items` id of a skill (`skill:shared:<slug>`, the inventory id). Pure.
@@ -198,6 +221,9 @@ fn named_in(prev: &str, out: &mut Vec<String>, depth: usize) -> Option<()> {
     }
     let info: PendingInfo = serde_json::from_str(prev).ok()?;
     out.extend(info.backups.into_values());
+    if let Some(m) = info.market {
+        out.extend(m.update_backups);
+    }
     if let Some(p) = info.prior.and_then(|p| p.prev_value) {
         named_in(&p, out, depth + 1)?;
     }
@@ -216,4 +242,24 @@ pub(super) fn managed_record(
         asides,
         ..Default::default()
     }
+}
+
+/// The market provenance a skill row carries: in its manage record, or kept
+/// inside the operation record of a turned-off or removed skill. `None` for
+/// anything installed any other way. Pure.
+pub(super) fn market_of(row: &LocalItem) -> Option<MarketProvenance> {
+    if row.kind != "skill" && row.kind != super::REMOVED_STASH_KIND {
+        return None;
+    }
+    market_in(row.prev_value.as_deref()?, 0)
+}
+
+fn market_in(prev: &str, depth: usize) -> Option<MarketProvenance> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(rec) = super::ops::parse_record(Some(prev)) {
+        return market_in(rec.manage_record.as_deref()?, depth + 1);
+    }
+    serde_json::from_str::<PendingInfo>(prev).ok()?.market
 }

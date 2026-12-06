@@ -1,0 +1,871 @@
+//! Install, update and uninstall one skill from a linked GitHub repo
+//! (free mode). The result is exactly what `scenery local manage` leaves
+//! behind (see the module docs of [`super`]): a real copy at
+//! `~/.agents/skills/<name>` plus the sidecar, a Claude Code symlink, a
+//! `local_managed` marker row and a `managed` `local_items` row. The market
+//! provenance rides in that row's record ([`MarketProvenance`]); the marker
+//! stays `local_managed`, so turn off / on, remove, restore and every
+//! paid-path skip already know the skill.
+//!
+//! # Install
+//!
+//! lock, recover interrupted work, refuse a name that is taken, check the
+//! snapshot (hash, basic check), keep a `removed` row of the same name aside,
+//! write a `pending` row that records everything an undo needs (no backups:
+//! nothing of the user's is touched), then build the tree in a staging
+//! directory beside the canonical path (copy, hash again, sidecar), swap it
+//! in under the conversion protocol, commit, write the marker row, link
+//! Claude Code, and turn the row `managed`. A crash or failure is undone by
+//! the same [`super::recover::rollback_info`] manage uses: it removes the
+//! new tree only while it still hashes to what was installed.
+//!
+//! # Update
+//!
+//! The current tree is backed up first (journal entry tagged
+//! `local_managed`, with `market_item`), the backup is named in the row, then
+//! the new tree is swapped in the same way. Edits are therefore never lost.
+//!
+//! # Uninstall
+//!
+//! `remove_skill`: a backup of the tree is kept, the row becomes `removed`.
+
+use super::super::conversion::{recover_interrupted, Conversion};
+use super::super::links::LinkMode;
+use super::super::marker::{
+    delete_marker_row, insert_db_marker, marker_provenance, set_marker_provenance,
+    write_file_marker_with, ManagedPathMarker, Provenance, HASH_VERSION_TREE, ORIGIN_LOCAL_MANAGED,
+};
+use super::compare::tree_equal;
+use super::fsops::{back_up_local, drop_backup, sync_dir_modes};
+use super::lock::try_lock_commands;
+use super::manage::{finish_undo, stash_removed_row};
+use super::ops::{link_status, recover_ops, LinkStatus, OpHooks};
+use super::paths::{
+    canonical_path, claude_link_path, exists_no_follow, mask, missing_ancestors, skey, tilde,
+};
+use super::record::{managed_record, market_of, persist, row_id, MarketProvenance, PendingInfo};
+use super::recover::{recover_pending_locked, rollback_info};
+use super::{is_local_entry, remove_skill, Hooks, LocalOutcome, Stage};
+use crate::market::{MarketOutcome, MarketResult};
+use rusqlite::Connection;
+use scenery_core::{
+    basic_check::check_tree,
+    local_state::{self, LocalItem},
+    restore_journal::{sha256_hex, RestoreJournal},
+    safe_copy::copy_tree,
+    safe_path::validate_single_component,
+    skill_tree::survey,
+    state::AppState,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const BUSY: &str = "Another Scenery command is running; try again in a moment.";
+const CHANGED_MSG: &str =
+    "The downloaded copy no longer matches the catalog. Refresh the repository.";
+
+/// One skill to install or update from a snapshot.
+pub struct MarketInstallRequest<'a> {
+    pub item_id: &'a str,
+    /// `owner/repo`.
+    pub repo: &'a str,
+    pub commit: &'a str,
+    /// The folder name the skill gets under `~/.agents/skills`.
+    pub install_name: &'a str,
+    /// The item's folder inside the snapshot.
+    pub staged_from: &'a Path,
+    /// The tree hash the catalog recorded for it.
+    pub expected_hash: &'a str,
+    pub accept_findings: bool,
+}
+
+/// A skill on this Mac that came from a linked repo.
+#[derive(Debug, Clone)]
+pub struct MarketInstall {
+    /// `skill:shared:<name>`
+    pub inventory_id: String,
+    pub slug: String,
+    /// `managed` or `disabled`.
+    pub state: String,
+    pub provenance: MarketProvenance,
+}
+
+/// Skills from linked repos that are installed (`managed`) or turned off
+/// (`disabled`). Read-only; a missing table gives an empty list.
+pub fn market_installs(conn: &Connection) -> Vec<MarketInstall> {
+    let Ok(rows) = local_state::list(conn) else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|r| r.kind == "skill" && (r.state == "managed" || r.state == "disabled"))
+        .filter_map(|r| {
+            let provenance = market_of(&r)?;
+            Some(MarketInstall {
+                inventory_id: r.id,
+                slug: r.slug,
+                state: r.state,
+                provenance,
+            })
+        })
+        .collect()
+}
+
+fn result(id: &str, outcome: MarketOutcome, msg: impl Into<String>) -> MarketResult {
+    MarketResult::new(id, outcome, msg)
+}
+
+fn installed(
+    req: &MarketInstallRequest,
+    outcome: MarketOutcome,
+    msg: String,
+    hash: &str,
+) -> MarketResult {
+    let mut r = result(req.item_id, outcome, msg);
+    r.inventory_id = Some(row_id(req.install_name));
+    r.content_hash = Some(hash.to_string());
+    r
+}
+
+/// Why a step stopped: `Crash` is a test pretending the process died (no undo).
+enum Stop {
+    Crash,
+    Changed,
+    Other(String),
+}
+
+impl From<anyhow::Error> for Stop {
+    fn from(e: anyhow::Error) -> Self {
+        Stop::Other(format!("{e:#}"))
+    }
+}
+
+fn crash(hooks: &Hooks, st: Stage) -> Result<(), Stop> {
+    if (hooks.crash)(st) {
+        Err(Stop::Crash)
+    } else {
+        Ok(())
+    }
+}
+
+/// Everything the three commands share: the lock, interrupted work finished
+/// or undone, and the open state. `Err` is the final result.
+struct Ready {
+    _lock: fs::File,
+    conn: Connection,
+}
+
+fn ready(state: &AppState, home: &Path, id: &str, slug: &str) -> Result<Ready, Box<MarketResult>> {
+    let fail = |m: String| result(id, MarketOutcome::Failed, m);
+    let lock = match try_lock_commands(state) {
+        Ok(Some(f)) => f,
+        Ok(None) => return Err(Box::new(fail(BUSY.into()))),
+        Err(e) => {
+            return Err(Box::new(fail(format!(
+                "Could not take the Scenery lock: {}. Nothing was changed.",
+                mask(home, &format!("{e:#}"))
+            ))))
+        }
+    };
+    recover_interrupted(state);
+    let conn = Connection::open(&state.db_path).map_err(|e| {
+        Box::new(fail(format!(
+            "Could not open Scenery's state: {}. Nothing was changed.",
+            mask(home, &e.to_string())
+        )))
+    })?;
+    let root = state.root_dir.as_std_path();
+    let earlier = recover_pending_locked(root, home, &conn)
+        .into_iter()
+        .chain(recover_ops(state, home, &conn, &OpHooks::real()));
+    for r in earlier {
+        if r.id == row_id(slug) && r.result == LocalOutcome::Failed {
+            return Err(Box::new(fail(format!(
+                "An earlier interrupted attempt on this skill could not be finished: {} Nothing new was changed.",
+                r.message
+            ))));
+        }
+    }
+    Ok(Ready { _lock: lock, conn })
+}
+
+fn valid_name(name: &str) -> bool {
+    validate_single_component("skill name", name).is_ok() && !name.starts_with('.')
+}
+
+/// Hash the snapshot folder, and run the basic check on it. `Err` is the
+/// final result (`Changed` or `HasFindings`).
+fn check_snapshot(
+    home: &Path,
+    req: &MarketInstallRequest,
+) -> Result<Vec<scenery_core::basic_check::Finding>, Box<MarketResult>> {
+    match survey(req.staged_from) {
+        Ok(sv) if sv.tree_hash == req.expected_hash => {}
+        Ok(_) => {
+            return Err(Box::new(result(
+                req.item_id,
+                MarketOutcome::Changed,
+                CHANGED_MSG,
+            )))
+        }
+        Err(e) => {
+            return Err(Box::new(result(
+                req.item_id,
+                MarketOutcome::Failed,
+                format!(
+                    "Could not read the downloaded copy: {}. Nothing was changed.",
+                    mask(home, &format!("{e:#}"))
+                ),
+            )))
+        }
+    }
+    if !req.staged_from.join("SKILL.md").is_file() {
+        return Err(Box::new(result(
+            req.item_id,
+            MarketOutcome::NotSupported,
+            "This folder has no SKILL.md.",
+        )));
+    }
+    let findings = check_tree(req.staged_from).findings;
+    if !findings.is_empty() && !req.accept_findings {
+        let mut r = result(
+            req.item_id,
+            MarketOutcome::HasFindings,
+            "The basic check found things you should look at first. Nothing was installed.",
+        );
+        r.findings = findings;
+        return Err(Box::new(r));
+    }
+    Ok(findings)
+}
+
+/// Install `req` as a managed skill. See the module docs.
+pub fn install_market_skill(
+    state: &AppState,
+    home: &Path,
+    req: &MarketInstallRequest,
+) -> MarketResult {
+    install_with(state, home, req, &Hooks::real())
+}
+
+pub(super) fn install_with(
+    state: &AppState,
+    home: &Path,
+    req: &MarketInstallRequest,
+    hooks: &Hooks,
+) -> MarketResult {
+    let slug = req.install_name;
+    if !valid_name(slug) {
+        return result(
+            req.item_id,
+            MarketOutcome::NotSupported,
+            "This skill's folder name cannot be used as an install name.",
+        );
+    }
+    let ready = match ready(state, home, req.item_id, slug) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let conn = &ready.conn;
+    let canonical = canonical_path(home, slug);
+    let claude_link = claude_link_path(home, slug);
+
+    // The name must be free everywhere Scenery would write.
+    match local_state::get(conn, &row_id(slug)) {
+        Ok(Some(row)) if row.state != "removed" => {
+            if market_of(&row).is_some_and(|m| m.item_id == req.item_id) {
+                return result(req.item_id, MarketOutcome::UpToDate, "Already installed.");
+            }
+            return name_taken(req.item_id, slug);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return result(
+                req.item_id,
+                MarketOutcome::Failed,
+                format!(
+                    "The saved record for this skill is not usable ({}), so nothing was changed.",
+                    mask(home, &format!("{e:#}"))
+                ),
+            )
+        }
+    }
+    if exists_no_follow(&canonical) || exists_no_follow(&claude_link) {
+        return name_taken(req.item_id, slug);
+    }
+    let findings = match check_snapshot(home, req) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    let link = link_status(&canonical, &claude_link);
+    if !matches!(link, LinkStatus::Free | LinkStatus::Covered) {
+        return name_taken(req.item_id, slug);
+    }
+
+    if let Err(e) = stash_removed_row(conn, slug) {
+        return result(
+            req.item_id,
+            MarketOutcome::Failed,
+            format!(
+                "Could not keep the record of the removed {slug}: {}. Nothing was changed.",
+                mask(home, &format!("{e:#}"))
+            ),
+        );
+    }
+
+    let now = scenery_core::timefmt::now_rfc3339();
+    let prov = MarketProvenance {
+        origin: "local_market".into(),
+        item_id: req.item_id.to_string(),
+        repo: req.repo.to_string(),
+        commit: req.commit.to_string(),
+        content_hash: req.expected_hash.to_string(),
+        accepted_findings: !findings.is_empty(),
+        installed_at: now.clone(),
+        update_backups: Vec::new(),
+    };
+    let mut info = PendingInfo {
+        canonical_touched: true,
+        market: Some(prov.clone()),
+        ..Default::default()
+    };
+    let mut dirs: Vec<PathBuf> = canonical
+        .parent()
+        .map(missing_ancestors)
+        .unwrap_or_default();
+    if link == LinkStatus::Free {
+        for d in claude_link
+            .parent()
+            .map(missing_ancestors)
+            .unwrap_or_default()
+        {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    info.created_dirs = dirs.iter().map(|d| skey(d)).collect();
+    if let Err(e) = persist(conn, slug, &canonical, &[], &info) {
+        return result(
+            req.item_id,
+            MarketOutcome::Failed,
+            format!(
+                "Could not record the install: {}. Nothing was changed.",
+                mask(home, &format!("{e:#}"))
+            ),
+        );
+    }
+
+    let run = build_and_link(state, home, req, hooks, conn, &mut info, &prov, link, &now);
+    match run {
+        Ok(()) => {
+            let mut r = installed(
+                req,
+                MarketOutcome::Installed,
+                format!(
+                    "Installed {slug} from {}. Claude Code links to {}; Cursor, Codex and Gemini CLI read it there.",
+                    req.repo,
+                    tilde(home, &canonical)
+                ),
+                req.expected_hash,
+            );
+            r.findings = findings;
+            r
+        }
+        Err(Stop::Crash) => result(req.item_id, MarketOutcome::Failed, "simulated crash"),
+        Err(stop) => {
+            let rb = rollback_info(
+                state.root_dir.as_std_path(),
+                &info,
+                slug,
+                &canonical,
+                &claude_link,
+                conn,
+                home,
+            );
+            let undone = finish_undo(rb, "the restore-backups folder");
+            match stop {
+                Stop::Changed => result(
+                    req.item_id,
+                    MarketOutcome::Changed,
+                    format!("{CHANGED_MSG} {undone}"),
+                ),
+                Stop::Other(why) => result(
+                    req.item_id,
+                    MarketOutcome::Failed,
+                    format!("Could not install {slug}: {}. {undone}", mask(home, &why)),
+                ),
+                Stop::Crash => unreachable!(),
+            }
+        }
+    }
+}
+
+fn name_taken(id: &str, slug: &str) -> MarketResult {
+    result(
+        id,
+        MarketOutcome::NameTaken,
+        format!("A skill named {slug} already exists on this Mac. Scenery left it alone and installed nothing."),
+    )
+}
+
+/// Build the tree in a staging directory (copy, hash again, sidecar), swap
+/// it in, commit, write the marker row, link Claude Code, turn the row
+/// `managed`.
+#[allow(clippy::too_many_arguments)]
+fn build_and_link(
+    state: &AppState,
+    home: &Path,
+    req: &MarketInstallRequest,
+    hooks: &Hooks,
+    conn: &Connection,
+    info: &mut PendingInfo,
+    prov: &MarketProvenance,
+    link: LinkStatus,
+    now: &str,
+) -> Result<(), Stop> {
+    let slug = req.install_name;
+    let canonical = canonical_path(home, slug);
+    let claude_link = claude_link_path(home, slug);
+    crash(hooks, Stage::AfterPendingRow)?;
+
+    if let Some(parent) = canonical.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| anyhow::anyhow!("creating ~/.agents/skills: {e}"))?;
+    }
+    let sha = swap_in(state, req, hooks, &canonical, prov, now, false)?;
+
+    // The marker row, after the commit.
+    write_marker_row(conn, slug, &canonical, &sha, &prov.content_hash, now)?;
+    crash(hooks, Stage::AfterMarkerRow)?;
+
+    if link == LinkStatus::Free {
+        if exists_no_follow(&claude_link) {
+            return Err(Stop::Other(format!(
+                "something appeared at {} while installing",
+                tilde(home, &claude_link)
+            )));
+        }
+        if let Some(parent) = claude_link.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| anyhow::anyhow!("creating ~/.claude/skills: {e}"))?;
+        }
+        info.link_created = true;
+        persist(conn, slug, &canonical, &[], info)?;
+        crash(hooks, Stage::AfterLinkRecorded)?;
+        match (hooks.link)(&canonical, &claude_link) {
+            Ok(LinkMode::Symlink) => {}
+            other => {
+                let _ = super::fsops::remove_any(&claude_link);
+                info.link_created = false;
+                return Err(match other {
+                    Err(e) => e.into(),
+                    _ => Stop::Other(
+                        "a symlink for Claude Code could not be made on this system".into(),
+                    ),
+                });
+            }
+        }
+    }
+    crash(hooks, Stage::AfterLink)?;
+
+    let record = managed_record(Default::default(), Default::default());
+    let record = PendingInfo {
+        market: Some(prov.clone()),
+        ..record
+    };
+    local_state::upsert(
+        conn,
+        &LocalItem {
+            id: row_id(slug),
+            kind: "skill".into(),
+            slug: slug.to_string(),
+            state: "managed".into(),
+            canonical_path: Some(skey(&canonical)),
+            original_paths: Vec::new(),
+            prev_value: Some(
+                serde_json::to_string(&record)
+                    .map_err(|e| anyhow::anyhow!("encoding the managed record: {e}"))?,
+            ),
+            changed_at: now.to_string(),
+        },
+    )?;
+    crash(hooks, Stage::AfterManaged)?;
+    Ok(())
+}
+
+/// Copy the snapshot into a staging directory beside `canonical`, check it,
+/// write the sidecar, swap it in and commit. For an update (`replace`) the
+/// tree being replaced was backed up by the caller. Returns the SKILL.md
+/// hash for the marker row.
+fn swap_in(
+    state: &AppState,
+    req: &MarketInstallRequest,
+    hooks: &Hooks,
+    canonical: &Path,
+    prov: &MarketProvenance,
+    now: &str,
+    replace: bool,
+) -> Result<String, Stop> {
+    let slug = req.install_name;
+    let mut conv = Conversion::begin_with(state.root_dir.as_std_path(), slug, canonical, true)
+        .map_err(|e| anyhow::anyhow!("could not start the conversion: {e:#}"))?;
+    let built = (|| -> Result<Option<String>, Stop> {
+        let stats = copy_tree(req.staged_from, conv.staging())
+            .map_err(|e| anyhow::anyhow!("could not copy the skill: {e:#}"))?;
+        if !stats.skipped_special.is_empty() {
+            return Err(Stop::Other(
+                "the skill contains a special file (pipe, socket or device) that cannot be copied"
+                    .into(),
+            ));
+        }
+        let sv = survey(conv.staging()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        if sv.tree_hash != req.expected_hash {
+            return Ok(None);
+        }
+        let sha = sha256_hex(
+            &fs::read(conv.staging().join("SKILL.md"))
+                .map_err(|e| anyhow::anyhow!("could not read SKILL.md: {e}"))?,
+        );
+        let marker = Provenance {
+            origin: Some(ORIGIN_LOCAL_MANAGED.to_string()),
+            tree_hash: Some(sv.tree_hash),
+            hash_version: Some(HASH_VERSION_TREE),
+            ..Default::default()
+        };
+        write_file_marker_with(conv.staging(), None, &sha, now, &marker)
+            .map_err(|e| anyhow::anyhow!("could not write the marker file: {e:#}"))?;
+        sync_dir_modes(req.staged_from, conv.staging());
+        Ok(Some(sha))
+    })();
+    let sha = match built {
+        Ok(Some(sha)) => sha,
+        Ok(None) => {
+            conv.rollback();
+            return Err(Stop::Changed);
+        }
+        Err(e) => {
+            conv.rollback();
+            return Err(e);
+        }
+    };
+    if let Err(e) = (hooks.before_swap)() {
+        conv.rollback();
+        return Err(e.into());
+    }
+    if let Err(e) = conv.swap_prebacked() {
+        conv.rollback();
+        return Err(e.into());
+    }
+    if crash(hooks, Stage::AfterSwap).is_err() {
+        return Err(Stop::Crash); // `conv` is dropped: the intent stays
+    }
+    if replace {
+        // What the swap moved out is deleted by `finish`; it must still be
+        // what was backed up.
+        let backed_up = prov
+            .update_backups
+            .last()
+            .map(Path::new)
+            .is_some_and(|b| tree_equal(conv.old(), b, None, true));
+        if !backed_up {
+            conv.rollback();
+            return Err(Stop::Changed);
+        }
+    }
+    if let Err(e) = (hooks.before_commit)().and_then(|()| conv.commit_checked()) {
+        conv.rollback();
+        return Err(e.into());
+    }
+    crash(hooks, Stage::AfterCommitRecorded)?;
+    conv.finish();
+    crash(hooks, Stage::AfterCommit)?;
+    Ok(sha)
+}
+
+fn write_marker_row(
+    conn: &Connection,
+    slug: &str,
+    canonical: &Path,
+    skill_sha: &str,
+    tree_hash: &str,
+    now: &str,
+) -> Result<(), Stop> {
+    let key = skey(canonical);
+    // A leftover row (or the one of the tree an update replaced): replace it.
+    delete_marker_row(conn, &key)?;
+    insert_db_marker(
+        conn,
+        &ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: slug.to_string(),
+            installation_id: None,
+            source_sha256: skill_sha.to_string(),
+            migrated_at: now.to_string(),
+        },
+    )?;
+    set_marker_provenance(
+        conn,
+        &key,
+        &Provenance {
+            origin: Some(ORIGIN_LOCAL_MANAGED.to_string()),
+            tree_hash: Some(tree_hash.to_string()),
+            hash_version: Some(HASH_VERSION_TREE),
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// Update an installed skill to `req`'s snapshot. See the module docs.
+pub fn update_market_skill(
+    state: &AppState,
+    home: &Path,
+    req: &MarketInstallRequest,
+) -> MarketResult {
+    update_with(state, home, req, &Hooks::real())
+}
+
+pub(super) fn update_with(
+    state: &AppState,
+    home: &Path,
+    req: &MarketInstallRequest,
+    hooks: &Hooks,
+) -> MarketResult {
+    let slug = req.install_name;
+    let id = req.item_id;
+    if !valid_name(slug) {
+        return result(
+            id,
+            MarketOutcome::NotFound,
+            "Not installed; nothing was changed.",
+        );
+    }
+    let ready = match ready(state, home, id, slug) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let conn = &ready.conn;
+    let not_installed = || {
+        result(
+            id,
+            MarketOutcome::NotFound,
+            "This skill is not installed from here; nothing was changed.",
+        )
+    };
+    let Ok(Some(row)) = local_state::get(conn, &row_id(slug)) else {
+        return not_installed();
+    };
+    let Some(prov) = market_of(&row).filter(|m| m.item_id == id) else {
+        return not_installed();
+    };
+    if row.state == "disabled" {
+        return result(
+            id,
+            MarketOutcome::NotSupported,
+            "Turn it on first, then update.",
+        );
+    }
+    if row.state != "managed" {
+        return not_installed();
+    }
+    if prov.content_hash == req.expected_hash {
+        return installed(
+            req,
+            MarketOutcome::UpToDate,
+            "Already up to date.".into(),
+            &prov.content_hash,
+        );
+    }
+    let findings = match check_snapshot(home, req) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+
+    let canonical = canonical_path(home, slug);
+    let ours =
+        marker_provenance(conn, &skey(&canonical)).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED);
+    let real_dir = fs::symlink_metadata(&canonical).is_ok_and(|m| m.file_type().is_dir());
+    if !ours || !real_dir {
+        return result(
+            id,
+            MarketOutcome::Failed,
+            format!(
+                "{} is not recorded as Scenery's copy; nothing was changed.",
+                tilde(home, &canonical)
+            ),
+        );
+    }
+    let edited = survey(&canonical)
+        .map(|sv| sv.tree_hash != prov.content_hash)
+        .unwrap_or(true);
+
+    // Back the current tree up before anything changes, and name the backup.
+    let journal = RestoreJournal::for_state(state);
+    let backup = match back_up_local(&journal, slug, &canonical) {
+        Ok(b) => b.into_std_path_buf(),
+        Err(e) => {
+            return result(
+                id,
+                MarketOutcome::Failed,
+                format!(
+                    "Could not back up {}: {}. Nothing was changed.",
+                    tilde(home, &canonical),
+                    mask(home, &format!("{e:#}"))
+                ),
+            )
+        }
+    };
+    sync_dir_modes(&canonical, &backup);
+    let key = backup.to_string_lossy().to_string();
+    let _ = journal.update_where(|e| {
+        if !(is_local_entry(e) && e.backup_path.as_deref() == Some(key.as_str())) {
+            return false;
+        }
+        if let Some(obj) = e.detail.as_object_mut() {
+            obj.insert("market_item".into(), serde_json::Value::String(id.into()));
+        }
+        true
+    });
+    if !tree_equal(&canonical, &backup, None, true) {
+        let _ = drop_backup(&journal, &backup);
+        return result(
+            id,
+            MarketOutcome::Changed,
+            format!(
+                "{} changed while it was being backed up, so nothing was updated. Try again.",
+                tilde(home, &canonical)
+            ),
+        );
+    }
+
+    let now = scenery_core::timefmt::now_rfc3339();
+    let new_prov = MarketProvenance {
+        commit: req.commit.to_string(),
+        content_hash: req.expected_hash.to_string(),
+        accepted_findings: !findings.is_empty(),
+        installed_at: now.clone(),
+        update_backups: prov
+            .update_backups
+            .iter()
+            .cloned()
+            .chain([key.clone()])
+            .collect(),
+        ..prov.clone()
+    };
+    // The backup is named before the tree is replaced.
+    let write_row = |p: &MarketProvenance| -> anyhow::Result<()> {
+        let mut record: PendingInfo = row
+            .prev_value
+            .as_deref()
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        record.market = Some(p.clone());
+        local_state::upsert(
+            conn,
+            &LocalItem {
+                prev_value: Some(serde_json::to_string(&record)?),
+                changed_at: scenery_core::timefmt::now_rfc3339(),
+                ..row.clone()
+            },
+        )
+    };
+    let named = MarketProvenance {
+        commit: prov.commit.clone(),
+        content_hash: prov.content_hash.clone(),
+        update_backups: new_prov.update_backups.clone(),
+        ..prov.clone()
+    };
+    if let Err(e) = write_row(&named) {
+        return result(
+            id,
+            MarketOutcome::Failed,
+            format!(
+                "Could not record the update: {}. Nothing was changed; a backup is at {}.",
+                mask(home, &format!("{e:#}")),
+                tilde(home, &backup)
+            ),
+        );
+    }
+
+    let swapped = swap_in(state, req, hooks, &canonical, &new_prov, &now, true).and_then(|sha| {
+        write_marker_row(conn, slug, &canonical, &sha, &new_prov.content_hash, &now)?;
+        write_row(&new_prov)?;
+        Ok(())
+    });
+    match swapped {
+        Ok(()) => {
+            let tail = if edited {
+                format!(" Your edits are kept in {}.", tilde(home, &backup))
+            } else {
+                String::new()
+            };
+            installed(
+                req,
+                MarketOutcome::Updated,
+                format!("Updated {slug}.{tail}"),
+                &new_prov.content_hash,
+            )
+        }
+        Err(Stop::Crash) => result(id, MarketOutcome::Failed, "simulated crash"),
+        Err(Stop::Changed) => result(
+            id,
+            MarketOutcome::Changed,
+            format!(
+                "{CHANGED_MSG} Nothing was updated; a backup of the current copy is at {}.",
+                tilde(home, &backup)
+            ),
+        ),
+        Err(Stop::Other(why)) => result(
+            id,
+            MarketOutcome::Failed,
+            format!(
+                "Could not update {slug}: {}. A backup of the current copy is at {}.",
+                mask(home, &why),
+                tilde(home, &backup)
+            ),
+        ),
+    }
+}
+
+/// Uninstall the skill installed from `item_id`: its tree is backed up and
+/// removed, the row becomes `removed` (restore can put it back). A skill the
+/// user made or installed another way is never touched.
+pub fn uninstall_market_skill(state: &AppState, home: &Path, item_id: &str) -> MarketResult {
+    let not_found = || {
+        result(
+            item_id,
+            MarketOutcome::NotFound,
+            "Not installed from a linked repository; nothing was changed.",
+        )
+    };
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return not_found();
+    };
+    let found = market_installs(&conn)
+        .into_iter()
+        .find(|m| m.provenance.item_id == item_id);
+    drop(conn);
+    let Some(found) = found else {
+        return not_found();
+    };
+    let r = remove_skill(state, home, &found.inventory_id);
+    let mut out = result(
+        item_id,
+        match r.result {
+            LocalOutcome::Removed => MarketOutcome::Uninstalled,
+            LocalOutcome::Changed => MarketOutcome::Changed,
+            LocalOutcome::NotFound => MarketOutcome::NotFound,
+            _ => MarketOutcome::Failed,
+        },
+        if r.result == LocalOutcome::Removed {
+            format!("Uninstalled {}. {}", found.slug, r.message)
+        } else {
+            r.message
+        },
+    );
+    out.inventory_id = Some(found.inventory_id);
+    out
+}

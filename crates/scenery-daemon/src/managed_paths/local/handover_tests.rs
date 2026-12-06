@@ -11,8 +11,9 @@ use super::super::super::marker::{marker_provenance, ORIGIN_AUTO_MANAGED};
 use super::super::super::ENV_MUTEX;
 use super::super::tests::snapshot;
 use super::super::{
-    disable_skill, enable_skill_under_runner, manage_skill, project_synced_version, remove_skill,
-    restore_all, LocalOutcome, SkillSource, SyncedInstall,
+    disable_skill, enable_skill_under_runner, install_market_skill, manage_skill,
+    project_synced_version, remove_skill, restore_all, LocalOutcome, MarketInstallRequest,
+    SkillSource, SyncedInstall,
 };
 use super::*;
 use mockito::{Mock, Server, ServerGuard};
@@ -429,6 +430,58 @@ async fn no_free_mode_data_is_a_no_op() {
         !env.root().join("skill-removal.lock").exists(),
         "the command lock was taken with nothing to hand over"
     );
+}
+
+#[tokio::test]
+async fn handover_skips_market_installed_skill() {
+    let mut env = Env::new().await;
+    env.login();
+    let snap = env.root().join("snap/mk");
+    fs::create_dir_all(&snap).unwrap();
+    fs::write(
+        snap.join("SKILL.md"),
+        "---\nname: mk\ndescription: \"Use when testing\"\n---\n\nbody\n",
+    )
+    .unwrap();
+    let hash = survey(&snap).unwrap().tree_hash;
+    let r = install_market_skill(
+        &env.state,
+        &env.home,
+        &MarketInstallRequest {
+            item_id: "market:o/r:skill:mk",
+            repo: "o/r",
+            commit: "0123456789abcdef0123456789abcdef01234567",
+            install_name: "mk",
+            staged_from: &snap,
+            expected_hash: &hash,
+            accept_findings: false,
+        },
+    );
+    assert_eq!(
+        r.result,
+        crate::market::MarketOutcome::Installed,
+        "{}",
+        r.message
+    );
+    age(&env.agents("mk"));
+    let any = env
+        .server
+        .mock("POST", mockito::Matcher::Any)
+        .expect(0)
+        .create();
+    let get = env
+        .server
+        .mock("GET", mockito::Matcher::Any)
+        .expect(0)
+        .create();
+    let rows = env.rows();
+    let s = run_handover_tick(&env.state, &env.url()).await;
+    assert_eq!(s, HandoverSummary::default());
+    any.assert();
+    get.assert();
+    assert_eq!(env.row("mk").state, "managed");
+    assert_eq!(env.rows(), rows);
+    assert_eq!(env.marker("mk").origin.as_deref(), Some("local_managed"));
 }
 
 #[tokio::test]

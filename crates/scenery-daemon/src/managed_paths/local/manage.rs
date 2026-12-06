@@ -378,7 +378,7 @@ fn recover_earlier_attempts(
 /// [`REMOVED_STASH_KIND`], id `removed:<slug>:<token>`) in one transaction,
 /// so managing the name again never drops the removed skill's record or its
 /// backup. Touches only `local_items`.
-fn stash_removed_row(conn: &Connection, slug: &str) -> Result<()> {
+pub(super) fn stash_removed_row(conn: &Connection, slug: &str) -> Result<()> {
     let Some(row) = local_state::get(conn, &row_id(slug))? else {
         return Ok(());
     };

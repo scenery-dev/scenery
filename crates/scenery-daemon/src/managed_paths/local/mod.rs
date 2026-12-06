@@ -71,6 +71,7 @@ mod fsops;
 mod handover;
 mod lock;
 mod manage;
+mod market_install;
 mod ops;
 mod paths;
 mod plugins;
@@ -88,7 +89,12 @@ pub use handover::{
 };
 use lock::try_lock_commands;
 use manage::manage_skill_with;
+pub use market_install::{
+    install_market_skill, market_installs, uninstall_market_skill, update_market_skill,
+    MarketInstall, MarketInstallRequest,
+};
 use paths::mask;
+pub use record::MarketProvenance;
 use recover::recover_pending_locked;
 use rusqlite::Connection;
 use scenery_core::state::AppState;
@@ -424,3 +430,6 @@ mod plugins_tests;
 
 #[cfg(test)]
 mod restore_tests;
+
+#[cfg(test)]
+mod market_install_tests;
