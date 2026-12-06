@@ -22,7 +22,10 @@ extension AppModel {
     /// The open catalog detail page, or nil when none is open or the item is gone.
     public var catalogDetail: CatalogDetail? {
         guard let source = currentSource, let id = catalogDetailItemID else { return nil }
-        return CatalogPresenter.detail(id, in: source)
+        // The skills the installed plugin's own record lists: they belong to it, not to the user's own installs.
+        let parts = Set((saved?.snapshot.inventory.items ?? [])
+            .filter { $0.source?.itemId == id }.flatMap { $0.parts?.skills ?? [] })
+        return CatalogPresenter.detail(id, in: source, partSkillNames: parts)
     }
 
     public var catalogDetailShowing: Bool { catalogShowing && catalogDetail != nil }
@@ -44,11 +47,12 @@ extension AppModel {
 
     /// Opens an item's page. A plugin's page also reads what installing it would do in each AI client
     /// (`pluginPlan`); `pluginPlanSettled()` waits for that.
-    public func showCatalogDetail(_ id: String) {
+    public func showCatalogDetail(_ id: String, intent: PluginCardAction? = nil) {
         guard let source = currentSource, let item = source.items.first(where: { $0.id == id }) else { return }
         clearPluginPlan()
         // What the last install did belongs to the visit it happened in; a new visit starts from the plan.
         pluginResults[id] = nil
+        pluginCardIntent = intent
         catalogDetailItemID = id
         // Only a plugin Scenery can install has a plan (not one from another repository, not contents-only).
         guard item.kind == "plugin", item.external == nil,
@@ -58,10 +62,16 @@ extension AppModel {
     }
 
     /// Opens a plugin's card from anywhere (the installed table's Update): its repository, then its page.
-    func openPluginCard(_ itemID: String) {
+    func openPluginCard(_ itemID: String, intent: PluginCardAction? = nil) {
         guard let source = marketReport?.sources.first(where: { $0.items.contains { $0.id == itemID } }) else { return }
         if marketSourceID != source.id { showRepository(source.id) }
-        showCatalogDetail(itemID)
+        showCatalogDetail(itemID, intent: intent)
+    }
+
+    /// The card's one button: what the user came for, or what the page's state offers (see
+    /// `PluginCardPresenter.primaryAction`). After an action the intent is spent and the reloaded state decides.
+    public var pluginCardAction: PluginCardAction? {
+        catalogDetail.flatMap { PluginCardPresenter.primaryAction($0.pluginActions, intent: pluginCardIntent) }
     }
 
     /// The card's buttons: Install, Update and Finish install all run the plugin command, after the
@@ -72,6 +82,7 @@ extension AppModel {
         case .install, .finishInstall: await installPlugin(id)
         case .update: await updatePlugin(id)
         }
+        pluginCardIntent = nil
     }
 
     /// Waits until the plan the page asked for has loaded (or failed).
@@ -83,6 +94,7 @@ extension AppModel {
         pluginPlan = nil
         pluginPlanError = nil
         pluginPlanLoading = false
+        pluginCardIntent = nil
     }
 
     private func loadPluginPlan(_ id: String, _ market: MarketClient) async {
@@ -299,7 +311,7 @@ extension AppModel {
     /// A plugin's Install opens its card (the card is the confirmation); only skills install from here.
     public func install(_ ids: [String]) async {
         let (plugins, skills) = splitPlugins(ids)
-        if let first = plugins.first { showCatalogDetail(first) }
+        if let first = plugins.first { showCatalogDetail(first, intent: .install) }
         _ = await installOrUpdate(install: skills, update: [], accept: false)
     }
 
@@ -307,7 +319,7 @@ extension AppModel {
     /// server, and nothing is installed without the per-client plan the user read.
     public func update(_ ids: [String]) async {
         let (plugins, skills) = splitPlugins(ids)
-        if let first = plugins.first { showCatalogDetail(first) }
+        if let first = plugins.first { showCatalogDetail(first, intent: .update) }
         _ = await installOrUpdate(install: [], update: skills, accept: false)
     }
 

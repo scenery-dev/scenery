@@ -212,12 +212,15 @@ enum SnapshotRenderer {
         let file: String
         /// What `market plan` answers; the same file unless a screen needs a different plan.
         var planFile: String? = nil
+        /// The plan never answers (the card's loading state).
+        var planNeverAnswers = false
         private func answer() throws -> MarketCommandResult {
             MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, file), exitCode: 0)
         }
         func marketList() async throws -> MarketCommandResult { try answer() }
         func marketPlan(_ itemID: String) async throws -> MarketCommandResult {
-            MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, planFile ?? file), exitCode: 0)
+            if planNeverAnswers { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
+            return MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, planFile ?? file), exitCode: 0)
         }
         func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
         func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
@@ -325,11 +328,12 @@ enum SnapshotRenderer {
 
         /// A model with the market report cached (as after a launch), the repository open when `open` is given.
         func marketModel(_ report: String, open: String? = nil, detail: String? = nil,
-                         inventory: String = "inventory-market.json", planFile: String? = nil) async throws -> AppModel {
-            let m = try await model(inventory: inventory, marketFile: report, planFile: planFile)
+                         inventory: String = "inventory-market.json", planFile: String? = nil,
+                         planNeverAnswers: Bool = false) async throws -> AppModel {
+            let m = try await model(inventory: inventory, marketFile: report, planFile: planFile, planNeverAnswers: planNeverAnswers)
             if let open { m.showRepository(open) }
             if let detail { m.showCatalogDetail(detail) }
-            await m.pluginPlanSettled()
+            if !planNeverAnswers { await m.pluginPlanSettled() }
             return m
         }
 
@@ -337,7 +341,8 @@ enum SnapshotRenderer {
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
                    status: String? = nil, started: Bool = true, disable: String? = nil, later: [String] = [],
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
-                   marketFile: String? = nil, planFile: String? = nil) async throws -> AppModel {
+                   marketFile: String? = nil, planFile: String? = nil,
+                   planNeverAnswers: Bool = false) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -357,7 +362,7 @@ enum SnapshotRenderer {
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
                 bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home,
-                market: marketFile.map { FixtureMarket(file: $0, planFile: planFile) }, marketStore: marketStore)
+                market: marketFile.map { FixtureMarket(file: $0, planFile: planFile, planNeverAnswers: planNeverAnswers) }, marketStore: marketStore)
             if started { await model.start() }
             return model
         }
@@ -461,6 +466,14 @@ enum SnapshotRenderer {
             },
             Scenario(name: "market-detail-plugin-card-hooks", tall: true) {
                 root(try await c.marketModel("market-plan-hooks.json", open: demoRepo, detail: item("plugin", "hooky")))
+            },
+            Scenario(name: "market-detail-plugin-card-loading", tall: true) {
+                root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing"), planNeverAnswers: true))
+            },
+            Scenario(name: "market-detail-plugin-card-error", tall: true) {
+                // The runner answered with a refusal and no plan.
+                root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing"),
+                                             planFile: "market-add-not-found.json"))
             },
             Scenario(name: "market-detail-plugin-card-findings", tall: true) {
                 // The recorded hooks plan, with the findings the recorded `risky` plugin has on its check.

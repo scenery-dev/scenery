@@ -18,6 +18,8 @@ struct CatalogDetailView<Banners: View>: View {
     var planLoading = false
     var planError: String? = nil
     var results: [ClientResult] = []
+    /// The card's one button (the model decides).
+    var cardAction: PluginCardAction? = nil
     var onRunPluginAction: (PluginCardAction) -> Void = { _ in }
     @ViewBuilder let banners: () -> Banners
 
@@ -40,7 +42,8 @@ struct CatalogDetailView<Banners: View>: View {
             detailsCard
             if hasCard { installCard }
             if isPlugin { pluginCard }
-            if (item.check.status != .notChecked || !detail.findings.isEmpty) && !(hasCard && !detail.findings.isEmpty) {
+            if (item.check.status != .notChecked || !detail.findings.isEmpty) && !(hasCard && PluginCardPresenter.showsFindings(
+                    planLoaded: plan != nil, resultsShowing: !results.isEmpty, findings: detail.findings.count)) {
                 findingsCard
             }
             if let note = detail.note {
@@ -118,7 +121,7 @@ struct CatalogDetailView<Banners: View>: View {
 
     private var installCard: some View {
         PluginInstallCard(plan: plan, results: results, loading: planLoading, error: planError,
-                          findings: detail.findings, actions: detail.pluginActions, isBusy: isBusy,
+                          findings: detail.findings, action: cardAction, isBusy: isBusy,
                           onRun: onRunPluginAction, onRetry: { onOpen(item.id) })
     }
 

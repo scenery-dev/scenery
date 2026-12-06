@@ -11,7 +11,8 @@ struct PluginInstallCard: View {
     let loading: Bool
     let error: String?
     let findings: [DetailFinding]
-    let actions: [PluginCardAction]
+    /// The card's one button, from the model.
+    let action: PluginCardAction?
     let isBusy: Bool
     let onRun: (PluginCardAction) -> Void
     let onRetry: () -> Void
@@ -23,29 +24,32 @@ struct PluginInstallCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(Copy.text(.pluginCardTitle))
+            Text(heading.title)
                 .font(Theme.Font.sectionTitle)
                 .foregroundColor(Theme.text)
                 .accessibilityAddTraits(.isHeader)
             content
-            if !findings.isEmpty && plan != nil && results.isEmpty { findingsList }
-            if !actions.isEmpty { buttons }
+            if PluginCardPresenter.showsFindings(planLoaded: plan != nil, resultsShowing: !results.isEmpty,
+                                                 findings: findings.count) { findingsList }
+            if let action { button(action) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .scnCard()
     }
 
+    private var heading: CardHeading { PluginCardPresenter.heading(action: action, resultsShowing: !results.isEmpty) }
+
     @ViewBuilder private var content: some View {
         if !results.isEmpty {
-            Text(Copy.text(.pluginResultsTitle))
-                .font(Theme.Font.small).foregroundColor(Theme.textMuted)
             ClientLinesView(lines: PluginCardPresenter.resultLines(results))
         } else if let plan {
-            Text(Copy.text(.pluginCardIntro))
-                .font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if let intro = heading.intro {
+                Text(intro)
+                    .font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ClientLinesView(lines: PluginCardPresenter.planLines(plan))
-            if actions.contains(.install) && !canDeliver {
+            if action == .install && !canDeliver {
                 Text(Copy.text(.pluginNothingDeliverable))
                     .font(Theme.Font.meta).foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -84,14 +88,10 @@ struct PluginInstallCard: View {
         }
     }
 
-    private var buttons: some View {
-        HStack(spacing: 12) {
-            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
-                Button(Self.title(action)) { onRun(action) }
-                    .buttonStyle(ScnButtonStyle(index == 0 ? .primary : .secondary))
-                    .disabled(isBusy || loading || plan == nil || (action == .install && !canDeliver))
-            }
-        }
+    private func button(_ action: PluginCardAction) -> some View {
+        Button(Self.title(action)) { onRun(action) }
+            .buttonStyle(ScnButtonStyle(.primary))
+            .disabled(isBusy || loading || plan == nil || (action == .install && !canDeliver))
     }
 
     static func title(_ action: PluginCardAction) -> String {

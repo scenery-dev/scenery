@@ -100,6 +100,7 @@ public enum CopyKey: String, CaseIterable {
     case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
     case pluginPartKindSkills, pluginPartKindCommands, pluginPartKindAgents, pluginPartKindHooks, pluginPartKindMcp
     case pluginCardIntro, pluginPlanLoadingLabel, pluginResultsTitle, pluginNothingDeliverable
+    case pluginUpdateTitle, pluginUpdateIntro, pluginFinishTitle, pluginFinishIntro, pluginInstalledTitle, catalogWithPlugin
     case catalogInstallsToPlugin, pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
     case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
     case clientPi, clientOther
@@ -498,6 +499,12 @@ public enum Copy {
         case .pluginResultRemoved: return "Removed"
         case .planHookRuns: return "%@ runs: %@"
         case .pluginCardIntro: return "Installs the whole plugin in every AI client on this Mac that can use it. This is what each one gets."
+        case .pluginUpdateTitle: return "Update in every client"
+        case .pluginUpdateIntro: return "Update changes what each client has. This is what each one gets after the update, and what it will run."
+        case .pluginFinishTitle: return "Finish install"
+        case .pluginFinishIntro: return "Adds this plugin to the AI clients on this Mac that do not have it yet. The others stay as they are."
+        case .pluginInstalledTitle: return "Your AI clients"
+        case .catalogWithPlugin: return "Installed with the plugin"
         case .pluginPlanLoadingLabel: return "Reading what each client would get"
         case .pluginResultsTitle: return "What happened in each client"
         case .pluginNothingDeliverable: return "Nothing in this plugin can be installed in an AI client on this Mac yet."

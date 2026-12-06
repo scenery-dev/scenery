@@ -25,12 +25,44 @@ extension ClientLine {
     public var discloses: [String] { disclosures.flatMap { [$0.headline] + $0.lines } }
 }
 
+/// The card's title and the one line under it. No intro once the plugin is installed or after a result.
+public struct CardHeading: Equatable {
+    public let title: String
+    public let intro: String?
+}
+
 public enum PluginCardPresenter {
+    /// The one button the card shows. An update that is waiting comes first: the runner refuses to install
+    /// a plugin in more clients while a newer version is waiting. Otherwise the action the user came for
+    /// when the card offers it, else the first one.
+    public static func primaryAction(_ actions: [PluginCardAction], intent: PluginCardAction?) -> PluginCardAction? {
+        if actions.contains(.update) { return .update }
+        if let intent, actions.contains(intent) { return intent }
+        return actions.first
+    }
+
+    /// The card lists the basic check's findings itself only while the plan lines are showing. In any
+    /// other state (loading, failed, a result) the page's own findings card keeps them visible.
+    public static func showsFindings(planLoaded: Bool, resultsShowing: Bool, findings: Int) -> Bool {
+        planLoaded && !resultsShowing && findings > 0
+    }
+
+    public static func heading(action: PluginCardAction?, resultsShowing: Bool) -> CardHeading {
+        if resultsShowing { return CardHeading(title: Copy.text(.pluginResultsTitle), intro: nil) }
+        switch action {
+        case .install: return CardHeading(title: Copy.text(.pluginCardTitle), intro: Copy.text(.pluginCardIntro))
+        case .update: return CardHeading(title: Copy.text(.pluginUpdateTitle), intro: Copy.text(.pluginUpdateIntro))
+        case .finishInstall: return CardHeading(title: Copy.text(.pluginFinishTitle), intro: Copy.text(.pluginFinishIntro))
+        case nil: return CardHeading(title: Copy.text(.pluginInstalledTitle), intro: nil)
+        }
+    }
+
     /// The install card: one line per client, in the runner's order.
     public static func planLines(_ plan: PluginPlan) -> [ClientLine] {
         plan.clients.map { c in
             let (status, muted) = planStatus(c)
-            let detail: [String] = c.summary == .notOnThisMac ? [] : skipLines(c.parts)
+            // A client that gets nothing is one quiet line.
+            let detail: [String] = c.summary == .notOnThisMac || c.summary == .nothingYet ? [] : skipLines(c.parts)
             return ClientLine(id: c.client, title: c.client.title, status: status, detail: detail,
                               disclosures: discloses(hooks: c.runsHooks, mcp: c.startsMcp), muted: muted)
         }
@@ -56,9 +88,9 @@ public enum PluginCardPresenter {
                 case "client_absent": status = Copy.text(.planNotOnThisMac)
                 default: status = r.message.isEmpty ? Copy.text(.planBlockedFallback) : r.message
                 }
-            default: status = r.message
+            default: status = r.message.isEmpty ? Copy.text(.planBlockedFallback) : r.message
             }
-            let detail = r.reason == "client_absent" ? [] : skipLines(r.skipped)
+            let detail = r.reason == "client_absent" || r.reason == "nothing_yet" ? [] : skipLines(r.skipped)
             return ClientLine(id: r.client, title: r.client.title, status: status, detail: detail, disclosures: [], muted: muted)
         }
     }

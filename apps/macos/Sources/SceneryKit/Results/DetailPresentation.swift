@@ -64,6 +64,8 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let clientLines: [ClientLine]
     /// An installed market plugin's contents (all five counts). Empty otherwise.
     public let parts: [LabelledCount]
+    /// The names of the MCP servers the plugin bundles (the inventory has no commands for them).
+    public let mcpServers: [String]
 }
 
 public enum DetailPresenter {
@@ -105,7 +107,7 @@ public enum DetailPresenter {
             stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
-            parts: plugin?.parts.map(partCounts) ?? [])
+            parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [])
     }
 
     private static func partCounts(_ p: PluginParts) -> [LabelledCount] {

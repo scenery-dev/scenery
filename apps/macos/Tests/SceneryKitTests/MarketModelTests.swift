@@ -697,6 +697,53 @@ struct PluginModelTests {
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
     }
 
+    @Test func the_card_has_one_button_by_entry_path() async throws {
+        // Arriving generically: Install for a new plugin, Update when one is waiting.
+        let f1 = tempFolder(); defer { cleanUp(f1) }
+        let fresh = try await model(try plain(), try FakeMarketClient(), f1, cache: "market-plan.json")
+        fresh.showCatalogDetail(planID)
+        await fresh.pluginPlanSettled()
+        #expect(fresh.pluginCardAction == .install)
+        let f2 = tempFolder(); defer { cleanUp(f2) }
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
+        let upd = try await model(runner, try FakeMarketClient(), f2, inventory: "inventory-market-plugin.json",
+                                  cache: "market-list-plugin-update.json")
+        upd.showCatalogDetail(planID)
+        #expect(upd.pluginCardAction == .update)
+        // From the row's Update.
+        let f3 = tempFolder(); defer { cleanUp(f3) }
+        let fromUpdate = try await model(runner, try FakeMarketClient(), f3, inventory: "inventory-market-plugin.json",
+                                         cache: "market-list-plugin-update.json")
+        _ = await fromUpdate.perform(.update, on: [writingRow])
+        #expect(fromUpdate.pluginCardAction == .update)
+        // From Finish install: Finish install when nothing is waiting, Update when an update is (the runner
+        // refuses a finish on an outdated plugin).
+        let f4 = tempFolder(); defer { cleanUp(f4) }
+        let fromFinish = try await model(runner, try FakeMarketClient(), f4, inventory: "inventory-market-plugin.json",
+                                         cache: "market-list-missing-clients.json")
+        _ = await fromFinish.perform(.finishInstall, on: [writingRow])
+        #expect(fromFinish.pluginCardAction == .finishInstall && fromFinish.pluginCardIntent == .finishInstall)
+        let f5 = tempFolder(); defer { cleanUp(f5) }
+        let both = try await model(runner, try FakeMarketClient(), f5, inventory: "inventory-market-plugin.json",
+                                   cache: "market-list-plugin-update.json")
+        _ = await both.perform(.finishInstall, on: [writingRow])
+        #expect(both.pluginCardAction == .update)
+    }
+
+    @Test func after_the_action_the_reloaded_state_decides_the_next_button() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient(list: "market-list-missing-clients.json", update: "market-update-plugin.json")
+        let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
+        let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json",
+                                cache: "market-list-plugin-update.json")
+        _ = await m.perform(.update, on: [writingRow])
+        await m.pluginPlanSettled()
+        #expect(m.pluginCardAction == .update)
+        await m.runPluginCardAction(.update)
+        #expect(m.pluginCardIntent == nil)
+        #expect(m.pluginCardAction == .finishInstall)
+    }
+
     @Test func adoption_turns_off_failing_market_plugin_unless_accepted() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let runner = ScriptedRunner([try riskyScan(hash: "h1")])

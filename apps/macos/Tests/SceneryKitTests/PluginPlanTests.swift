@@ -51,9 +51,8 @@ struct PluginPlanTests {
         #expect(claude.detail.isEmpty)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == Copy.text(.planNothingYet) && codex.muted)
-        #expect(codex.detail.contains("proofread: you already have this skill; Scenery leaves it as it is"))
-        #expect(codex.detail.contains("Commands: not yet in this client"))
-        #expect(codex.detail.contains("MCP servers: not yet in this client"))
+        // A client that gets nothing is one quiet line.
+        #expect(codex.detail.isEmpty)
     }
 
     @Test func absent_client_line_is_muted() throws {
@@ -112,7 +111,7 @@ struct PluginPlanTests {
         #expect(lines[0].status == Copy.text(.pluginResultInstalled) && !lines[0].muted)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == Copy.text(.planNothingYet) && codex.muted)
-        #expect(codex.detail.contains("Commands: not yet in this client"))
+        #expect(codex.detail.isEmpty)
         #expect(lines.first { $0.id == .cursor }?.status == Copy.text(.planNotOnThisMac))
         let failed = ClientResult(client: .codex, result: "failed", reason: nil, message: "Disk full", skipped: [])
         let partial = ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [

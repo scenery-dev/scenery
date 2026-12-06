@@ -130,6 +130,8 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var pluginPlanError: String?
     /// The plan is being read (a spinner): true from opening a plugin page until it loads or fails.
     @Published public internal(set) var pluginPlanLoading = false
+    /// What the user came to the plugin page for (Update, Finish install); nil when they just opened it.
+    @Published public internal(set) var pluginCardIntent: PluginCardAction?
     /// Catalog plugin id -> what the last install or update did in each client. In memory only.
     @Published public internal(set) var pluginResults: [String: [ClientResult]] = [:]
     var planTask: Task<Void, Never>?
@@ -1062,7 +1064,7 @@ public final class AppModel: ObservableObject {
             guard !catalogIDs.isEmpty else { return false }
             // An update can add a hook or an MCP server, and finishing an install starts them in more clients:
             // either way the card (with the fresh plan) asks first and runs nothing until its button is used.
-            openPluginCard(catalogIDs[0])
+            openPluginCard(catalogIDs[0], intent: action == .update ? .update : .finishInstall)
             return false
         }
     }

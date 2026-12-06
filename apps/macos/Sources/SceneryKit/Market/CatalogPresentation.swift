@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the state cell of a catalog row shows. A plugin's Install opens its card (the card is the confirmation).
-public enum CatalogButton: Equatable { case install, installed, update, notSupported, nameTaken, none }
+public enum CatalogButton: Equatable { case install, installed, update, notSupported, nameTaken, withPlugin, none }
 
 /// What the plugin card's buttons can do, primary first: Install (not installed), Update (a newer version),
 /// Finish install (an AI client on this Mac that does not have it yet). Nothing is installed without the card.
@@ -23,6 +23,14 @@ public struct CatalogRow: Equatable, Identifiable {
     public let worst: Severity?
     /// A skill that offers Install or Update, so it can be ticked.
     public let selectable: Bool
+}
+
+extension CatalogRow {
+    /// The same row with another state button, and never ticked.
+    func with(button: CatalogButton) -> CatalogRow {
+        CatalogRow(id: id, name: name, kindLabel: kindLabel, description: description, inPlugin: inPlugin,
+                   reason: reason, button: button, failing: failing, worst: worst, selectable: false)
+    }
 }
 
 public struct LabelledCount: Equatable {
@@ -63,7 +71,10 @@ public enum CatalogPresenter {
         return (ordered("plugin") + ordered("skill")).map { row($0, pluginNames: names) }
     }
 
-    public static func detail(_ id: String, in source: MarketSource) -> CatalogDetail? {
+    /// `partSkillNames`: the skills the installed plugin's own record lists. The runner's list does not say
+    /// whether a skill was installed with a plugin or alone (no `part_of` in `installed`), so a member skill
+    /// of an installed plugin counts as part of it only when that record names it.
+    public static func detail(_ id: String, in source: MarketSource, partSkillNames: Set<String> = []) -> CatalogDetail? {
         guard let item = source.items.first(where: { $0.id == id }) else { return nil }
         let isPlugin = item.kind == "plugin"
         let byID = Dictionary(source.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -85,7 +96,13 @@ public enum CatalogPresenter {
             item: item, repoLine: Copy.format(.catalogRepoLine, source.id, String(source.commit.prefix(7))),
             installsTo: Copy.text(isPlugin ? .catalogInstallsToPlugin : .catalogInstallsToSkill),
             findings: DetailPresenter.detailFindings(item.check), contents: contents,
-            memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item),
+            memberSkills: members.map { member in
+                let r = row(member, pluginNames: [:])
+                let partOfInstalled = isPlugin && (item.state == .installed || item.state == .updateAvailable)
+                    && (member.state == .installed || member.state == .updateAvailable)
+                    && partSkillNames.contains(member.installName ?? member.name)
+                return partOfInstalled ? r.with(button: .withPlugin) : r
+            }, mcpServers: item.mcpServers, note: note(item),
             pluginActions: isPlugin ? pluginActions(item) : [])
     }
 

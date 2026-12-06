@@ -42,6 +42,8 @@ struct CatalogStateView: View {
             muted(Copy.text(.catalogNotSupported))
         case .nameTaken:
             muted(Copy.text(.catalogNameTaken))
+        case .withPlugin:
+            muted(Copy.text(.catalogWithPlugin))
         case .none:
             // A plugin Scenery cannot read (another repository, an unknown source) has a reason; the rest list contents.
             if isPlugin { muted(Copy.text(reason == nil ? .catalogContentsOnly : .catalogNotSupported)) }
@@ -52,7 +54,8 @@ struct CatalogStateView: View {
         Text(text)
             .font(Theme.Font.meta)
             .foregroundColor(Theme.textMuted)
-            .lineLimit(1)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
             .help(reason ?? "")
             .accessibilityLabel(reason.map { "\(text). \($0)" } ?? text)
     }

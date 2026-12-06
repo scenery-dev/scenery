@@ -90,6 +90,17 @@ struct ItemDetailView<Banners: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if !detail.mcpServers.isEmpty {
+                field(.catalogMcpShort) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(detail.mcpServers, id: \.self) { name in
+                            Text(name).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                        }
+                        Text(Copy.text(.catalogMcpListed))
+                            .font(Theme.Font.note).foregroundColor(Theme.textMuted)
+                    }
+                }
+            }
         } else {
             field(.detailInstalledIn) {
                 VStack(alignment: .leading, spacing: 6) {
