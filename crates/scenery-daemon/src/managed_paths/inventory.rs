@@ -10,6 +10,7 @@ use super::discoveries;
 use super::inventory_plugins;
 use super::marker::{db_ownership_in, is_builtin_path_in, DbOwnership};
 use super::{mcp_discovery, paths};
+use crate::market::adapters::{ClientId, PartKind, PluginParts, SkipReason};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use scenery_core::basic_check::{check_command, check_tree, not_checked, CheckResult};
@@ -59,6 +60,34 @@ pub struct InventoryItem {
     /// A skill installed from a linked repo: where it came from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<InventorySource>,
+    /// A marketplace plugin only: what each AI client got of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<InventoryClient>,
+    /// A marketplace plugin only: what the plugin holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<PluginParts>,
+}
+
+/// What one AI client got of a marketplace plugin.
+#[derive(Debug, Clone, Serialize)]
+pub struct InventoryClient {
+    /// `claude-code`, `codex`, ...
+    pub client: String,
+    /// `installed` | `partial`.
+    pub result: String,
+    pub enabled: bool,
+    /// `~`-masked: where the client reads it (Claude Code's plugin folder, or
+    /// the shared skills folder), `None` when it got no files.
+    pub path: Option<String>,
+    /// The parts this client did not get.
+    pub skipped: Vec<SkippedPart>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedPart {
+    pub kind: PartKind,
+    pub name: String,
+    pub reason: Option<SkipReason>,
 }
 
 /// Where an installed skill came from (free-mode marketplace).
@@ -124,6 +153,7 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
     mark_plugins_turned_off(&conn, &mut plugins);
     items.extend(plugins);
     mark_market_sources(&conn, home, state_db.and_then(Path::parent), &mut items);
+    fold_market_plugins(&conn, home, state_db.and_then(Path::parent), &mut items);
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))
@@ -135,6 +165,162 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
         scanned_at: now.format(&Rfc3339)?,
         items,
     })
+}
+
+/// A plugin installed from a linked repo is one item. Claude Code's own
+/// listing of it, and the skills it brought to the shared folder, are dropped
+/// from the list and the plugin item (from Scenery's records, never from
+/// scanning client folders) is added in their place. Read-only.
+fn fold_market_plugins(
+    conn: &Connection,
+    home: &Path,
+    root: Option<&Path>,
+    items: &mut Vec<InventoryItem>,
+) {
+    let installs = super::local::market_plugin_installs(conn);
+    let made: HashSet<String> = super::local::market_marketplaces(conn)
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    let part_skills: HashSet<String> = super::local::market_installs(conn)
+        .into_iter()
+        .filter(|m| m.provenance.part_of.is_some())
+        .map(|m| m.inventory_id)
+        .collect();
+    let native: HashSet<String> = installs
+        .iter()
+        .filter(|p| made.contains(&p.record.marketplace))
+        .map(|p| {
+            format!(
+                "plugin:claude-code:{}@{}",
+                p.record.name, p.record.marketplace
+            )
+        })
+        .collect();
+    items.retain(|i| {
+        !(i.kind == "plugin" && i.client == "claude-code" && native.contains(&i.id))
+            && !(i.kind == "skill" && i.client == "shared" && part_skills.contains(&i.id))
+    });
+    for p in installs {
+        items.push(plugin_item(home, root, &p));
+    }
+}
+
+fn plugin_item(
+    home: &Path,
+    root: Option<&Path>,
+    p: &super::local::MarketPluginInstall,
+) -> InventoryItem {
+    let rec = &p.record;
+    let on = p.state == "managed";
+    let claude_dir = home
+        .join(".claude/plugins/marketplaces")
+        .join(&rec.marketplace)
+        .join("plugins")
+        .join(&rec.name);
+    let has_claude = rec.clients.iter().any(|c| c.native.is_some());
+    let shared = home.join(".agents").join("skills");
+    let shown = |path: &Path| mask(&path.to_string_lossy(), home);
+    let check = if has_claude && claude_dir.is_dir() {
+        check_tree(&claude_dir)
+    } else {
+        let trees: Vec<PathBuf> = rec
+            .shared_skills
+            .iter()
+            .map(|s| {
+                let live = shared.join(s);
+                match root {
+                    Some(r) if !live.exists() => r.join("disabled").join(s),
+                    _ => live,
+                }
+            })
+            .filter(|t| t.is_dir())
+            .collect();
+        merge_checks(trees.iter().map(|t| check_tree(t)).collect())
+    };
+    let clients = rec
+        .clients
+        .iter()
+        .map(|c| InventoryClient {
+            client: serde_json::to_value(c.client)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            result: c.status.clone(),
+            enabled: c.enabled,
+            path: if c.client == ClientId::ClaudeCode && c.native.is_some() {
+                Some(shown(&claude_dir))
+            } else if c.client != ClientId::ClaudeCode && !rec.shared_skills.is_empty() {
+                Some(shown(&shared))
+            } else {
+                None
+            },
+            skipped: c
+                .skipped
+                .iter()
+                .map(|s| SkippedPart {
+                    kind: s.kind,
+                    name: s.name.clone(),
+                    reason: s.reason,
+                })
+                .collect(),
+        })
+        .collect();
+    InventoryItem {
+        id: p.row_id.clone(),
+        kind: "plugin".to_string(),
+        client: "shared".to_string(),
+        name: rec.name.clone(),
+        path: if has_claude {
+            shown(&claude_dir)
+        } else {
+            String::new()
+        },
+        content_hash: Some(rec.provenance.content_hash.clone()),
+        state: if on { "managed" } else { "disabled" }.to_string(),
+        enabled: Some(on),
+        marketplace: Some(rec.marketplace.clone()),
+        protected: false,
+        paid_only: false,
+        check,
+        source: Some(InventorySource {
+            origin: rec.provenance.origin.clone(),
+            repo: rec.provenance.repo.clone(),
+            commit: rec.provenance.commit.clone(),
+            item_id: rec.provenance.item_id.clone(),
+            accepted_findings: rec.provenance.accepted_findings,
+            accepted_content_hash: rec
+                .provenance
+                .accepted_findings
+                .then(|| rec.provenance.content_hash.clone()),
+        }),
+        clients,
+        parts: rec.parts.clone(),
+    }
+}
+
+/// One result for several trees: findings together, the worst severity, and
+/// anything that was not fully read keeps it from reading as clean. No trees
+/// is "not checked".
+fn merge_checks(list: Vec<CheckResult>) -> CheckResult {
+    use scenery_core::basic_check::CheckStatus;
+    let mut it = list.into_iter();
+    let Some(mut out) = it.next() else {
+        return not_checked();
+    };
+    for c in it {
+        out.status = match (&out.status, &c.status) {
+            (CheckStatus::Findings, _) | (_, CheckStatus::Findings) => CheckStatus::Findings,
+            (CheckStatus::Incomplete, _) | (_, CheckStatus::Incomplete) => CheckStatus::Incomplete,
+            (CheckStatus::NotChecked, _) | (_, CheckStatus::NotChecked) => CheckStatus::NotChecked,
+            _ => CheckStatus::NoKnownIndicators,
+        };
+        out.worst = out.worst.max(c.worst);
+        out.findings.extend(c.findings);
+        out.files_checked += c.files_checked;
+        out.files_skipped += c.files_skipped;
+    }
+    out
 }
 
 fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
@@ -228,6 +414,8 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 paid_only: false,
                 check: check_tree(&real),
                 source: None,
+                clients: Vec::new(),
+                parts: None,
             });
         }
     }
@@ -304,6 +492,8 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             paid_only: false,
             check: check_tree(&tree),
             source: None,
+            clients: Vec::new(),
+            parts: None,
         });
     }
     out
@@ -335,6 +525,8 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 paid_only: true,
                 check,
                 source: None,
+                clients: Vec::new(),
+                parts: None,
             }
         })
         .collect()

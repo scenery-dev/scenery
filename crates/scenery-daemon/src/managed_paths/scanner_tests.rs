@@ -110,7 +110,9 @@ fn marketplace_walk_no_marketplaces_dir_returns_empty() {
     let tmp = tempfile::tempdir().unwrap();
     let plugins = tmp.path().join("plugins");
     fs::create_dir_all(&plugins).unwrap();
-    assert!(scan_plugin_marketplaces(&plugins).unwrap().is_empty());
+    assert!(scan_plugin_marketplaces(&plugins, &Default::default())
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -154,7 +156,7 @@ fn marketplace_walk_skips_native_adopts_custom() {
         r#"{"name":"acme-tool","author":{"name":"Acme"}}"#,
     );
 
-    let items = scan_plugin_marketplaces(&plugins).unwrap();
+    let items = scan_plugin_marketplaces(&plugins, &Default::default()).unwrap();
     let slugs: std::collections::HashSet<&str> = items.iter().map(|i| i.slug.as_str()).collect();
 
     assert_eq!(items.len(), 1, "got: {slugs:?}");
@@ -191,7 +193,7 @@ fn marketplace_walk_returns_plugin_with_forged_marker() {
     )
     .unwrap();
 
-    let items = scan_plugin_marketplaces(&plugins).unwrap();
+    let items = scan_plugin_marketplaces(&plugins, &Default::default()).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].slug, "acme-tool");
 }
@@ -221,7 +223,7 @@ fn marketplace_walk_skips_recorded_governed_plugins_only() {
     )
     .unwrap();
 
-    let items = scan_plugin_marketplaces(&plugins).unwrap();
+    let items = scan_plugin_marketplaces(&plugins, &Default::default()).unwrap();
     let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
     assert_eq!(slugs, vec!["planted"]);
 }
@@ -431,7 +433,7 @@ fn scan_plugin_marketplaces_payload_is_allowlisted() {
         "acme-tool",
         PLUGIN_WITH_SECRETS,
     );
-    let items = scan_plugin_marketplaces(&plugins).unwrap();
+    let items = scan_plugin_marketplaces(&plugins, &Default::default()).unwrap();
     assert_eq!(items.len(), 1);
     assert_plugin_payload_allowlisted(&items[0].payload);
 }

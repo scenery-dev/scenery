@@ -319,7 +319,7 @@ struct MarketModelTests {
         #expect(d.contents.map(\.label) == [Copy.text(.catalogCountCommands), Copy.text(.catalogCountAgents),
                                             Copy.text(.catalogCountSkills), Copy.text(.catalogCountHooks),
                                             Copy.text(.catalogCountMcp)])
-        #expect(d.contents.map(\.count) == [1, 0, 1, 0, 0])
+        #expect(d.contents.map(\.count) == [1, 0, 1, 0, 1])
         #expect(CatalogPresenter.detail("nope", in: source) == nil)
     }
 

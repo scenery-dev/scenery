@@ -49,8 +49,8 @@ use crate::market::adapters::claude::{
 };
 use crate::market::adapters::{
     plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
-    MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx, PluginPlan,
-    SkipReason,
+    MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx, PluginParts,
+    PluginPlan, SkipReason,
 };
 use crate::market::plugin::{
     marketplace_name, materialise, plugin_check, plugin_hash, PluginDescription, SkillPart,
@@ -616,7 +616,6 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
 /// Folders in the plugin scratch space that hold changes of the user's which
 /// could not be set aside (marked [`KEEP_MARK`]); the sweep never touches
 /// them. Restore moves them to `~/Scenery-restored`. Read-only.
-#[allow(dead_code)]
 pub(crate) fn kept_scratch_folders(state: &AppState) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = fs::read_dir(market_tmp(state))
         .map(|rd| {
@@ -929,6 +928,7 @@ fn install_locked_plugin(
             shared_skills: Vec::new(),
             clients: Vec::new(),
             adding: None,
+            parts: Some(PluginParts::of(desc)),
         },
     };
     let state_name = if fresh { "pending" } else { "managed" };
@@ -1340,6 +1340,227 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     r.content_hash = Some(rec.provenance.content_hash.clone());
     r.clients = clients;
     r
+}
+
+// ── Restore original setup ───────────────────────────────────────────────────
+
+/// What restore did with the market records. Restore holds the command lock
+/// and calls these in order: [`recover_for_restore`], [`PluginRestore::plugins`],
+/// the skills loop (which takes the part skills), then
+/// [`PluginRestore::marketplaces`] and [`PluginRestore::finish`].
+pub(super) struct PluginRestore {
+    ledger: CreatedLedger,
+    /// Marketplaces a plugin that could not be removed still lives in.
+    held: BTreeSet<String>,
+    /// A record could not be undone: the records that name what is left stay.
+    failed: bool,
+}
+
+/// Finish or undo what an interrupted install or update left (the same
+/// recovery every command runs). One `(row id, why)` per row it could not undo.
+pub(super) fn recover_for_restore(ctx: &Locked) -> Vec<(String, String)> {
+    recover_plugins(ctx)
+}
+
+impl PluginRestore {
+    pub(super) fn new(ctx: &Locked) -> Self {
+        Self {
+            ledger: load_ledger(ctx.conn),
+            held: BTreeSet::new(),
+            failed: false,
+        }
+    }
+
+    /// Take every plugin out of Claude Code (hash-checked; what does not match
+    /// goes to `~/Scenery-restored`). The part skills are restored by the
+    /// skill rows. A plugin that fails keeps its row.
+    pub(super) fn plugins(
+        &mut self,
+        ctx: &Locked,
+        rows: &[LocalItem],
+        earlier: &std::collections::BTreeMap<String, String>,
+        set_aside: &mut Vec<String>,
+    ) -> Vec<LocalResult> {
+        let mut out = Vec::new();
+        for item in rows {
+            let fail = |why: String| {
+                LocalResult::new(
+                    &item.id,
+                    LocalOutcome::Failed,
+                    format!("Not restored: {why} It was left as it is; your backups are kept."),
+                )
+            };
+            let Some(rec) = parse::<MarketPluginRecord>(item) else {
+                self.failed = true;
+                out.push(fail(
+                    "the saved record of this plugin is not usable.".into(),
+                ));
+                continue;
+            };
+            if let Some(why) = earlier.get(&item.id) {
+                self.fail_plugin(&rec);
+                out.push(fail(mask(ctx.home, why)));
+                continue;
+            }
+            if item.state != "managed" && item.state != "disabled" {
+                self.fail_plugin(&rec);
+                out.push(fail(format!(
+                    "the plugin record is in an unknown state ({}).",
+                    item.state
+                )));
+                continue;
+            }
+            let mut mine: Vec<String> = Vec::new();
+            let mut errs: Vec<String> = Vec::new();
+            for c in rec.clients.iter().rev().filter(|c| is_claude(c)) {
+                if let Err(e) = remove_native(ctx.home, c, &mut self.ledger, &mut mine) {
+                    errs.push(e);
+                }
+            }
+            let _ = save_ledger(ctx.conn, &self.ledger);
+            let shown: Vec<String> = mine.iter().map(|p| tilde(ctx.home, Path::new(p))).collect();
+            set_aside.extend(shown.iter().cloned());
+            if !errs.is_empty() {
+                self.fail_plugin(&rec);
+                out.push(fail(format!(
+                    "{}{}",
+                    mask(ctx.home, &errs.join(" ")),
+                    kept_note(ctx.home, &mine)
+                )));
+                continue;
+            }
+            if let Err(e) = local_state::delete(ctx.conn, &item.id) {
+                self.fail_plugin(&rec);
+                out.push(fail(mask(ctx.home, &format!("{e:#}"))));
+                continue;
+            }
+            out.push(LocalResult::new(
+                &item.id,
+                LocalOutcome::Removed,
+                format!(
+                    "Installed from {}; removed from every client.{}",
+                    rec.provenance.repo,
+                    kept_note(ctx.home, &mine)
+                ),
+            ));
+        }
+        out
+    }
+
+    fn fail_plugin(&mut self, rec: &MarketPluginRecord) {
+        self.failed = true;
+        self.held.insert(rec.marketplace.clone());
+    }
+
+    /// Release every marketplace Scenery made in Claude Code (not one a
+    /// failed plugin is still installed from). A result only when it fails.
+    pub(super) fn marketplaces(
+        &mut self,
+        ctx: &Locked,
+        rows: &[LocalItem],
+        set_aside: &mut Vec<String>,
+    ) -> Vec<LocalResult> {
+        let mut out = Vec::new();
+        for item in rows {
+            let fail = |why: String| {
+                LocalResult::new(
+                    &item.id,
+                    LocalOutcome::Failed,
+                    format!("Not restored: {why} It was left as it is."),
+                )
+            };
+            let Some(mk) = parse::<MarketplaceRecord>(item) else {
+                self.failed = true;
+                out.push(fail(
+                    "the saved record of this marketplace is not usable.".into(),
+                ));
+                continue;
+            };
+            if self.held.contains(&mk.name) {
+                continue;
+            }
+            let mut mine: Vec<String> = Vec::new();
+            let r = release_marketplace(ctx.home, &mk, &mut self.ledger, &mut mine);
+            let _ = save_ledger(ctx.conn, &self.ledger);
+            set_aside.extend(mine.iter().map(|p| tilde(ctx.home, Path::new(p))));
+            match r {
+                Ok(()) => {
+                    if let Err(e) = local_state::delete(ctx.conn, &item.id) {
+                        self.failed = true;
+                        out.push(fail(mask(ctx.home, &format!("{e:#}"))));
+                    }
+                }
+                Err(e) => {
+                    self.failed = true;
+                    out.push(fail(format!(
+                        "{}{}",
+                        mask(ctx.home, &e),
+                        kept_note(ctx.home, &mine)
+                    )));
+                }
+            }
+        }
+        out
+    }
+
+    /// Delete the ledger and the shared-folders record once nothing is left
+    /// to reverse: `failed` is true when any item of this restore failed.
+    pub(super) fn finish(self, ctx: &Locked, any_failed: bool) {
+        if !self.failed && !any_failed && !claude_records_remain(ctx.conn) {
+            let _ = local_state::delete(ctx.conn, LEDGER_ID);
+        } else if local_state::get(ctx.conn, LEDGER_ID)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let _ = save_ledger(ctx.conn, &self.ledger);
+        }
+        let dirs = shared_dirs(ctx.conn);
+        remove_dirs_if_empty(&dirs);
+        if !any_failed {
+            let _ = local_state::delete(ctx.conn, DIRS_ID);
+        }
+    }
+}
+
+/// Move every scratch folder that holds the user's changes (marked
+/// [`KEEP_MARK`]) to `~/Scenery-restored`, then remove the scratch folder.
+/// One result per folder moved or not moved.
+pub(super) fn restore_kept_scratch(ctx: &Locked, set_aside: &mut Vec<String>) -> Vec<LocalResult> {
+    let mut out = Vec::new();
+    for folder in kept_scratch_folders(ctx.state) {
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "plugin-copy".into());
+        let _ = fs::remove_file(folder.join(KEEP_MARK));
+        match super::fsops::set_aside_dir(ctx.home, &format!("plugin-{name}"), &folder) {
+            Ok(dest) => {
+                let shown = tilde(ctx.home, &dest);
+                set_aside.push(shown.clone());
+                out.push(LocalResult::new(
+                    "market:plugin-copy",
+                    LocalOutcome::Removed,
+                    format!("Your changes to a plugin copy that could not be set aside earlier are kept at {shown}."),
+                ));
+            }
+            Err(e) => {
+                let _ = fs::write(folder.join(KEEP_MARK), "");
+                out.push(LocalResult::new(
+                    "market:plugin-copy",
+                    LocalOutcome::Failed,
+                    format!(
+                        "Not restored: {} It was left where it is.",
+                        mask(ctx.home, &format!("{e:#}"))
+                    ),
+                ));
+            }
+        }
+    }
+    if out.iter().all(|r| r.result != LocalOutcome::Failed) {
+        let _ = remove_any(&market_tmp(ctx.state));
+    }
+    out
 }
 
 // ── Update ───────────────────────────────────────────────────────────────────
@@ -1783,6 +2004,7 @@ fn update_locked_plugin(
     let problem = skill_error.clone().or(claude_problem);
     if problem.is_none() {
         rec.provenance = new_prov;
+        rec.parts = Some(PluginParts::of(desc));
     } else {
         rec.provenance.update_backups = new_prov.update_backups;
         rec.provenance.edited_backups = new_prov.edited_backups;

@@ -893,3 +893,41 @@ fn install_on_installed_plugin_finishes_missing_clients() {
         .get("missing_clients")
         .is_none());
 }
+
+#[test]
+fn restore_after_plugin_and_skill_installs_leaves_nothing_of_scenery_behind() {
+    use crate::uninstall::free::restore_free_mode;
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    std::fs::write(
+        e.home.join(".claude/settings.json"),
+        "{\"theme\": \"dark\"}\n",
+    )
+    .unwrap();
+    let before = listing(&e.home);
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run(
+        item_cmd("install", &["market:o/r:skill:skills/notes"], false),
+        &e,
+        &f,
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_ne!(listing(&e.home), before);
+    let state = AppState::bootstrap_in(e.root.clone()).unwrap();
+    let done = restore_free_mode(&state, &e.home, true);
+    assert!(!done.failed, "{:?}", done.report.results);
+    assert_eq!(listing(&e.home), before);
+    assert_eq!(
+        std::fs::read_to_string(e.home.join(".claude/settings.json")).unwrap(),
+        "{\"theme\": \"dark\"}\n"
+    );
+    let data = e.root.as_std_path();
+    assert!(!data.join("market").exists(), "market folder left behind");
+    if let Ok(c) = rusqlite::Connection::open(data.join("state.db")) {
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM local_items", [], |r| r.get(0))
+            .unwrap_or(0);
+        assert_eq!(n, 0, "records left behind");
+    }
+}

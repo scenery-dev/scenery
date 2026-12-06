@@ -208,6 +208,8 @@ mod tests {
                 files_skipped: 0,
             },
             source: None,
+            clients: Vec::new(),
+            parts: None,
         }
     }
 

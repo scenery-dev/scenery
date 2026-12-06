@@ -114,19 +114,19 @@
         },
         {
           "check": {
-            "files_checked": 2,
+            "files_checked": 5,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "75c7ed9764175916fabddcdef4111ebb303e027965d2d2d38336f95941e73861",
+          "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
           "contents": {
             "agents": 0,
             "commands": 1,
             "hooks": 0,
-            "mcp_servers": 0,
+            "mcp_servers": 1,
             "skills": 1
           },
           "description": "Writing helpers.",
@@ -134,9 +134,17 @@
           "external": null,
           "id": "market:scenery-fixtures/market-demo:plugin:writing",
           "install_name": null,
-          "installed": null,
+          "installed": {
+            "accepted_findings": false,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "state": "managed"
+          },
           "kind": "plugin",
-          "mcp_servers": [],
+          "mcp_servers": [
+            "lint"
+          ],
           "name": "writing",
           "path": "plugins/writing",
           "plugins": [],
@@ -145,7 +153,7 @@
             "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
           ],
           "source_kind": "folder",
-          "state": "available"
+          "state": "update_available"
         },
         {
           "check": {

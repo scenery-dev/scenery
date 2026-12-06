@@ -121,6 +121,22 @@ fn status_counts_free_mode_items() {
     );
 }
 
+/// A plugin installed from a linked repo is one managed plugin, whatever its
+/// state; the records beside it (marketplace, ledgers) are not plugins.
+#[test]
+fn market_plugin_counts_as_managed_plugin() {
+    let f = fx();
+    let c = db(&f);
+    item(&c, "plugin:shared:a@scn-o-r", "market_plugin", "managed");
+    item(&c, "plugin:shared:b@scn-o-r", "market_plugin", "disabled");
+    item(&c, "marketplace:scn-o-r", "market_marketplace", "managed");
+    item(&c, "ledger:claude-code", "market_ledger", "managed");
+    item(&c, "ledger:shared-dirs", "market_dirs", "managed");
+    drop(c);
+    let r = collect(&f.env);
+    assert_eq!(r.managed.plugins, 2, "{:?}", r.managed);
+}
+
 /// Catalog-installed skills and MCP servers count too, each item once: a
 /// catalog skill (marker + installed row), a handed-over own skill (marker +
 /// private installed row under its local name), a catalog skill not yet

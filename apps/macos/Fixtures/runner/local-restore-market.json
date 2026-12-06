@@ -5,6 +5,12 @@
   "results": [
     {
       "candidates": [],
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "message": "Installed from scenery-fixtures/market-demo; removed from every client.",
+      "result": "removed"
+    },
+    {
+      "candidates": [],
       "id": "skill:shared:fetcher",
       "message": "Installed from scenery-fixtures/market-demo; removed earlier.",
       "result": "removed"

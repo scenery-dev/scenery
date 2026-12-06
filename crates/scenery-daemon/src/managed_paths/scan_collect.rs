@@ -111,7 +111,7 @@ fn collect_plugins(plugins_dir: &Path) -> Vec<DiscoveryItem> {
         ("plugins", scanner::scan_plugins_dir(plugins_dir)),
         (
             "marketplaces",
-            scanner::scan_plugin_marketplaces(plugins_dir),
+            scanner::scan_plugin_marketplaces(plugins_dir, &Default::default()),
         ),
     ] {
         match scan {

@@ -183,6 +183,8 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
             .count("SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'plugin'")
             .unwrap_or(0)
             + db.count("SELECT COUNT(*) FROM local_items WHERE kind = 'plugin' AND state = 'off'")
+                .unwrap_or(0)
+            + db.count("SELECT COUNT(*) FROM local_items WHERE kind = 'market_plugin'")
                 .unwrap_or(0),
         mcp: managed_mcp(&db),
     };

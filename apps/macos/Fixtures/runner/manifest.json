@@ -265,6 +265,44 @@
   {
     "argv": [
       "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install-plugin.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-market-plugin.json"
+  },
+  {
+    "argv": [
+      "local",
+      "disable",
+      "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-disable-market-plugin.json"
+  },
+  {
+    "argv": [
+      "market",
       "refresh",
       "scenery-fixtures/market-demo",
       "--json"

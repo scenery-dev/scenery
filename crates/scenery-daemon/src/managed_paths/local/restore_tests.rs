@@ -825,3 +825,443 @@ fn restore_leaves_a_skills_folder_that_still_holds_something() {
     restore(&env);
     assert!(env.agents("other").is_dir());
 }
+
+// ── Marketplace plugins ──────────────────────────────────────────────────────
+
+mod plugins {
+    use super::super::market_install_tests as skills;
+    use super::super::market_plugin::{install_with, PluginHooks};
+    use super::*;
+    use crate::market::adapters::claude::{StepHook, KEEP_MARK};
+    use crate::market::adapters::proof_fixture as fx;
+    use crate::market::plugin::plugin_hash;
+    use crate::market::{MarketOutcome, MarketResult};
+
+    const M: &str = fx::MARKETPLACE;
+    const OTHER_M: &str = "scn-someone-else-repo";
+
+    fn put(p: &Path, body: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    struct World {
+        env: Env,
+        snap: PathBuf,
+        other: PathBuf,
+    }
+
+    impl World {
+        /// A home with the named client folders, the proof repo, and a second
+        /// repo (`someone/else-repo`, plugin `other-plug`).
+        fn new(clients: &[&str]) -> Self {
+            let env = Env::new();
+            for c in clients {
+                fs::create_dir_all(env.home.join(c)).unwrap();
+            }
+            let base = env.root().parent().unwrap().to_path_buf();
+            let snap = base.join("psnap");
+            fs::create_dir_all(&snap).unwrap();
+            fx::write(&snap);
+            let other = base.join("osnap");
+            put(
+                &other.join(".claude-plugin/marketplace.json"),
+                r#"{"name":"else-repo","owner":{"name":"Else"},"plugins":[{"name":"other-plug","source":"./plugins/other-plug","description":"Another plugin"}]}"#,
+            );
+            put(
+                &other.join("plugins/other-plug/.claude-plugin/plugin.json"),
+                r#"{"name":"other-plug","version":"2.0.0"}"#,
+            );
+            put(
+                &other.join("plugins/other-plug/skills/other-skill/SKILL.md"),
+                "---\nname: other-skill\ndescription: d\n---\n\nSay other.\n",
+            );
+            put(
+                &other.join("plugins/other-plug/commands/other-cmd.md"),
+                "---\ndescription: c\n---\n\nSay other.\n",
+            );
+            Self { env, snap, other }
+        }
+
+        fn install_from(&self, snap: &Path, owner: &str, repo: &str, name: &str) -> MarketResult {
+            let d = fx::describe_plugin_in(snap, owner, repo, name);
+            let h = plugin_hash(snap, &d).unwrap();
+            let r = install_with(
+                &self.env.state,
+                &self.env.home,
+                &PluginRequest {
+                    desc: &d,
+                    snapshot: snap,
+                    expected_hash: &h,
+                    accept_findings: false,
+                },
+                &PluginHooks::real(),
+            );
+            assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+            r
+        }
+
+        fn install(&self, name: &str) -> MarketResult {
+            self.install_from(&self.snap, fx::OWNER, fx::REPO, name)
+        }
+
+        fn install_other(&self) -> MarketResult {
+            self.install_from(&self.other, "someone", "else-repo", "other-plug")
+        }
+
+        fn claude(&self, rel: &str) -> PathBuf {
+            self.env.home.join(".claude").join(rel)
+        }
+
+        fn restore(&self) -> RestoreReport {
+            restore_all(&self.env.state, &self.env.home)
+        }
+
+        fn result<'a>(&self, rep: &'a RestoreReport, id: &str) -> &'a LocalResult {
+            rep.results
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap_or_else(|| panic!("no result for {id}: {:?}", rep.results))
+        }
+    }
+
+    fn pid(name: &str, m: &str) -> String {
+        format!("plugin:shared:{name}@{m}")
+    }
+
+    /// Every file under `dir`, as text, joined.
+    fn texts(dir: &Path) -> String {
+        fn walk(p: &Path, out: &mut String) {
+            let Ok(rd) = fs::read_dir(p) else { return };
+            for e in rd.flatten() {
+                let q = e.path();
+                if q.is_dir() {
+                    walk(&q, out);
+                } else if let Ok(t) = fs::read_to_string(&q) {
+                    out.push_str(&t);
+                }
+            }
+        }
+        let mut out = String::new();
+        walk(dir, &mut out);
+        out
+    }
+
+    fn without_restored(mut t: Tree) -> Tree {
+        t.retain(|k, _| k != "Scenery-restored" && !k.starts_with("Scenery-restored/"));
+        t
+    }
+
+    fn user_claude_home(w: &World) {
+        put(
+            &w.claude("settings.json"),
+            "{\n    \"theme\" : \"dark\" ,\n  \"enabledPlugins\": {\"theirs@their-market\": true}\n}\n",
+        );
+        put(
+            &w.claude("plugins/known_marketplaces.json"),
+            "{ \"their-market\" : {\"source\":{\"source\":\"github\",\"repo\":\"a/b\"}} }\n",
+        );
+        put(
+            &w.claude("plugins/installed_plugins.json"),
+            &format!(
+                "{{\n \"version\" : 2,\n \"plugins\" : {{ \"theirs@their-market\": [{{\"scope\":\"user\",\"installPath\":\"{}\"}}] }}\n}}\n",
+                w.claude("plugins/cache/their-market/theirs/1.0.0").display()
+            ),
+        );
+        put(
+            &w.claude("plugins/cache/their-market/theirs/1.0.0/.claude-plugin/plugin.json"),
+            r#"{"name":"theirs","version":"1.0.0"}"#,
+        );
+        put(
+            &w.env.home.join(".agents/skills/my-own/SKILL.md"),
+            "---\nname: my-own\ndescription: mine\n---\n\nMine.\n",
+        );
+        put(&w.env.home.join(".codex/config.toml"), "model = \"x\"\n");
+    }
+
+    #[test]
+    fn restore_removes_market_plugin_from_every_client() {
+        let w = World::new(&[".codex"]);
+        put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        assert_ne!(snapshot(&w.env.home), before);
+        let rep = w.restore();
+        for r in &rep.results {
+            assert_ne!(r.result, LocalOutcome::Failed, "{r:?}");
+        }
+        let r = w.result(&rep, &pid("scn-proof", M));
+        assert_eq!(r.result, LocalOutcome::Removed, "{r:?}");
+        assert_eq!(
+            r.message,
+            "Installed from scenery-proof/proof-repo; removed from every client."
+        );
+        assert_eq!(
+            w.result(&rep, "skill:shared:proof-skill").result,
+            LocalOutcome::Removed
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+    }
+
+    #[test]
+    fn restore_creates_no_file_that_was_absent_and_deletes_files_it_created() {
+        let w = World::new(&[".claude", ".codex"]);
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        w.install("scn-proof-root");
+        assert!(w.claude("settings.json").is_file(), "the install made it");
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        for gone in [
+            w.claude("settings.json"),
+            w.claude("plugins"),
+            w.env.home.join(".agents"),
+            w.env.home.join("Scenery-restored"),
+        ] {
+            assert!(!gone.exists(), "{} was left behind", gone.display());
+        }
+        assert!(rows(&w.env).is_empty());
+    }
+
+    #[test]
+    fn restore_sets_aside_edited_plugin_folder() {
+        let w = World::new(&[".codex"]);
+        put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        let cache = w.claude(&format!(
+            "plugins/cache/{M}/scn-proof/1.0.0/skills/proof-skill/SKILL.md"
+        ));
+        fs::write(&cache, "my edit of the cache\n").unwrap();
+        fs::write(w.env.agents("proof-skill").join("SKILL.md"), "my edit\n").unwrap();
+        let rep = w.restore();
+        let r = w.result(&rep, &pid("scn-proof", M));
+        assert_eq!(r.result, LocalOutcome::Removed, "{r:?}");
+        assert_eq!(
+            without_restored(snapshot(&w.env.home)),
+            without_restored(before)
+        );
+        let kept = texts(&w.env.home.join("Scenery-restored"));
+        assert!(kept.contains("my edit of the cache"), "{kept}");
+        assert!(kept.contains("my edit\n"), "{kept}");
+        assert!(
+            rep.set_aside.len() >= 2
+                && rep
+                    .set_aside
+                    .iter()
+                    .all(|p| p.starts_with("~/Scenery-restored/")),
+            "{:?}",
+            rep.set_aside
+        );
+        for p in &rep.set_aside {
+            assert!(
+                !p.contains(w.env.home.to_str().unwrap()),
+                "unmasked path {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_with_settings_now_symlinked_fails_that_plugin_and_keeps_data() {
+        let w = World::new(&[".codex"]);
+        put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
+        w.install("scn-proof");
+        // The user moved settings.json elsewhere and linked to it.
+        let moved = w.env.home.join("elsewhere.json");
+        fs::rename(w.claude("settings.json"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, w.claude("settings.json")).unwrap();
+        let bytes = fs::read(&moved).unwrap();
+        let rep = w.restore();
+        let r = w.result(&rep, &pid("scn-proof", M));
+        assert_eq!(r.result, LocalOutcome::Failed, "{r:?}");
+        assert_eq!(fs::read(&moved).unwrap(), bytes, "written through the link");
+        assert!(is_symlink(&w.claude("settings.json")));
+        let ids: Vec<String> = rows(&w.env).into_iter().map(|r| r.id).collect();
+        assert!(ids.contains(&pid("scn-proof", M)), "{ids:?}");
+        assert!(ids.contains(&"ledger:claude-code".to_string()), "{ids:?}");
+        assert!(ids.contains(&format!("marketplace:{M}")), "{ids:?}");
+    }
+
+    #[test]
+    fn restore_disabled_market_plugin() {
+        let w = World::new(&[".claude", ".codex"]);
+        put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        let off = set_market_plugin_enabled(&w.env.state, &w.env.home, &pid("scn-proof", M), false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        assert!(rows(&w.env).is_empty());
+        assert!(!w.env.root().join("disabled").join("proof-skill").exists());
+    }
+
+    #[test]
+    fn restore_undoes_an_interrupted_install() {
+        let w = World::new(&[".claude", ".codex"]);
+        let before = snapshot(&w.env.home);
+        let d = fx::describe_plugin(&w.snap, "scn-proof");
+        let h = plugin_hash(&w.snap, &d).unwrap();
+        let mut hooks = PluginHooks::real();
+        hooks.claude.after_step = Box::new(|s| {
+            if s == 2 {
+                StepHook::Crash
+            } else {
+                StepHook::Go
+            }
+        });
+        let r = install_with(
+            &w.env.state,
+            &w.env.home,
+            &PluginRequest {
+                desc: &d,
+                snapshot: &w.snap,
+                expected_hash: &h,
+                accept_findings: false,
+            },
+            &hooks,
+        );
+        assert_eq!(r.result, MarketOutcome::Failed);
+        assert_ne!(snapshot(&w.env.home), before);
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+    }
+
+    #[test]
+    fn restore_moves_kept_scratch_folders_and_removes_the_scratch_folder() {
+        let w = World::new(&[".claude"]);
+        let kept = w.env.root().join("market/plugin-tmp/old-abc");
+        put(&kept.join("SKILL.md"), "the user's edit\n");
+        put(&kept.join(KEEP_MARK), "");
+        put(
+            &w.env.root().join("market/plugin-tmp/plugin-zzz/x"),
+            "junk\n",
+        );
+        w.install("scn-proof-root");
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert!(!w.env.root().join("market/plugin-tmp").exists());
+        let moved = texts(&w.env.home.join("Scenery-restored"));
+        assert!(moved.contains("the user's edit"), "{moved}");
+        assert!(
+            rep.set_aside
+                .iter()
+                .any(|p| p.starts_with("~/Scenery-restored/")),
+            "{:?}",
+            rep.set_aside
+        );
+    }
+
+    /// The home the acceptance tests start from, and the sequence of commands.
+    fn busy_sequence(w: &World) {
+        w.install("scn-proof");
+        w.install("scn-proof-root");
+        w.install_other();
+        let (r, _, _) = skills::install(&w.env, "solo", "body");
+        assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+        let off =
+            set_market_plugin_enabled(&w.env.state, &w.env.home, &pid("scn-proof-root", M), false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        // Update scn-proof to new content.
+        put(
+            &w.snap.join("plugins/scn-proof/skills/proof-skill/SKILL.md"),
+            "---\nname: proof-skill\ndescription: A proof skill.\n---\n\nSay proof two.\n",
+        );
+        let d = fx::describe_plugin(&w.snap, "scn-proof");
+        let h = plugin_hash(&w.snap, &d).unwrap();
+        let r = update_market_plugin(
+            &w.env.state,
+            &w.env.home,
+            &PluginRequest {
+                desc: &d,
+                snapshot: &w.snap,
+                expected_hash: &h,
+                accept_findings: false,
+            },
+        );
+        assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    }
+
+    #[test]
+    fn acceptance_restore_returns_a_busy_home_byte_for_byte() {
+        let w = World::new(&[]);
+        user_claude_home(&w);
+        let before = snapshot(&w.env.home);
+        busy_sequence(&w);
+        assert_ne!(snapshot(&w.env.home), before);
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        assert!(!w.env.root().join("market/plugin-tmp").exists());
+        assert!(!w
+            .env
+            .root()
+            .join("disabled")
+            .join("proof-skill-root")
+            .exists());
+        let _ = OTHER_M;
+    }
+
+    #[test]
+    fn acceptance_restore_sets_edited_copies_aside_and_names_them() {
+        let w = World::new(&[]);
+        user_claude_home(&w);
+        let before = snapshot(&w.env.home);
+        busy_sequence(&w);
+        fs::write(
+            w.env.agents("proof-skill").join("SKILL.md"),
+            "edited skill\n",
+        )
+        .unwrap();
+        let cache = w.claude(&format!(
+            "plugins/cache/{M}/scn-proof/1.0.0/skills/proof-skill/SKILL.md"
+        ));
+        fs::write(&cache, "edited cache file\n").unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(
+            without_restored(snapshot(&w.env.home)),
+            without_restored(before)
+        );
+        let kept = texts(&w.env.home.join("Scenery-restored"));
+        for needle in ["edited skill", "edited cache file"] {
+            assert!(kept.contains(needle), "{needle}: {kept}");
+        }
+        assert!(rep.set_aside.len() >= 2, "{:?}", rep.set_aside);
+        let report = serde_json::to_string(&rep).unwrap();
+        assert!(!report.contains(w.env.home.to_str().unwrap()), "{report}");
+        assert!(rows(&w.env).is_empty());
+    }
+}

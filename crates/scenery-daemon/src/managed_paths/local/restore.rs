@@ -85,7 +85,7 @@ use super::record::{
     backups_named_by, info_of, market_of, validate_info, MarketProvenance, PendingInfo,
 };
 use super::recover::recover_pending_locked;
-use super::{Hooks, LocalOutcome, LocalResult, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
+use super::{Hooks, LocalOutcome, LocalResult, Locked, RestoreReport, REMOVED_STASH_KIND, SIDECAR};
 use anyhow::Context;
 use rusqlite::Connection;
 use scenery_core::{
@@ -238,6 +238,17 @@ pub(super) fn restore_all_with(
             }
         }
         let _ = remove_tree(&root.join(STAGING));
+        // Interrupted plugin installs and updates are undone before anything
+        // is restored (the same recovery every plugin command runs).
+        let locked = Locked {
+            state,
+            home,
+            conn: &conn,
+        };
+        let plugin_earlier: BTreeMap<String, String> =
+            super::market_plugin::recover_for_restore(&locked)
+                .into_iter()
+                .collect();
         let rows = match local_state::list(&conn) {
             Ok(r) => r,
             Err(e) => {
@@ -261,9 +272,28 @@ pub(super) fn restore_all_with(
         let (skills, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.kind == "skill");
         let (stashed, rest): (Vec<_>, Vec<_>) =
             rest.into_iter().partition(|r| r.kind == REMOVED_STASH_KIND);
-        let (plugin_rows, unknown): (Vec<_>, Vec<_>) =
+        let (plugin_rows, rest): (Vec<_>, Vec<_>) =
             rest.into_iter().partition(|r| r.kind == "plugin");
+        let (market_plugins, rest): (Vec<_>, Vec<_>) =
+            rest.into_iter().partition(|r| r.kind == "market_plugin");
+        let (marketplaces, rest): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|r| r.kind == "market_marketplace");
+        // The ledger and the shared-folders record are deleted with the last
+        // plugin that needed them, never listed on their own.
+        let (_ledgers, unknown): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|r| r.kind == "market_ledger" || r.kind == "market_dirs");
         plugins = plugin_rows;
+        let mut market_state = super::market_plugin::PluginRestore::new(&locked);
+        // Marketplace plugins come out of Claude Code first; their part skills
+        // are skill rows, restored below.
+        report.results.extend(market_state.plugins(
+            &locked,
+            &market_plugins,
+            &plugin_earlier,
+            &mut report.set_aside,
+        ));
         // Live rows first: a removed copy of the same name then finds its
         // original paths free again (the shared copy's link is gone).
         // Skill folders market installs created, removed once everything is
@@ -305,6 +335,23 @@ pub(super) fn restore_all_with(
             }
         }
         remove_created_dirs(&created);
+        report.results.extend(market_state.marketplaces(
+            &locked,
+            &marketplaces,
+            &mut report.set_aside,
+        ));
+        report
+            .results
+            .extend(super::market_plugin::restore_kept_scratch(
+                &locked,
+                &mut report.set_aside,
+            ));
+        let any_failed = report
+            .results
+            .iter()
+            .any(|r| r.result == LocalOutcome::Failed)
+            || !unknown.is_empty();
+        market_state.finish(&locked, any_failed);
         for row in &unknown {
             report.results.push(LocalResult::new(
                 &row.id,

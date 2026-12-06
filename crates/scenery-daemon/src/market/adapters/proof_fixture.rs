@@ -73,15 +73,17 @@ pub fn write(snapshot: &Path) {
     );
 }
 
-pub fn source(snapshot: &Path) -> StoredSource {
+/// The catalog of `snapshot` as repo `owner/repo`.
+pub fn source_in(snapshot: &Path, owner: &str, repo: &str) -> StoredSource {
+    let (o, r) = (owner, repo);
     let repo = RepoRef {
-        owner: OWNER.into(),
-        repo: REPO.into(),
+        owner: o.into(),
+        repo: r.into(),
     };
     let c = build_catalog(&repo, snapshot, &[]);
     StoredSource {
-        id: format!("{OWNER}/{REPO}"),
-        url: format!("https://github.com/{OWNER}/{REPO}"),
+        id: format!("{o}/{r}"),
+        url: format!("https://github.com/{o}/{r}"),
         commit: "proofcommit".into(),
         fetched_at: "t".into(),
         truncated: false,
@@ -94,7 +96,17 @@ pub fn source(snapshot: &Path) -> StoredSource {
 
 /// The description of plugin `name`, always through `describe`.
 pub fn describe_plugin(snapshot: &Path, name: &str) -> PluginDescription {
-    let s = source(snapshot);
+    describe_plugin_in(snapshot, OWNER, REPO, name)
+}
+
+/// The description of plugin `name` of repo `owner/repo`.
+pub fn describe_plugin_in(
+    snapshot: &Path,
+    owner: &str,
+    repo: &str,
+    name: &str,
+) -> PluginDescription {
+    let s = source_in(snapshot, owner, repo);
     let item = s
         .items
         .iter()

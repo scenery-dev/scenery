@@ -476,6 +476,15 @@ fn market_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
             ]})
             .to_string(),
         ),
+        (
+            "plugins/writing/.claude-plugin/plugin.json",
+            json!({"name": "writing", "version": "1.0.0"}).to_string(),
+        ),
+        (
+            "plugins/writing/.mcp.json",
+            json!({"mcpServers": {"lint": {"command": "npx", "args": ["-y", "lint-mcp"]}}})
+                .to_string(),
+        ),
         ("plugins/writing/commands/edit.md", "Edit the text.\n".into()),
         (
             "plugins/writing/skills/proofread/SKILL.md",
@@ -508,6 +517,9 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     // A skill of the user's own that a market skill of the same name must
     // never replace.
     skill(&home, ".claude/skills", "notes", "Take notes.", "My notes.");
+    // Claude Code's settings, and a Codex folder: a plugin goes to both.
+    write(&home.join(".claude/settings.json"), "{\"theme\": \"dark\"}");
+    fs::create_dir_all(home.join(".codex")).unwrap();
     let item = market_item("plugins/writing/skills/proofread");
     let fetcher = market_item("skills/fetcher");
     let notes = market_item("skills/notes");
@@ -605,6 +617,73 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
         .get("source")
         .is_none());
 
+    // A whole plugin, into every client on this Mac. Its skill `proofread` is
+    // installed alone already, so the shared-folder clients only get a note.
+    let plugin = format!("market:{MARKET_REPO}:plugin:writing");
+    let plugin_row = "plugin:shared:writing@scn-scenery-fixtures-market-demo";
+    let v = rec.capture(
+        &home,
+        "market-plan.json",
+        &["market", "plan", &plugin, "--json"],
+        0,
+    );
+    assert_eq!(result_of(&v, &plugin), "planned", "{v}");
+    let clients = &v["plan"]["clients"];
+    assert_eq!(clients[0]["summary"], "everything", "{v}");
+    assert_eq!(clients[0]["starts_mcp"][0]["command"], "npx -y lint-mcp");
+    assert_eq!(clients[1]["client"], "codex");
+    // Its only skill is installed alone, so the shared folder gets nothing.
+    assert_eq!(clients[1]["summary"], "nothing_yet", "{v}");
+    let proofread_part = clients[1]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "proofread")
+        .unwrap_or_else(|| panic!("no proofread part: {v}"));
+    assert_eq!(proofread_part["reason"], "installed_alone", "{v}");
+    let v = rec.capture(
+        &home,
+        "market-install-plugin.json",
+        &["market", "install", &plugin, "--json"],
+        0,
+    );
+    assert_eq!(result_of(&v, &plugin), "installed", "{v}");
+    let by_client = |c: &str| -> &Value {
+        v["results"][0]["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["client"] == c)
+            .unwrap_or_else(|| panic!("no {c}: {v}"))
+    };
+    assert_eq!(by_client("claude-code")["result"], "installed", "{v}");
+    assert_eq!(by_client("codex")["result"], "partial", "{v}");
+    let v = rec.capture(
+        &home,
+        "inventory-market-plugin.json",
+        &["inventory", "--json"],
+        0,
+    );
+    let one = item_of(&v, plugin_row);
+    assert_eq!(one["clients"].as_array().unwrap().len(), 2, "{one}");
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["id"] != "plugin:claude-code:writing@scn-scenery-fixtures-market-demo"),
+        "Claude Code's own listing of the plugin is folded in: {v}"
+    );
+    let v = rec.capture(
+        &home,
+        "local-disable-market-plugin.json",
+        &["local", "disable", plugin_row, "--json"],
+        0,
+    );
+    assert_eq!(result_of(&v, plugin_row), "off", "{v}");
+    let (code, stdout, stderr) = rec.run(&home, &["local", "enable", plugin_row, "--json"]);
+    assert_eq!(code, 0, "{}{stderr}", String::from_utf8_lossy(&stdout));
+
     // The branch moves: refresh shows the update, update installs it.
     drop((pin, tar));
     let _pin = server
@@ -667,8 +746,19 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
         0,
     );
     assert_eq!(result_of(&v, "skill:shared:proofread"), "removed", "{v}");
+    assert_eq!(
+        result_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo"),
+        "removed",
+        "{v}"
+    );
     assert!(!data_dir(&home).join("market").exists());
-    assert!(!home.join(".agents/skills/proofread").exists());
+    assert!(!home.join(".agents").exists());
+    assert!(!home.join(".claude/plugins").exists());
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
+        "{\"theme\": \"dark\"}",
+        "the user's settings are byte for byte what they were"
+    );
     assert!(home.join(".claude/skills/notes/SKILL.md").exists());
 
     // A full runner refuses every market command.
@@ -984,6 +1074,8 @@ fn app_fixtures_match_the_runner() {
                 && !file.starts_with("remove-agent-")
                 && !file.starts_with("market-")
                 && file != "inventory-market.json"
+                && file != "inventory-market-plugin.json"
+                && file != "local-disable-market-plugin.json"
                 && file != "local-restore-market.json"
         });
     }

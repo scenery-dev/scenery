@@ -1,0 +1,13 @@
+{
+  "command": "disable",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "message": "Turned writing off. Nothing was deleted; turn it on to bring it back.",
+      "result": "off"
+    }
+  ],
+  "schema": 1
+}

@@ -817,3 +817,34 @@ async fn external_plugin_in_official_marketplace_is_not_adopted_but_third_party_
     );
     assert!(custom.source_path.join(".scenery-managed.json").exists());
 }
+
+// ── Marketplaces Scenery made for a linked repo ─────────────────────────────
+
+#[test]
+fn migration_skips_market_marketplace() {
+    use crate::managed_paths::scanner::scan_plugin_marketplaces;
+    use std::collections::HashSet;
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    for mp in ["scn-o-r", "acme-mp"] {
+        let dir = plugins.join("marketplaces").join(mp).join("plugins/tool");
+        fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        fs::write(dir.join(".claude-plugin/plugin.json"), r#"{"name":"tool"}"#).unwrap();
+    }
+    let known = serde_json::json!({
+        "scn-o-r": {"source": {"source": "github", "repo": "o/r"}},
+        "acme-mp": {"source": {"source": "github", "repo": "acme/acme-mp"}},
+    });
+    fs::write(plugins.join("known_marketplaces.json"), known.to_string()).unwrap();
+
+    let all = scan_plugin_marketplaces(&plugins, &HashSet::new()).unwrap();
+    assert_eq!(
+        all.len(),
+        2,
+        "both marketplaces are candidates without a skip"
+    );
+    let skip: HashSet<String> = ["scn-o-r".to_string()].into();
+    let left = scan_plugin_marketplaces(&plugins, &skip).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].source_path.to_string_lossy().contains("acme-mp"));
+}

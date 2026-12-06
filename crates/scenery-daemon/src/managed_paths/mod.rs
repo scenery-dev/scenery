@@ -469,7 +469,18 @@ impl ManagedPathsReconciler {
                 vec![]
             }
         };
-        match scanner::scan_plugin_marketplaces(&plugins_dir) {
+        // Marketplaces Scenery made for linked repos (free mode's records) are
+        // not the user's plugins.
+        let own_marketplaces: std::collections::HashSet<String> =
+            rusqlite::Connection::open(&self.state.db_path)
+                .map(|c| {
+                    local::market_marketplaces(&c)
+                        .into_iter()
+                        .map(|m| m.name)
+                        .collect()
+                })
+                .unwrap_or_default();
+        match scanner::scan_plugin_marketplaces(&plugins_dir, &own_marketplaces) {
             Ok(items) => plugin_items.extend(items),
             Err(e) => {
                 warn!(error = %e, "managed_paths: failed to scan plugin marketplaces; skipping nested plugins");

@@ -144,7 +144,10 @@ pub fn scan_plugins_dir(plugins_dir: &Path) -> Result<Vec<MigrationItem>> {
 ///
 /// Classification reads `known_marketplaces.json` from the *passed* `plugins_dir`
 /// so it stays self-consistent (and unit-testable) regardless of `$HOME`.
-pub fn scan_plugin_marketplaces(plugins_dir: &Path) -> Result<Vec<MigrationItem>> {
+pub fn scan_plugin_marketplaces(
+    plugins_dir: &Path,
+    skip: &std::collections::HashSet<String>,
+) -> Result<Vec<MigrationItem>> {
     let marketplaces_dir = plugins_dir.join("marketplaces");
     if !marketplaces_dir.exists() {
         return Ok(vec![]);
@@ -172,6 +175,11 @@ pub fn scan_plugin_marketplaces(plugins_dir: &Path) -> Result<Vec<MigrationItem>
         };
         let mkt_path = mkt.path();
         if !mkt_path.is_dir() {
+            continue;
+        }
+        // A marketplace Scenery made for a linked repo is Scenery's, not the
+        // user's: its plugins are never offered for adoption.
+        if skip.contains(&*mkt.file_name().to_string_lossy()) {
             continue;
         }
         // Scenery's own governed plugins are not adoption candidates.

@@ -329,6 +329,33 @@ pub struct MarketPluginRecord {
     /// this (everything, for a fresh install whose row is still `pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adding: Option<Adding>,
+    /// What the plugin holds, as the inventory lists it (names and counts
+    /// only, never a command line or an environment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<PluginParts>,
+}
+
+/// The parts of a plugin by name.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq, Debug)]
+pub struct PluginParts {
+    pub skills: Vec<String>,
+    pub commands: Vec<String>,
+    pub agents: Vec<String>,
+    /// Hook events.
+    pub hooks: usize,
+    pub mcp_servers: Vec<String>,
+}
+
+impl PluginParts {
+    pub fn of(desc: &PluginDescription) -> Self {
+        Self {
+            skills: desc.skills.iter().map(|s| s.name.clone()).collect(),
+            commands: desc.commands.clone(),
+            agents: desc.agents.clone(),
+            hooks: desc.hooks.len(),
+            mcp_servers: desc.mcp_servers.iter().map(|m| m.name.clone()).collect(),
+        }
+    }
 }
 
 /// The clients and shared skills one install is placing right now.

@@ -80,6 +80,8 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         paid_only: false,
         check,
         source: None,
+        clients: Vec::new(),
+        parts: None,
     }
 }
 
