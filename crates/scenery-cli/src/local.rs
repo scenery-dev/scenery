@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-const FULL_RUNNER_MSG: &str = "Scenery is already managing this Mac";
+pub(crate) const FULL_RUNNER_MSG: &str = "Scenery is already managing this Mac";
 
 #[derive(Debug, Clone, Args)]
 pub struct LocalArgs {

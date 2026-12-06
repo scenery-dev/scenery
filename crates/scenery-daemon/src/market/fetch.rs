@@ -101,6 +101,8 @@ pub enum FetchError {
     HostNotAllowed(String),
     Http(u16),
     Network(String),
+    /// Saving or reading Scenery's own market folder failed.
+    Local(String),
 }
 
 impl std::fmt::Display for FetchError {
@@ -113,6 +115,7 @@ impl std::fmt::Display for FetchError {
             Self::HostNotAllowed(h) => write!(f, "host not allowed: {h}"),
             Self::Http(c) => write!(f, "unexpected HTTP status {c}"),
             Self::Network(m) => write!(f, "network error: {m}"),
+            Self::Local(m) => write!(f, "could not save the repository: {m}"),
         }
     }
 }

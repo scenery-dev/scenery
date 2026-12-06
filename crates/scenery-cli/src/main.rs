@@ -43,6 +43,7 @@ mod install;
 mod inventory;
 mod local;
 mod logging;
+mod market;
 mod pair;
 mod rotating_file;
 mod scan;
@@ -79,6 +80,8 @@ pub enum Command {
     Status(status::StatusArgs),
     /// Free local mode: manage, turn off and on, remove and restore skills and plugins (no runner needed).
     Local(local::LocalArgs),
+    /// Link public GitHub repos and install single skills from them (free mode, no runner needed).
+    Market(market::MarketArgs),
     /// Print health status: daemon reachability, state directory, versions.
     Doctor {
         /// Registry URL to probe for reachability check.
@@ -849,6 +852,14 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Local(args) => {
             let code = local::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Market(args) => {
+            // Blocking HTTP panics inside the async runtime: run it off it.
+            let code = tokio::task::spawn_blocking(move || market::run(args)).await??;
             if code != 0 {
                 std::process::exit(code);
             }
