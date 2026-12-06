@@ -1,6 +1,6 @@
 # One plugin, every client: design (marketplace phase 2)
 
-Date: 2026-12-06. Status: awaiting approval. Builds on
+Date: 2026-12-06. Status: approved by the user 2026-12-06. Builds on
 `2026-12-04-repo-marketplace-design.md` (phase 1: linked repos, catalog, single
 skills).
 
