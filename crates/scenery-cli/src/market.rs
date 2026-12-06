@@ -19,9 +19,11 @@ use scenery_daemon::managed_paths::local::{
     install_market_skill, market_installs, uninstall_market_skill, update_market_skill,
     MarketInstallRequest,
 };
+use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
 use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
 use scenery_daemon::market::fetch::{FetchError, GithubEndpoints, GithubFetcher, RepoFetcher};
 use scenery_daemon::market::input::{parse_repo_input, RepoRef};
+use scenery_daemon::market::plugin::{describe, plugin_check, plugin_hash};
 use scenery_daemon::market::store::{self, AddOutcome, StoredSource};
 use scenery_daemon::market::{MarketOutcome, MarketResult};
 use serde::Serialize;
@@ -57,6 +59,17 @@ pub enum MarketCommand {
     Uninstall(ItemArgs),
     /// Forget a linked repository (skills installed from it stay).
     Remove(SourceArgs),
+    /// Show what installing a plugin would do in each AI client. Writes nothing.
+    Plan(PlanArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PlanArgs {
+    /// A plugin id, as printed by `scenery market list --json`.
+    pub id: String,
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -149,6 +162,8 @@ struct Report<'a> {
     presence: &'a str,
     sources: &'a [StoredSource],
     results: &'a [MarketResult],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<&'a PluginPlan>,
 }
 
 fn presence_name(p: RunnerPresence) -> &'static str {
@@ -183,6 +198,7 @@ fn exit_code(results: &[MarketResult]) -> i32 {
 struct Done {
     command: &'static str,
     results: Vec<MarketResult>,
+    plan: Option<PluginPlan>,
 }
 
 pub(crate) fn run_to(
@@ -202,6 +218,7 @@ pub(crate) fn run_to(
         MarketCommand::Add(a) => a.json,
         MarketCommand::List(a) => a.json,
         MarketCommand::Refresh(a) | MarketCommand::Remove(a) => a.json,
+        MarketCommand::Plan(a) => a.json,
         MarketCommand::Install(a) | MarketCommand::Update(a) | MarketCommand::Uninstall(a) => {
             a.json
         }
@@ -214,6 +231,7 @@ pub(crate) fn run_to(
         MarketCommand::Install(a) => ("install", a.ids.clone()),
         MarketCommand::Update(a) => ("update", a.ids.clone()),
         MarketCommand::Uninstall(a) => ("uninstall", a.ids.clone()),
+        MarketCommand::Plan(a) => ("plan", vec![a.id.clone()]),
     };
     // Usage errors never reach stdout.
     if let MarketCommand::Add(a) = &args.command {
@@ -239,9 +257,15 @@ pub(crate) fn run_to(
                 FULL_RUNNER_MSG,
             ));
         }
-        return emit(&Done { command, results }, env, &[], json, out);
+        let done = Done {
+            command,
+            results,
+            plan: None,
+        };
+        return emit(&done, env, &[], json, out);
     }
 
+    let mut plan = None;
     let results = match args.command {
         MarketCommand::Add(a) => add(&a.input, env, fetcher),
         MarketCommand::List(_) => Vec::new(),
@@ -250,9 +274,19 @@ pub(crate) fn run_to(
         MarketCommand::Install(a) => items(Kind::Install, &a.ids, a.accept_findings, env),
         MarketCommand::Update(a) => items(Kind::Update, &a.ids, a.accept_findings, env),
         MarketCommand::Uninstall(a) => items(Kind::Uninstall, &a.ids, false, env),
+        MarketCommand::Plan(a) => {
+            let (r, p) = plan_one(&a.id, env);
+            plan = p;
+            vec![r]
+        }
     };
     let sources = current_sources(env);
-    emit(&Done { command, results }, env, &sources, json, out)
+    let done = Done {
+        command,
+        results,
+        plan,
+    };
+    emit(&done, env, &sources, json, out)
 }
 
 fn emit(
@@ -269,6 +303,7 @@ fn emit(
             presence: presence_name(env.presence),
             sources,
             results: &done.results,
+            plan: done.plan.as_ref(),
         };
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
     } else {
@@ -320,6 +355,7 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
                     content_hash: p.content_hash,
                     accepted_findings: p.accepted_findings,
                     state: m.state,
+                    missing_clients: Vec::new(),
                 },
             )
         })
@@ -708,6 +744,116 @@ fn change_one(
     };
     r.message = mask(env, &r.message);
     r
+}
+
+/// Skill names already in `~/.agents/skills` (a link counts): installed
+/// alone, so a plugin never replaces them.
+fn shared_taken(env: &MarketEnv) -> std::collections::BTreeSet<String> {
+    let dir = env.home.join(".agents").join("skills");
+    let mut out = std::collections::BTreeSet::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if std::fs::symlink_metadata(e.path()).is_ok() {
+                if let Ok(n) = e.file_name().into_string() {
+                    out.insert(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `market plan`: reads the saved snapshot and this Mac's client folders,
+/// writes nothing (no `state.db`, no temp folder).
+fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
+    use MarketOutcome::*;
+    let _held = match lock(env, false) {
+        Lock::Held(l) => Some(l),
+        Lock::Absent => None,
+        Lock::Busy => return (fail(id, BUSY).remove(0), None),
+        Lock::Error(m) => {
+            return (
+                fail(
+                    id,
+                    format!("Could not take the Scenery lock: {m}. Nothing was changed."),
+                )
+                .remove(0),
+                None,
+            )
+        }
+    };
+    let sources = current_sources(env);
+    let Some((src, item)) = find(&sources, id) else {
+        return (MarketResult::new(id, NotFound, ITEM_NOT_FOUND), None);
+    };
+    if item.kind != "plugin" {
+        return (
+            MarketResult::new(
+                id,
+                NotSupported,
+                "Only a plugin can be planned. Install a skill with market install.",
+            ),
+            None,
+        );
+    }
+    if item.state == "not_supported" {
+        return (
+            MarketResult::new(
+                id,
+                NotSupported,
+                not_supported_message(item.reason.as_deref()),
+            ),
+            None,
+        );
+    }
+    let snapshot = store::snapshot_dir(env.root.as_std_path(), &src.id, &src.commit);
+    let planned = describe(&snapshot, src, item)
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|d| {
+            let hash = plugin_hash(&snapshot, &d).map_err(|e| format!("{e:#}"))?;
+            let check = plugin_check(&snapshot, &d);
+            Ok((d, hash, check))
+        });
+    let (desc, hash, check) = match planned {
+        Ok(t) => t,
+        Err(_) => {
+            return (
+                MarketResult::new(
+                    id,
+                    Failed,
+                    "The saved copy of this repository is missing or unreadable. Refresh it and try again.",
+                ),
+                None,
+            )
+        }
+    };
+    let taken = shared_taken(env);
+    let ctx = PlanCtx {
+        home: &env.home,
+        shared_taken: &taken,
+        installed: None,
+    };
+    let plan = plan_plugin(&desc, &hash, check, &ctx);
+    let mut r = MarketResult::new(
+        id,
+        Planned,
+        format!("Planned {}. Nothing was changed.", desc.name),
+    );
+    r.content_hash = Some(hash);
+    (r, Some(plan))
+}
+
+fn not_supported_message(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("invalid_name") => "This plugin's name cannot be used as an install name.",
+        Some("duplicate_name") => "Another plugin in this repository has the same name.",
+        Some("source_missing") => "This plugin's folder is missing or empty in the repository.",
+        Some("source_unreadable") => "Scenery could not read this plugin's files safely.",
+        Some("external_source") => {
+            "This plugin lives in another repository. Link that repository instead."
+        }
+        _ => "Scenery cannot install this item yet.",
+    }
 }
 
 fn not_linked(id: &str) -> MarketResult {

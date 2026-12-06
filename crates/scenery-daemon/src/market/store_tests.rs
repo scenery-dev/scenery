@@ -222,6 +222,7 @@ fn overlay_marks_installed_and_update_available() {
         content_hash: h.into(),
         accepted_findings: false,
         state: "managed".into(),
+        missing_clients: Vec::new(),
     };
     let same = info(item.content_hash.as_deref().unwrap());
     overlay_states(

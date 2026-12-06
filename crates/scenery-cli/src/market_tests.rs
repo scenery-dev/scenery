@@ -574,3 +574,107 @@ fn uninstall_then_reinstall() {
     let (_, v) = run(item_cmd("install", &[PROOFREAD], false), &e, &f);
     assert_eq!(v["results"][0]["result"], "installed", "{v}");
 }
+
+fn plan_args(id: &str) -> MarketArgs {
+    MarketArgs {
+        command: MarketCommand::Plan(PlanArgs {
+            id: id.into(),
+            json: true,
+        }),
+    }
+}
+
+fn plugin_fake() -> Fake {
+    Fake::with(&[
+        (
+            ".claude-plugin/marketplace.json",
+            r#"{"plugins":[{"name":"w","source":"./plugins/w"}]}"#,
+        ),
+        (
+            "plugins/w/.claude-plugin/plugin.json",
+            r#"{"name":"w","version":"1.2.0"}"#,
+        ),
+        ("plugins/w/commands/edit.md", "Edit.\n"),
+        (
+            "plugins/w/skills/proofread/SKILL.md",
+            "---\nname: proofread\ndescription: d\n---\nbody\n",
+        ),
+        (
+            "skills/notes/SKILL.md",
+            "---\nname: notes\ndescription: d\n---\nbody\n",
+        ),
+    ])
+}
+
+const PLUGIN_ID: &str = "market:o/r:plugin:w";
+
+#[test]
+fn plan_json_has_plan_and_planned_result() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".claude")).unwrap();
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    let (code, v) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["command"], "plan");
+    assert_eq!(v["results"][0]["result"], "planned");
+    let plan = &v["plan"];
+    assert_eq!(plan["name"], "w");
+    assert_eq!(plan["version"], "1.2.0");
+    assert_eq!(plan["clients"].as_array().unwrap().len(), 8);
+    assert_eq!(plan["clients"][0]["client"], "claude-code");
+    assert_eq!(plan["clients"][0]["summary"], "everything");
+    assert_eq!(plan["clients"][1]["summary"], "skills_only");
+    assert_eq!(plan["clients"][2]["summary"], "not_on_this_mac");
+}
+
+#[test]
+fn plan_of_skill_id_is_not_supported() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    let (code, v) = run(plan_args("market:o/r:skill:skills/notes"), &e, &f);
+    assert_eq!(code, 0);
+    assert_eq!(v["results"][0]["result"], "not_supported");
+    assert!(v.get("plan").is_none());
+    let (_, v) = run(plan_args("market:o/r:plugin:nope"), &e, &f);
+    assert_eq!(v["results"][0]["result"], "not_found");
+}
+
+fn listing(root: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let rel = e.path().strip_prefix(base).unwrap().display().to_string();
+            let md = std::fs::symlink_metadata(e.path()).unwrap();
+            out.push(format!("{rel}:{}", md.len()));
+            if md.is_dir() {
+                walk(base, &e.path(), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn plan_creates_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".claude")).unwrap();
+    let before = listing(t.path());
+    let (_, v) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(v["results"][0]["result"], "planned", "{v}");
+    assert_eq!(listing(t.path()), before);
+    assert!(!t.path().join("data/state.db").exists());
+    assert!(!t.path().join("data/market/tmp").exists());
+}

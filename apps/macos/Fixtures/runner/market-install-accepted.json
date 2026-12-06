@@ -135,7 +135,7 @@
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": null,
+          "content_hash": "f5a81875d66089dab6bb751d6001a9c3035f782595a9883565f1d79f9384cdd1",
           "contents": {
             "agents": 0,
             "commands": 1,
@@ -153,12 +153,12 @@
           "name": "writing",
           "path": "plugins/writing",
           "plugins": [],
-          "reason": "plugin_install_later",
+          "reason": null,
           "skills": [
             "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
           ],
           "source_kind": "folder",
-          "state": "contents_only"
+          "state": "available"
         },
         {
           "check": {

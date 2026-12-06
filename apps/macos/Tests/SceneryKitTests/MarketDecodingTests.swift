@@ -22,7 +22,7 @@ struct MarketDecodingTests {
         let source = try #require(report.sources.first)
         #expect(source.skillsFound == 3 && source.pluginsFound == 2 && !source.truncated)
         let plugin = try #require(source.items.first { $0.kind == "plugin" && $0.name == "writing" })
-        #expect(plugin.state == .contentsOnly && plugin.reason == "plugin_install_later")
+        #expect(plugin.state == .available && plugin.reason == nil && plugin.contentHash != nil)
         #expect(plugin.contents?.commands == 1 && plugin.contents?.skills == 1)
         #expect(plugin.skills == ["market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"])
         let external = try #require(source.items.compactMap(\.external).first)

@@ -1,9 +1,11 @@
 //! Repo marketplace (free mode): linked GitHub repos, their catalogs and
 //! skill installs. See `docs/superpowers/plans/2026-12-06-repo-marketplace-phase1.md`.
 
+pub mod adapters;
 pub mod catalog;
 pub mod fetch;
 pub mod input;
+pub mod plugin;
 pub mod store;
 
 use scenery_core::basic_check::Finding;
@@ -24,6 +26,7 @@ pub enum MarketOutcome {
     HasFindings,
     NameTaken,
     Changed,
+    Planned,
     NotSupported,
     NotFound,
     RepoNotFound,
@@ -42,6 +45,20 @@ pub struct MarketResult {
     pub inventory_id: Option<String>,
     pub content_hash: Option<String>,
     pub findings: Vec<Finding>,
+    /// Per-client outcomes of a plugin command.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<ClientResult>,
+}
+
+/// What one command did for one AI client.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientResult {
+    pub client: adapters::ClientId,
+    /// installed | partial | skipped | failed | removed | off | on | up_to_date
+    pub result: String,
+    pub reason: Option<String>,
+    pub message: String,
+    pub skipped: Vec<adapters::PartPlan>,
 }
 
 impl MarketResult {
@@ -53,6 +70,7 @@ impl MarketResult {
             inventory_id: None,
             content_hash: None,
             findings: Vec::new(),
+            clients: Vec::new(),
         }
     }
 }

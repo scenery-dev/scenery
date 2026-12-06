@@ -172,7 +172,7 @@ fn walk_skips_git_and_node_modules_and_stops_at_skills() {
 #[test]
 fn marketplace_source_forms() {
     let d = tempfile::tempdir().unwrap();
-    fs::create_dir_all(d.path().join("plugins/w")).unwrap();
+    write(d.path(), "plugins/w/commands/c.md", "c\n");
     write(
         d.path(),
         ".claude-plugin/marketplace.json",
@@ -188,8 +188,9 @@ fn marketplace_source_forms() {
     );
     let c = build(d.path());
     let p = |n: &str| by_id(&c, &format!("market:o/r:plugin:{n}"));
-    assert_eq!(p("folder").state, "contents_only");
-    assert_eq!(p("folder").reason.as_deref(), Some("plugin_install_later"));
+    assert_eq!(p("folder").state, "available");
+    assert_eq!(p("folder").reason, None);
+    assert!(p("folder").content_hash.is_some());
     assert_eq!(p("folder").source_kind.as_deref(), Some("folder"));
     assert_eq!(p("gh").state, "not_supported");
     assert_eq!(p("gh").reason.as_deref(), Some("external_source"));
@@ -446,4 +447,24 @@ fn an_oversize_skill_md_is_not_supported() {
     let a = by_id(&c, "market:o/r:skill:skills/a");
     assert_eq!(a.state, "not_supported");
     assert_eq!(a.reason.as_deref(), Some("skill_md_too_large"));
+}
+
+#[test]
+fn folder_plugin_is_available_with_hash() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w"},{"name":"empty","source":"./plugins/e"}]}"#,
+    );
+    write(d.path(), "plugins/w/skills/s/SKILL.md", "# s\n");
+    fs::create_dir_all(d.path().join("plugins/e")).unwrap();
+    let c = build(d.path());
+    let w = by_id(&c, "market:o/r:plugin:w");
+    assert_eq!(w.state, "available");
+    assert_eq!(w.reason, None);
+    assert_eq!(w.content_hash.as_deref().map(str::len), Some(64));
+    let e = by_id(&c, "market:o/r:plugin:empty");
+    assert_eq!(e.state, "not_supported");
+    assert_eq!(e.reason.as_deref(), Some("source_missing"));
 }

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::input::{parse_repo_input, RepoRef};
+use super::plugin::{describe_in, plugin_check, plugin_hash, DescribeError};
 
 pub const MAX_CATALOG_SKILLS: usize = 1000;
 pub const MAX_CATALOG_PLUGINS: usize = 500;
@@ -53,6 +54,11 @@ pub struct CatalogItem {
     pub skills: Vec<String>,
     pub mcp_servers: Vec<String>,
     pub installed: Option<InstalledInfo>,
+    /// A marketplace entry's component fields (`skills`, `commands`, `agents`,
+    /// `hooks`, `mcpServers`, `lspServers`, `strict`), kept verbatim; only set
+    /// on a folder plugin whose entry has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +86,9 @@ pub struct InstalledInfo {
     pub accepted_findings: bool,
     /// "managed" | "disabled"
     pub state: String,
+    /// Present clients that hold no record of this plugin (plugins only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_clients: Vec<String>,
 }
 
 struct SkillDir {
@@ -192,12 +201,49 @@ pub fn build_catalog(repo: &RepoRef, snapshot: &Path, skipped_links: &[String]) 
 
     let mut items = skills;
     items.extend(plugins.into_iter().map(|p| p.item));
+    resolve_folder_plugins(&id, snapshot, &mut items);
     Catalog {
         items,
         skills_found,
         plugins_found,
         truncated,
         warnings,
+    }
+}
+
+/// Decide each folder plugin: describable ones are `available` with their
+/// plugin hash and check, the rest `not_supported` with a reason.
+fn resolve_folder_plugins(id: &str, snapshot: &Path, items: &mut [CatalogItem]) {
+    for i in 0..items.len() {
+        if items[i].kind != "plugin" || items[i].state != "contents_only" {
+            continue;
+        }
+        let item = items[i].clone();
+        let reason = if item.id != format!("market:{id}:plugin:{}", item.name) {
+            Some("duplicate_name")
+        } else {
+            match describe_in(snapshot, id, "", &item, items) {
+                Ok(desc) => match plugin_hash(snapshot, &desc) {
+                    Ok(hash) => {
+                        let it = &mut items[i];
+                        it.check = plugin_check(snapshot, &desc);
+                        it.content_hash = Some(hash);
+                        it.state = "available".into();
+                        it.reason = None;
+                        None
+                    }
+                    Err(_) => Some("source_unreadable"),
+                },
+                Err(DescribeError::InvalidName) => Some("invalid_name"),
+                Err(DescribeError::NotAPlugin) => Some("source_missing"),
+                Err(DescribeError::External) => Some("external_source"),
+                Err(DescribeError::Unreadable(_)) => Some("source_unreadable"),
+            }
+        };
+        if let Some(r) = reason {
+            items[i].state = "not_supported".into();
+            items[i].reason = Some(r.into());
+        }
     }
 }
 
@@ -314,6 +360,7 @@ fn skill_item(
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         installed: None,
+        entry: None,
     }
 }
 
@@ -349,7 +396,7 @@ fn read_capped(path: &Path) -> Capped {
 }
 
 /// `Err(true)`: over the size cap; `Err(false)`: missing or not JSON.
-fn read_json_capped(path: &Path) -> Result<Value, bool> {
+pub(super) fn read_json_capped(path: &Path) -> Result<Value, bool> {
     match read_capped(path) {
         Capped::Text(t) => serde_json::from_str(&t).map_err(|_| false),
         Capped::TooBig => Err(true),
@@ -467,6 +514,7 @@ fn plugin_item(item_id: String, name: String, description: Option<String>) -> Ca
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         installed: None,
+        entry: None,
     }
 }
 
@@ -488,12 +536,7 @@ fn folder_plugin(
     item.source_kind = Some("folder".into());
     item.state = "contents_only".into();
     item.reason = Some("plugin_install_later".into());
-    let dir = if folder.is_empty() {
-        snapshot.to_path_buf()
-    } else {
-        snapshot.join(&folder)
-    };
-    item.check = check_tree_full(&dir);
+    let _ = snapshot;
     PluginDef {
         folder: Some(folder),
         explicit_skills,
@@ -543,6 +586,7 @@ fn marketplace_entry(
                     }
                 }
             };
+            def.item.entry = component_entry(e);
             // A folder plugin's own plugin.json can supply a description.
             if def.item.description.is_none() {
                 if let Some(folder) = &def.folder {
@@ -626,6 +670,25 @@ fn marketplace_entry(
     }
 }
 
+/// The component fields of a marketplace entry, verbatim; `None` when it has none.
+fn component_entry(e: &Value) -> Option<serde_json::Map<String, Value>> {
+    let mut m = serde_json::Map::new();
+    for k in [
+        "skills",
+        "commands",
+        "agents",
+        "hooks",
+        "mcpServers",
+        "lspServers",
+        "strict",
+    ] {
+        if let Some(v) = e.get(k) {
+            m.insert(k.to_string(), v.clone());
+        }
+    }
+    (!m.is_empty()).then_some(m)
+}
+
 fn github_repo_of(url: &str) -> Option<String> {
     let lower = url.to_lowercase();
     if !lower.contains("github.com") {
@@ -636,7 +699,7 @@ fn github_repo_of(url: &str) -> Option<String> {
 
 /// A marketplace folder source to a clean repo-relative path ("" is the
 /// root). `None` when it would leave the snapshot.
-fn normalise_folder(s: &str) -> Option<String> {
+pub(super) fn normalise_folder(s: &str) -> Option<String> {
     let mut parts = Vec::new();
     for c in Path::new(s).components() {
         match c {
@@ -649,7 +712,7 @@ fn normalise_folder(s: &str) -> Option<String> {
 }
 
 /// Join an explicit-skills entry (`./skills/x`) onto a plugin folder.
-fn join_rel(folder: &str, entry: &str) -> Option<String> {
+pub(super) fn join_rel(folder: &str, entry: &str) -> Option<String> {
     let rel = normalise_folder(entry)?;
     Some(match (folder.is_empty(), rel.is_empty()) {
         (true, _) => rel,
@@ -659,7 +722,7 @@ fn join_rel(folder: &str, entry: &str) -> Option<String> {
 }
 
 /// Is `path` equal to or under `folder` ("" is everything)?
-fn within(path: &str, folder: &str) -> bool {
+pub(super) fn within(path: &str, folder: &str) -> bool {
     folder.is_empty()
         || path == folder
         || path
