@@ -47,7 +47,8 @@ fn source_repo(entry: &Value) -> Option<String> {
     parse_repo_input(text).ok().map(|r| r.id().to_lowercase())
 }
 
-fn why_blocked(desc: &PluginDescription, home: &Path) -> Option<Blocked> {
+fn why_blocked(desc: &PluginDescription, ctx: &PlanCtx) -> Option<Blocked> {
+    let home = ctx.home;
     let claude = ClientId::ClaudeCode.config_dir(home);
     let ours = marketplace_name(&desc.repo);
     let plugins_dir = claude.join("plugins");
@@ -113,7 +114,7 @@ fn why_blocked(desc: &PluginDescription, home: &Path) -> Option<Blocked> {
     }
     in_use |= known.as_ref().is_some_and(|k| k.get(&ours).is_some());
     in_use |= fs::symlink_metadata(plugins_dir.join("marketplaces").join(&ours)).is_ok();
-    if in_use {
+    if in_use && !ctx.owned_marketplaces.contains(&ours) {
         return blocked(
             "name_in_use",
             "Claude Code already has a marketplace or plugin with Scenery's name for this repository, and Scenery did not create it. Scenery left it alone.",
@@ -135,7 +136,7 @@ impl ClientPlanner for ClaudeNativePlanner {
         let blocked = if installed {
             None
         } else {
-            why_blocked(desc, ctx.home)
+            why_blocked(desc, ctx)
         };
         let native = blocked.is_none();
         ClientPlan {

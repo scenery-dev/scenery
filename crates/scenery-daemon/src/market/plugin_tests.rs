@@ -270,3 +270,90 @@ fn plugin_check_includes_mcp_command_findings() {
 fn marketplace_name_is_lowercase_scn_owner_repo() {
     assert_eq!(marketplace_name("Acme/Tools"), "scn-acme-tools");
 }
+
+fn default_parts(root: &Path, base: &str) {
+    write(root, &format!("{base}commands/x.md"), "x\n");
+    write(root, &format!("{base}agents/a.md"), "a\n");
+    write(
+        root,
+        &format!("{base}hooks/hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
+    );
+    write(
+        root,
+        &format!("{base}.mcp.json"),
+        r#"{"s":{"command":"npx","args":["p"]}}"#,
+    );
+    write(root, &format!("{base}skills/a/SKILL.md"), "# a\n");
+}
+
+#[test]
+fn root_plugin_alone_is_copied_whole() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/plugin.json",
+        r#"{"name":"solo","version":"1.0.0"}"#,
+    );
+    default_parts(d.path(), "");
+    write(d.path(), "scripts/run.sh", "#!/bin/sh\n");
+    let p = desc(d.path(), "solo");
+    for f in [
+        ".claude-plugin/plugin.json",
+        "commands/x.md",
+        "hooks/hooks.json",
+        ".mcp.json",
+        "scripts/run.sh",
+        "skills/a/SKILL.md",
+    ] {
+        assert!(p.files.contains(&f.to_string()), "{f}");
+    }
+    assert_eq!(p.commands, vec!["x"]);
+    assert_eq!(p.hooks.len(), 1);
+    assert_eq!(p.mcp_servers.len(), 1);
+}
+
+#[test]
+fn shared_folder_strict_default_includes_default_component_dirs() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"a","source":"./","skills":["./skills/a"]},{"name":"b","source":"./","skills":["./skills/b"]}]}"#,
+    );
+    default_parts(d.path(), "");
+    write(d.path(), "skills/b/SKILL.md", "# b\n");
+    write(d.path(), "scripts/run.sh", "x");
+    let p = desc(d.path(), "a");
+    for f in [
+        "commands/x.md",
+        "agents/a.md",
+        "hooks/hooks.json",
+        ".mcp.json",
+        "skills/a/SKILL.md",
+    ] {
+        assert!(p.files.contains(&f.to_string()), "{f}");
+    }
+    assert!(!p
+        .files
+        .iter()
+        .any(|f| f.starts_with("scripts") || f.contains("skills/b")));
+    assert_eq!(p.commands, vec!["x"]);
+    assert_eq!(p.agents, vec!["a"]);
+    assert_eq!(p.hooks.len(), 1);
+    assert_eq!(p.mcp_servers.len(), 1);
+}
+
+#[test]
+fn strict_false_entry_gets_only_named_parts() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"a","source":"./","strict":false,"skills":["./skills/a"]}]}"#,
+    );
+    default_parts(d.path(), "");
+    let p = desc(d.path(), "a");
+    assert_eq!(p.files, vec!["skills/a/SKILL.md".to_string()]);
+    assert!(p.commands.is_empty() && p.hooks.is_empty() && p.mcp_servers.is_empty());
+}

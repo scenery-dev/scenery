@@ -157,14 +157,18 @@ pub(super) fn describe_in(
     };
     let entry = item.entry.clone().unwrap_or_default();
 
-    let dedicated = !folder.is_empty()
-        && !entry.contains_key("skills")
+    // A folder nothing else shares and no skills list narrows is copied whole
+    // (the repo root included).
+    let dedicated = !entry.contains_key("skills")
         && !siblings.iter().any(|o| {
             o.id != item.id
                 && o.kind == "plugin"
                 && o.source_kind.as_deref() == Some("folder")
                 && o.path == folder
         });
+
+    // Default component locations travel unless the entry says `strict: false`.
+    let defaults = dedicated || entry.get("strict").and_then(Value::as_bool) != Some(false);
 
     // Member skills.
     let mut skills: Vec<SkillPart> = Vec::new();
@@ -216,6 +220,11 @@ pub(super) fn describe_in(
         for s in &skills {
             add_tree(snapshot, &s.path, &mut files)?;
         }
+        if defaults {
+            for d in ["commands", "agents", "hooks", ".mcp.json", ".lsp.json"] {
+                add_tree(snapshot, &join_path(&folder, d), &mut files)?;
+            }
+        }
         for paths in named.values() {
             for p in paths {
                 let repo_rel = join_path(&folder, p);
@@ -235,11 +244,11 @@ pub(super) fn describe_in(
 
     // Parts.
     let in_dir = |rel: &str| dir.join(rel);
-    let commands = md_names(snapshot, &folder, dedicated, "commands", &named["commands"]);
-    let agents = md_names(snapshot, &folder, dedicated, "agents", &named["agents"]);
+    let commands = md_names(snapshot, &folder, defaults, "commands", &named["commands"]);
+    let agents = md_names(snapshot, &folder, defaults, "agents", &named["agents"]);
 
     let mut hook_values = Vec::new();
-    if dedicated {
+    if defaults {
         push_json_file(&in_dir("hooks/hooks.json"), &mut hook_values);
     }
     for src in [
@@ -256,7 +265,7 @@ pub(super) fn describe_in(
     let hooks = hooks_of(&hook_values);
 
     let mut mcp_values = Vec::new();
-    if dedicated {
+    if defaults {
         push_json_file(&in_dir(".mcp.json"), &mut mcp_values);
     }
     for src in [
@@ -273,7 +282,7 @@ pub(super) fn describe_in(
     let mcp_servers = mcp_of(&mcp_values);
 
     let mut lsp_values = Vec::new();
-    if dedicated {
+    if defaults {
         push_json_file(&in_dir(".lsp.json"), &mut lsp_values);
     }
     for src in [
@@ -451,12 +460,12 @@ fn add_tree(snapshot: &Path, rel: &str, out: &mut BTreeSet<String>) -> Result<()
 fn md_names(
     snapshot: &Path,
     folder: &str,
-    dedicated: bool,
+    defaults: bool,
     default_dir: &str,
     named: &[String],
 ) -> Vec<String> {
     let mut roots: Vec<String> = named.iter().map(|p| join_path(folder, p)).collect();
-    if dedicated {
+    if defaults {
         roots.push(join_path(folder, default_dir));
     }
     let mut found = BTreeSet::new();

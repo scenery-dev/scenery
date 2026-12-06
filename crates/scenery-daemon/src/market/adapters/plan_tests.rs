@@ -44,6 +44,7 @@ fn plan_with(home: &Path, d: &PluginDescription, taken: &[&str]) -> PluginPlan {
         &PlanCtx {
             home,
             shared_taken: &taken,
+            owned_marketplaces: &BTreeSet::new(),
             installed: None,
         },
     )
@@ -317,4 +318,30 @@ fn planning_writes_nothing() {
     let before = tree(h.path());
     let _ = plan_with(h.path(), &desc(), &["proofread"]);
     assert_eq!(tree(h.path()), before);
+}
+
+#[test]
+fn owned_marketplace_does_not_block_second_plugin() {
+    let h = tempfile::tempdir().unwrap();
+    let ours = marketplace_name("Owner/Repo");
+    write_json(
+        &h.path().join(".claude/settings.json"),
+        serde_json::json!({"extraKnownMarketplaces": {ours.clone(): {"source": {"source": "github", "repo": "owner/repo"}}}}),
+    );
+    let owned: BTreeSet<String> = [ours].into_iter().collect();
+    let taken = BTreeSet::new();
+    let p = plan_plugin(
+        &desc(),
+        "hash",
+        not_checked(),
+        &PlanCtx {
+            home: h.path(),
+            shared_taken: &taken,
+            owned_marketplaces: &owned,
+            installed: None,
+        },
+    );
+    let c = client(&p, ClientId::ClaudeCode);
+    assert!(c.blocked.is_none());
+    assert_eq!(c.delivery, Delivery::Native);
 }

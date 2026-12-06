@@ -170,6 +170,8 @@ pub struct PlanCtx<'a> {
     pub home: &'a Path,
     /// Skill names installed alone.
     pub shared_taken: &'a BTreeSet<String>,
+    /// Marketplace names Scenery created (its records own them).
+    pub owned_marketplaces: &'a BTreeSet<String>,
     pub installed: Option<&'a MarketPluginRecord>,
 }
 

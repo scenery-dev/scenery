@@ -831,6 +831,7 @@ fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
     let ctx = PlanCtx {
         home: &env.home,
         shared_taken: &taken,
+        owned_marketplaces: &Default::default(),
         installed: None,
     };
     let plan = plan_plugin(&desc, &hash, check, &ctx);
