@@ -860,3 +860,94 @@ fn no_empty_description_is_written_to_a_generated_plugin_json() {
     )));
     assert_eq!(pj, json!({"name": "scn-proof", "version": "1.0.0"}));
 }
+
+// ---- B3: only edits this attempt applied are rolled back
+
+#[test]
+fn a_failed_install_keeps_an_enabled_plugins_key_it_did_not_write() {
+    let e = env();
+    let first = e.apply("scn-proof", None, &real()).unwrap();
+    let mk = first.marketplace.clone().unwrap();
+    let key = format!("scn-proof-root@{M}");
+    let settings = e.claude("settings.json");
+    let before = dump(&e.home);
+    // Between the plan and the write the key appears (set to false): the write
+    // of `enabledPlugins` then fails with "already has", and rolling back must
+    // not take away what Scenery did not put there.
+    let (desc, st) = e.staged("scn-proof-root");
+    let ledger = first.ledger.clone();
+    let ctx = ApplyCtx {
+        home: &e.home,
+        now: NOW,
+        marketplace: Some(&mk),
+        ledger: &ledger,
+        hooks: &real(),
+    };
+    let err = apply_native(&ctx, &desc, &st, REPO, &mut |_| {
+        let mut doc = read(&settings);
+        doc["enabledPlugins"][&key] = json!(false);
+        fs::write(&settings, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(err, ApplyError::Failed { .. }), "{err:?}");
+    let now = read(&settings);
+    assert_eq!(now["enabledPlugins"][&key], json!(false), "{now}");
+    // Everything else the attempt wrote is gone again (only that key differs).
+    let mut after = dump(&e.home);
+    let mut was = before;
+    after.remove(".claude/settings.json");
+    was.remove(".claude/settings.json");
+    assert!(after == was, "the attempt left something behind");
+}
+
+// ---- B4: the record follows what the edits really did
+
+#[test]
+fn a_settings_file_made_between_the_plan_and_the_write_is_not_claimed() {
+    let e = env();
+    let (desc, st) = e.staged("scn-proof");
+    let ledger = CreatedLedger::default();
+    let ctx = ApplyCtx {
+        home: &e.home,
+        now: NOW,
+        marketplace: None,
+        ledger: &ledger,
+        hooks: &real(),
+    };
+    let settings = e.claude("settings.json");
+    let saved: std::cell::RefCell<Vec<ClaudeApplied>> = Default::default();
+    // Claude Code makes an empty settings.json after the plan, before the write.
+    let a = apply_native(&ctx, &desc, &st, REPO, &mut |a| {
+        saved.borrow_mut().push(a.clone());
+        if !settings.exists() {
+            fs::write(&settings, "{}").unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(!a.ledger.files.contains(&s(&settings)), "{:?}", a.ledger);
+    assert!(a
+        .record
+        .edits
+        .iter()
+        .chain(a.marketplace.iter().flat_map(|m| m.edits.iter()))
+        .filter(|ed| ed.file == s(&settings))
+        .all(|ed| !ed.created_file));
+    // The record on disk was brought up to date too.
+    let last = saved.borrow().last().cloned().unwrap();
+    assert_eq!(last.ledger, a.ledger);
+    assert_eq!(last.record, a.record);
+    // Removing the plugin and its marketplace leaves their empty file alone.
+    let mut ledger = a.ledger.clone();
+    let mut aside = Vec::new();
+    remove_native(&e.home, &a.record, &mut ledger, &mut aside).unwrap();
+    release_marketplace(
+        &e.home,
+        a.marketplace.as_ref().unwrap(),
+        &mut ledger,
+        &mut aside,
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap().trim(), "{}");
+}

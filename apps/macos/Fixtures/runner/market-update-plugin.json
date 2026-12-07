@@ -105,6 +105,7 @@
             "commit": "0123456789abcdef0123456789abcdef01234567",
             "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
             "inventory_id": "skill:shared:grabber",
+            "part_of": "market:scenery-fixtures/market-demo:plugin:risky",
             "state": "managed"
           },
           "kind": "skill",
@@ -139,6 +140,7 @@
             "commit": "89abcdef0123456789abcdef0123456789abcdef",
             "content_hash": "033ee0e58896a66f45335d412b3ed9c34535fcd761a073c072a2ccb20f7f22a4",
             "inventory_id": "skill:shared:proofread",
+            "part_of": "market:scenery-fixtures/market-demo:plugin:writing",
             "state": "managed"
           },
           "kind": "skill",

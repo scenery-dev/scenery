@@ -1060,6 +1060,20 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         "update_available",
         "{v}"
     );
+    // The plugin's own skill reads as installed with the plugin, naming it,
+    // and never as an update of its own.
+    let proofread = catalog_item(
+        &v,
+        &format!("market:{MARKET_REPO}:skill:plugins/writing/skills/proofread"),
+    );
+    assert_eq!(proofread["state"], "installed", "{proofread}");
+    assert_eq!(proofread["installed"]["part_of"], writing, "{proofread}");
+    assert!(
+        catalog_item(&v, &writing)["installed"]
+            .get("part_of")
+            .is_none(),
+        "{v}"
+    );
     let v = rec.capture(
         &home,
         "market-update-plugin.json",
@@ -1099,6 +1113,38 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     );
     assert_eq!(v["plan"]["clients"][0]["summary"], "blocked", "{v}");
     assert!(v["plan"]["clients"][0]["blocked"]["message"].is_string());
+
+    // Claude Code already has a plugin of that name from ANOTHER marketplace
+    // (whatever its source): blocked, naming it, so nothing runs twice.
+    let other = new_home(tmp_path, "plugin-blocked-other");
+    write(
+        &other.join(".claude/plugins/installed_plugins.json"),
+        &json!({"version": 2, "plugins": {"hooky@claude-plugins-official": [{"scope": "user"}]}})
+            .to_string(),
+    );
+    let (code, out, err) = rec.run(&other, &["market", "add", MARKET_REPO, "--json"]);
+    assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
+    let v = rec.capture(
+        &other,
+        "market-plan-blocked-other-marketplace.json",
+        &["market", "plan", &hooky, "--json"],
+        0,
+    );
+    let claude = &v["plan"]["clients"][0];
+    assert_eq!(claude["summary"], "blocked", "{v}");
+    assert_eq!(
+        claude["blocked"]["reason"], "installed_by_claude_code",
+        "{v}"
+    );
+    assert!(
+        claude["blocked"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("claude-plugins-official"),
+        "{v}"
+    );
+    assert_eq!(claude["starts_lsp"], json!([]), "{v}");
+    assert_eq!(claude["also_runs"], json!([]), "{v}");
     rec.market_origin = None;
 }
 

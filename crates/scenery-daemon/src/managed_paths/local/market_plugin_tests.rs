@@ -1497,3 +1497,215 @@ fn finder_noise_does_not_make_an_update_back_up_or_set_aside() {
     };
     assert_eq!(folders(&f), baseline_folders);
 }
+
+// ── B1: a part skill folder the user deleted by hand ─────────────────────────
+
+/// `rm -rf` the part skill's folder, or the whole shared skills folder.
+fn delete_part(f: &Fx, whole_folder: bool) {
+    let p = if whole_folder {
+        f.env.home.join(".agents")
+    } else {
+        f.env.agents("proof-skill")
+    };
+    fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn uninstall_after_the_part_folder_was_deleted_by_hand() {
+    for whole_folder in [false, true] {
+        let f = Fx::new(&[".claude", ".codex"]);
+        let before = snapshot(&f.env.home);
+        f.install("scn-proof");
+        delete_part(&f, whole_folder);
+        let r = f.uninstall("scn-proof");
+        assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+        assert_eq!(by(&r, ClientId::ClaudeCode).result, "removed");
+        assert_eq!(by(&r, ClientId::Codex).result, "removed");
+        assert!(row(&f.env, "proof-skill").is_none(), "no row is left");
+        assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+        assert!(gone(&f.env.agents("proof-skill")));
+        assert_eq!(f.backups_left(), 0);
+        // Records and disk agree, and the home is as it was.
+        let mut now = snapshot(&f.env.home);
+        let mut was = before.clone();
+        if whole_folder {
+            // The user removed `.agents` themselves.
+            was.retain(|k, _| !k.starts_with(".agents"));
+            now.retain(|k, _| !k.starts_with(".agents"));
+        }
+        assert_eq!(now, was);
+        assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::NotFound);
+    }
+}
+
+#[test]
+fn turn_off_and_on_after_the_part_folder_was_deleted_by_hand() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    delete_part(&f, false);
+    let key = format!("scn-proof@{M}");
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    assert_eq!(
+        json(&f.claude("settings.json"))["enabledPlugins"][&key],
+        false
+    );
+    assert_eq!(market_plugin_installs(&f.conn())[0].state, "disabled");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert_eq!(
+        json(&f.claude("settings.json"))["enabledPlugins"][&key],
+        true
+    );
+    // Turning on puts nothing back; the plugin is on and records agree.
+    assert!(gone(&f.env.agents("proof-skill")));
+    assert_eq!(market_plugin_installs(&f.conn())[0].state, "managed");
+    assert!(market_plugin_installs(&f.conn())[0]
+        .record
+        .clients
+        .iter()
+        .all(|c| c.enabled));
+}
+
+#[test]
+fn update_puts_back_a_part_folder_the_user_deleted() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    delete_part(&f, true);
+    change_proof_skill(&f, "Say proof two.");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    let skill = f.env.agents("proof-skill").join("SKILL.md");
+    assert!(fs::read_to_string(skill).unwrap().contains("proof two"));
+    let row = row(&f.env, "proof-skill").unwrap();
+    assert_eq!(row.state, "managed");
+    assert_eq!(
+        market_plugin_installs(&f.conn())[0].record.shared_skills,
+        ["proof-skill"]
+    );
+    // And it uninstalls normally afterwards.
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(f.market_rows().is_empty());
+}
+
+// ── B2: a part skill is not updated alone ────────────────────────────────────
+
+#[test]
+fn a_part_skill_is_not_updated_on_its_own() {
+    use super::market_install::{update_market_skill, MarketInstallRequest};
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    let dir = f.snap.join("plugins/scn-proof/skills/proof-skill");
+    let item = format!(
+        "market:{}/{}:skill:plugins/scn-proof/skills/proof-skill",
+        fx::OWNER,
+        fx::REPO
+    );
+    let req = MarketInstallRequest {
+        item_id: &item,
+        repo: "scenery-proof/proof-repo",
+        commit: "newer",
+        install_name: "proof-skill",
+        staged_from: &dir,
+        expected_hash: "a different hash",
+        accept_findings: false,
+        part_of: None,
+    };
+    let before = snapshot(&f.env.home);
+    let r = update_market_skill(&f.env.state, &f.env.home, &req);
+    assert_eq!(r.result, MarketOutcome::NotSupported, "{}", r.message);
+    assert_eq!(
+        r.message,
+        "This skill belongs to the plugin scn-proof; turn the plugin off or remove it instead."
+    );
+    assert_eq!(r.inventory_id.as_deref(), Some("skill:shared:proof-skill"));
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+// ── B5: Claude Code is never left pointing at a missing cache ────────────────
+
+#[test]
+fn failed_same_version_update_never_leaves_claude_code_without_its_cache() {
+    for step in 0..=4u8 {
+        let f = Fx::new(&[".claude"]);
+        f.install("scn-proof");
+        let cache = f.claude(&format!("plugins/cache/{M}/scn-proof/1.0.0"));
+        // An edit of the user's: the update sets this folder aside first.
+        fs::write(cache.join("commands/proof-cmd.md"), "edited cache\n").unwrap();
+        change_proof_skill(&f, "Say proof two.");
+        let r = f.update_hooked("scn-proof", &hooks_with_fail(step));
+        assert_eq!(
+            r.result,
+            MarketOutcome::Failed,
+            "step {step}: {}",
+            r.message
+        );
+        // The path installed_plugins.json names holds a whole plugin.
+        let installed = json(&f.claude("plugins/installed_plugins.json"));
+        let key = format!("scn-proof@{M}");
+        let path = installed["plugins"][&key][0]["installPath"]
+            .as_str()
+            .unwrap();
+        assert_eq!(Path::new(path), cache.as_path(), "step {step}");
+        assert!(
+            cache.join(".claude-plugin/plugin.json").is_file()
+                && cache.join("skills/proof-skill/SKILL.md").is_file(),
+            "step {step}: the cache is missing or incomplete"
+        );
+        // The user's edited copy is still kept.
+        let kept = restored_dirs(&f, "scn-proof-cache");
+        assert_eq!(kept.len(), 1, "step {step}: {kept:?}");
+        assert!(f.staging_left().is_empty(), "step {step}");
+        // Uninstall still works from here.
+        let u = f.uninstall("scn-proof");
+        assert_eq!(
+            u.result,
+            MarketOutcome::Uninstalled,
+            "step {step}: {}",
+            u.message
+        );
+    }
+}
+
+// ── B6: honest results and versions ──────────────────────────────────────────
+
+#[test]
+fn uninstall_reports_failed_for_clients_whose_skills_could_not_be_removed() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    // The skill's folder is now a plain file: Scenery cannot remove it.
+    let p = f.env.agents("proof-skill");
+    fs::remove_dir_all(&p).unwrap();
+    fs::write(&p, "not a folder").unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "failed", "{codex:?}");
+    assert!(codex.message.contains("proof-skill"), "{}", codex.message);
+    // Claude Code was taken out; the record is kept for another try.
+    assert_eq!(by(&r, ClientId::ClaudeCode).result, "removed");
+    assert_eq!(market_plugin_installs(&f.conn()).len(), 1);
+}
+
+#[test]
+fn a_failed_skill_phase_does_not_move_the_recorded_version() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    assert_eq!(market_plugin_installs(&f.conn())[0].record.version, "1.0.0");
+    add_new_skills(&f);
+    write(
+        &f.snap.join("plugins/scn-proof/.claude-plugin/plugin.json"),
+        r#"{"name":"scn-proof","version":"1.1.0","description":"Proof plugin with every part"}"#,
+    );
+    let mut hooks = PluginHooks::real();
+    hooks.skill_gate = Box::new(|i| if i == 1 { StepHook::Fail } else { StepHook::Go });
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert_eq!(rec.version, "1.0.0", "the skills are still the old ones");
+    // Updating again, with nothing in the way, moves it.
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert_eq!(market_plugin_installs(&f.conn())[0].record.version, "1.1.0");
+}

@@ -820,7 +820,23 @@ pub(super) fn update_with(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    update_locked_with(&ready.locked(state, home), req, hooks)
+    let ctx = ready.locked(state, home);
+    // A skill that came with a plugin is updated with the plugin, never alone.
+    if let Ok(Some(row)) = local_state::get(ctx.conn, &row_id(slug)) {
+        if let Some(plugin) = market_of(&row)
+            .filter(|m| m.item_id == id)
+            .and_then(|m| m.part_of)
+        {
+            let mut r = result(
+                id,
+                MarketOutcome::NotSupported,
+                super::ops::part_message(&plugin),
+            );
+            r.inventory_id = Some(row_id(slug));
+            return r;
+        }
+    }
+    update_locked_with(&ctx, req, hooks)
 }
 
 /// [`update_market_skill`] for a caller that already holds the command lock
@@ -1096,9 +1112,24 @@ pub(super) fn uninstall_locked(ctx: &Locked, item_slug: &str) -> MarketResult {
     } else {
         canonical_path(ctx.home, item_slug)
     };
-    let unedited = survey_full(&tree).is_ok_and(|sv| sv.tree_hash == prov.content_hash)
-        && prov.edited_backups.is_empty();
-    let r = super::ops::run_command_locked(ctx, &id, super::remove::remove);
+    // A folder the user deleted by hand counts as already removed.
+    let missing =
+        fs::symlink_metadata(&tree).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let unedited = if missing {
+        prov.edited_backups.is_empty()
+    } else {
+        survey_full(&tree).is_ok_and(|sv| sv.tree_hash == prov.content_hash)
+            && prov.edited_backups.is_empty()
+    };
+    let r = super::ops::run_command_locked(
+        ctx,
+        &id,
+        if missing {
+            super::remove::remove_missing
+        } else {
+            super::remove::remove
+        },
+    );
     let mut out = result(
         &prov.item_id,
         match r.result {
@@ -1114,6 +1145,21 @@ pub(super) fn uninstall_locked(ctx: &Locked, item_slug: &str) -> MarketResult {
         forget_removed_part(ctx, &id, &prov);
     }
     out
+}
+
+/// Is the folder of the market skill `slug` gone from where its row says it
+/// lives (`~/.agents/skills/<slug>` when on, Scenery's turned-off folder when
+/// off)? False when there is no such skill.
+pub(super) fn tree_missing(ctx: &Locked, slug: &str) -> bool {
+    let Ok(Some(row)) = local_state::get(ctx.conn, &row_id(slug)) else {
+        return false;
+    };
+    let tree = match row.state.as_str() {
+        "managed" => canonical_path(ctx.home, slug),
+        "disabled" => ctx.state.root_dir.as_std_path().join("disabled").join(slug),
+        _ => return false,
+    };
+    fs::symlink_metadata(&tree).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Drop the backups and the `removed` row of a part skill that was removed

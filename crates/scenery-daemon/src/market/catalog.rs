@@ -89,6 +89,11 @@ pub struct InstalledInfo {
     /// Present clients that hold no record of this plugin (plugins only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_clients: Vec<String>,
+    /// Skills only: the catalog id of the plugin this copy was installed with
+    /// (`market:<owner/repo>:plugin:<name>`). Such a skill is installed with the
+    /// plugin, not alone. Omitted for a skill installed alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 
 struct SkillDir {

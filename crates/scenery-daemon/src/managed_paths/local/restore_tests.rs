@@ -1011,6 +1011,31 @@ mod plugins {
     }
 
     #[test]
+    fn restore_after_a_part_folder_was_deleted_by_hand() {
+        let w = World::new(&[".codex"]);
+        put(&w.claude("settings.json"), "{\n  \"theme\": \"dark\"\n}\n");
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        fs::remove_dir_all(w.env.agents("proof-skill")).unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(
+            w.result(&rep, &pid("scn-proof", M)).result,
+            LocalOutcome::Removed
+        );
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        let mut now = snapshot(&w.env.home);
+        now.retain(|k, _| !k.starts_with(".agents"));
+        let mut was = before;
+        was.retain(|k, _| !k.starts_with(".agents"));
+        assert_eq!(now, was);
+    }
+
+    #[test]
     fn restore_creates_no_file_that_was_absent_and_deletes_files_it_created() {
         let w = World::new(&[".claude", ".codex"]);
         let before = snapshot(&w.env.home);

@@ -261,7 +261,11 @@ pub fn overlay_states(
                 continue;
             }
             if let Some((_, info)) = installs.iter().find(|(id, _)| *id == item.id) {
-                item.state = if item.content_hash.as_deref() == Some(info.content_hash.as_str()) {
+                // A skill installed with a plugin follows the plugin: it has no
+                // update of its own.
+                item.state = if info.part_of.is_some()
+                    || item.content_hash.as_deref() == Some(info.content_hash.as_str())
+                {
                     "installed"
                 } else {
                     "update_available"

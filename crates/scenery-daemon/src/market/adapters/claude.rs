@@ -16,7 +16,7 @@ use super::{
 };
 use crate::managed_paths::local::fsops::{remove_any, set_aside_dir};
 use crate::managed_paths::local::json_edit::{
-    delete_if_empty_object, edit_file, edit_text, read_member, EditError, MemberEdit,
+    delete_if_empty_object, edit_file, edit_text, read_member, EditError, EditOutcome, MemberEdit,
 };
 use crate::managed_paths::plugin_marketplace::{
     copy_dir_recursive, installed_plugin_entry, known_marketplace_entry, settings_marketplace_entry,
@@ -443,11 +443,12 @@ impl Planner<'_> {
         })
     }
 
-    /// A version seed insert: ledger only, no record edit.
-    fn seed_version(&mut self, file: &Path) -> Result<(), ApplyError> {
-        self.insert(file, &["version"], &json!(2))?;
+    /// A version seed insert: ledger only, no record edit (the edit is
+    /// returned so the real outcome can be reconciled with it).
+    fn seed_version(&mut self, file: &Path) -> Result<ConfigEdit, ApplyError> {
+        let ed = self.insert(file, &["version"], &json!(2))?;
         self.ledger.seeded_version.insert(s(file));
-        Ok(())
+        Ok(ed)
     }
 }
 
@@ -542,13 +543,94 @@ fn make_dirs(dirs: &[PathBuf]) -> Result<(), ApplyError> {
     Ok(())
 }
 
-fn write_edit(home: &Path, ed: &ConfigEdit) -> Result<(), ApplyError> {
-    let EditOp::InsertMember { path, value, .. } = &ed.op;
+/// What a planned edit really did, in the order the edits were made.
+type EditLog = Vec<(ConfigEdit, EditOutcome)>;
+
+/// Make one planned insert and log what it really did. A failure that wrote
+/// nothing logs nothing, so a rollback never takes back a member that was
+/// there before; `VerifyFailed` comes after the write, so it is logged.
+fn write_edit(home: &Path, ed: &ConfigEdit, log: &mut EditLog) -> Result<(), ApplyError> {
+    let EditOp::InsertMember {
+        path,
+        value,
+        created_parents,
+    } = &ed.op;
     let p: Vec<&str> = path.iter().map(String::as_str).collect();
     let file = Path::new(&ed.file);
-    edit_file(file, &MemberEdit::Insert { path: &p, value }, true, &|_| {})
-        .map(|_| ())
-        .map_err(|e| edit_failure(home, file, e))
+    match edit_file(file, &MemberEdit::Insert { path: &p, value }, true, &|_| {}) {
+        Ok(o) => {
+            log.push((ed.clone(), o));
+            Ok(())
+        }
+        Err(e) => {
+            if e == EditError::VerifyFailed {
+                log.push((
+                    ed.clone(),
+                    EditOutcome {
+                        changed: true,
+                        created_file: ed.created_file,
+                        created_parents: *created_parents,
+                        file_now_empty: false,
+                    },
+                ));
+            }
+            Err(edit_failure(home, file, e))
+        }
+    }
+}
+
+/// Bring a planned record and ledger in line with what the edits really did
+/// (a file or parent Claude Code made between the plan and the write was not
+/// made by Scenery, and one that was gone was). Returns whether anything
+/// changed.
+fn reconcile(a: &mut ClaudeApplied, log: &EditLog) -> bool {
+    let mut changed = false;
+    for (planned, o) in log {
+        let EditOp::InsertMember {
+            path,
+            created_parents,
+            ..
+        } = &planned.op;
+        if o.created_file == planned.created_file && o.created_parents == *created_parents {
+            continue;
+        }
+        changed = true;
+        let file = &planned.file;
+        if planned.created_file && !o.created_file {
+            a.ledger.files.remove(file);
+        } else if !planned.created_file && o.created_file {
+            a.ledger.files.insert(file.clone());
+        }
+        let last = path.len().saturating_sub(1);
+        for idx in last.saturating_sub(*created_parents)..last {
+            a.ledger
+                .members
+                .remove(&(file.clone(), path[..=idx].to_vec()));
+        }
+        for idx in last.saturating_sub(o.created_parents)..last {
+            a.ledger
+                .members
+                .insert((file.clone(), path[..=idx].to_vec()));
+        }
+        let same = |e: &ConfigEdit| {
+            e.file == planned.file
+                && matches!(&e.op, EditOp::InsertMember { path: p, .. } if p == path)
+        };
+        let fix = |e: &mut ConfigEdit| {
+            if same(e) {
+                e.created_file = o.created_file;
+                let EditOp::InsertMember {
+                    created_parents, ..
+                } = &mut e.op;
+                *created_parents = o.created_parents;
+            }
+        };
+        a.record.edits.iter_mut().for_each(fix);
+        if let Some(mk) = a.marketplace.as_mut() {
+            mk.edits.iter_mut().for_each(fix);
+        }
+    }
+    changed
 }
 
 /// Write a `plugin.json` into `staged` when the plugin has none (and its
@@ -671,9 +753,11 @@ pub fn apply_native(
         )?);
     }
     let seed = pl.was_blank_or_absent(&installed_file)?;
-    if seed {
-        pl.seed_version(&installed_file)?;
-    }
+    let seed_edit = if seed {
+        Some(pl.seed_version(&installed_file)?)
+    } else {
+        None
+    };
     cl_edits.push(pl.insert(&installed_file, &["plugins", &key], &installed_value)?);
     cl_edits.push(pl.insert(&settings_file, &["enabledPlugins", &key], &json!(true))?);
     let mut ledger = pl.ledger;
@@ -733,13 +817,14 @@ pub fn apply_native(
 
     // -- The writes. --
     let mut undo: Vec<Undo> = Vec::new();
+    let mut log: EditLog = Vec::new();
     let result = write_all(
         ctx,
         &home,
         &applied,
         WriteArgs {
             created_mk,
-            seed,
+            seed: seed_edit.as_ref(),
             mk_dir: &mk_dir,
             listing: &listing,
             initial_listing: &initial_listing,
@@ -758,15 +843,34 @@ pub fn apply_native(
             installed_value: &installed_value,
         },
         &mut undo,
+        &mut log,
     );
+    // What the edits really did (a file Claude Code made after the plan is not
+    // Scenery's) is what the record and the ledger say from here on.
+    let mut done = applied;
+    let changed = reconcile(&mut done, &log);
     match result {
-        Ok(()) => Ok(applied),
+        Ok(()) => {
+            if changed {
+                if let Err(e) = persist(&done) {
+                    run_undo(undo);
+                    let mut ledger = done.ledger.clone();
+                    roll_back_edits(&home, &log, &mut ledger, &mut Vec::new());
+                    sweep_dirs(&home, &mut ledger);
+                    return Err(failed(format!(
+                        "Scenery could not save its record, so the install was taken back: {e:#}"
+                    )));
+                }
+            }
+            Ok(done)
+        }
         Err(ApplyError::Crash) => Err(ApplyError::Crash),
         Err(e) => {
             run_undo(undo);
-            let mut ledger = applied.ledger.clone();
+            let mut ledger = done.ledger.clone();
             let mut errors = Vec::new();
-            roll_back_edits(&home, &applied, &mut ledger, &mut errors);
+            roll_back_edits(&home, &log, &mut ledger, &mut errors);
+            sweep_dirs(&home, &mut ledger);
             Err(e)
         }
     }
@@ -774,7 +878,8 @@ pub fn apply_native(
 
 struct WriteArgs<'a> {
     created_mk: bool,
-    seed: bool,
+    /// The edit that seeds `version` in the installed-plugins registry.
+    seed: Option<&'a ConfigEdit>,
     mk_dir: &'a Path,
     listing: &'a Path,
     initial_listing: &'a [u8],
@@ -799,6 +904,7 @@ fn write_all(
     applied: &ClaudeApplied,
     a: WriteArgs,
     undo: &mut Vec<Undo>,
+    log: &mut EditLog,
 ) -> Result<(), ApplyError> {
     let wfail = |what: &str, e: &dyn std::fmt::Display| failed(format!("Could not {what}: {e}."));
     // 1. The marketplace, when Scenery has none for this repo yet.
@@ -816,7 +922,7 @@ fn write_all(
         write_atomic(a.listing, a.initial_listing, Some(0o644))
             .map_err(|e| wfail("write the marketplace", &e))?;
         for ed in &mk.edits {
-            write_edit(home, ed)?;
+            write_edit(home, ed, log)?;
         }
     }
     gate(ctx, 1)?;
@@ -862,23 +968,14 @@ fn write_all(
     gate(ctx, 3)?;
 
     // 4. The installed-plugins registry.
-    if a.seed {
-        edit_file(
-            a.installed_file,
-            &MemberEdit::Insert {
-                path: &["version"],
-                value: &json!(2),
-            },
-            true,
-            &|_| {},
-        )
-        .map_err(|e| edit_failure(home, a.installed_file, e))?;
+    if let Some(seed) = a.seed {
+        write_edit(home, seed, log)?;
     }
-    write_edit(home, &applied.record.edits[0])?;
+    write_edit(home, &applied.record.edits[0], log)?;
     gate(ctx, 4)?;
 
     // 5. Enable it.
-    write_edit(home, &applied.record.edits[1])?;
+    write_edit(home, &applied.record.edits[1], log)?;
     (ctx.hooks.settings_post_write)(a.settings_file);
     gate(ctx, 5)?;
 
@@ -912,26 +1009,20 @@ fn write_all(
     Ok(())
 }
 
-/// Undo every recorded edit of a failed install, then sweep the folders it made.
+/// Take back the edits a failed install really made (the log), newest first.
+/// An edit that wrote nothing (the member was already there) is not in it, so
+/// it is never taken away.
 fn roll_back_edits(
     home: &Path,
-    a: &ClaudeApplied,
+    log: &EditLog,
     ledger: &mut CreatedLedger,
     errors: &mut Vec<String>,
 ) {
-    for ed in a.record.edits.iter().rev() {
+    for (ed, _) in log.iter().rev() {
         if let Err(m) = undo_edit(home, ed, ledger) {
             errors.push(m);
         }
     }
-    if let Some(mk) = &a.marketplace {
-        for ed in mk.edits.iter().rev() {
-            if let Err(m) = undo_edit(home, ed, ledger) {
-                errors.push(m);
-            }
-        }
-    }
-    sweep_dirs(home, ledger);
 }
 
 // ── Removal ──────────────────────────────────────────────────────────────────
@@ -1292,7 +1383,7 @@ pub fn set_native_enabled(home: &Path, rec: &mut ClientRecord, on: bool) -> Resu
 pub struct UpdateCtx<'a> {
     pub home: &'a Path,
     pub now: &'a str,
-    /// Scenery's own scratch folder (`<data>/market/tmp`): the new copies are
+    /// Scenery's own scratch folder (`<data>/market/plugin-tmp`): the new copies are
     /// built there and the old ones are parked there while they are swapped.
     pub scratch: &'a Path,
     /// Test seam: `after_step` is called after each of the steps 1..=4.
@@ -1626,6 +1717,21 @@ fn update_native_inner(
             run_undo(undo);
             let _ = remove_any(&parked);
             let _ = remove_any(&fresh);
+            // The cache folder the registry points at must be there. The user's
+            // changed copy was set aside before the swap began, so after the
+            // undo it can be gone: put back what Scenery wrote (the marketplace
+            // copy, when it still is that), else the complete new content.
+            if !present(&old_cache) {
+                let from = if present(&plugin_src) && matches_record(&rec.files, &plugin_src) {
+                    plugin_src.as_path()
+                } else {
+                    staged
+                };
+                let _ = fs::create_dir_all(&cache_name);
+                if copy_dir_recursive(from, &old_cache).is_err() {
+                    let _ = remove_any(&old_cache);
+                }
+            }
             Err(e)
         }
     }

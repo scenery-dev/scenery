@@ -457,6 +457,16 @@
   },
   {
     "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:hooky",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-blocked-other-marketplace.json"
+  },
+  {
+    "argv": [
       "local",
       "manage",
       "--from",

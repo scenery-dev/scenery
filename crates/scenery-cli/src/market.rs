@@ -358,9 +358,15 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
                 accepted_findings: p.record.provenance.accepted_findings,
                 state: p.state,
                 missing_clients: missing,
+                part_of: None,
             },
         )
     });
+    // A part skill names its plugin by row id; the catalog knows it by item id.
+    let plugin_items: std::collections::BTreeMap<String, String> = market_plugin_installs(&conn)
+        .into_iter()
+        .map(|p| (p.row_id, p.record.provenance.item_id))
+        .collect();
     market_installs(&conn)
         .into_iter()
         .map(|m| {
@@ -374,6 +380,10 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
                     accepted_findings: p.accepted_findings,
                     state: m.state,
                     missing_clients: Vec::new(),
+                    part_of: p
+                        .part_of
+                        .as_ref()
+                        .map(|r| plugin_items.get(r).unwrap_or(r).clone()),
                 },
             )
         })

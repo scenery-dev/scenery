@@ -223,6 +223,7 @@ fn overlay_marks_installed_and_update_available() {
         accepted_findings: false,
         state: "managed".into(),
         missing_clients: Vec::new(),
+        part_of: None,
     };
     let same = info(item.content_hash.as_deref().unwrap());
     overlay_states(
@@ -319,6 +320,7 @@ fn overlay_marks_plugins_installed_and_update_available() {
         accepted_findings: false,
         state: state.into(),
         missing_clients: vec!["codex".into()],
+        part_of: None,
     };
     overlay_states(
         &mut sources,
@@ -347,4 +349,43 @@ fn clear_tmp_leaves_plugin_scratch_alone() {
     add_or_refresh(&root, &repo(), &f, NOW).unwrap();
     assert!(!ours.exists(), "market/tmp is cleared");
     assert_eq!(fs::read_to_string(plugin.join("cache")).unwrap(), "parked");
+}
+
+#[test]
+fn overlay_does_not_treat_a_part_skill_as_a_standalone_install() {
+    let (d, root) = root();
+    let f = Fake::new(C1, plugin_tar());
+    add_or_refresh(&root, &repo(), &f, NOW).unwrap();
+    let home = d.path().join("home");
+    let mut sources = load_sources(&root).unwrap();
+    let ix = sources[0]
+        .items
+        .iter()
+        .position(|i| i.kind == "skill")
+        .unwrap();
+    let id = sources[0].items[ix].id.clone();
+    let info = |part_of: Option<&str>| InstalledInfo {
+        inventory_id: "skill:shared:s".into(),
+        commit: C1.into(),
+        content_hash: "an older hash".into(),
+        accepted_findings: false,
+        state: "managed".into(),
+        missing_clients: Vec::new(),
+        part_of: part_of.map(str::to_string),
+    };
+    // Alone, a differing hash is an update.
+    overlay_states(&mut sources, &home, &[(id.clone(), info(None))]);
+    assert_eq!(sources[0].items[ix].state, "update_available");
+    let json = serde_json::to_value(&sources[0].items[ix]).unwrap();
+    assert!(json["installed"].get("part_of").is_none(), "{json}");
+    // With a plugin it is installed with the plugin: never an update of its own.
+    sources[0].items[ix].state = "available".into();
+    overlay_states(
+        &mut sources,
+        &home,
+        &[(id, info(Some("market:o/r:plugin:w")))],
+    );
+    assert_eq!(sources[0].items[ix].state, "installed");
+    let json = serde_json::to_value(&sources[0].items[ix]).unwrap();
+    assert_eq!(json["installed"]["part_of"], "market:o/r:plugin:w");
 }

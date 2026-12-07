@@ -29,15 +29,15 @@
 //! record to a closure that saves it before the first write), then the shared
 //! skills. A failure undoes what that step did; a shared skill failure fails
 //! every non-Claude client and keeps Claude Code. The plugin is staged in
-//! `<data>/market/tmp/plugin-<token>`, never inside a client folder, and that
+//! `<data>/market/plugin-tmp/plugin-<token>`, never inside a client folder, and that
 //! folder is removed on every path.
 //!
 //! Every function here runs under the free-mode command lock.
 
 use super::fsops::{back_up_local, remove_any, sync_dir_modes};
 use super::market_install::{
-    install_locked, open_locked, part_created_dirs, remove_dirs_if_empty, uninstall_locked,
-    update_locked, MarketInstallRequest,
+    install_locked, open_locked, part_created_dirs, remove_dirs_if_empty, tree_missing,
+    uninstall_locked, update_locked, MarketInstallRequest,
 };
 use super::ops::{parse_record, run_command_locked};
 use super::paths::{mask, tilde};
@@ -1395,6 +1395,18 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
         &row.item.id,
         &with_parts_on_disk(ctx.conn, &row.item.id, &rec.shared_skills),
     );
+    // The other clients' skills live in those folders: a client is "removed"
+    // only when its skills really were.
+    if !part_errs.is_empty() {
+        let why = mask(home, &part_errs.join(" "));
+        for c in clients
+            .iter_mut()
+            .filter(|c| c.client != ClientId::ClaudeCode)
+        {
+            c.result = "failed".into();
+            c.message = format!("Its skills could not be removed: {why}");
+        }
+    }
     errs.extend(part_errs);
     if errs.is_empty() {
         if let Err(e) = release_if_unused(
@@ -2002,6 +2014,18 @@ fn update_locked_plugin(
             if ours_already {
                 // A skill of this plugin that is already there (adopted when the
                 // record had lost it): updated, or put back when it is gone.
+                // A folder the user deleted by hand is dropped first so it can
+                // be put back from the snapshot.
+                if tree_missing(ctx, &s.name) {
+                    let r = uninstall_locked(ctx, &s.name);
+                    if !matches!(
+                        r.result,
+                        MarketOutcome::Uninstalled | MarketOutcome::NotFound
+                    ) {
+                        skill_error = Some(r.message);
+                        break;
+                    }
+                }
                 let r = update_locked(ctx, &req_s);
                 match r.result {
                     MarketOutcome::Updated | MarketOutcome::UpToDate => kept.push(s.name.clone()),
@@ -2102,9 +2126,9 @@ fn update_locked_plugin(
 
     // The record catches up only when everything worked, so a failed part is
     // tried again by the next update.
-    rec.version = desc.version.clone();
     let problem = skill_error.clone().or(claude_problem);
     if problem.is_none() {
+        rec.version = desc.version.clone();
         rec.provenance = new_prov;
         rec.parts = Some(PluginParts::of(desc));
     } else {
@@ -2202,6 +2226,8 @@ pub fn set_market_plugin_enabled(
             .map(|r| r.state);
         match (state_now.as_deref(), on) {
             (Some("disabled"), false) | (Some("managed"), true) => {}
+            // A folder the user deleted by hand has nothing to move.
+            (Some("managed"), false) | (Some("disabled"), true) if tree_missing(&ctx, &slug) => {}
             (Some("managed"), false) => {
                 let r = run_command_locked(&ctx, &id, toggle::disable);
                 if r.result != LocalOutcome::Disabled {

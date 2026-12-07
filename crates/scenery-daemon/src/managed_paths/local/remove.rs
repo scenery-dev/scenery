@@ -187,6 +187,46 @@ pub(super) fn remove(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult 
     }
 }
 
+/// Remove a `managed` or `disabled` skill whose folder is already gone (the
+/// user deleted it, or the whole shared skills folder). There is nothing to
+/// back up or delete: the marker row, a leftover link of ours and the row are
+/// settled the way [`remove`] settles them, so the skill counts as removed.
+pub(super) fn remove_missing(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult {
+    let from = ctx.row.state.clone();
+    if from == STATE_SYNCED {
+        return ctx.result(LocalOutcome::Refused, SYNCED_MSG);
+    }
+    let tree = match from.as_str() {
+        "managed" => ctx.canonical.clone(),
+        "disabled" => ctx.disabled.clone(),
+        other => {
+            return ctx.result(
+                LocalOutcome::NotFound,
+                format!("This skill is not managed (it is {other}); nothing was changed."),
+            )
+        }
+    };
+    if exists_no_follow(&tree) {
+        return ctx.result(
+            LocalOutcome::Failed,
+            format!("{} is still there; nothing was changed.", ctx.t(&tree)),
+        );
+    }
+    let mut rec = OpRecord::new(Op::Remove, manage_record);
+    rec.from_state = Some(from.clone());
+    rec.link_removed = from == "managed" && ctx.link_status() == LinkStatus::Ours;
+    match finish_remove(ctx, &rec) {
+        Ok(()) => ctx.result(
+            LocalOutcome::Removed,
+            "Removed. Its folder was already gone, so there was nothing to back up.",
+        ),
+        Err(e) => ctx.result(
+            LocalOutcome::Failed,
+            format!("Could not remove the record: {e}. The next Scenery command will try again."),
+        ),
+    }
+}
+
 fn crashed(ctx: &OpCtx) -> LocalResult {
     ctx.result(LocalOutcome::Failed, "simulated crash")
 }
