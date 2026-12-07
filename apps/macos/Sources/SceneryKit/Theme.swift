@@ -57,6 +57,9 @@ public enum Theme {
         public static let accent = ThemeToken(light: ThemeShade(0x2563EB), dark: ThemeShade(0x0070F3))
         public static let accentDim = ThemeToken(
             light: ThemeShade(0x2563EB, alpha: 0.08), dark: ThemeShade(0x0070F3, alpha: 0.12))
+        /// The selected sidebar row.
+        public static let sidebarSelected = ThemeToken(
+            light: ThemeShade(0x2563EB, alpha: 0.14), dark: ThemeShade(0x0070F3, alpha: 0.28))
         public static let accentWash = ThemeToken(
             light: ThemeShade(0x2563EB, alpha: 0.04), dark: ThemeShade(0x0070F3, alpha: 0.04))
         public static let green = ThemeToken(light: ThemeShade(0x059669), dark: ThemeShade(0x50E3C2))
@@ -90,6 +93,7 @@ public enum Theme {
     // Colours
     public static let accent = Tokens.accent.color
     public static let accentDim = Tokens.accentDim.color
+    public static let sidebarSelected = Tokens.sidebarSelected.color
     public static let accentWash = Tokens.accentWash.color
     public static let green = Tokens.green.color
     public static let greenDim = Tokens.greenDim.color

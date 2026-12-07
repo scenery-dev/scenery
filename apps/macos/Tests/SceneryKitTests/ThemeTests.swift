@@ -29,6 +29,7 @@ struct ThemeTests {
         expect(T.accent, 0x2563EB, 0x0070F3)
         expect(T.accentDim, 0x2563EB, 0.08, 0x0070F3, 0.12)
         expect(T.accentWash, 0x2563EB, 0.04, 0x0070F3, 0.04)
+        expect(T.sidebarSelected, 0x2563EB, 0.14, 0x0070F3, 0.28)
         expect(T.green, 0x059669, 0x50E3C2)
         expect(T.greenDim, 0x059669, 0.10, 0x50E3C2, 0.12)
         expect(T.red, 0xDC2626, 0xFF4444)

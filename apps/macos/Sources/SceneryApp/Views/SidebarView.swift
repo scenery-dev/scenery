@@ -2,8 +2,9 @@ import SceneryKit
 import SwiftUI
 
 /// The results screen's category list: a native source-list `List` with
-/// single selection and arrow-key navigation. The list draws the selection
-/// itself, with the default foreground colours.
+/// single selection and arrow-key navigation. The selected row is highlighted by the row itself
+/// (`Theme.sidebarSelected`), not by the list's own drawing, which is tinted clear. Settings sits
+/// pinned below the list, apart from the other rows.
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
@@ -17,7 +18,7 @@ struct SidebarView: View {
     var body: some View {
         let counts = model.saved.map { ResultsSections.categoryCounts($0.snapshot.inventory) } ?? [:]
         List(selection: Binding<SidebarTarget?>(
-            get: { model.sidebarTarget },
+            get: { model.settingsShowing ? nil : model.sidebarTarget },
             set: { new in if let new { model.selectSidebar(new) } })) {
             ForEach(SidebarCategory.allCases, id: \.self) { category in
                 row(category, count: counts[category] ?? 0)
@@ -34,57 +35,64 @@ struct SidebarView: View {
                     addRow
                 }
             }
-            // Its own unlabeled section, apart from the lists above.
-            Section {
-                settingsRow
-                    .tag(SidebarTarget.settings as SidebarTarget?)
-                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.settings) })
-            }
         }
         .listStyle(.sidebar)
+        .tint(.clear)  // our own row highlight is the only one
         .accessibilityLabel(Copy.text(.sidebarLabel))
+        .safeAreaInset(edge: .bottom, spacing: 0) { settingsFooter }
         .background(Theme.chrome)
     }
 
-    private var settingsRow: some View {
-        let selected = model.settingsShowing
-        return HStack(spacing: 8) {
-            Image(systemName: "gearshape")
+    /// One sidebar row's look: icon, title, optional count, and the selected highlight.
+    private func rowLabel(symbol: String, title: String, truncation: Text.TruncationMode = .tail,
+                          count: Int?, selected: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
                 .frame(width: 18)
+                .foregroundColor(selected ? Theme.accent : Theme.text)
                 .accessibilityHidden(true)
-            Text(Copy.text(.sidebarSettings))
+            Text(title)
                 .font(.system(size: 14))
+                .foregroundColor(Theme.text)
                 .lineLimit(1)
+                .truncationMode(truncation)
             Spacer(minLength: 4)
+            if let count {
+                Text("\(count)")
+                    .font(Theme.Font.meta)
+                    .monospacedDigit()
+                    .foregroundColor(selected ? Theme.text : Theme.textMuted)
+            }
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: Theme.Metric.input)
+            .fill(selected ? Theme.sidebarSelected : Color.clear))
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Copy.text(.sidebarSettings))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Settings, pinned to the bottom edge under a hairline.
+    private var settingsFooter: some View {
+        let selected = model.settingsShowing
+        return VStack(spacing: 0) {
+            Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
+            Button { model.selectSidebar(.settings) } label: {
+                rowLabel(symbol: "gearshape", title: Copy.text(.sidebarSettings), count: nil, selected: selected)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Copy.text(.sidebarSettings))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .padding(.horizontal, 16)  // lines the icon and title up with the list rows
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+        }
+        .background(Theme.chrome)
     }
 
     private func repositoryRow(_ source: MarketSource) -> some View {
         let selected = model.sidebarTarget == .repository(source.id)
         let count = CatalogPresenter.rows(source).count
-        return HStack(spacing: 8) {
-            Image(systemName: "shippingbox")
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            Text(source.id)
-                .font(.system(size: 14))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            Text("\(count)")
-                .font(Theme.Font.meta)
-                .monospacedDigit()
-                .foregroundColor(selected ? nil : Theme.textMuted)
-        }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 6)
-        .contentShape(Rectangle())
+        return rowLabel(symbol: "shippingbox", title: source.id, truncation: .middle, count: count, selected: selected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(source.id), \(count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count))")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -119,22 +127,7 @@ struct SidebarView: View {
 
     private func row(_ category: SidebarCategory, count: Int) -> some View {
         let selected = model.sidebarTarget == .category(category)
-        return HStack(spacing: 8) {
-            Image(systemName: Self.symbols[category] ?? "circle")
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            Text(category.title)
-                .font(.system(size: 14))
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text("\(count)")
-                .font(Theme.Font.meta)
-                .monospacedDigit()
-                .foregroundColor(selected ? nil : Theme.textMuted)
-        }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 6)
-        .contentShape(Rectangle())
+        return rowLabel(symbol: Self.symbols[category] ?? "circle", title: category.title, count: count, selected: selected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(category.title), \(count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count))")
         .accessibilityAddTraits(selected ? .isSelected : [])

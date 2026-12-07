@@ -7,14 +7,6 @@ import SwiftUI
 /// Status at the trailing edge) over an `NSSplitViewController`
 /// with a native sidebar item and the screen. Nothing here sets an autosave
 /// name, so the window, toolbar and split never write preferences.
-/// A toolbar item that decides for itself whether it is enabled. AppKit re-validates toolbar items
-/// on its own and re-enables one whose target answers its action, which would overwrite a flag set
-/// by hand; `validate()` is the documented hook, so the answer always comes from `isAvailable`.
-final class ValidatingToolbarItem: NSToolbarItem {
-    var isAvailable: () -> Bool = { true }
-    override func validate() { isEnabled = isAvailable() }
-}
-
 @MainActor
 final class WindowShell: NSObject, NSToolbarDelegate {
     static let defaultSize = NSSize(width: 1100, height: 680)
@@ -34,7 +26,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private var sidebarItem: NSSplitViewItem?
     private var toolbar: NSToolbar?
     private var subscription: AnyCancellable?
-    private var backItem: ValidatingToolbarItem?
     private var statusButton: NSButton?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
@@ -122,6 +113,15 @@ final class WindowShell: NSObject, NSToolbarDelegate {
 
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
+        // Back is in the toolbar only while there is something to go back to; the order stays
+        // back, brand, flexible space, status.
+        let hasBack = toolbar.items.contains { $0.itemIdentifier == Item.back }
+        if model.canGoBack, !hasBack {
+            toolbar.insertItem(withItemIdentifier: Item.back, at: 0)
+        } else if !model.canGoBack, hasBack,
+                  let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == Item.back }) {
+            toolbar.removeItem(at: i)
+        }
         let wanted = wantedTrailing
         let current = toolbar.items.map(\.itemIdentifier)
         if current.last != wanted && !(wanted == nil && !current.contains(Item.status)) {
@@ -130,8 +130,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             }
             if let wanted { toolbar.insertItem(withItemIdentifier: wanted, at: toolbar.items.count) }
         }
-        // Re-run validation now: the model changed (a detail page opened or closed).
-        backItem?.validate()
         toolbar.validateVisibleItems()
         statusButton?.isEnabled = !model.isBusy
     }
@@ -139,7 +137,7 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     // MARK: NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.back, Item.brand, .flexibleSpace]
+        [Item.brand, .flexibleSpace]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -148,24 +146,19 @@ final class WindowShell: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item: NSToolbarItem = id == Item.back
-            ? ValidatingToolbarItem(itemIdentifier: id) : NSToolbarItem(itemIdentifier: id)
+        let item = NSToolbarItem(itemIdentifier: id)
         switch id {
         case Item.back:
-            let back = item as! ValidatingToolbarItem
-            back.isAvailable = { [weak self] in self?.model?.canGoBack ?? false }
             item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: Copy.text(.back))
             item.label = Copy.text(.back)
             item.paletteLabel = item.label
             item.toolTip = Copy.text(.back)
             item.target = self
             item.action = #selector(goBack)
-            item.isEnabled = back.isAvailable()
             // Navigational items sit in the leading navigation group (macOS 13+);
             // older systems show the same bordered button.
             if #available(macOS 13.0, *) { item.isNavigational = true }
             if #available(macOS 15.0, *) { item.isBordered = true }
-            backItem = back
         case Item.brand:
             let host = NSHostingView(rootView: BrandView())
             host.frame.size = host.fittingSize
