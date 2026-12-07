@@ -102,6 +102,10 @@ public enum CopyKey: String, CaseIterable {
     case pluginCardIntro, pluginPlanLoadingLabel, pluginResultsTitle, pluginNothingDeliverable
     case pluginUpdateTitle, pluginUpdateIntro, pluginFinishTitle, pluginFinishIntro, pluginInstalledTitle, catalogWithPlugin
     case catalogInstallsToPlugin, pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
+    case planStartsLsp, planStartsOneLsp, planLspCommand, planAlsoRuns
+    case alsoFrontmatterHook, alsoBin, alsoMonitor, alsoWorkflow, alsoOutputStyle, alsoHookModule, alsoMcpBundle
+    case planNotPartOfUpdate, planGetsNewVersion, pluginResultFailedNoReason
+    case catalogCountLsp, pluginPartsLsp, catalogPartOfNote, catalogOpenPlugin, pluginPlanStale
     case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
     case clientPi, clientOther
 
@@ -483,7 +487,7 @@ public enum Copy {
         case .pluginResultInstalled: return "Installed"
         case .pluginFinishInstall: return "Finish install"
         case .pluginUpdate: return "Update"
-        case .pluginClientOff: return "Turned off"
+        case .pluginClientOff: return "Disabled"
         case .pluginPartsCommands: return "Commands"
         case .pluginPartsAgents: return "Agents"
         case .pluginPartsHooks: return "Hooks"
@@ -498,6 +502,25 @@ public enum Copy {
         case .pluginResultOn: return "Turned on"
         case .pluginResultRemoved: return "Removed"
         case .planHookRuns: return "%@ runs: %@"
+        case .planStartsLsp: return "Starts %d language servers"
+        case .planStartsOneLsp: return "Starts 1 language server"
+        case .planLspCommand: return "%@: %@"
+        case .planAlsoRuns: return "Also runs"
+        case .alsoFrontmatterHook: return "Hook written in %@"
+        case .alsoBin: return "Program added to the command line: %@"
+        case .alsoMonitor: return "Background monitor %@"
+        case .alsoWorkflow: return "Workflow script %@"
+        case .alsoOutputStyle: return "Output style %@"
+        case .alsoHookModule: return "Hook module %@"
+        case .alsoMcpBundle: return "Packaged MCP server %@"
+        case .planNotPartOfUpdate: return "Not part of this update. Finish install adds it afterwards."
+        case .planGetsNewVersion: return "Gets the new version"
+        case .pluginResultFailedNoReason: return "Failed"
+        case .catalogCountLsp: return "Language servers"
+        case .pluginPartsLsp: return "Language servers"
+        case .catalogPartOfNote: return "This skill is installed with the plugin %@. Update or remove it there."
+        case .catalogOpenPlugin: return "Open %@"
+        case .pluginPlanStale: return "The repository changed while this was being read. Refresh it, then try again."
         case .pluginCardIntro: return "Installs the whole plugin in every AI client on this Mac that can use it. This is what each one gets."
         case .pluginUpdateTitle: return "Update in every client"
         case .pluginUpdateIntro: return "Update changes what each client has. This is what each one gets after the update, and what it will run."

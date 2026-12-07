@@ -165,6 +165,24 @@ enum SnapshotRenderer {
         return try d.decode(type, from: fixtureData(file))
     }
 
+    /// The plan report in `planFile` as the app would read it for the catalog in `catalogFile`: the card only
+    /// shows a plan whose commit and plugin hash are the catalog entry's, and the recorded files come from
+    /// different moments, so the plan takes the catalog's.
+    private nonisolated static func alignedPlan(_ planFile: String, to catalogFile: String) throws -> MarketReport {
+        let catalog = try decode(MarketReport.self, catalogFile)
+        var object = try JSONSerialization.jsonObject(with: fixtureData(planFile)) as? [String: Any] ?? [:]
+        if var plan = object["plan"] as? [String: Any], let id = plan["item_id"] as? String,
+           let source = catalog.sources.first(where: { $0.items.contains { $0.id == id } }),
+           let item = source.items.first(where: { $0.id == id }) {
+            plan["commit"] = source.commit
+            if let hash = item.contentHash { plan["content_hash"] = hash }
+            object["plan"] = plan
+        }
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try d.decode(MarketReport.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
     private nonisolated static func snapshot(_ file: String) throws -> InventorySnapshot {
         let raw = try fixtureData(file)
         return InventorySnapshot(inventory: try decode(Inventory.self, file), raw: raw)
@@ -220,7 +238,8 @@ enum SnapshotRenderer {
         func marketList() async throws -> MarketCommandResult { try answer() }
         func marketPlan(_ itemID: String) async throws -> MarketCommandResult {
             if planNeverAnswers { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
-            return MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, planFile ?? file), exitCode: 0)
+            guard let planFile else { return try answer() }
+            return MarketCommandResult(report: try SnapshotRenderer.alignedPlan(planFile, to: file), exitCode: 0)
         }
         func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
         func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
@@ -459,7 +478,9 @@ enum SnapshotRenderer {
                     sources[0]["items"] = items
                     object["sources"] = sources
                 }
-                return root(try await c.marketModel(plugin, open: demoRepo, detail: item("plugin", "writing")))
+                // The page as it is once its plan has loaded (the recorded plan of the same plugin).
+                return root(try await c.marketModel(plugin, open: demoRepo, detail: item("plugin", "writing"),
+                                                    planFile: "market-plan.json"))
             },
             Scenario(name: "market-detail-plugin-card", tall: true) {
                 root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing")))
@@ -505,6 +526,37 @@ enum SnapshotRenderer {
             Scenario(name: "market-detail-plugin-update", tall: true) {
                 root(try await c.marketModel("market-list-plugin-update.json", open: demoRepo, detail: item("plugin", "writing"),
                                              inventory: "inventory-market-plugin.json", planFile: "market-plan-installed.json"))
+            },
+            Scenario(name: "market-detail-skill-part-of-plugin") {
+                // A skill that came with an installed plugin is managed there: its page says so and links back.
+                root(try await c.marketModel("market-list-plugin-update.json", open: demoRepo,
+                                             detail: item("skill", "plugins/writing/skills/proofread"),
+                                             inventory: "inventory-market-plugin.json"))
+            },
+            Scenario(name: "market-detail-plugin-finish", tall: true) {
+                // Codex showed up after the install: Finish install adds the plugin's skills there.
+                let plan = try c.marketFile("market-plan-installed.json", name: "market-plan-finish.json") { object in
+                    var plan = object["plan"] as? [String: Any] ?? [:]
+                    var clients = plan["clients"] as? [[String: Any]] ?? []
+                    // Codex has no copy yet, so it would get the skills; Cursor is not on this Mac.
+                    for i in clients.indices {
+                        switch clients[i]["client"] as? String {
+                        case "codex":
+                            clients[i]["installed"] = false
+                            clients[i]["summary"] = "skills_only"
+                        case "cursor":
+                            clients[i]["present"] = false
+                            clients[i]["delivery"] = "none"
+                            clients[i]["summary"] = "not_on_this_mac"
+                        default: break
+                        }
+                    }
+                    plan["clients"] = clients
+                    object["plan"] = plan
+                }
+                return root(try await c.marketModel("market-list-missing-clients.json", open: demoRepo,
+                                                    detail: item("plugin", "writing"), inventory: "inventory-market-plugin.json",
+                                                    planFile: plan))
             },
             Scenario(name: "detail-installed-market-plugin", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-install-plugin.json")

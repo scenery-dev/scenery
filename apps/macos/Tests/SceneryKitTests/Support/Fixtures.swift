@@ -67,3 +67,43 @@ extension Fixtures {
             exitCode: try entry(file).exit)
     }
 }
+
+extension Fixtures {
+    /// A plan fixture as the app would read it for the catalog in `catalogFile`: the card only shows a plan whose
+    /// commit and plugin hash are the catalog entry's, and the recorded files come from different moments.
+    static func plan(_ planFile: String, alignedTo catalogFile: String) throws -> MarketCommandResult {
+        try plan(planFile, alignedTo: market(catalogFile).report)
+    }
+
+    static func plan(_ planFile: String, alignedTo catalog: MarketReport) throws -> MarketCommandResult {
+        let recorded = try market(planFile)
+        guard let plan = recorded.report.plan,
+              let source = catalog.sources.first(where: { $0.items.contains { $0.id == plan.itemId } }),
+              let item = source.items.first(where: { $0.id == plan.itemId }) else { return recorded }
+        let aligned = PluginPlan(itemId: plan.itemId, name: plan.name, version: plan.version, repo: plan.repo,
+                                 commit: source.commit, contentHash: item.contentHash ?? plan.contentHash,
+                                 check: plan.check, clients: plan.clients)
+        let r = recorded.report
+        return MarketCommandResult(
+            report: MarketReport(schema: r.schema, command: r.command, presence: r.presence, sources: r.sources,
+                                 results: r.results, plan: aligned),
+            exitCode: recorded.exitCode)
+    }
+
+    /// A market fixture after the repository moved: its commit, and every plugin's hash, changed.
+    static func moved(_ file: String) throws -> MarketCommandResult {
+        var object = try JSONSerialization.jsonObject(with: data(file)) as? [String: Any] ?? [:]
+        var sources = object["sources"] as? [[String: Any]] ?? []
+        for i in sources.indices {
+            sources[i]["commit"] = "feedface00000000000000000000000000000000"
+            var items = sources[i]["items"] as? [[String: Any]] ?? []
+            for j in items.indices where items[j]["kind"] as? String == "plugin" {
+                if let h = items[j]["content_hash"] as? String { items[j]["content_hash"] = "moved-" + h }
+            }
+            sources[i]["items"] = items
+        }
+        object["sources"] = sources
+        let report = try RunnerJSON.decoder().decode(MarketReport.self, from: JSONSerialization.data(withJSONObject: object))
+        return MarketCommandResult(report: report, exitCode: try entry(file).exit)
+    }
+}

@@ -25,14 +25,6 @@ public struct CatalogRow: Equatable, Identifiable {
     public let selectable: Bool
 }
 
-extension CatalogRow {
-    /// The same row with another state button, and never ticked.
-    func with(button: CatalogButton) -> CatalogRow {
-        CatalogRow(id: id, name: name, kindLabel: kindLabel, description: description, inPlugin: inPlugin,
-                   reason: reason, button: button, failing: failing, worst: worst, selectable: false)
-    }
-}
-
 public struct LabelledCount: Equatable {
     public let label: String
     public let count: Int
@@ -46,7 +38,8 @@ public struct CatalogDetail: Equatable {
     public let installsTo: String
     /// Highest severity first; the same findings (and fixes) as an installed item's page.
     public let findings: [DetailFinding]
-    /// Plugins: Commands, Agents, Skills, Hooks, MCP servers (all five, zeros included). Empty for skills.
+    /// Plugins: Commands, Agents, Skills, Hooks, MCP servers (all five, zeros included), then Language servers
+    /// when there are any. Empty for skills.
     public let contents: [LabelledCount]
     /// A plugin's skills, each with its own button, by name.
     public let memberSkills: [CatalogRow]
@@ -56,6 +49,14 @@ public struct CatalogDetail: Equatable {
     public let note: String?
     /// A plugin's card buttons, primary first; empty for a skill and for a plugin with nothing to do.
     public let pluginActions: [PluginCardAction]
+    /// A skill installed with a plugin: it is managed there, so its own page offers no Update or Uninstall.
+    public let partOf: PartOfPlugin?
+}
+
+/// The plugin a skill was installed with.
+public struct PartOfPlugin: Equatable {
+    public let id: String
+    public let name: String
 }
 
 public enum CatalogPresenter {
@@ -71,10 +72,9 @@ public enum CatalogPresenter {
         return (ordered("plugin") + ordered("skill")).map { row($0, pluginNames: names) }
     }
 
-    /// `partSkillNames`: the skills the installed plugin's own record lists. The runner's list does not say
-    /// whether a skill was installed with a plugin or alone (no `part_of` in `installed`), so a member skill
-    /// of an installed plugin counts as part of it only when that record names it.
-    public static func detail(_ id: String, in source: MarketSource, partSkillNames: Set<String> = []) -> CatalogDetail? {
+    /// A skill whose installed copy came with a plugin (`installed.part_of`) is "installed with the plugin"
+    /// wherever it is listed: on the plugin's page and in the table, with no button of its own.
+    public static func detail(_ id: String, in source: MarketSource) -> CatalogDetail? {
         guard let item = source.items.first(where: { $0.id == id }) else { return nil }
         let isPlugin = item.kind == "plugin"
         let byID = Dictionary(source.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -91,19 +91,19 @@ public enum CatalogPresenter {
                 LabelledCount(label: Copy.text(.catalogCountHooks), count: c.hooks),
                 LabelledCount(label: Copy.text(.catalogCountMcp), count: c.mcpServers),
             ]
+            if c.lspServers > 0 {
+                contents.append(LabelledCount(label: Copy.text(.catalogCountLsp), count: c.lspServers))
+            }
         }
         return CatalogDetail(
             item: item, repoLine: Copy.format(.catalogRepoLine, source.id, String(source.commit.prefix(7))),
             installsTo: Copy.text(isPlugin ? .catalogInstallsToPlugin : .catalogInstallsToSkill),
             findings: DetailPresenter.detailFindings(item.check), contents: contents,
-            memberSkills: members.map { member in
-                let r = row(member, pluginNames: [:])
-                let partOfInstalled = isPlugin && (item.state == .installed || item.state == .updateAvailable)
-                    && (member.state == .installed || member.state == .updateAvailable)
-                    && partSkillNames.contains(member.installName ?? member.name)
-                return partOfInstalled ? r.with(button: .withPlugin) : r
-            }, mcpServers: item.mcpServers, note: note(item),
-            pluginActions: isPlugin ? pluginActions(item) : [])
+            memberSkills: members.map { row($0, pluginNames: [:]) }, mcpServers: item.mcpServers, note: note(item),
+            pluginActions: isPlugin ? pluginActions(item) : [],
+            partOf: item.installed?.partOf.flatMap { pid in
+                byID[pid].map { PartOfPlugin(id: pid, name: $0.name) }
+            })
     }
 
     /// Plain words for the runner's `reason`; a value this app does not know gets a generic line.
@@ -123,6 +123,7 @@ public enum CatalogPresenter {
 
     static func button(_ item: CatalogItem) -> CatalogButton {
         guard item.kind == "skill" || item.kind == "plugin" else { return .none }
+        if item.kind == "skill", item.installed?.partOf != nil { return .withPlugin }
         switch item.state {
         case .available: return .install
         case .installed: return .installed

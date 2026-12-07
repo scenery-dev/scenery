@@ -22,10 +22,7 @@ extension AppModel {
     /// The open catalog detail page, or nil when none is open or the item is gone.
     public var catalogDetail: CatalogDetail? {
         guard let source = currentSource, let id = catalogDetailItemID else { return nil }
-        // The skills the installed plugin's own record lists: they belong to it, not to the user's own installs.
-        let parts = Set((saved?.snapshot.inventory.items ?? [])
-            .filter { $0.source?.itemId == id }.flatMap { $0.parts?.skills ?? [] })
-        return CatalogPresenter.detail(id, in: source, partSkillNames: parts)
+        return CatalogPresenter.detail(id, in: source)
     }
 
     public var catalogDetailShowing: Bool { catalogShowing && catalogDetail != nil }
@@ -40,6 +37,7 @@ extension AppModel {
         guard marketplaceVisible, marketReport?.sources.contains(where: { $0.id == id }) == true else { return }
         detailItemID = nil
         catalogDetailItemID = nil
+        cardCameFromDetailID = nil
         clearPluginPlan()
         marketSelection = []
         marketSourceID = id
@@ -50,6 +48,7 @@ extension AppModel {
     public func showCatalogDetail(_ id: String, intent: PluginCardAction? = nil) {
         guard let source = currentSource, let item = source.items.first(where: { $0.id == id }) else { return }
         clearPluginPlan()
+        cardCameFromDetailID = nil
         // What the last install did belongs to the visit it happened in; a new visit starts from the plan.
         pluginResults[id] = nil
         pluginCardIntent = intent
@@ -64,8 +63,23 @@ extension AppModel {
     /// Opens a plugin's card from anywhere (the installed table's Update): its repository, then its page.
     func openPluginCard(_ itemID: String, intent: PluginCardAction? = nil) {
         guard let source = marketReport?.sources.first(where: { $0.items.contains { $0.id == itemID } }) else { return }
+        // Back returns to the installed page the user came from.
+        let cameFrom = detailItemID
         if marketSourceID != source.id { showRepository(source.id) }
         showCatalogDetail(itemID, intent: intent)
+        cardCameFromDetailID = cameFrom
+    }
+
+    /// Back from a plugin card that an installed page's Update or Finish install opened: that page again.
+    /// Returns whether it did (otherwise the caller closes the card as usual).
+    func returnToInstalledPage() -> Bool {
+        guard let page = cardCameFromDetailID, catalogDetailItemID != nil else { return false }
+        cardCameFromDetailID = nil
+        catalogDetailItemID = nil
+        clearPluginPlan()
+        marketSourceID = nil
+        detailItemID = page
+        return true
     }
 
     /// The card's one button: what the user came for, or what the page's state offers (see
@@ -78,6 +92,12 @@ extension AppModel {
     /// user read the plan on the page. Findings ask first.
     public func runPluginCardAction(_ action: PluginCardAction) async {
         guard let id = catalogDetailItemID else { return }
+        // Only what the user was shown is installed: a plan that no longer matches the catalog entry is read
+        // again instead (and the card asks once more).
+        guard currentPluginPlan != nil else {
+            reloadPluginPlan()
+            return
+        }
         switch action {
         case .install, .finishInstall: await installPlugin(id)
         case .update: await updatePlugin(id)
@@ -87,6 +107,37 @@ extension AppModel {
 
     /// Waits until the plan the page asked for has loaded (or failed).
     public func pluginPlanSettled() async { await planTask?.value }
+
+    /// The plan the card may show and act on: the one read for this page, and only while it still matches the
+    /// catalog entry (same commit, same plugin hash). After a refresh that changed the plugin the old plan is
+    /// not shown, so the card never offers a button for something the user did not read.
+    public var currentPluginPlan: PluginPlan? {
+        guard let plan = pluginPlan, let id = catalogDetailItemID, plan.itemId == id, let source = currentSource,
+              let item = source.items.first(where: { $0.id == id }),
+              plan.commit == source.commit, plan.contentHash == item.contentHash else { return nil }
+        return plan
+    }
+
+    /// Clears the plan and reads it again for the open plugin card (nothing when no plugin card is open).
+    func reloadPluginPlan() {
+        guard let id = catalogDetailItemID, let item = currentSource?.items.first(where: { $0.id == id }),
+              item.kind == "plugin", item.external == nil,
+              [.available, .installed, .updateAvailable].contains(item.state), let market else { return }
+        planTask?.cancel()
+        pluginPlan = nil
+        pluginPlanError = nil
+        pluginPlanLoading = true
+        planTask = Task { [weak self] in await self?.loadPluginPlan(id, market) }
+    }
+
+    /// What decides whether the plan on screen can still be right: the repository's commit and the item's
+    /// hash and state (an install or an update moves them).
+    private var openPluginSignature: String? {
+        guard let id = catalogDetailItemID, let source = currentSource,
+              let item = source.items.first(where: { $0.id == id }), item.kind == "plugin" else { return nil }
+        return [source.commit, item.contentHash ?? "", item.state.rawValue, item.installed?.contentHash ?? "",
+                (item.installed?.missingClients.map(\.rawValue) ?? []).joined(separator: ",")].joined(separator: "|")
+    }
 
     func clearPluginPlan() {
         planTask?.cancel()
@@ -109,6 +160,11 @@ extension AppModel {
             if let plan = r.report.plan, plan.itemId == id {
                 pluginPlan = plan
                 pluginPlanError = nil
+                // Read for another copy of the repository than the catalog on screen: not shown.
+                if currentPluginPlan == nil {
+                    pluginPlan = nil
+                    pluginPlanError = Copy.text(.pluginPlanStale)
+                }
             } else {
                 pluginPlan = nil
                 pluginPlanError = r.report.results.first?.message ?? Copy.text(.errorUnreadable)
@@ -148,11 +204,18 @@ extension AppModel {
     // MARK: Cache
 
     /// Shows a report and keeps it for the next launch. A refusal (a full runner) is never kept.
-    func applyMarket(_ report: MarketReport) {
+    /// `reloadsPlan`: the report may change what an open plugin card shows (a refresh, an add, a remove), so
+    /// the plan is cleared and read again when the plugin's entry moved. Commands that reload it themselves
+    /// (install, update) pass false.
+    func applyMarket(_ report: MarketReport, reloadsPlan: Bool = false) {
         try? marketStore?.save(report)
+        let before = openPluginSignature
         marketReport = report
         if marketSourceID != nil && currentSource == nil { marketSourceID = nil }
         if catalogDetailItemID != nil && catalogDetail == nil { catalogDetailItemID = nil; clearPluginPlan() }
+        // The report changed under an open plugin card (a refresh, an install): the plan read from the old
+        // one is cleared at once and read again.
+        if reloadsPlan, let before, let now = openPluginSignature, before != now { reloadPluginPlan() }
         let keep = Set(selectableMarketIDs)
         if !marketSelection.isSubset(of: keep) { marketSelection = marketSelection.intersection(keep) }
     }
@@ -163,6 +226,7 @@ extension AppModel {
         marketReport = nil
         marketSourceID = nil
         catalogDetailItemID = nil
+        cardCameFromDetailID = nil
         clearPluginPlan()
         pluginResults = [:]
         marketSelection = []
@@ -171,17 +235,17 @@ extension AppModel {
     }
 
     /// The end of Get started and Refresh: one offline `market list`, so the catalog matches what is installed.
-    func refreshMarketCatalog() async {
+    func refreshMarketCatalog(reloadsPlan: Bool = true) async {
         guard marketplaceVisible, let market else { return }
         guard let result = try? await market.marketList(), result.report.results.first?.result != .refused else { return }
-        applyMarket(result.report)
+        applyMarket(result.report, reloadsPlan: reloadsPlan)
     }
 
     // MARK: Running one command
 
     /// One runner command at a time. Runs `command`, keeps its report, optionally rescans, and
     /// returns what came back (nil: ignored because something is running or the Marketplace is off).
-    private func runMarket(rescanAfter outcomes: Set<MarketOutcome> = [],
+    private func runMarket(rescanAfter outcomes: Set<MarketOutcome> = [], reloadsPlan: Bool = false,
                            _ command: (MarketClient) async throws -> MarketCommandResult)
         async -> Result<MarketCommandResult, RunnerError>? {
         guard let market, marketplaceVisible, !isBusy else { return nil }
@@ -200,7 +264,7 @@ extension AppModel {
             return .failure((error as? RunnerError) ?? .launchFailed(error.localizedDescription))
         }
         lastPresence = result.report.presence
-        if result.report.results.first?.result != .refused { applyMarket(result.report) }
+        if result.report.results.first?.result != .refused { applyMarket(result.report, reloadsPlan: reloadsPlan) }
         if result.report.results.contains(where: { outcomes.contains($0.result) }) {
             do {
                 adopt(try await runner.inventory())
@@ -258,7 +322,7 @@ extension AppModel {
             addRepositoryCancelled = false
         }
         // The command runs in a task of its own so Cancel can stop it.
-        let task = Task { await runMarket({ try await $0.marketAdd(text) }) }
+        let task = Task { await runMarket(reloadsPlan: true, { try await $0.marketAdd(text) }) }
         addRepositoryStop = { task.cancel() }
         let outcome = await task.value
         if addRepositoryCancelled { return }
@@ -279,7 +343,7 @@ extension AppModel {
     }
 
     public func refreshRepository(_ id: String) async {
-        switch await runMarket({ try await $0.marketRefresh(id) }) {
+        switch await runMarket(reloadsPlan: true, { try await $0.marketRefresh(id) }) {
         case nil: return
         case .failure(let e): showFailure(e)
         case .success(let result): noteFailures(result.report.results)
@@ -299,7 +363,7 @@ extension AppModel {
         }()
         presentations.dismiss(.removeRepositoryConfirm)
         guard let id = shownID ?? pending else { return }
-        switch await runMarket({ try await $0.marketRemove(id) }) {
+        switch await runMarket(reloadsPlan: true, { try await $0.marketRemove(id) }) {
         case nil: return
         case .failure(let e): showFailure(e)
         case .success(let result): noteFailures(result.report.results)
@@ -436,10 +500,11 @@ extension AppModel {
             noteFailures(results)
             // A plugin touched several clients: the catalog (installed state, clients still missing) is read again.
             if results.contains(where: { !$0.clients.isEmpty }) {
-                await refreshMarketCatalog()
+                await refreshMarketCatalog(reloadsPlan: false)
                 // The open card must not keep showing the plan from before: it now reports what is installed.
                 if let open = catalogDetailItemID, results.contains(where: { $0.id == open && !$0.clients.isEmpty }),
                    let market {
+                    planTask?.cancel()
                     pluginPlanLoading = true
                     await loadPluginPlan(open, market)
                 }

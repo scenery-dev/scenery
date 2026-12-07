@@ -92,6 +92,27 @@ public struct PluginContents: Codable, Equatable {
     public let skills: Int
     public let hooks: Int
     public let mcpServers: Int
+    /// Language servers (absent when there are none).
+    public let lspServers: Int
+
+    public init(commands: Int, agents: Int, skills: Int, hooks: Int, mcpServers: Int, lspServers: Int = 0) {
+        self.commands = commands
+        self.agents = agents
+        self.skills = skills
+        self.hooks = hooks
+        self.mcpServers = mcpServers
+        self.lspServers = lspServers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        commands = try c.decode(Int.self, forKey: .commands)
+        agents = try c.decode(Int.self, forKey: .agents)
+        skills = try c.decode(Int.self, forKey: .skills)
+        hooks = try c.decode(Int.self, forKey: .hooks)
+        mcpServers = try c.decode(Int.self, forKey: .mcpServers)
+        lspServers = try c.decodeIfPresent(Int.self, forKey: .lspServers) ?? 0
+    }
 }
 
 /// What is installed from this item on this Mac.
@@ -104,6 +125,9 @@ public struct InstalledInfo: Codable, Equatable {
     public let state: String
     /// Plugins only: AI clients on this Mac that could still get the plugin. Absent from an older runner.
     public let missingClients: [ClientID]
+    /// Skills only: the catalog id of the plugin this skill was installed with. Such a skill is updated and
+    /// removed with the plugin, never alone. Absent for a skill installed alone.
+    public let partOf: String?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -113,16 +137,18 @@ public struct InstalledInfo: Codable, Equatable {
         acceptedFindings = try c.decode(Bool.self, forKey: .acceptedFindings)
         state = try c.decode(String.self, forKey: .state)
         missingClients = try c.decodeIfPresent([ClientID].self, forKey: .missingClients) ?? []
+        partOf = try c.decodeIfPresent(String.self, forKey: .partOf)
     }
 
     public init(inventoryId: String, commit: String, contentHash: String, acceptedFindings: Bool, state: String,
-                missingClients: [ClientID] = []) {
+                missingClients: [ClientID] = [], partOf: String? = nil) {
         self.inventoryId = inventoryId
         self.commit = commit
         self.contentHash = contentHash
         self.acceptedFindings = acceptedFindings
         self.state = state
         self.missingClients = missingClients
+        self.partOf = partOf
     }
 }
 

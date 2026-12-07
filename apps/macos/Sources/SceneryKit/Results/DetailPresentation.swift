@@ -110,12 +110,18 @@ public enum DetailPresenter {
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [])
     }
 
+    /// Commands, Agents, Skills, Hooks, MCP servers, then Language servers when there are any: the catalog
+    /// page's order.
     private static func partCounts(_ p: PluginParts) -> [LabelledCount] {
-        [LabelledCount(label: Copy.text(.pluginPartKindSkills), count: p.skills.count),
-         LabelledCount(label: Copy.text(.pluginPartsCommands), count: p.commands.count),
-         LabelledCount(label: Copy.text(.pluginPartsAgents), count: p.agents.count),
-         LabelledCount(label: Copy.text(.pluginPartsHooks), count: p.hooks),
-         LabelledCount(label: Copy.text(.pluginPartsMcp), count: p.mcpServers.count)]
+        var out = [LabelledCount(label: Copy.text(.pluginPartsCommands), count: p.commands.count),
+                   LabelledCount(label: Copy.text(.pluginPartsAgents), count: p.agents.count),
+                   LabelledCount(label: Copy.text(.pluginPartKindSkills), count: p.skills.count),
+                   LabelledCount(label: Copy.text(.pluginPartsHooks), count: p.hooks),
+                   LabelledCount(label: Copy.text(.pluginPartsMcp), count: p.mcpServers.count)]
+        if !p.lspServers.isEmpty {
+            out.append(LabelledCount(label: Copy.text(.pluginPartsLsp), count: p.lspServers.count))
+        }
+        return out
     }
 
     private static func sourceLine(_ items: [InventoryItem]) -> String? {

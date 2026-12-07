@@ -980,6 +980,9 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         ],
         "{v}"
     );
+    // The catalog counts the language server too.
+    let item = catalog_item(&v, &hooky);
+    assert_eq!(item["contents"]["lsp_servers"], 1, "{item}");
     for c in v["plan"]["clients"].as_array().unwrap().iter().skip(1) {
         assert_eq!(c["starts_lsp"], json!([]), "{v}");
         assert_eq!(c["also_runs"], json!([]), "{v}");

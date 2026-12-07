@@ -8,7 +8,7 @@ struct ClientLinesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+            ForEach(Array(lines.enumerated()), id: \.element.key) { index, line in
                 if index > 0 { ScnRowDivider() }
                 ClientLineRow(line: line).padding(.vertical, 8)
             }
@@ -22,7 +22,7 @@ private struct ClientLineRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             // The same neutral symbol for every client: no brand marks.
-            Image(systemName: "app.connected.to.app.below.fill")
+            Image(systemName: PluginCardPresenter.clientSymbol)
                 .font(.system(size: 13))
                 .foregroundColor(Theme.textMuted)
                 .frame(width: 18)

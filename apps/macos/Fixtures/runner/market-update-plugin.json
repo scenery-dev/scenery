@@ -215,6 +215,7 @@
             "agents": 0,
             "commands": 0,
             "hooks": 1,
+            "lsp_servers": 1,
             "mcp_servers": 1,
             "skills": 1
           },

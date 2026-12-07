@@ -361,6 +361,9 @@ pub struct PluginParts {
     /// Hook events.
     pub hooks: usize,
     pub mcp_servers: Vec<String>,
+    /// Language servers; omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lsp_servers: Vec<String>,
 }
 
 impl PluginParts {
@@ -371,6 +374,7 @@ impl PluginParts {
             agents: desc.agents.clone(),
             hooks: desc.hooks.len(),
             mcp_servers: desc.mcp_servers.iter().map(|m| m.name.clone()).collect(),
+            lsp_servers: desc.lsp_servers.iter().map(|m| m.name.clone()).collect(),
         }
     }
 }

@@ -93,6 +93,7 @@ public final class AppModel: ObservableObject {
             // ... and leaves the Marketplace.
             marketSourceID = nil
             catalogDetailItemID = nil
+            cardCameFromDetailID = nil
             marketSelection = []
         }
     }
@@ -135,6 +136,8 @@ public final class AppModel: ObservableObject {
     /// Catalog plugin id -> what the last install or update did in each client. In memory only.
     @Published public internal(set) var pluginResults: [String: [ClientResult]] = [:]
     var planTask: Task<Void, Never>?
+    /// The installed page whose Update or Finish install opened the plugin card open now; Back returns to it.
+    var cardCameFromDetailID: String?
     /// What waits for "Install anyway": the ids to install and the ids to update.
     var pendingInstallAnyway: (install: [String], update: [String])?
     let market: MarketClient?
@@ -584,6 +587,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func closeDetail() {
+        if returnToInstalledPage() { return }
         detailItemID = nil
         catalogDetailItemID = nil
         clearPluginPlan()

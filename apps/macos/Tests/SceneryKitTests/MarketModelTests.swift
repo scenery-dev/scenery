@@ -468,6 +468,7 @@ struct PluginModelTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         let m = try await model(try plain(), market, folder, cache: "market-list-plugin-update.json")
+        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
         #expect(m.catalogDetail == nil)
         await m.update([planID])
         await m.pluginPlanSettled()
@@ -612,7 +613,8 @@ struct PluginModelTests {
         m.showCatalogDetail(planID)
         await m.pluginPlanSettled()
         #expect(m.pluginPlan?.clients[0].summary == .everything)
-        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
+        // After the install the catalog is read again (`list`): the plan is read for that.
+        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-add.json"))
         await m.runPluginCardAction(.install)
         #expect(market.calls == [.plan(planID), .install([planID], false), .list, .plan(planID)])
         #expect(m.pluginPlan?.clients[0].summary == .installed && !m.pluginPlanLoading)
@@ -736,6 +738,7 @@ struct PluginModelTests {
         let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
         let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json",
                                 cache: "market-list-plugin-update.json")
+        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
         _ = await m.perform(.update, on: [writingRow])
         await m.pluginPlanSettled()
         #expect(m.pluginCardAction == .update)

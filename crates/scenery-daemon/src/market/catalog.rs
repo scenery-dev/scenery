@@ -76,6 +76,13 @@ pub struct PluginContents {
     pub skills: usize,
     pub hooks: usize,
     pub mcp_servers: usize,
+    /// Language servers; omitted when there are none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lsp_servers: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +197,7 @@ pub fn build_catalog(repo: &RepoRef, snapshot: &Path, skipped_links: &[String]) 
                 skills: skills_n,
                 hooks: contents.2,
                 mcp_servers: contents.3.len(),
+                lsp_servers: 0,
             });
             p.item.mcp_servers = contents.3;
         }
@@ -231,6 +239,9 @@ fn resolve_folder_plugins(id: &str, snapshot: &Path, items: &mut [CatalogItem]) 
                 Ok(desc) => match plugin_hash(snapshot, &desc) {
                     Ok(hash) => {
                         let it = &mut items[i];
+                        if let Some(c) = it.contents.as_mut() {
+                            c.lsp_servers = desc.lsp_servers.len();
+                        }
                         it.check = plugin_check(snapshot, &desc);
                         it.content_hash = Some(hash);
                         it.state = "available".into();

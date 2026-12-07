@@ -55,8 +55,57 @@ public struct ClientPlan: Codable, Equatable {
     public let runsHooks: [HookPart]
     /// MCP servers the plugin would start in this client.
     public let startsMcp: [McpPart]
+    /// Language servers the plugin would start in this client (empty from a runner that does not say).
+    public let startsLsp: [McpPart]
+    /// Other things the plugin would run or change (programs, monitors, workflows, output styles, hook
+    /// modules, hooks written in a skill): empty from a runner that does not say.
+    public let alsoRuns: [AlsoRuns]
     public let blocked: Blocked?
     public let installed: Bool
+
+    public init(client: ClientID, present: Bool, delivery: String, summary: PlanSummary, parts: [PartPlan],
+                runsHooks: [HookPart], startsMcp: [McpPart], startsLsp: [McpPart] = [], alsoRuns: [AlsoRuns] = [],
+                blocked: Blocked?, installed: Bool) {
+        self.client = client
+        self.present = present
+        self.delivery = delivery
+        self.summary = summary
+        self.parts = parts
+        self.runsHooks = runsHooks
+        self.startsMcp = startsMcp
+        self.startsLsp = startsLsp
+        self.alsoRuns = alsoRuns
+        self.blocked = blocked
+        self.installed = installed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        client = try c.decode(ClientID.self, forKey: .client)
+        present = try c.decode(Bool.self, forKey: .present)
+        delivery = try c.decode(String.self, forKey: .delivery)
+        summary = try c.decode(PlanSummary.self, forKey: .summary)
+        parts = try c.decode([PartPlan].self, forKey: .parts)
+        runsHooks = try c.decode([HookPart].self, forKey: .runsHooks)
+        startsMcp = try c.decode([McpPart].self, forKey: .startsMcp)
+        startsLsp = try c.decodeIfPresent([McpPart].self, forKey: .startsLsp) ?? []
+        alsoRuns = try c.decodeIfPresent([AlsoRuns].self, forKey: .alsoRuns) ?? []
+        blocked = try c.decodeIfPresent(Blocked.self, forKey: .blocked)
+        installed = try c.decode(Bool.self, forKey: .installed)
+    }
+}
+
+/// One more thing a plugin runs or changes. `kind` is `frontmatter_hook`, `bin`, `monitor`, `workflow`,
+/// `output_style`, `hook_module` or `mcp_bundle`; `detail` says which (a kind this app does not know is
+/// shown by its detail alone).
+public struct AlsoRuns: Codable, Equatable {
+    public let kind: String
+    public let detail: String
+
+    public init(kind: String, detail: String) {
+        self.kind = kind
+        self.detail = detail
+    }
 }
 
 public enum PlanSummary: String, Codable {
@@ -174,13 +223,27 @@ public struct PluginParts: Codable, Equatable {
     public let agents: [String]
     public let hooks: Int
     public let mcpServers: [String]
+    /// Language servers (absent when there are none).
+    public let lspServers: [String]
 
-    public init(skills: [String], commands: [String], agents: [String], hooks: Int, mcpServers: [String]) {
+    public init(skills: [String], commands: [String], agents: [String], hooks: Int, mcpServers: [String],
+                lspServers: [String] = []) {
         self.skills = skills
         self.commands = commands
         self.agents = agents
         self.hooks = hooks
         self.mcpServers = mcpServers
+        self.lspServers = lspServers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        skills = try c.decode([String].self, forKey: .skills)
+        commands = try c.decode([String].self, forKey: .commands)
+        agents = try c.decode([String].self, forKey: .agents)
+        hooks = try c.decode(Int.self, forKey: .hooks)
+        mcpServers = try c.decode([String].self, forKey: .mcpServers)
+        lspServers = try c.decodeIfPresent([String].self, forKey: .lspServers) ?? []
     }
 }
 

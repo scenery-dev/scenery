@@ -46,7 +46,8 @@ struct CatalogDetailView<Banners: View>: View {
                     planLoaded: plan != nil, resultsShowing: !results.isEmpty, findings: detail.findings.count)) {
                 findingsCard
             }
-            if let note = detail.note {
+            if let owner = detail.partOf { partOfNotice(owner) }
+            if let note = detail.note, detail.partOf == nil {
                 Text(note)
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.text)
@@ -65,6 +66,21 @@ struct CatalogDetailView<Banners: View>: View {
                 .keyboardShortcut(.cancelAction)
                 .opacity(0).frame(width: 0, height: 0)
                 .accessibilityHidden(true))
+    }
+
+    /// A skill installed with a plugin is managed there: its page says so and goes back to the plugin.
+    private func partOfNotice(_ owner: PartOfPlugin) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Copy.format(.catalogPartOfNote, owner.name))
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(Copy.format(.catalogOpenPlugin, owner.name)) { onOpen(owner.id) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .disabled(isBusy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnNotice(tone: .blue)
     }
 
     private var titleRow: some View {
@@ -121,7 +137,8 @@ struct CatalogDetailView<Banners: View>: View {
 
     private var installCard: some View {
         PluginInstallCard(plan: plan, results: results, loading: planLoading, error: planError,
-                          findings: detail.findings, action: cardAction, isBusy: isBusy,
+                          findings: detail.findings, missingClients: item.installed?.missingClients ?? [],
+                          action: cardAction, isBusy: isBusy,
                           onRun: onRunPluginAction, onRetry: { onOpen(item.id) })
     }
 
@@ -216,8 +233,10 @@ struct CatalogDetailView<Banners: View>: View {
 
     @ViewBuilder private var actionsRow: some View {
         let canInstall = item.kind == "skill" && item.state == .available
-        let canUpdate = item.kind == "skill" && item.state == .updateAvailable
-        let canUninstall = item.kind == "skill" && (item.state == .installed || item.state == .updateAvailable)
+        // A skill installed with a plugin is updated and removed with the plugin.
+        let alone = detail.partOf == nil
+        let canUpdate = item.kind == "skill" && item.state == .updateAvailable && alone
+        let canUninstall = item.kind == "skill" && (item.state == .installed || item.state == .updateAvailable) && alone
         if canInstall || canUpdate || canUninstall {
             HStack(spacing: 12) {
                 if canInstall {

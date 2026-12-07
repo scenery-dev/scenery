@@ -24,7 +24,7 @@ struct ResultsView: View {
                             onInstall: { ids in Task { await model.install(ids) } },
                             onUpdate: { ids in Task { await model.update(ids) } },
                             onUninstall: { ids in Task { await model.uninstall(ids) } },
-                            plan: model.pluginPlan, planLoading: model.pluginPlanLoading, planError: model.pluginPlanError,
+                            plan: model.currentPluginPlan, planLoading: model.pluginPlanLoading, planError: model.pluginPlanError,
                             results: model.pluginResults[catalogDetail.item.id] ?? [],
                             cardAction: model.pluginCardAction,
                             onRunPluginAction: { action in Task { await model.runPluginCardAction(action) } }) {

@@ -72,18 +72,25 @@ struct PluginCardStateTests {
         #expect(kept.status == "Said so.")
     }
 
-    // M3: a member skill of an installed plugin is a plain line, not a button.
+    // M3 / C5: a member skill that was installed with the plugin (`installed.part_of`) is a plain line, not a
+    // button; one installed alone keeps its own state and buttons.
     @Test func member_skills_of_an_installed_plugin_have_no_button() throws {
         let update = try #require(try Fixtures.market("market-list-plugin-update.json").report.sources.first)
-        let with = try #require(CatalogPresenter.detail(writing, in: update, partSkillNames: ["proofread"]))
+        let with = try #require(CatalogPresenter.detail(writing, in: update))
         #expect(with.memberSkills.map(\.button) == [.withPlugin])
-        // Without the plugin's own record of it the skill keeps its normal state.
-        let alone = try #require(CatalogPresenter.detail(writing, in: update, partSkillNames: []))
-        #expect(alone.memberSkills.map(\.button) == [.update])
-        // A plugin that is not installed: its skills keep their own state even when the names match.
+        #expect(with.partOf == nil)
+        // The skill's own page and its table row say so too, and offer nothing of their own.
+        let proofread = "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
+        let own = try #require(CatalogPresenter.detail(proofread, in: update))
+        #expect(own.partOf == PartOfPlugin(id: writing, name: "writing"))
+        #expect(CatalogPresenter.rows(update).first { $0.id == proofread }?.button == .withPlugin)
+        #expect(CatalogPresenter.rows(update).first { $0.id == proofread }?.selectable == false)
+        // A skill installed alone (no `part_of`): its normal state, even inside an installed plugin.
         let plan = try #require(try Fixtures.market("market-plan.json").report.sources.first)
-        let notInstalled = try #require(CatalogPresenter.detail(writing, in: plan, partSkillNames: ["proofread"]))
-        #expect(notInstalled.memberSkills.map(\.button) == [.installed])
+        let alone = try #require(CatalogPresenter.detail(writing, in: plan))
+        #expect(alone.memberSkills.map(\.button) == [.installed])
+        let aloneOwn = try #require(CatalogPresenter.detail(proofread, in: plan))
+        #expect(aloneOwn.partOf == nil)
         #expect(Copy.text(.catalogWithPlugin) == "Installed with the plugin")
     }
 
@@ -92,7 +99,7 @@ struct PluginCardStateTests {
         let p = try #require(try Fixtures.inventory("inventory-market-plugin.json").items.first { $0.kind == .plugin })
         let d = try #require(DetailPresenter.make(copies: [p], managementAllowed: true))
         #expect(d.mcpServers == ["lint"])
-        #expect(d.parts.map(\.count) == [1, 1, 0, 0, 1])
+        #expect(d.parts.map(\.count) == [1, 0, 1, 0, 1])
         let skill = DetailPresenter.make(makeItem(name: "s"), managementAllowed: true)
         #expect(skill.mcpServers.isEmpty)
     }

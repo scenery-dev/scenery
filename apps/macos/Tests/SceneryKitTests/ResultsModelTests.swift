@@ -296,9 +296,10 @@ struct SharedPluginRowTests {
         let d = try #require(DetailPresenter.make(copies: [try pluginItem()], managementAllowed: true))
         #expect(d.installedIn.isEmpty)
         #expect(d.clientLines.map(\.id) == [.claudeCode] && d.clientLines[0].status == Copy.text(.planInstalled))
-        #expect(d.parts.map(\.label) == [Copy.text(.pluginPartKindSkills), Copy.text(.pluginPartsCommands),
-                                         Copy.text(.pluginPartsAgents), Copy.text(.pluginPartsHooks), Copy.text(.pluginPartsMcp)])
-        #expect(d.parts.map(\.count) == [1, 1, 0, 0, 1])
+        // The catalog page's order: Commands, Agents, Skills, Hooks, MCP servers.
+        #expect(d.parts.map(\.label) == [Copy.text(.pluginPartsCommands), Copy.text(.pluginPartsAgents),
+                                         Copy.text(.pluginPartKindSkills), Copy.text(.pluginPartsHooks), Copy.text(.pluginPartsMcp)])
+        #expect(d.parts.map(\.count) == [1, 0, 1, 0, 1])
         // Any other item keeps its list and has no client lines.
         let skill = DetailPresenter.make(makeItem(name: "s"), managementAllowed: true)
         #expect(skill.clientLines.isEmpty && skill.parts.isEmpty && skill.installedIn.count == 1)

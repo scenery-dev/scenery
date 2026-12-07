@@ -3,12 +3,15 @@ import Foundation
 /// One AI client's line on the plugin install card, the result after an install, or an installed plugin's page.
 public struct ClientLine: Equatable, Identifiable {
     public let id: ClientID
+    /// Unique among the lines of one list (two clients this app does not know share an `id`).
+    public let key: String
     public let title: String
     /// What happens (or happened) in this client, in plain words.
     public let status: String
     /// Muted lines under it: parts left out, and why.
     public let detail: [String]
-    /// Things the user should know before installing: hooks that run, MCP servers that start.
+    /// Things the user should know before installing: hooks that run, MCP and language servers that start, and
+    /// anything else the plugin runs.
     public let disclosures: [Disclosure]
     /// A quiet line: nothing to install yet, not on this Mac. Never an error.
     public let muted: Bool
@@ -57,20 +60,44 @@ public enum PluginCardPresenter {
         }
     }
 
-    /// The install card: one line per client, in the runner's order.
-    public static func planLines(_ plan: PluginPlan) -> [ClientLine] {
-        plan.clients.map { c in
+    /// The SF Symbol every client line shows (the same neutral one for each: no brand marks). It is in SF
+    /// Symbols 3, which is macOS 12.0 (the app's floor; checked against the symbol metadata on a Mac).
+    public static let clientSymbol = "app.connected.to.app.below.fill"
+
+    /// The card: one line per client, in the runner's order. On the Update card (`action == .update`) a client
+    /// that is installed reads that it gets the new version, with what it would run beneath; a client in
+    /// `missing` is not part of the update (Finish install adds it afterwards), so it shows no parts.
+    public static func planLines(_ plan: PluginPlan, action: PluginCardAction? = nil,
+                                 missing: [ClientID] = []) -> [ClientLine] {
+        plan.clients.enumerated().map { index, c in
+            let key = "\(index):\(c.client.rawValue)"
+            let discloses = disclosures(for: c)
+            if action == .update {
+                if missing.contains(c.client) {
+                    return ClientLine(id: c.client, key: key, title: c.client.title,
+                                      status: Copy.text(.planNotPartOfUpdate), detail: [], disclosures: [], muted: true)
+                }
+                if c.installed || c.summary == .installed {
+                    return ClientLine(id: c.client, key: key, title: c.client.title,
+                                      status: Copy.text(.planGetsNewVersion), detail: skipLines(c.parts),
+                                      disclosures: discloses, muted: false)
+                }
+            }
             let (status, muted) = planStatus(c)
             // A client that gets nothing is one quiet line.
             let detail: [String] = c.summary == .notOnThisMac || c.summary == .nothingYet ? [] : skipLines(c.parts)
-            return ClientLine(id: c.client, title: c.client.title, status: status, detail: detail,
-                              disclosures: discloses(hooks: c.runsHooks, mcp: c.startsMcp), muted: muted)
+            return ClientLine(id: c.client, key: key, title: c.client.title, status: status, detail: detail,
+                              disclosures: discloses, muted: muted)
         }
+    }
+
+    private static func disclosures(for c: ClientPlan) -> [Disclosure] {
+        discloses(hooks: c.runsHooks, mcp: c.startsMcp, lsp: c.startsLsp, also: c.alsoRuns)
     }
 
     /// Right after an install or update: one line per client.
     public static func resultLines(_ results: [ClientResult]) -> [ClientLine] {
-        results.map { r in
+        results.enumerated().map { index, r in
             let status: String
             var muted = false
             switch r.result {
@@ -80,7 +107,9 @@ public enum PluginCardPresenter {
             case "on": status = Copy.text(.pluginResultOn)
             case "removed": status = Copy.text(.pluginResultRemoved)
             case "partial": status = Copy.text(.pluginResultPartial)
-            case "failed": status = Copy.format(.pluginResultFailed, r.message)
+            case "failed":
+                status = r.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? Copy.text(.pluginResultFailedNoReason) : Copy.format(.pluginResultFailed, r.message)
             case "skipped":
                 muted = true
                 switch r.reason {
@@ -91,19 +120,20 @@ public enum PluginCardPresenter {
             default: status = r.message.isEmpty ? Copy.text(.planBlockedFallback) : r.message
             }
             let detail = r.reason == "client_absent" || r.reason == "nothing_yet" ? [] : skipLines(r.skipped)
-            return ClientLine(id: r.client, title: r.client.title, status: status, detail: detail, disclosures: [], muted: muted)
+            return ClientLine(id: r.client, key: "\(index):\(r.client.rawValue)", title: r.client.title, status: status,
+                              detail: detail, disclosures: [], muted: muted)
         }
     }
 
     /// An installed plugin's detail page: the clients it is installed in.
     public static func installedLines(_ clients: [InventoryClient]) -> [ClientLine] {
-        clients.map { c in
+        clients.enumerated().map { index, c in
             let status: String
             if c.result == "partial" { status = Copy.text(.pluginResultPartial) }
             else if !c.enabled { status = Copy.text(.pluginClientOff) }
             else { status = Copy.text(.planInstalled) }
-            return ClientLine(id: c.client, title: c.client.title, status: status, detail: skipLines(c.skipped),
-                              disclosures: [], muted: false)
+            return ClientLine(id: c.client, key: "\(index):\(c.client.rawValue)", title: c.client.title,
+                              status: status, detail: skipLines(c.skipped), disclosures: [], muted: false)
         }
     }
 
@@ -131,11 +161,12 @@ public enum PluginCardPresenter {
         }
     }
 
-    /// Hooks and MCP servers the plugin would start: always said, never hidden behind a count alone.
+    /// Hooks, servers and anything else the plugin would run: always said, never hidden behind a count alone.
     /// The hook number counts events, the way the runner counts hooks everywhere (the catalog's and the
     /// installed page's numbers too); every command of every event is listed under it, one line each.
     /// An event with no command text adds no line.
-    private static func discloses(hooks: [HookPart], mcp: [McpPart]) -> [Disclosure] {
+    private static func discloses(hooks: [HookPart], mcp: [McpPart], lsp: [McpPart] = [],
+                                  also: [AlsoRuns] = []) -> [Disclosure] {
         var out: [Disclosure] = []
         if !hooks.isEmpty {
             let lines = hooks.flatMap { h in
@@ -149,7 +180,30 @@ public enum PluginCardPresenter {
             out.append(Disclosure(headline: mcp.count == 1 ? Copy.text(.planStartsOneMcp) : Copy.format(.planStartsMcp, mcp.count),
                                   lines: mcp.map { Copy.format(.planMcpCommand, $0.name, $0.command) }))
         }
+        if !lsp.isEmpty {
+            out.append(Disclosure(headline: lsp.count == 1 ? Copy.text(.planStartsOneLsp) : Copy.format(.planStartsLsp, lsp.count),
+                                  lines: lsp.map { Copy.format(.planLspCommand, $0.name, $0.command) }))
+        }
+        if !also.isEmpty {
+            out.append(Disclosure(headline: Copy.text(.planAlsoRuns), lines: also.map(alsoLine)))
+        }
         return out
+    }
+
+    /// One line for one extra thing the plugin runs; a kind this app does not know shows its detail alone.
+    static func alsoLine(_ a: AlsoRuns) -> String {
+        let key: CopyKey
+        switch a.kind {
+        case "frontmatter_hook": key = .alsoFrontmatterHook
+        case "bin": key = .alsoBin
+        case "monitor": key = .alsoMonitor
+        case "workflow": key = .alsoWorkflow
+        case "output_style": key = .alsoOutputStyle
+        case "hook_module": key = .alsoHookModule
+        case "mcp_bundle": key = .alsoMcpBundle
+        default: return a.detail
+        }
+        return Copy.format(key, a.detail)
     }
 
     /// One muted line per kind and reason for the parts left out; `client_absent` and `blocked` say nothing
@@ -189,6 +243,7 @@ public enum PluginCardPresenter {
         case "agent": return Copy.text(.pluginPartKindAgents)
         case "hook": return Copy.text(.pluginPartKindHooks)
         case "mcp_server": return Copy.text(.pluginPartKindMcp)
+        case "lsp_server": return Copy.text(.catalogCountLsp)
         default: return kind.replacingOccurrences(of: "_", with: " ")
         }
     }

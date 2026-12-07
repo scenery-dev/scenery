@@ -11,6 +11,8 @@ struct PluginInstallCard: View {
     let loading: Bool
     let error: String?
     let findings: [DetailFinding]
+    /// Present clients that do not have the plugin yet (the Update card says they are not part of it).
+    var missingClients: [ClientID] = []
     /// The card's one button, from the model.
     let action: PluginCardAction?
     let isBusy: Bool
@@ -48,7 +50,7 @@ struct PluginInstallCard: View {
                     .font(Theme.Font.small).foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ClientLinesView(lines: PluginCardPresenter.planLines(plan))
+            ClientLinesView(lines: PluginCardPresenter.planLines(plan, action: action, missing: missingClients))
             if action == .install && !canDeliver {
                 Text(Copy.text(.pluginNothingDeliverable))
                     .font(Theme.Font.meta).foregroundColor(Theme.textMuted)
