@@ -8,15 +8,21 @@ use scenery_core::basic_check::CheckResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::plugin::{AlsoRuns, HookPart, McpPart, PluginDescription};
+use super::plugin::{AlsoRuns, FilePart, HookPart, McpPart, PluginDescription};
 use crate::managed_paths::local::MarketProvenance;
 
 pub mod claude;
+pub mod codex;
+pub mod cursor;
+pub mod gemini;
+pub mod parts;
 #[cfg(test)]
 pub(crate) mod proof_fixture;
 mod skills_only;
+pub mod translate;
 
 pub use claude::ClaudeNativePlanner;
+pub use parts::{PartsClient, PartsPlanner};
 pub use skills_only::SkillsOnlyPlanner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,6 +131,25 @@ pub enum SkipReason {
     NoClientSupport,
     ClientAbsent,
     Blocked,
+    /// A file or folder of that name is already there; Scenery never replaces it.
+    NameTaken,
+    InvalidName,
+    /// A command whose source already holds Gemini's `!{` or `@{` (the note
+    /// names which): written, it would run a shell or embed a file the
+    /// author never meant.
+    GeminiSyntax,
+    /// A command or agent whose tools the client has no equivalent for.
+    NoMappedTools,
+    /// The source file could not be read (missing, a link, too big, not text).
+    Unreadable,
+}
+
+/// Something a translation could not carry over. `code` is a fixed word.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Loss {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -134,6 +159,11 @@ pub struct PartPlan {
     pub delivery: PartDelivery,
     pub reason: Option<SkipReason>,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub losses: Vec<Loss>,
+    /// `~`-masked target of a translated part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -182,6 +212,9 @@ pub struct PlanCtx<'a> {
     /// Marketplace names Scenery created (its records own them).
     pub owned_marketplaces: &'a BTreeSet<String>,
     pub installed: Option<&'a MarketPluginRecord>,
+    /// The plugin tree (snapshot folder or staging) the translations read.
+    /// `None`: they cannot be read, so translated parts are skipped unreadable.
+    pub source: Option<&'a Path>,
 }
 
 /// Pure: reads files, writes nothing.
@@ -190,18 +223,55 @@ pub trait ClientPlanner {
     fn plan(&self, desc: &PluginDescription, ctx: &PlanCtx) -> ClientPlan;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: extra parts clients (by client), registered per test thread.
+    pub(crate) static TEST_PARTS: std::cell::RefCell<Vec<(ClientId, &'static dyn PartsClient)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Claude Code natively, the others by what they can take.
 pub fn planners() -> Vec<Box<dyn ClientPlanner>> {
-    vec![
+    #[allow(unused_mut)]
+    let mut v: Vec<Box<dyn ClientPlanner>> = vec![
         Box::new(ClaudeNativePlanner),
-        Box::new(SkillsOnlyPlanner::new(ClientId::Codex)),
-        Box::new(SkillsOnlyPlanner::new(ClientId::Cursor)),
-        Box::new(SkillsOnlyPlanner::new(ClientId::GeminiCli)),
+        Box::new(PartsPlanner(&codex::CODEX)),
+        Box::new(PartsPlanner(&cursor::CURSOR)),
+        Box::new(PartsPlanner(&gemini::GEMINI)),
         Box::new(SkillsOnlyPlanner::new(ClientId::Antigravity)),
         Box::new(SkillsOnlyPlanner::new(ClientId::VsCode)),
         Box::new(SkillsOnlyPlanner::new(ClientId::Windsurf)),
         Box::new(SkillsOnlyPlanner::new(ClientId::Pi)),
-    ]
+    ];
+    #[cfg(test)]
+    TEST_PARTS.with(|t| {
+        for (c, spec) in t.borrow().iter() {
+            if let Some(ix) = ClientId::ALL.iter().position(|a| a == c) {
+                v[ix] = Box::new(PartsPlanner(*spec));
+            }
+        }
+    });
+    v
+}
+
+/// The parts engine's spec for `client`, for a client whose plan says
+/// `Delivery::Parts`.
+pub fn parts_client(client: ClientId) -> Option<&'static dyn PartsClient> {
+    #[cfg(test)]
+    if let Some(spec) = TEST_PARTS.with(|t| {
+        t.borrow()
+            .iter()
+            .find(|(c, _)| *c == client)
+            .map(|(_, spec)| *spec)
+    }) {
+        return Some(spec);
+    }
+    match client {
+        ClientId::Codex => Some(&codex::CODEX),
+        ClientId::Cursor => Some(&cursor::CURSOR),
+        ClientId::GeminiCli => Some(&gemini::GEMINI),
+        _ => None,
+    }
 }
 
 pub fn plan_plugin(
@@ -240,6 +310,8 @@ pub(crate) fn all_parts(
         delivery,
         reason,
         note: None,
+        losses: Vec::new(),
+        path: None,
     };
     let mut v = Vec::new();
     v.extend(desc.skills.iter().map(|s| mk(PartKind::Skill, &s.name)));
@@ -285,6 +357,16 @@ pub struct WrittenPath {
     pub kind: String,
     /// sha256, or the tree hash at write time.
     pub hash: String,
+    /// `command:<name>` | `agent:<name>` for a translated part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Only in a record saved while an update is in flight: the hash the new
+    /// content will have. Recovery (`remove_parts`) treats a file that equals
+    /// `hash` OR `next_hash` as Scenery's own and deletes it; a file that
+    /// equals neither is the user's and is set aside. The final record of an
+    /// update never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_hash: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -313,6 +395,15 @@ pub struct NativeInstall {
     pub version: String,
 }
 
+/// A translated file moved out of the client while the plugin is off.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Parked {
+    /// Where the file is kept now (absolute).
+    pub at: String,
+    /// What Scenery wrote; `file.path` is where it goes back.
+    pub file: WrittenPath,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ClientRecord {
     pub client: ClientId,
@@ -323,6 +414,16 @@ pub struct ClientRecord {
     pub files: Vec<WrittenPath>,
     pub edits: Vec<ConfigEdit>,
     pub skipped: Vec<PartPlan>,
+    /// Parts delivered to this client (skills in the shared folder and
+    /// translated commands and agents; parts delivery).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<PartPlan>,
+    /// The plugin's name (parts delivery; names the kept copy of an edited file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    /// Translated files taken out of the client while the plugin is turned off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked: Vec<Parked>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeInstall>,
 }
@@ -350,6 +451,9 @@ pub struct MarketPluginRecord {
     /// update: what the inventory compares to tell an edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_fingerprint: Option<String>,
+    /// Scenery's own copy of the plugin tree (the source of `${CLAUDE_PLUGIN_ROOT}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<WrittenPath>,
 }
 
 /// The parts of a plugin by name.

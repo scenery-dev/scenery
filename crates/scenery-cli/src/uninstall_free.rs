@@ -341,7 +341,13 @@ pub(crate) fn restore_free_mode(state: &AppState, home: &Path, purge_all: bool) 
             }
             // A plugin copy of the user's that could not be set aside lives in
             // the linked-repositories folder: it stays with it.
-            if has_kept_plugin_copy(root) {
+            // The same when a plugin row is left (or the rows cannot be
+            // read): its parked copies and Scenery's copy of the plugin are
+            // all the user has of an edit made while it was turned off.
+            let plugin_left = list_rows(state)
+                .map(|v| v.iter().any(|r| r.kind == "market_plugin"))
+                .unwrap_or(true);
+            if has_kept_plugin_copy(root) || plugin_left {
                 keep.push("market");
             }
             if let Err(e) = purge_data_dir_keeping(root, &keep) {

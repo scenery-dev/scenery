@@ -62,6 +62,8 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let sourceLine: String?
     /// An installed market plugin: one line per AI client it is installed in (instead of `installedIn`). Empty otherwise.
     public let clientLines: [ClientLine]
+    /// A turned-off plugin with an update or clients waiting: "Turn it on to update." (Update and Finish install are not offered.)
+    public let turnOnNote: String?
     /// An installed market plugin's contents (all five counts). Empty otherwise.
     public let parts: [LabelledCount]
     /// The names of the MCP servers the plugin bundles (the inventory has no commands for them).
@@ -107,6 +109,11 @@ public enum DetailPresenter {
             stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
+            turnOnNote: plugin.flatMap { p in
+                guard RowPresenter.isOffAnywhere(p), let s = p.source.flatMap({ market[$0.itemId] }),
+                      s.updateAvailable || !s.missingClients.isEmpty else { return nil }
+                return Copy.text(.pluginTurnOnNote)
+            },
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [])
     }
 

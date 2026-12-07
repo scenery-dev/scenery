@@ -685,3 +685,44 @@ fn a_shared_folder_plugin_lists_only_what_its_install_copies() {
     write(d.path(), "bin/tool", "x");
     assert!(desc(d.path(), "a").also_runs.is_empty());
 }
+
+#[test]
+fn command_and_agent_files_are_listed_with_dest() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    write(d.path(), "plugins/w/agents/rev.md", "Review.\n");
+    write(d.path(), "plugins/w/commands/sub/deep.md", "Deep.\n");
+    let p = desc(d.path(), "w");
+    assert_eq!(p.commands, vec!["deep", "edit"]);
+    let dests: Vec<(&str, &str)> = p
+        .command_files
+        .iter()
+        .map(|f| (f.name.as_str(), f.dest.as_str()))
+        .collect();
+    assert_eq!(
+        dests,
+        vec![
+            ("deep", "commands/sub/deep.md"),
+            ("edit", "commands/edit.md")
+        ]
+    );
+    assert_eq!(p.agent_files.len(), 1);
+    assert_eq!(p.agent_files[0].name, "rev");
+    assert_eq!(p.agent_files[0].dest, "agents/rev.md");
+}
+
+#[test]
+fn a_repeated_stem_in_another_folder_is_listed_not_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    write(d.path(), "plugins/w/commands/sub/edit.md", "Other edit.\n");
+    write(d.path(), "plugins/w/agents/rev.md", "Review.\n");
+    write(d.path(), "plugins/w/agents/more/rev.md", "Other.\n");
+    let p = desc(d.path(), "w");
+    assert_eq!(p.commands, vec!["edit"]);
+    assert_eq!(p.command_files[0].dest, "commands/edit.md");
+    assert_eq!(p.command_dupes, vec!["edit"]);
+    assert_eq!(p.agent_dupes, vec!["rev"]);
+    // The same file reached twice is not a repeat.
+    assert!(!desc(d.path(), "w").commands.is_empty());
+}

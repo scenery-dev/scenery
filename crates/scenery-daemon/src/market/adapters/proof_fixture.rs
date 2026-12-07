@@ -44,12 +44,12 @@ pub fn write(snapshot: &Path) {
     put(
         snapshot,
         &format!("{p}/commands/proof-cmd.md"),
-        "---\ndescription: A proof command\n---\n\nSay proof.\n",
+        "---\ndescription: A proof command\nallowed-tools: Read, Grep\n---\n\nSay proof to $ARGUMENTS.\n",
     );
     put(
         snapshot,
         &format!("{p}/agents/proof-agent.md"),
-        "---\nname: proof-agent\ndescription: A proof agent\n---\n\nYou are a proof agent.\n",
+        "---\nname: proof-agent\ndescription: A proof agent\ntools: Read, Grep\n---\n\nYou are a proof agent.\n",
     );
     put(
         snapshot,

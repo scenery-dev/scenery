@@ -3,12 +3,16 @@
 //! Claude Code writer as the plugin source.
 #![allow(clippy::unwrap_used)]
 
+use super::market_plugin::missing_clients_with;
 use super::market_plugin::{install_with, update_with, PluginHooks};
 use super::tests::{snapshot, Env};
 use super::*;
 use crate::market::adapters::claude::{ApplyHooks, StepHook};
 use crate::market::adapters::proof_fixture as fx;
-use crate::market::adapters::{ClientId, PartKind, SkipReason};
+use crate::market::adapters::{
+    plan_plugin, ClientId, ClientRecord, Delivery, MarketPluginRecord, PartDelivery, PartKind,
+    PartPlan, PlanCtx, SkipReason,
+};
 use crate::market::plugin::{plugin_check, plugin_hash, PluginDescription};
 use crate::market::{ClientResult, MarketOutcome, MarketResult};
 use std::collections::BTreeMap;
@@ -171,8 +175,8 @@ fn hooks_with_step(step: u8) -> PluginHooks {
 }
 
 #[test]
-fn install_claude_native_and_codex_skills_only() {
-    let f = Fx::new(&[".claude", ".codex"]);
+fn install_claude_native_and_windsurf_skills_only() {
+    let f = Fx::new(&[".claude", ".codeium/windsurf"]);
     let r = f.install("scn-proof");
     assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
     assert_eq!(
@@ -182,7 +186,7 @@ fn install_claude_native_and_codex_skills_only() {
     let (_, hash) = f.desc("scn-proof");
     assert_eq!(r.content_hash.as_deref(), Some(hash.as_str()));
     assert_eq!(by(&r, ClientId::ClaudeCode).result, "installed");
-    let codex = by(&r, ClientId::Codex);
+    let codex = by(&r, ClientId::Windsurf);
     assert_eq!(codex.result, "partial");
     assert_eq!(
         codex.skipped.iter().map(|p| p.kind).collect::<Vec<_>>(),
@@ -193,11 +197,11 @@ fn install_claude_native_and_codex_skills_only() {
             PartKind::McpServer
         ]
     );
-    assert!(codex
-        .skipped
-        .iter()
-        .all(|p| p.reason == Some(SkipReason::NotYet)));
-    for c in [ClientId::Cursor, ClientId::GeminiCli] {
+    assert!(codex.skipped.iter().all(|p| matches!(
+        p.reason,
+        Some(SkipReason::NotYet | SkipReason::NoClientSupport)
+    )));
+    for c in [ClientId::Codex, ClientId::GeminiCli] {
         assert_eq!(by(&r, c).result, "skipped");
         assert_eq!(by(&r, c).reason.as_deref(), Some("client_absent"));
     }
@@ -248,7 +252,7 @@ fn without_other_clients_no_shared_skill_is_placed() {
 
 #[test]
 fn skill_installed_alone_is_left_alone() {
-    let f = Fx::new(&[".claude", ".codex"]);
+    let f = Fx::new(&[".claude", ".codeium/windsurf"]);
     let theirs = f.env.agents("proof-skill");
     write(&theirs.join("SKILL.md"), "mine\n");
     let r = f.install("scn-proof");
@@ -258,8 +262,8 @@ fn skill_installed_alone_is_left_alone() {
         "mine\n"
     );
     assert!(!theirs.join(SIDECAR).exists());
-    // The plan said `nothing_yet` for Codex: no record, a `skipped` result.
-    let codex = by(&r, ClientId::Codex);
+    // The plan said `nothing_yet` for Windsurf: no record, a `skipped` result.
+    let codex = by(&r, ClientId::Windsurf);
     assert_eq!(codex.result, "skipped");
     assert_eq!(codex.reason.as_deref(), Some("nothing_yet"));
     assert!(codex.skipped.iter().any(|p| p.kind == PartKind::Skill
@@ -831,6 +835,7 @@ fn plan_of_an_installed_plugin_still_discloses_hooks_and_mcp() {
             shared_taken: &inputs.shared_taken,
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: inputs.installed.as_ref(),
+            source: None,
         },
     );
     let claude = &plan.clients[0];
@@ -1424,20 +1429,20 @@ fn a_part_skill_cut_off_after_its_folder_was_written_is_undone_by_its_row() {
 
 #[test]
 fn a_client_that_gets_nothing_is_not_missing_until_a_skill_is_free() {
-    let f = Fx::new(&[".claude", ".codex"]);
+    let f = Fx::new(&[".claude", ".codeium/windsurf"]);
     let theirs = f.env.agents("proof-skill");
     write(&theirs.join("SKILL.md"), "mine\n");
     f.install("scn-proof");
     let installs = market_plugin_installs(&f.conn());
     assert!(
         missing_clients(&f.env.home, &f.conn(), &installs[0]).is_empty(),
-        "nothing would be delivered to Codex"
+        "nothing would be delivered to Windsurf"
     );
     // The user's own skill goes away: now an install would deliver it.
     fs::remove_dir_all(&theirs).unwrap();
     assert_eq!(
         missing_clients(&f.env.home, &f.conn(), &installs[0]),
-        [ClientId::Codex]
+        [ClientId::Windsurf]
     );
 }
 
@@ -1708,4 +1713,1952 @@ fn a_failed_skill_phase_does_not_move_the_recorded_version() {
     let r = f.update("scn-proof");
     assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
     assert_eq!(market_plugin_installs(&f.conn())[0].record.version, "1.1.0");
+}
+
+// ── Codex: commands as skills, agents as TOML (parts delivery) ────────────────
+
+fn cmd_skill(f: &Fx) -> PathBuf {
+    f.env.agents("scn-proof-proof-cmd")
+}
+
+fn agent_toml(f: &Fx) -> PathBuf {
+    f.env.home.join(".codex/agents/proof-agent.toml")
+}
+
+fn store_dir(f: &Fx) -> PathBuf {
+    f.env.root().join("market/plugins")
+}
+
+fn codex_record(f: &Fx) -> ClientRecord {
+    market_plugin_installs(&f.conn())[0]
+        .record
+        .clients
+        .iter()
+        .find(|c| c.client == ClientId::Codex)
+        .unwrap()
+        .clone()
+}
+
+fn parts_failing(client: ClientId, at: usize, step: StepHook) -> PluginHooks {
+    let mut h = PluginHooks::real();
+    h.parts = std::rc::Rc::new(move |c, i| {
+        if c == client && i == at {
+            match step {
+                StepHook::Fail => StepHook::Fail,
+                StepHook::Crash => StepHook::Crash,
+                StepHook::Go => StepHook::Go,
+            }
+        } else {
+            StepHook::Go
+        }
+    });
+    h
+}
+
+#[test]
+fn install_gives_codex_command_skill_and_agent() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    assert!(cmd_skill(&f).join("SKILL.md").is_file());
+    assert!(agent_toml(&f).is_file());
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "partial");
+    assert_eq!(
+        codex.skipped.iter().map(|p| p.kind).collect::<Vec<_>>(),
+        [PartKind::Hook, PartKind::McpServer]
+    );
+    assert!(codex
+        .skipped
+        .iter()
+        .all(|p| p.reason == Some(SkipReason::NotYet)));
+    let cmd = codex
+        .delivered
+        .iter()
+        .find(|p| p.kind == PartKind::Command)
+        .unwrap();
+    assert!(
+        cmd.losses.iter().any(|l| l.code == "slash_name"),
+        "{:?}",
+        cmd.losses
+    );
+    assert!(codex.delivered.iter().any(|p| p.kind == PartKind::Agent));
+    // The record names every file with its hash, and Scenery's copy exists.
+    let rec = codex_record(&f);
+    assert_eq!(rec.delivery, Delivery::Parts);
+    assert_eq!(rec.files.len(), 2);
+    assert!(rec
+        .files
+        .iter()
+        .all(|w| !w.hash.is_empty() && w.part.is_some() && Path::new(&w.path).exists()));
+    let installs = market_plugin_installs(&f.conn());
+    let store = installs[0].record.store.clone().unwrap();
+    assert!(Path::new(&store.path)
+        .join("commands/proof-cmd.md")
+        .is_file());
+    assert!(f.market_rows().contains(&"ledger:codex".to_string()));
+    // The shared skill is still placed, once.
+    assert!(f.env.agents("proof-skill").join("SKILL.md").is_file());
+    assert!(f.staging_left().is_empty(), "{:?}", f.staging_left());
+    // Installing again changes nothing.
+    let again = f.install("scn-proof");
+    assert_eq!(by(&again, ClientId::Codex).result, "up_to_date");
+}
+
+#[test]
+fn plan_losses_equal_written_losses() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let (d, h) = f.desc("scn-proof");
+    let inputs = plan_inputs(&f.env.home, None, &d);
+    let source = f.snap.join(&d.folder);
+    let plan = plan_plugin(
+        &d,
+        &h,
+        plugin_check(&f.snap, &d),
+        &PlanCtx {
+            home: &f.env.home,
+            shared_taken: &inputs.shared_taken,
+            owned_marketplaces: &inputs.owned_marketplaces,
+            installed: None,
+            source: Some(&source),
+        },
+    );
+    let planned: Vec<PartPlan> = plan
+        .clients
+        .iter()
+        .find(|c| c.client == ClientId::Codex)
+        .unwrap()
+        .parts
+        .iter()
+        .filter(|p| p.delivery == PartDelivery::Translated)
+        .cloned()
+        .collect();
+    assert_eq!(planned.len(), 2);
+    assert!(planned.iter().any(|p| !p.losses.is_empty()));
+    f.install("scn-proof");
+    let written: Vec<PartPlan> = codex_record(&f)
+        .delivered
+        .iter()
+        .filter(|p| p.delivery == PartDelivery::Translated)
+        .cloned()
+        .collect();
+    assert_eq!(planned, written);
+}
+
+#[test]
+fn codex_agent_clash_is_reported_and_left_alone() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    write(&agent_toml(&f), "name = \"mine\"\n");
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "partial");
+    assert!(codex.skipped.iter().any(|p| p.kind == PartKind::Agent
+        && p.name == "proof-agent"
+        && p.reason == Some(SkipReason::NameTaken)));
+    assert_eq!(
+        fs::read_to_string(agent_toml(&f)).unwrap(),
+        "name = \"mine\"\n"
+    );
+    assert!(cmd_skill(&f).join("SKILL.md").is_file());
+    assert_eq!(codex_record(&f).files.len(), 1);
+    // Uninstall leaves the user's file alone, in place.
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(
+        fs::read_to_string(agent_toml(&f)).unwrap(),
+        "name = \"mine\"\n"
+    );
+    assert!(gone(&cmd_skill(&f)));
+}
+
+#[test]
+fn parts_failure_fails_codex_only() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before_codex = snapshot(&f.env.home.join(".codex"));
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &parts_failing(ClientId::Codex, 0, StepHook::Fail),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::ClaudeCode).result, "installed");
+    assert_eq!(by(&r, ClientId::Codex).result, "failed");
+    // Nothing of Codex is left: no file, no record, no ledger, no store.
+    assert!(gone(&agent_toml(&f)));
+    assert!(gone(&cmd_skill(&f)));
+    assert!(gone(&f.env.agents("proof-skill")));
+    assert!(!f.env.home.join(".agents").exists());
+    assert_eq!(snapshot(&f.env.home.join(".codex")), before_codex);
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(installs.len(), 1);
+    assert_eq!(
+        installs[0]
+            .record
+            .clients
+            .iter()
+            .map(|c| c.client)
+            .collect::<Vec<_>>(),
+        [ClientId::ClaudeCode]
+    );
+    assert!(installs[0].record.store.is_none());
+    assert!(!f.market_rows().contains(&"ledger:codex".to_string()));
+    assert!(!store_dir(&f).exists());
+    assert!(installs[0].record.adding.is_none());
+}
+
+#[test]
+fn crash_mid_codex_is_undone_by_next_command() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &parts_failing(ClientId::Codex, 0, StepHook::Crash),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    // Something of Codex is on disk, and the saved record names it.
+    assert!(cmd_skill(&f).exists() || agent_toml(&f).exists());
+    assert!(f.market_rows().contains(&"ledger:codex".to_string()));
+    f.recover();
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    assert!(!store_dir(&f).exists());
+}
+
+#[test]
+fn crash_mid_codex_when_adding_it_later_keeps_the_rest() {
+    let f = Fx::new(&[".claude"]);
+    f.install("scn-proof");
+    fs::create_dir_all(f.env.home.join(".codex")).unwrap();
+    let before = snapshot(&f.env.home);
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &parts_failing(ClientId::Codex, 1, StepHook::Crash),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    f.recover();
+    assert_eq!(snapshot(&f.env.home), before);
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(installs[0].record.clients.len(), 1);
+    assert!(installs[0].record.store.is_none());
+    assert!(!store_dir(&f).exists());
+}
+
+#[test]
+fn uninstall_removes_parts_store_and_created_folders() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    assert!(f.env.home.join(".codex/agents").is_dir());
+    assert!(store_dir(&f).is_dir());
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "removed");
+    // `~/.codex/agents` was Scenery's, so it goes; `~/.codex` stays.
+    assert!(!f.env.home.join(".codex/agents").exists());
+    assert!(f.env.home.join(".codex").is_dir());
+    assert!(!store_dir(&f).exists());
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+#[test]
+fn uninstall_keeps_a_codex_agents_folder_the_user_had() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    write(
+        &f.env.home.join(".codex/agents/theirs.toml"),
+        "name = \"t\"\n",
+    );
+    f.install("scn-proof");
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(f.env.home.join(".codex/agents/theirs.toml").is_file());
+    assert!(gone(&agent_toml(&f)));
+}
+
+#[test]
+fn uninstall_sets_aside_edited_agent() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    let mut text = fs::read_to_string(agent_toml(&f)).unwrap();
+    text.push_str("# my own note\n");
+    fs::write(agent_toml(&f), &text).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(r.message.contains("Scenery-restored"), "{}", r.message);
+    assert!(gone(&agent_toml(&f)));
+    let kept: Vec<PathBuf> = restored_dirs(&f, "");
+    let found = kept
+        .iter()
+        .any(|p| fs::read_to_string(p).is_ok_and(|t| t == text) || texts_in(p).contains(&text));
+    assert!(found, "{kept:?}");
+    assert!(f.market_rows().is_empty());
+}
+
+fn texts_in(p: &Path) -> Vec<String> {
+    fn walk(p: &Path, out: &mut Vec<String>) {
+        if p.is_dir() {
+            for e in fs::read_dir(p).unwrap().flatten() {
+                walk(&e.path(), out);
+            }
+        } else if let Ok(t) = fs::read_to_string(p) {
+            out.push(t);
+        }
+    }
+    let mut v = Vec::new();
+    walk(p, &mut v);
+    v
+}
+
+#[test]
+fn update_changes_parts_and_keeps_edited_copy_aside() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    let mut text = fs::read_to_string(agent_toml(&f)).unwrap();
+    text.push_str("# edited by me\n");
+    fs::write(agent_toml(&f), &text).unwrap();
+    write(
+        &f.snap.join("plugins/scn-proof/agents/proof-agent.md"),
+        "---\nname: proof-agent\ndescription: A proof agent\ntools: Read, Grep\n---\n\nYou are a NEW proof agent.\n",
+    );
+    write(
+        &f.snap.join("plugins/scn-proof/commands/proof-cmd.md"),
+        "---\ndescription: A proof command\nallowed-tools: Read, Grep\n---\n\nSay proof again to $ARGUMENTS.\n",
+    );
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(r.message.contains("Scenery-restored"), "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert!(fs::read_to_string(agent_toml(&f))
+        .unwrap()
+        .contains("NEW proof agent"));
+    assert!(fs::read_to_string(cmd_skill(&f).join("SKILL.md"))
+        .unwrap()
+        .contains("again"));
+    // The edited copy is kept whole.
+    let kept = restored_dirs(&f, "");
+    assert!(kept.iter().any(|p| texts_in(p).contains(&text)), "{kept:?}");
+    // Scenery's copy of the plugin is the new one, and no scratch is left.
+    let store = market_plugin_installs(&f.conn())[0]
+        .record
+        .store
+        .clone()
+        .unwrap();
+    assert!(
+        fs::read_to_string(Path::new(&store.path).join("agents/proof-agent.md"))
+            .unwrap()
+            .contains("NEW proof agent")
+    );
+    assert!(f.staging_left().is_empty(), "{:?}", f.staging_left());
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn turn_off_and_on_move_codex_parts() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    assert!(gone(&agent_toml(&f)));
+    assert!(gone(&cmd_skill(&f)));
+    assert!(!codex_record(&f).enabled);
+    assert!(!codex_record(&f).parked.is_empty());
+    // Off again, then on.
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(agent_toml(&f).is_file());
+    assert!(cmd_skill(&f).join("SKILL.md").is_file());
+    let rec = codex_record(&f);
+    assert!(rec.enabled && rec.parked.is_empty());
+    // A turned-off plugin uninstalls cleanly too.
+    set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn skills_only_record_is_missing_and_finish_install_adds_parts() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    // Make the Codex record look like one from before Codex took parts.
+    fs::remove_dir_all(cmd_skill(&f)).unwrap();
+    fs::remove_file(agent_toml(&f)).unwrap();
+    fs::remove_dir(f.env.home.join(".codex/agents")).unwrap();
+    fs::remove_dir_all(store_dir(&f)).unwrap();
+    {
+        let conn = f.conn();
+        let mut item = local_state::get(&conn, &row_id("scn-proof"))
+            .unwrap()
+            .unwrap();
+        let mut rec: MarketPluginRecord =
+            serde_json::from_str(item.prev_value.as_deref().unwrap()).unwrap();
+        for c in rec
+            .clients
+            .iter_mut()
+            .filter(|c| c.client == ClientId::Codex)
+        {
+            c.delivery = Delivery::SkillsOnly;
+            c.files.clear();
+            c.delivered.clear();
+            c.plugin = None;
+        }
+        rec.store = None;
+        item.prev_value = Some(serde_json::to_string(&rec).unwrap());
+        local_state::upsert(&conn, &item).unwrap();
+        local_state::delete(&conn, "ledger:codex").unwrap();
+    }
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(
+        missing_clients(&f.env.home, &f.conn(), &installs[0]),
+        [ClientId::Codex]
+    );
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert!(agent_toml(&f).is_file());
+    assert!(cmd_skill(&f).join("SKILL.md").is_file());
+    assert_eq!(codex_record(&f).delivery, Delivery::Parts);
+    let installs = market_plugin_installs(&f.conn());
+    assert!(missing_clients(&f.env.home, &f.conn(), &installs[0]).is_empty());
+    assert_eq!(installs[0].record.shared_skills, ["proof-skill"]);
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(f.market_rows().is_empty());
+}
+
+// ── Fix round 1 ───────────────────────────────────────────────────────────────
+
+/// Change the saved record of `scn-proof` (and its row state).
+fn edit_record(f: &Fx, state: Option<&str>, edit: impl FnOnce(&mut MarketPluginRecord)) {
+    let conn = f.conn();
+    let mut item = local_state::get(&conn, &row_id("scn-proof"))
+        .unwrap()
+        .unwrap();
+    let mut rec: MarketPluginRecord =
+        serde_json::from_str(item.prev_value.as_deref().unwrap()).unwrap();
+    edit(&mut rec);
+    item.prev_value = Some(serde_json::to_string(&rec).unwrap());
+    if let Some(s) = state {
+        item.state = s.into();
+    }
+    local_state::upsert(&conn, &item).unwrap();
+}
+
+fn change_command(f: &Fx, body: &str) {
+    write(
+        &f.snap.join("plugins/scn-proof/commands/proof-cmd.md"),
+        &format!("---\ndescription: A proof command\nallowed-tools: Read, Grep\n---\n\n{body}\n"),
+    );
+}
+
+#[test]
+fn update_is_refused_while_a_client_is_turned_off() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    // Codex off, Claude Code on (a part-way state).
+    edit_record(&f, None, |r| {
+        for c in r.clients.iter_mut().filter(|c| c.client == ClientId::Codex) {
+            c.enabled = false;
+        }
+    });
+    change_command(&f, "Say proof once more to $ARGUMENTS.");
+    let before = snapshot(&f.env.home);
+    let store_before = snapshot(&store_dir(&f));
+    let rows_before = f.market_rows();
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::NotSupported, "{}", r.message);
+    assert!(r.message.contains("turned off"), "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), before);
+    assert_eq!(snapshot(&store_dir(&f)), store_before);
+    assert_eq!(f.market_rows(), rows_before);
+    // Installing in more clients is refused too.
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::NotSupported, "{}", r.message);
+    // Turned back on, the update works for both clients.
+    edit_record(&f, None, |r| {
+        for c in &mut r.clients {
+            c.enabled = true;
+        }
+    });
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(fs::read_to_string(cmd_skill(&f).join("SKILL.md"))
+        .unwrap()
+        .contains("once more"));
+}
+
+#[test]
+fn update_is_refused_after_a_crash_mid_turn_off_and_keeps_the_parked_copies() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    // The process died before the row was marked off.
+    edit_record(&f, Some("managed"), |_| {});
+    change_command(&f, "Say proof again to $ARGUMENTS.");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::NotSupported, "{}", r.message);
+    let parked = codex_record(&f).parked;
+    assert!(!parked.is_empty());
+    assert!(parked.iter().all(|p| Path::new(&p.at).exists()));
+    // Running Turn on finishes it, and then the update works.
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+}
+
+fn user_owns_codex_targets(f: &Fx) {
+    fs::remove_dir_all(cmd_skill(f)).unwrap();
+    fs::remove_file(agent_toml(f)).unwrap();
+    write(&cmd_skill(f).join("SKILL.md"), "mine\n");
+    write(&agent_toml(f), "name = \"mine\"\n");
+}
+
+fn make_codex_skills_only(f: &Fx) {
+    fs::remove_dir_all(store_dir(f)).unwrap();
+    edit_record(f, None, |rec| {
+        for c in rec
+            .clients
+            .iter_mut()
+            .filter(|c| c.client == ClientId::Codex)
+        {
+            c.delivery = Delivery::SkillsOnly;
+            c.files.clear();
+            c.delivered.clear();
+            c.plugin = None;
+        }
+        rec.store = None;
+    });
+    local_state::delete(&f.conn(), "ledger:codex").unwrap();
+}
+
+#[test]
+fn finish_install_is_not_offered_when_nothing_new_would_be_delivered() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    user_owns_codex_targets(&f);
+    make_codex_skills_only(&f);
+    let (d, h) = f.desc("scn-proof");
+    let fresh = || {
+        let inputs = plan_inputs(&f.env.home, Some(&f.conn()), &d);
+        let source = f.snap.join(&d.folder);
+        Some(plan_plugin(
+            &d,
+            &h,
+            plugin_check(&f.snap, &d),
+            &PlanCtx {
+                home: &f.env.home,
+                shared_taken: &inputs.shared_taken,
+                owned_marketplaces: &inputs.owned_marketplaces,
+                installed: market_plugin_installs(&f.conn())
+                    .first()
+                    .map(|p| p.record.clone())
+                    .as_ref(),
+                source: Some(&source),
+            },
+        ))
+    };
+    let installs = market_plugin_installs(&f.conn());
+    // Every command and agent is the user's: nothing new, so no offer.
+    assert!(missing_clients_with(&f.env.home, &f.conn(), &installs[0], &fresh).is_empty());
+    // Without a plan the offer stays (the plan could not be made).
+    assert_eq!(
+        missing_clients_with(&f.env.home, &f.conn(), &installs[0], &|| None),
+        [ClientId::Codex]
+    );
+    // The user's files go away: now there is something to deliver.
+    fs::remove_dir_all(cmd_skill(&f)).unwrap();
+    fs::remove_file(agent_toml(&f)).unwrap();
+    assert_eq!(
+        missing_clients_with(&f.env.home, &f.conn(), &installs[0], &fresh),
+        [ClientId::Codex]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_undo_keeps_the_record_and_the_next_command_finishes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    let agents = f.env.home.join(".codex/agents");
+    let a2 = agents.clone();
+    let mut hooks = PluginHooks::real();
+    // After the agent is written, its folder becomes read-only, so neither
+    // the engine's own undo nor the second removal can delete it.
+    hooks.parts = std::rc::Rc::new(move |c, i| {
+        if c == ClientId::Codex && i == 1 {
+            fs::set_permissions(&a2, fs::Permissions::from_mode(0o555)).unwrap();
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    let r = f.install_hooked("scn-proof", false, &hooks);
+    let c = by(&r, ClientId::Codex);
+    assert_eq!(c.result, "failed", "{}", r.message);
+    assert!(c.message.contains("next Scenery command"), "{}", c.message);
+    // The file is still there, and the record still names it.
+    assert!(agent_toml(&f).exists());
+    let installs = market_plugin_installs(&f.conn());
+    let rec = installs[0]
+        .record
+        .clients
+        .iter()
+        .find(|c| c.client == ClientId::Codex)
+        .unwrap();
+    assert!(rec
+        .files
+        .iter()
+        .any(|w| w.path.ends_with("proof-agent.toml")));
+    assert_eq!(
+        installs[0].record.adding.as_ref().unwrap().clients,
+        [ClientId::Codex]
+    );
+    assert!(f.market_rows().contains(&"ledger:codex".to_string()));
+    // Once the folder can be written to again, the next command removes it.
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+    f.recover();
+    assert!(gone(&agent_toml(&f)));
+    assert!(gone(&cmd_skill(&f)));
+    let installs = market_plugin_installs(&f.conn());
+    assert!(installs[0]
+        .record
+        .clients
+        .iter()
+        .all(|c| c.client != ClientId::Codex));
+    assert!(installs[0].record.adding.is_none());
+    assert!(!f.market_rows().contains(&"ledger:codex".to_string()));
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+fn store_crash(step: u8) -> PluginHooks {
+    let mut h = PluginHooks::real();
+    h.store_step = Box::new(move |s| s == step);
+    h
+}
+
+#[test]
+fn a_crash_at_each_step_of_the_store_swap_is_undone() {
+    for step in 0..3u8 {
+        let f = Fx::new(&[".claude", ".codex"]);
+        let before = snapshot(&f.env.home);
+        f.install("scn-proof");
+        change_command(&f, "Say proof after the swap to $ARGUMENTS.");
+        let r = f.update_hooked("scn-proof", &store_crash(step));
+        assert_eq!(
+            r.result,
+            MarketOutcome::Failed,
+            "step {step}: {}",
+            r.message
+        );
+        // The next command undoes the parts update: Codex comes out whole,
+        // with its folders and the store; nothing points at a missing store.
+        f.recover();
+        let installs = market_plugin_installs(&f.conn());
+        assert!(
+            installs[0]
+                .record
+                .clients
+                .iter()
+                .all(|c| c.client != ClientId::Codex),
+            "step {step}"
+        );
+        assert!(installs[0].record.store.is_none(), "step {step}");
+        assert!(installs[0].record.adding.is_none(), "step {step}");
+        assert!(gone(&agent_toml(&f)), "step {step}");
+        assert!(gone(&cmd_skill(&f)), "step {step}");
+        assert!(!store_dir(&f).exists(), "step {step}");
+        assert!(
+            f.staging_left().is_empty(),
+            "step {step}: {:?}",
+            f.staging_left()
+        );
+        assert!(!f.market_rows().contains(&"ledger:codex".to_string()));
+        // Finish install adds Codex again, and uninstall leaves nothing.
+        let r = f.update("scn-proof");
+        assert_eq!(
+            r.result,
+            MarketOutcome::Updated,
+            "step {step}: {}",
+            r.message
+        );
+        let r = f.install("scn-proof");
+        assert_eq!(
+            by(&r, ClientId::Codex).result,
+            "partial",
+            "step {step}: {}",
+            r.message
+        );
+        assert!(fs::read_to_string(cmd_skill(&f).join("SKILL.md"))
+            .unwrap()
+            .contains("after the swap"));
+        let u = f.uninstall("scn-proof");
+        assert_eq!(
+            u.result,
+            MarketOutcome::Uninstalled,
+            "step {step}: {}",
+            u.message
+        );
+        assert_eq!(
+            comparable(&f.env.home),
+            comparable_of(&before),
+            "step {step}"
+        );
+        assert!(f.market_rows().is_empty(), "step {step}");
+    }
+}
+
+fn comparable_of(before: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    before.clone()
+}
+
+// A second parts client for the group tests: commands only, in `~/.cursor`.
+struct FakeCursor;
+
+impl crate::market::adapters::PartsClient for FakeCursor {
+    fn client(&self) -> ClientId {
+        ClientId::Cursor
+    }
+    fn target_dirs(&self, home: &Path, _plugin: &str) -> Vec<PathBuf> {
+        vec![home.join(".cursor"), home.join(".cursor/commands")]
+    }
+    fn command(
+        &self,
+        home: &Path,
+        src: &crate::market::adapters::translate::Source,
+    ) -> crate::market::adapters::translate::Translation {
+        use crate::market::adapters::translate::{Output, Translation};
+        Translation::Write {
+            out: Output::File {
+                path: home
+                    .join(".cursor/commands")
+                    .join(format!("{}-{}.md", src.plugin, src.name)),
+                bytes: src.text.as_bytes().to_vec(),
+            },
+            losses: Vec::new(),
+        }
+    }
+    fn agent(
+        &self,
+        _home: &Path,
+        _src: &crate::market::adapters::translate::Source,
+    ) -> crate::market::adapters::translate::Translation {
+        crate::market::adapters::translate::Translation::Skip {
+            reason: SkipReason::NotYet,
+            note: None,
+        }
+    }
+    fn name_taken(
+        &self,
+        _home: &Path,
+        out: &crate::market::adapters::translate::Output,
+        _kind: PartKind,
+        _name: &str,
+    ) -> bool {
+        fs::symlink_metadata(out.path()).is_ok()
+    }
+}
+
+static FAKE_CURSOR: FakeCursor = FakeCursor;
+
+fn register_fake_cursor() {
+    crate::market::adapters::TEST_PARTS.with(|t| {
+        t.borrow_mut().push((ClientId::Cursor, &FAKE_CURSOR));
+    });
+}
+
+#[test]
+fn parts_clients_update_all_or_nothing_with_the_store() {
+    register_fake_cursor();
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let cursor_file = f.env.home.join(".cursor/commands/scn-proof-proof-cmd.md");
+    assert!(cursor_file.is_file());
+    let codex_before = fs::read_to_string(cmd_skill(&f).join("SKILL.md")).unwrap();
+    let agent_before = fs::read_to_string(agent_toml(&f)).unwrap();
+    let cursor_before = fs::read_to_string(&cursor_file).unwrap();
+    let store_before = snapshot(&store_dir(&f));
+    let version_hash = market_plugin_installs(&f.conn())[0]
+        .record
+        .provenance
+        .content_hash
+        .clone();
+    change_command(&f, "Say proof in a new way to $ARGUMENTS.");
+    // Codex updates first and works; Cursor then fails after its old file moved.
+    let mut hooks = PluginHooks::real();
+    hooks.parts = std::rc::Rc::new(|c, i| {
+        if c == ClientId::Cursor && i == 0 {
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Cursor).result, "failed");
+    assert_eq!(by(&r, ClientId::Codex).result, "failed", "{:?}", r.clients);
+    // Everything is as before, Codex included, and so is Scenery's copy.
+    assert_eq!(
+        fs::read_to_string(cmd_skill(&f).join("SKILL.md")).unwrap(),
+        codex_before
+    );
+    assert_eq!(fs::read_to_string(agent_toml(&f)).unwrap(), agent_before);
+    assert_eq!(fs::read_to_string(&cursor_file).unwrap(), cursor_before);
+    assert_eq!(snapshot(&store_dir(&f)), store_before);
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert_eq!(rec.provenance.content_hash, version_hash);
+    assert!(rec.adding.is_none());
+    assert!(f.staging_left().is_empty(), "{:?}", f.staging_left());
+    // A later update with nothing failing moves both.
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(fs::read_to_string(&cursor_file)
+        .unwrap()
+        .contains("new way"));
+    assert!(fs::read_to_string(cmd_skill(&f).join("SKILL.md"))
+        .unwrap()
+        .contains("new way"));
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+}
+
+// ── Fix round 2: Cursor and Gemini CLI as parts clients ──────────────────────
+
+fn home_file(f: &Fx, rel: &str) -> PathBuf {
+    f.env.home.join(rel)
+}
+
+#[test]
+fn install_gives_cursor_commands_and_agents() {
+    let f = Fx::new(&[".claude", ".cursor"]);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let c = by(&r, ClientId::Cursor);
+    assert_eq!(c.result, "partial", "{}", c.message);
+    assert!(home_file(&f, ".cursor/commands/proof-cmd.md").is_file());
+    assert!(home_file(&f, ".cursor/agents/proof-agent.md").is_file());
+    assert!(c.delivered.iter().any(|p| p.kind == PartKind::Agent));
+    assert!(c.delivered.iter().any(|p| p.kind == PartKind::Command));
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(!home_file(&f, ".cursor/commands").exists());
+    assert!(!home_file(&f, ".cursor/agents").exists());
+    drop(f);
+
+    // An agent of that name in `~/.claude/agents` is a clash for Cursor only
+    // (Cursor reads that folder too); the command still goes in.
+    let g = Fx::new(&[".claude", ".cursor", ".codex"]);
+    write(&home_file(&g, ".claude/agents/proof-agent.md"), "mine\n");
+    let r = g.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let c = by(&r, ClientId::Cursor);
+    assert!(
+        c.skipped.iter().any(|p| p.kind == PartKind::Agent
+            && p.name == "proof-agent"
+            && p.reason == Some(SkipReason::NameTaken)),
+        "{:?}",
+        c.skipped
+    );
+    assert!(home_file(&g, ".cursor/commands/proof-cmd.md").is_file());
+    assert!(!home_file(&g, ".cursor/agents/proof-agent.md").exists());
+    // Codex does not read `~/.claude/agents`: its agent is written.
+    assert!(!by(&r, ClientId::Codex)
+        .skipped
+        .iter()
+        .any(|p| p.kind == PartKind::Agent));
+    assert_eq!(
+        fs::read_to_string(home_file(&g, ".claude/agents/proof-agent.md")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
+fn install_gives_gemini_namespaced_command_and_agent() {
+    let f = Fx::new(&[".claude", ".gemini"]);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let c = by(&r, ClientId::GeminiCli);
+    assert_eq!(c.result, "partial", "{}", c.message);
+    let cmd = home_file(&f, ".gemini/commands/scn-proof/proof-cmd.toml");
+    let agent = home_file(&f, ".gemini/agents/proof-agent.md");
+    assert!(cmd.is_file());
+    assert!(agent.is_file());
+    // `tools: Read, Grep` are mapped to Gemini's own tool names.
+    let text = fs::read_to_string(&agent).unwrap();
+    assert!(text.contains("read_file"), "{text}");
+    assert!(text.contains("grep_search"), "{text}");
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert!(!home_file(&f, ".gemini/commands").exists());
+    assert!(!home_file(&f, ".gemini/agents").exists());
+}
+
+const ALL_FOUR: [&str; 4] = [".claude", ".codex", ".cursor", ".gemini"];
+
+/// Only what the parts clients hold: their folders and the command skill.
+fn parts_view(mut t: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    t.retain(|k, _| {
+        [".codex", ".cursor", ".gemini"]
+            .iter()
+            .any(|p| k == p || k.starts_with(&format!("{p}/")))
+            || k.contains("scn-proof-proof-cmd")
+    });
+    t
+}
+
+fn all_four_files(f: &Fx) -> Vec<PathBuf> {
+    vec![
+        agent_toml(f),
+        cmd_skill(f).join("SKILL.md"),
+        home_file(f, ".cursor/commands/proof-cmd.md"),
+        home_file(f, ".cursor/agents/proof-agent.md"),
+        home_file(f, ".gemini/commands/scn-proof/proof-cmd.toml"),
+        home_file(f, ".gemini/agents/proof-agent.md"),
+    ]
+}
+
+#[test]
+fn four_clients_install_update_turn_off_on_and_uninstall() {
+    let f = Fx::new(&ALL_FOUR);
+    let before = snapshot(&f.env.home);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    for c in [ClientId::Codex, ClientId::Cursor, ClientId::GeminiCli] {
+        assert_eq!(by(&r, c).result, "partial", "{c:?}: {}", by(&r, c).message);
+    }
+    for p in all_four_files(&f) {
+        assert!(p.is_file(), "{}", p.display());
+    }
+    let installed = snapshot(&f.env.home);
+
+    // Update: Gemini fails after its old files moved, so all three roll back.
+    change_command(&f, "Say proof in a new way to $ARGUMENTS.");
+    write(
+        &f.snap.join("plugins/scn-proof/agents/proof-agent.md"),
+        "---\nname: proof-agent\ndescription: A proof agent\ntools: Read, Grep\n---\n\nYou are a NEW proof agent.\n",
+    );
+    let store_before = snapshot(&store_dir(&f));
+    let mut hooks = PluginHooks::real();
+    hooks.parts = std::rc::Rc::new(|c, i| {
+        if c == ClientId::GeminiCli && i == 0 {
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    for c in [ClientId::Codex, ClientId::Cursor, ClientId::GeminiCli] {
+        assert_eq!(by(&r, c).result, "failed", "{c:?}");
+    }
+    // The parts clients' files are byte for byte as before (the shared skill
+    // and Claude Code are separate steps, not part of the group).
+    assert_eq!(
+        parts_view(snapshot(&f.env.home)),
+        parts_view(installed.clone())
+    );
+    assert_eq!(snapshot(&store_dir(&f)), store_before);
+    assert!(f.staging_left().is_empty(), "{:?}", f.staging_left());
+
+    // The update without the failure moves all three.
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    for p in [
+        cmd_skill(&f).join("SKILL.md"),
+        home_file(&f, ".cursor/commands/proof-cmd.md"),
+        home_file(&f, ".gemini/commands/scn-proof/proof-cmd.toml"),
+    ] {
+        assert!(
+            fs::read_to_string(&p).unwrap().contains("new way"),
+            "{}",
+            p.display()
+        );
+    }
+    for p in [
+        agent_toml(&f),
+        home_file(&f, ".cursor/agents/proof-agent.md"),
+        home_file(&f, ".gemini/agents/proof-agent.md"),
+    ] {
+        assert!(
+            fs::read_to_string(&p).unwrap().contains("NEW proof agent"),
+            "{}",
+            p.display()
+        );
+    }
+    let updated = snapshot(&f.env.home);
+
+    // Turn off: every translated file leaves its client; on: back, same bytes.
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    for p in all_four_files(&f) {
+        assert!(!p.exists(), "{} should be parked", p.display());
+    }
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), updated);
+
+    // Uninstall leaves the home exactly as it was.
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    assert!(!store_dir(&f).exists());
+}
+
+#[test]
+fn a_failed_put_back_of_the_store_keeps_the_record_for_recovery() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    change_command(&f, "Say proof differently to $ARGUMENTS.");
+    let mut hooks = PluginHooks::real();
+    hooks.parts = std::rc::Rc::new(|c, i| {
+        if c == ClientId::Cursor && i == 0 {
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    hooks.put_back_fails = Box::new(|| true);
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("could not be put back"), "{}", r.message);
+    // Nothing in flight was forgotten: the record still names the clients.
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    let adding = rec.adding.clone().unwrap();
+    assert!(adding.clients.contains(&ClientId::Codex));
+    assert!(adding.clients.contains(&ClientId::Cursor));
+    // The next command takes both clients and the store out whole.
+    f.recover();
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert!(rec.clients.iter().all(|c| c.client == ClientId::ClaudeCode));
+    assert!(rec.store.is_none() && rec.adding.is_none());
+    assert!(!store_dir(&f).exists());
+    assert!(gone(&agent_toml(&f)));
+    assert!(gone(&home_file(&f, ".cursor/commands/proof-cmd.md")));
+    assert!(f.staging_left().is_empty(), "{:?}", f.staging_left());
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+// ── A plugin's own files are not the user's ──────────────────────────────────
+
+const CMD_SKILL_ID: &str = "skill:shared:scn-proof-proof-cmd";
+const OWNED_MSG: &str = "This is part of the scn-proof plugin. Manage the plugin instead.";
+
+#[test]
+fn local_verbs_refuse_a_folder_a_plugin_owns_and_change_nothing() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let home = &f.env.home;
+    let state = &f.env.state;
+    let before = snapshot(home);
+    let src = SkillSource {
+        id: CMD_SKILL_ID.to_string(),
+        path: cmd_skill(&f),
+        expected_hash: None,
+    };
+    for r in manage_skill(state, home, "scn-proof-proof-cmd", &[src], None) {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains(OWNED_MSG), "{}", r.message);
+    }
+    for r in [
+        disable_skill(state, home, CMD_SKILL_ID),
+        enable_skill(state, home, CMD_SKILL_ID),
+        remove_skill(state, home, CMD_SKILL_ID),
+    ] {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains(OWNED_MSG), "{}", r.message);
+    }
+    assert_eq!(snapshot(home), before, "nothing changed");
+    // Turned off, the folder is parked: enable and remove still refuse.
+    let id = row_id("scn-proof");
+    let off = set_market_plugin_enabled(state, home, &id, false);
+    assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+    let before = snapshot(home);
+    for r in [
+        enable_skill(state, home, CMD_SKILL_ID),
+        remove_skill(state, home, CMD_SKILL_ID),
+    ] {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains(OWNED_MSG), "{}", r.message);
+    }
+    assert_eq!(snapshot(home), before);
+    // A skill of the user's with another name is still managed as before.
+    assert_eq!(
+        disable_skill(state, home, "skill:shared:nothing-here").result,
+        LocalOutcome::NotFound
+    );
+}
+
+#[test]
+fn a_standalone_skill_named_like_a_plugin_folder_reports_the_plugin() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let r = super::market_install_tests::install(&f.env, "scn-proof-proof-cmd", "x").0;
+    assert_eq!(r.result, MarketOutcome::NameTaken, "{}", r.message);
+    assert!(
+        r.message.contains("in use by the scn-proof plugin"),
+        "{}",
+        r.message
+    );
+    // The same while the plugin is off and the folder is parked.
+    let id = row_id("scn-proof");
+    let off = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+    assert!(!cmd_skill(&f).exists());
+    let r = super::market_install_tests::install(&f.env, "scn-proof-proof-cmd", "x").0;
+    assert_eq!(r.result, MarketOutcome::NameTaken, "{}", r.message);
+    assert!(
+        r.message.contains("in use by the scn-proof plugin"),
+        "{}",
+        r.message
+    );
+    assert!(!cmd_skill(&f).exists());
+}
+
+#[test]
+fn a_plugins_own_files_are_never_the_users_when_planning_the_same_plugin() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    // The user's own folder is taken; the plugin's command folder is not.
+    write(&f.env.agents("mine").join("SKILL.md"), "mine\n");
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    assert!(cmd_skill(&f).is_dir());
+    let (d, _) = f.desc("scn-proof");
+    let taken = plan_inputs(&f.env.home, Some(&f.conn()), &d).shared_taken;
+    assert!(taken.contains("mine"), "{taken:?}");
+    assert!(!taken.contains("scn-proof-proof-cmd"), "{taken:?}");
+    assert!(!taken.contains("proof-skill"), "{taken:?}");
+    // Turned off: still not the user's.
+    let id = row_id("scn-proof");
+    let off = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+    let taken = plan_inputs(&f.env.home, Some(&f.conn()), &d).shared_taken;
+    assert!(!taken.contains("scn-proof-proof-cmd"), "{taken:?}");
+}
+
+// ── Fix round 1: pending rows, the user's own row, unsafe paths ──────────────
+
+fn set_plugin_state(f: &Fx, state: &str) {
+    f.conn()
+        .execute(
+            "UPDATE local_items SET state = ?1 WHERE kind = 'market_plugin'",
+            [state],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_pending_plugins_folder_is_refused_by_every_local_verb() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    set_plugin_state(&f, "pending");
+    let (home, state) = (&f.env.home, &f.env.state);
+    let before = snapshot(home);
+    let src = SkillSource {
+        id: CMD_SKILL_ID.to_string(),
+        path: cmd_skill(&f),
+        expected_hash: None,
+    };
+    for r in manage_skill(state, home, "scn-proof-proof-cmd", &[src], None) {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains(OWNED_MSG), "{}", r.message);
+    }
+    for r in [
+        disable_skill(state, home, CMD_SKILL_ID),
+        enable_skill(state, home, CMD_SKILL_ID),
+        remove_skill(state, home, CMD_SKILL_ID),
+    ] {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains(OWNED_MSG), "{}", r.message);
+    }
+    assert_eq!(snapshot(home), before);
+}
+
+#[test]
+fn another_clients_id_for_a_plugin_folder_says_the_name_is_in_use() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let (home, state) = (&f.env.home, &f.env.state);
+    let src = SkillSource {
+        id: "skill:claude-code:scn-proof-proof-cmd".to_string(),
+        path: home.join(".claude/skills/scn-proof-proof-cmd"),
+        expected_hash: None,
+    };
+    let r = &manage_skill(state, home, "scn-proof-proof-cmd", &[src], None)[0];
+    assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+    assert!(
+        r.message
+            .contains("The name scn-proof-proof-cmd is in use by the scn-proof plugin"),
+        "{}",
+        r.message
+    );
+    assert!(!r.message.contains("part of"), "{}", r.message);
+}
+
+#[test]
+fn a_users_turned_off_skill_keeps_its_name_against_a_plugin_command() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let (r, _, _) = super::market_install_tests::install(&f.env, "scn-proof-proof-cmd", "mine");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let id = CMD_SKILL_ID;
+    let off = disable_skill(&f.env.state, &f.env.home, id);
+    assert_eq!(off.result, LocalOutcome::Disabled, "{}", off.message);
+    assert!(!cmd_skill(&f).exists());
+    // The plugin takes the other parts but never the name the user's row holds.
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    assert!(!cmd_skill(&f).exists(), "no folder written over the name");
+    let codex = by(&r, ClientId::Codex);
+    assert!(
+        codex.skipped.iter().any(|p| p.kind == PartKind::Command
+            && p.name == "proof-cmd"
+            && p.reason == Some(SkipReason::NameTaken)),
+        "{:?}",
+        codex.skipped
+    );
+    // The user's own skill still turns back on.
+    let on = enable_skill(&f.env.state, &f.env.home, id);
+    assert_eq!(on.result, LocalOutcome::Enabled, "{}", on.message);
+    assert!(cmd_skill(&f).join("SKILL.md").is_file());
+}
+
+#[test]
+fn a_users_own_row_on_a_name_a_plugin_holds_gets_the_name_in_use_message() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let item = local_state::LocalItem {
+        id: CMD_SKILL_ID.to_string(),
+        kind: "skill".into(),
+        slug: "scn-proof-proof-cmd".into(),
+        state: "disabled".into(),
+        canonical_path: None,
+        original_paths: Vec::new(),
+        prev_value: None,
+        changed_at: "t".into(),
+    };
+    local_state::upsert(&f.conn(), &item).unwrap();
+    let before = snapshot(&f.env.home);
+    for r in [
+        enable_skill(&f.env.state, &f.env.home, CMD_SKILL_ID),
+        remove_skill(&f.env.state, &f.env.home, CMD_SKILL_ID),
+    ] {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(
+            r.message.contains("is in use by the scn-proof plugin"),
+            "{}",
+            r.message
+        );
+        assert!(!r.message.contains("part of"), "{}", r.message);
+    }
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+#[test]
+fn an_install_result_that_is_partial_says_parts_were_not_added() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let r = f.install("scn-proof");
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "partial");
+    assert_ne!(codex.message, "Installed in Codex.");
+    assert!(codex.message.contains("not added"), "{}", codex.message);
+    assert!(codex.message.contains("2 parts were"), "{}", codex.message);
+}
+
+#[test]
+fn a_plugins_part_skill_keeps_its_own_refusal_while_adding_names_it() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    f.conn()
+        .execute(
+            "UPDATE local_items SET prev_value = json_set(prev_value, '$.adding', \
+             json('{\"clients\":[],\"skills\":[\"proof-skill\"]}')) WHERE kind = 'market_plugin'",
+            [],
+        )
+        .unwrap();
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert!(rec.adding.is_some(), "adding is set");
+    let (home, state) = (&f.env.home, &f.env.state);
+    let before = snapshot(home);
+    for r in [
+        disable_skill(state, home, "skill:shared:proof-skill"),
+        enable_skill(state, home, "skill:shared:proof-skill"),
+        remove_skill(state, home, "skill:shared:proof-skill"),
+    ] {
+        assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+        assert!(r.message.contains("belongs to the plugin"), "{}", r.message);
+        assert!(!r.message.contains("rename your skill"), "{}", r.message);
+    }
+    assert_eq!(snapshot(home), before);
+}
+
+// ── Final fix wave ───────────────────────────────────────────────────────────
+
+/// Nothing of Scenery's own is left in its data folder's market area.
+fn assert_no_market_leftovers(f: &Fx) {
+    for d in ["parked", "plugins", "plugin-tmp"] {
+        let p = f.env.root().join("market").join(d);
+        if let Ok(rd) = fs::read_dir(&p) {
+            let left: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            assert!(left.is_empty(), "{} holds {left:?}", p.display());
+        }
+    }
+    fn old_stores(p: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(rd) = fs::read_dir(p) {
+            for e in rd.flatten() {
+                let q = e.path();
+                if q.to_string_lossy().ends_with(".old") {
+                    out.push(q.clone());
+                }
+                if q.is_dir() {
+                    old_stores(&q, out);
+                }
+            }
+        }
+    }
+    let mut olds = Vec::new();
+    old_stores(&f.env.root().join("market"), &mut olds);
+    assert!(olds.is_empty(), "{olds:?}");
+}
+
+#[test]
+fn the_four_client_lifecycle_leaves_nothing_in_the_market_area() {
+    let f = Fx::new(&ALL_FOUR);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true).result,
+        LocalOutcome::On
+    );
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert_no_market_leftovers(&f);
+    drop(f);
+    // Turned off, then restored.
+    let g = Fx::new(&ALL_FOUR);
+    assert_eq!(g.install("scn-proof").result, MarketOutcome::Installed);
+    assert_eq!(
+        set_market_plugin_enabled(&g.env.state, &g.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    let report = restore_all(&g.env.state, &g.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert_no_market_leftovers(&g);
+}
+
+fn add_second_plugin(f: &Fx) {
+    let m = f.snap.join(".claude-plugin/marketplace.json");
+    let text = fs::read_to_string(&m).unwrap();
+    let text = text.replace(
+        "{\"name\":\"scn-proof-root\"",
+        "{\"name\":\"scn-two\",\"source\":\"./plugins/scn-two\"},\n  {\"name\":\"scn-proof-root\"",
+    );
+    fs::write(&m, text).unwrap();
+    write(
+        &f.snap.join("plugins/scn-two/.claude-plugin/plugin.json"),
+        r#"{"name":"scn-two","version":"1.0.0"}"#,
+    );
+    write(
+        &f.snap.join("plugins/scn-two/commands/two-cmd.md"),
+        "---\ndescription: two\n---\n\nSay two.\n",
+    );
+    write(
+        &f.snap.join("plugins/scn-two/agents/two-agent.md"),
+        "---\nname: two-agent\ndescription: two\ntools: Read\n---\n\nTwo.\n",
+    );
+}
+
+#[test]
+fn two_plugins_sharing_client_folders_remove_in_either_order() {
+    for first_is_proof in [true, false] {
+        let f = Fx::new(&[".claude", ".codex", ".gemini"]);
+        add_second_plugin(&f);
+        let (a, b) = if first_is_proof {
+            ("scn-proof", "scn-two")
+        } else {
+            ("scn-two", "scn-proof")
+        };
+        assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+        let r = f.install("scn-two");
+        assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+        assert!(home_file(&f, ".codex/agents/two-agent.toml").is_file());
+        assert!(home_file(&f, ".gemini/commands/scn-two/two-cmd.toml").is_file());
+        // The first one out leaves the shared folders for the second.
+        assert_eq!(f.uninstall(a).result, MarketOutcome::Uninstalled);
+        assert!(home_file(&f, ".codex/agents").is_dir());
+        assert!(home_file(&f, ".gemini/commands").is_dir());
+        assert!(home_file(&f, ".gemini/agents").is_dir());
+        // The user makes a folder of their own in a Scenery-made folder.
+        write(
+            &home_file(&f, ".gemini/commands/mine/x.toml"),
+            "prompt = \"x\"\n",
+        );
+        assert_eq!(f.uninstall(b).result, MarketOutcome::Uninstalled);
+        assert_eq!(
+            fs::read_to_string(home_file(&f, ".gemini/commands/mine/x.toml")).unwrap(),
+            "prompt = \"x\"\n"
+        );
+        assert!(!home_file(&f, ".codex/agents").exists());
+        assert!(!home_file(&f, ".gemini/agents").exists());
+        assert!(!home_file(&f, ".gemini/commands/scn-proof").exists());
+        assert!(!home_file(&f, ".gemini/commands/scn-two").exists());
+        assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+        assert_no_market_leftovers(&f);
+    }
+}
+
+#[test]
+fn recovery_reports_what_it_set_aside_and_restore_lists_it() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    set_plugin_state(&f, "pending");
+    fs::write(agent_toml(&f), "# my own edit\n").unwrap();
+    // A command that runs recovery says where the edit went.
+    let r = uninstall_market_plugin(
+        &f.env.state,
+        &f.env.home,
+        "market:scenery-proof/proof-repo:plugin:nothing-here",
+    );
+    assert!(
+        r.message
+            .contains("Your changes were kept at ~/Scenery-restored/"),
+        "{}",
+        r.message
+    );
+    assert!(!agent_toml(&f).exists());
+    drop(f);
+
+    // Restore lists it in set_aside.
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    set_plugin_state(&f, "pending");
+    fs::write(agent_toml(&f), "# my own edit\n").unwrap();
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .set_aside
+            .iter()
+            .any(|p| p.starts_with("~/Scenery-restored/")),
+        "{:?}",
+        report.set_aside
+    );
+}
+
+#[test]
+fn discoveries_never_report_a_plugins_folder_even_while_pending() {
+    use crate::managed_paths::discoveries::collect_discoveries_in;
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let roots = vec![f.env.home.join(".agents/skills")];
+    let slugs = |f: &Fx| -> Vec<String> {
+        collect_discoveries_in(&f.conn(), &roots)
+            .into_iter()
+            .map(|d| d.slug)
+            .collect()
+    };
+    assert!(
+        !slugs(&f).contains(&"scn-proof-proof-cmd".to_string()),
+        "{:?}",
+        slugs(&f)
+    );
+    set_plugin_state(&f, "pending");
+    assert!(
+        !slugs(&f).contains(&"scn-proof-proof-cmd".to_string()),
+        "{:?}",
+        slugs(&f)
+    );
+    // A folder of the user's own is still discovered.
+    write(
+        &f.env.agents("mine").join("SKILL.md"),
+        "---\nname: mine\ndescription: m\n---\nx\n",
+    );
+    assert!(slugs(&f).contains(&"mine".to_string()), "{:?}", slugs(&f));
+}
+
+#[test]
+fn another_plugins_part_row_does_not_unhide_a_folder() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    // The part skill's row names ANOTHER plugin, and `adding` names the skill:
+    // the folder is owned by scn-proof, so the verbs refuse with the name text.
+    f.conn()
+        .execute(
+            "UPDATE local_items SET prev_value = json_set(prev_value, '$.adding', \
+             json('{\"clients\":[],\"skills\":[\"proof-skill\"]}')) WHERE kind = 'market_plugin'",
+            [],
+        )
+        .unwrap();
+    f.conn()
+        .execute(
+            "UPDATE local_items SET prev_value = replace(prev_value, 'plugin:shared:scn-proof@', 'plugin:shared:other@') \
+             WHERE id = 'skill:shared:proof-skill'",
+            [],
+        )
+        .unwrap();
+    let r = disable_skill(&f.env.state, &f.env.home, "skill:shared:proof-skill");
+    assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+    assert!(
+        r.message.contains("in use by the scn-proof plugin"),
+        "{}",
+        r.message
+    );
+    assert!(!r.message.contains("belongs to"), "{}", r.message);
+}
+
+#[test]
+fn hashing_never_follows_a_link_or_blocks_on_a_fifo() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::write(&real, "x").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(super::market_plugin::hash_file(&link), "unreadable");
+    let fifo = dir.path().join("fifo");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert_eq!(super::market_plugin::hash_file(&fifo), "unreadable");
+    assert_ne!(super::market_plugin::hash_file(&real), "unreadable");
+}
+
+#[test]
+fn an_interrupted_plugin_is_routed_and_its_claude_copy_is_not_listed() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    set_plugin_state(&f, "pending");
+    let ids: Vec<String> = crate::managed_paths::inventory::collect(
+        &f.env.home,
+        Some(f.env.state.db_path.as_std_path()),
+        time::OffsetDateTime::now_utc(),
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .map(|i| i.id)
+    .collect();
+    assert!(
+        !ids.iter()
+            .any(|i| i.starts_with("plugin:claude-code:scn-proof@")),
+        "{ids:?}"
+    );
+    assert!(
+        market_plugin_row_ids(&f.conn())
+            .iter()
+            .any(|(id, _)| *id == row_id("scn-proof")),
+        "a pending row is routable"
+    );
+}
+
+#[test]
+fn turn_on_leaves_out_a_file_whose_place_the_user_took_and_says_so() {
+    let f = Fx::new(&[".claude", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    let mine = "my own command\n";
+    write(&home_file(&f, ".cursor/commands/proof-cmd.md"), mine);
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(r.message.contains("left out"), "{}", r.message);
+    assert!(
+        r.message.contains(".cursor/commands/proof-cmd.md"),
+        "{}",
+        r.message
+    );
+    // The rest is back, the user's file is untouched, the plugin counts as on.
+    assert!(home_file(&f, ".cursor/agents/proof-agent.md").is_file());
+    assert_eq!(
+        fs::read_to_string(home_file(&f, ".cursor/commands/proof-cmd.md")).unwrap(),
+        mine
+    );
+    let rec = &market_plugin_installs(&f.conn())[0];
+    assert_eq!(rec.state, "managed");
+    let cursor = rec
+        .record
+        .clients
+        .iter()
+        .find(|c| c.client == ClientId::Cursor)
+        .unwrap();
+    assert!(cursor.enabled);
+    assert_eq!(cursor.parked.len(), 1);
+    assert!(Path::new(&cursor.parked[0].at).exists());
+    // Update is refused with a message that says why (not "turned off").
+    let u = f.update("scn-proof");
+    assert_eq!(u.result, MarketOutcome::NotSupported, "{}", u.message);
+    assert!(u.message.contains("something of yours"), "{}", u.message);
+    // The user's file is never deleted by uninstall: it is still at its path
+    // with its content, and the parked copy is gone.
+    let parked_at = cursor.parked[0].at.clone();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(
+        fs::read_to_string(home_file(&f, ".cursor/commands/proof-cmd.md")).unwrap(),
+        mine
+    );
+    assert!(!Path::new(&parked_at).exists(), "the parked copy is gone");
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+}
+
+#[test]
+fn a_second_enable_puts_a_parked_file_back_once_its_place_is_free() {
+    let f = Fx::new(&[".claude", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    let cmd = home_file(&f, ".cursor/commands/proof-cmd.md");
+    write(&cmd, "mine\n");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert!(r.message.contains("left out"), "{}", r.message);
+    // Still taken: the plugin is not said to be on everywhere.
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(!r.message.contains("in every client"), "{}", r.message);
+    assert_eq!(fs::read_to_string(&cmd).unwrap(), "mine\n");
+    // The user moves their file; the next enable brings ours back.
+    fs::remove_file(&cmd).unwrap();
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(r.message.contains("in every client"), "{}", r.message);
+    assert!(cmd.is_file(), "the parked file went back");
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert!(rec.clients.iter().all(|c| c.parked.is_empty()));
+}
+
+#[test]
+fn local_verbs_on_an_interrupted_install_say_it_was_undone() {
+    for verb in ["disable", "enable", "remove"] {
+        let f = Fx::new(&[".claude", ".codex"]);
+        assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+        set_plugin_state(&f, "pending");
+        fs::write(agent_toml(&f), "# my own edit\n").unwrap();
+        let id = row_id("scn-proof");
+        let msg = if verb == "remove" {
+            uninstall_market_plugin(&f.env.state, &f.env.home, &id).message
+        } else {
+            set_market_plugin_enabled(&f.env.state, &f.env.home, &id, verb == "enable").message
+        };
+        assert!(msg.contains("An interrupted install of"), "{verb}: {msg}");
+        assert!(msg.contains("was undone"), "{verb}: {msg}");
+        assert!(!msg.contains("nothing was changed"), "{verb}: {msg}");
+        assert!(
+            msg.contains("Your changes were kept at ~/Scenery-restored/"),
+            "{verb}: {msg}"
+        );
+        assert!(f.market_rows().is_empty());
+    }
+}
+
+#[test]
+fn a_partial_restore_keeps_the_plugin_whole_and_a_second_run_finishes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    // Claude Code's copy cannot be removed (its folder is read-only).
+    let locked = f
+        .env
+        .home
+        .join(format!(".claude/plugins/cache/{M}/scn-proof"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .any(|r| r.result == LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    // Its part skill was not restored out from under the record, and the
+    // parked copies and the store are kept.
+    assert!(
+        local_state::get(&f.conn(), "skill:shared:proof-skill")
+            .unwrap()
+            .is_some(),
+        "the part skill row is kept while its plugin is"
+    );
+    fn files_under(p: &Path) -> usize {
+        fs::read_dir(p).map_or(0, |rd| {
+            rd.flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        files_under(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        })
+    }
+    assert!(
+        files_under(&f.env.root().join("market/parked")) > 0,
+        "the parked copies are still there"
+    );
+    assert!(
+        files_under(&f.env.root().join("market/plugins")) > 0,
+        "the plugin store is still there"
+    );
+    assert!(!market_plugin_installs(&f.conn()).is_empty());
+    // The way is cleared; the second run finishes everything.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert_no_market_leftovers(&f);
+    // Claude Code's half-removed cache went to ~/Scenery-restored (the first
+    // run broke it); everything else is as it was.
+    let mut after = snapshot(&f.env.home);
+    after.retain(|k, _| !k.starts_with("Scenery-restored"));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_stray_client_ledger_is_swept_by_restore() {
+    let f = Fx::new(&[".claude", ".cursor"]);
+    // A ledger row with no record of its client (left by a crash), naming a
+    // folder Scenery made and that is empty.
+    let dir = home_file(&f, ".cursor/commands");
+    fs::create_dir_all(&dir).unwrap();
+    let mut l = crate::market::adapters::CreatedLedger::default();
+    l.dirs.insert(dir.to_string_lossy().into_owned());
+    f.conn()
+        .execute(
+            "INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, prev_value, changed_at) \
+             VALUES ('ledger:cursor', 'market_ledger', 'cursor', 'managed', NULL, '[]', ?1, 't')",
+            [serde_json::to_string(&l).unwrap()],
+        )
+        .unwrap();
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert!(!dir.exists(), "the empty folder Scenery made is removed");
+    assert!(
+        !f.env.root().join("state.db").exists()
+            || local_state::list(&f.conn()).map_or(true, |l| l.is_empty())
+    );
+}
+
+#[test]
+fn a_failed_group_update_names_the_failing_client() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    change_command(&f, "Say proof differently to $ARGUMENTS.");
+    let mut hooks = PluginHooks::real();
+    hooks.parts = std::rc::Rc::new(|c, i| {
+        if c == ClientId::Cursor && i == 0 {
+            StepHook::Fail
+        } else {
+            StepHook::Go
+        }
+    });
+    let r = f.update_hooked("scn-proof", &hooks);
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    let codex = by(&r, ClientId::Codex);
+    assert!(
+        codex
+            .message
+            .contains("Not updated: Cursor could not be updated ("),
+        "{}",
+        codex.message
+    );
+    assert!(
+        codex.message.contains("so Codex was put back as it was"),
+        "{}",
+        codex.message
+    );
+}
+
+#[test]
+fn finish_install_is_not_offered_while_the_plugin_is_off() {
+    let f = Fx::new(&[".claude"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    fs::create_dir_all(f.env.home.join(".codex")).unwrap();
+    let p = &market_plugin_installs(&f.conn())[0];
+    assert_eq!(
+        missing_clients_with(&f.env.home, &f.conn(), p, &|| None),
+        [ClientId::Codex]
+    );
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    let p = &market_plugin_installs(&f.conn())[0];
+    assert!(missing_clients_with(&f.env.home, &f.conn(), p, &|| None).is_empty());
+}
+
+#[test]
+fn uninstall_after_a_partial_failure_does_not_touch_a_file_made_at_a_removed_clients_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    // Codex is removed first? Clients come out last first: Cursor, Codex,
+    // Claude Code. Claude's folder is read-only, so it fails after both parts
+    // clients are out.
+    let locked = f
+        .env
+        .home
+        .join(format!(".claude/plugins/cache/{M}/scn-proof"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert!(!home_file(&f, ".cursor/commands/proof-cmd.md").exists());
+    // The user now makes a file at the removed Cursor client's path.
+    let mine = "mine\n";
+    write(&home_file(&f, ".cursor/commands/proof-cmd.md"), mine);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(
+        fs::read_to_string(home_file(&f, ".cursor/commands/proof-cmd.md")).unwrap(),
+        mine
+    );
+    let restored: Vec<_> = fs::read_dir(f.env.home.join("Scenery-restored"))
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    // Only Claude Code's half-removed cache may have been kept (the failed
+    // first run broke it); nothing of the Cursor client.
+    assert!(
+        restored
+            .iter()
+            .all(|p| p.to_string_lossy().contains("scn-proof-cache")),
+        "{restored:?} / {}",
+        r.message
+    );
+}
+
+#[test]
+fn an_edited_store_is_set_aside_by_uninstall_and_reported() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let store = market_plugin_installs(&f.conn())[0]
+        .record
+        .store
+        .clone()
+        .unwrap();
+    fs::write(Path::new(&store.path).join("my-note.txt"), "mine\n").unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(
+        r.message
+            .contains("Your changes were kept at ~/Scenery-restored/"),
+        "{}",
+        r.message
+    );
+    assert!(f
+        .env
+        .home
+        .join("Scenery-restored")
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .any(|e| e.path().join("my-note.txt").is_file()));
+    assert!(!Path::new(&store.path).exists());
+}
+
+#[test]
+fn a_partial_uninstall_settles_the_ledger_of_each_client_that_came_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    assert!(local_state::get(&f.conn(), "ledger:cursor")
+        .unwrap()
+        .is_some());
+    let locked = f
+        .env
+        .home
+        .join(format!(".claude/plugins/cache/{M}/scn-proof"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = f.uninstall("scn-proof");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    // The plugin is still recorded (Claude Code failed), but the clients that
+    // came out no longer hold a ledger row.
+    assert!(local_state::get(&f.conn(), &row_id("scn-proof"))
+        .unwrap()
+        .is_some());
+    for c in ["ledger:cursor", "ledger:codex"] {
+        assert!(
+            local_state::get(&f.conn(), c).unwrap().is_none(),
+            "{c} outlived its client"
+        );
+    }
+}
+
+/// A pending install whose Codex agent the user edited, and whose Claude Code
+/// edit names a file Scenery does not touch: recovery sets the Codex edit
+/// aside, then fails for this plugin.
+fn pending_with_a_set_aside_edit_and_a_failing_recovery(f: &Fx) {
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    let mut item = local_state::get(&f.conn(), &id).unwrap().unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(item.prev_value.as_ref().unwrap()).unwrap();
+    v["clients"][0]["edits"][0]["file"] = serde_json::json!("/etc/hosts");
+    item.prev_value = Some(v.to_string());
+    local_state::upsert(&f.conn(), &item).unwrap();
+    set_plugin_state(f, "pending");
+    fs::write(agent_toml(f), "# my own edit\n").unwrap();
+}
+
+#[test]
+fn install_and_update_name_what_recovery_set_aside_when_it_then_fails() {
+    for update in [false, true] {
+        let f = Fx::new(&[".claude", ".codex"]);
+        pending_with_a_set_aside_edit_and_a_failing_recovery(&f);
+        let r = if update {
+            f.update("scn-proof")
+        } else {
+            f.install("scn-proof")
+        };
+        assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+        assert!(r.message.contains("earlier interrupted"), "{}", r.message);
+        assert!(
+            r.message
+                .contains("Your changes were kept at ~/Scenery-restored/"),
+            "update={update}: {}",
+            r.message
+        );
+    }
 }

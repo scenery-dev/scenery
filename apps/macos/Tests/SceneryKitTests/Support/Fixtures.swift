@@ -69,7 +69,7 @@ extension Fixtures {
 }
 
 extension Fixtures {
-    /// A plan fixture as the app would read it for the catalog in `catalogFile`: the card only shows a plan whose
+    /// A plan fixture changed to match a catalog it was not recorded against (for a test that needs a mismatch fixed up); as the app would read it for the catalog in `catalogFile`: the card only shows a plan whose
     /// commit and plugin hash are the catalog entry's, and the recorded files come from different moments.
     static func plan(_ planFile: String, alignedTo catalogFile: String) throws -> MarketCommandResult {
         try plan(planFile, alignedTo: market(catalogFile).report)

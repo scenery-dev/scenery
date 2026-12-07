@@ -53,6 +53,45 @@ pub(super) fn drop_aside(aside: &Path) -> io::Result<()> {
 /// of an existing one; on error `from` stays where it was (unless a
 /// cross-disk removal stopped half way: the verified copy is then kept).
 pub(crate) fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
+    let dest = claim_restored(home, slug)?;
+    if let Err(e) = move_into_claimed(&Hooks::real(), from, &dest) {
+        let _ = fs::remove_dir(&dest); // our own empty placeholder
+        return Err(e);
+    }
+    if has_our_sidecar(&dest) {
+        let _ = fs::remove_file(dest.join(SIDECAR));
+    }
+    Ok(dest)
+}
+
+/// Move one file to `~/Scenery-restored/<slug>[-N]/<its name>`. The folder is
+/// claimed with an exclusive `create_dir` (so nothing existing is touched) and
+/// the file keeps its name. A symlink is moved as a link, never followed.
+/// On error `from` stays where it was.
+pub(crate) fn set_aside_file(home: &Path, slug: &str, from: &Path) -> Result<PathBuf> {
+    let name = from
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("the file has no name"))?;
+    let dir = claim_restored(home, slug)?;
+    let dest = dir.join(name);
+    let moved = match fs::rename(from, &dest) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => fs::copy(from, &dest)
+            .and_then(|_| fs::remove_file(from))
+            .map_err(anyhow::Error::from),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = moved {
+        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_dir(&dir);
+        return Err(e).context("could not move the file to ~/Scenery-restored");
+    }
+    Ok(dest)
+}
+
+/// Create `~/Scenery-restored` if needed (never through a link) and claim a
+/// fresh `<slug>`, `<slug>-2`, ... folder in it.
+fn claim_restored(home: &Path, slug: &str) -> Result<PathBuf> {
     let base = home.join("Scenery-restored");
     match fs::symlink_metadata(&base) {
         // Never followed: the content stays where it is.
@@ -73,26 +112,18 @@ pub(crate) fn set_aside_dir(home: &Path, slug: &str, from: &Path) -> Result<Path
         }
     }
     let mut n = 1;
-    let dest = loop {
+    loop {
         let cand = if n == 1 {
             base.join(slug)
         } else {
             base.join(format!("{slug}-{n}"))
         };
         match fs::create_dir(&cand) {
-            Ok(()) => break cand,
+            Ok(()) => return Ok(cand),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(e).context("could not create the folder for the kept copy"),
         }
-    };
-    if let Err(e) = move_into_claimed(&Hooks::real(), from, &dest) {
-        let _ = fs::remove_dir(&dest); // our own empty placeholder
-        return Err(e);
     }
-    if has_our_sidecar(&dest) {
-        let _ = fs::remove_file(dest.join(SIDECAR));
-    }
-    Ok(dest)
 }
 
 /// Copy `backup` to a temporary folder in the data dir, then move it to

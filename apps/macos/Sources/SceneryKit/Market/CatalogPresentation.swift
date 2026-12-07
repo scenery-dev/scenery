@@ -127,7 +127,9 @@ public enum CatalogPresenter {
         switch item.state {
         case .available: return .install
         case .installed: return .installed
-        case .updateAvailable: return .update
+        case .updateAvailable:
+            // A plugin that is turned off cannot be updated: the runner refuses until it is enabled.
+            return item.kind == "plugin" && item.installed?.state == "disabled" ? .installed : .update
         case .notSupported: return .notSupported
         case .nameTaken: return .nameTaken
         case .contentsOnly, .unknown: return .none
@@ -152,6 +154,8 @@ public enum CatalogPresenter {
 
     private static func pluginActions(_ item: CatalogItem) -> [PluginCardAction] {
         var out: [PluginCardAction] = []
+        // The runner refuses Update and Finish install while the plugin is turned off.
+        if item.installed?.state == "disabled" { return out }
         switch item.state {
         case .available: out.append(.install)
         case .updateAvailable: out.append(.update)
@@ -173,6 +177,10 @@ public enum CatalogPresenter {
         if item.state == .nameTaken { return Copy.text(.catalogNameTakenNote) }
         // A plugin's "installing a plugin comes later" line is already the page's install line.
         if let reason = item.reason, reason != "plugin_install_later" { return reasonText(reason) }
+        if item.kind == "plugin", item.installed?.state == "disabled",
+           item.state == .updateAvailable || item.installed?.missingClients.isEmpty == false {
+            return Copy.text(.catalogEnableToUpdateNote)
+        }
         if item.state == .installed { return Copy.text(.catalogUpdateHint) }
         return nil
     }

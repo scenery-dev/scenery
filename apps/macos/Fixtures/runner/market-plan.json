@@ -54,7 +54,7 @@
         "also_runs": [],
         "blocked": null,
         "client": "codex",
-        "delivery": "none",
+        "delivery": "parts",
         "installed": false,
         "parts": [
           {
@@ -65,11 +65,21 @@
             "reason": "installed_alone"
           },
           {
-            "delivery": "skipped",
+            "delivery": "translated",
             "kind": "command",
+            "losses": [
+              {
+                "code": "slash_name",
+                "detail": "$writing-edit"
+              },
+              {
+                "code": "shared_skill_visible"
+              }
+            ],
             "name": "edit",
             "note": null,
-            "reason": "not_yet"
+            "path": "~/.agents/skills/writing-edit",
+            "reason": null
           },
           {
             "delivery": "skipped",
@@ -83,7 +93,7 @@
         "runs_hooks": [],
         "starts_lsp": [],
         "starts_mcp": [],
-        "summary": "nothing_yet"
+        "summary": "some_parts"
       },
       {
         "also_runs": [],

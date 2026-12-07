@@ -51,11 +51,11 @@ struct PluginCardStateTests {
     // M1: a client that gets nothing is one quiet line.
     @Test func a_client_that_gets_nothing_is_one_muted_line() throws {
         let plan = try #require(try Fixtures.market("market-plan.json").report.plan)
-        let codex = try #require(PluginCardPresenter.planLines(plan).first { $0.id == .codex })
-        #expect(codex.status == Copy.text(.planNothingYet) && codex.muted && codex.detail.isEmpty && codex.disclosures.isEmpty)
+        let codex = try #require(PluginCardPresenter.planLines(plan).first { $0.id == .antigravity })
+        #expect(codex.status == Copy.text(.planNotOnThisMac) && codex.muted && codex.detail.isEmpty && codex.disclosures.isEmpty)
         let r = try #require(try Fixtures.market("market-install-plugin.json").report.results.first)
-        let line = try #require(PluginCardPresenter.resultLines(r.clients).first { $0.id == .codex })
-        #expect(line.muted && line.detail.isEmpty)
+        let line = try #require(PluginCardPresenter.resultLines(r.clients).first { $0.id == .antigravity })
+        #expect(line.muted && line.detail.isEmpty && line.delivered.isEmpty)
         // A client that gets something keeps its skipped-part lines.
         let hooks = try #require(try Fixtures.market("market-plan-hooks.json").report.plan)
         let cursor = try #require(PluginCardPresenter.planLines(hooks).first { $0.id == .cursor })

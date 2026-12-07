@@ -129,13 +129,20 @@ public struct PartPlan: Codable, Equatable {
     public let delivery: String
     public let reason: String?
     public let note: String?
+    /// What a translation does not carry over (empty from a part that was not translated).
+    public let losses: [Loss]
+    /// Where a translated part was (or would be) written, `~`-masked; also set on a part skipped as `name_taken`.
+    public let path: String?
 
-    public init(kind: String, name: String, delivery: String, reason: String?, note: String?) {
+    public init(kind: String, name: String, delivery: String, reason: String?, note: String?,
+                losses: [Loss] = [], path: String? = nil) {
         self.kind = kind
         self.name = name
         self.delivery = delivery
         self.reason = reason
         self.note = note
+        self.losses = losses
+        self.path = path
     }
 
     /// The runner's inventory lists a skipped part with only `kind`, `name` and `reason`.
@@ -146,9 +153,44 @@ public struct PartPlan: Codable, Equatable {
         delivery = try c.decodeIfPresent(String.self, forKey: .delivery) ?? "skipped"
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         note = try c.decodeIfPresent(String.self, forKey: .note)
+        losses = try c.decodeIfPresent([Loss].self, forKey: .losses) ?? []
+        path = try c.decodeIfPresent(String.self, forKey: .path)
     }
 
     var isSkipped: Bool { delivery == "skipped" }
+    var isTranslated: Bool { delivery == "translated" }
+}
+
+/// One thing a translated command or agent loses. `code` is the runner's fixed word; a code this app does not
+/// know is still shown (`Copy.lossUnknown`), never hidden.
+public struct Loss: Codable, Equatable {
+    public let code: String
+    public let detail: String?
+
+    public init(code: String, detail: String? = nil) {
+        self.code = code
+        self.detail = detail
+    }
+
+    /// Lenient: a loss whose detail is not text (a number, a list) keeps it as text, a missing code reads as
+    /// `unknown`, and a bare string is a code. One odd loss never fails the whole report.
+    public init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+            code = (try? c.decodeIfPresent(String.self, forKey: .code)) ?? "unknown"
+            if let s = try? c.decodeIfPresent(String.self, forKey: .detail) { detail = s }
+            else if let n = try? c.decodeIfPresent(Int.self, forKey: .detail) { detail = String(n) }
+            else if let d = try? c.decodeIfPresent(Double.self, forKey: .detail) { detail = String(d) }
+            else if let b = try? c.decodeIfPresent(Bool.self, forKey: .detail) { detail = String(b) }
+            else if let l = try? c.decodeIfPresent([String].self, forKey: .detail) { detail = l.joined(separator: ", ") }
+            else { detail = nil }
+        } else if let s = try? decoder.singleValueContainer().decode(String.self) {
+            code = s
+            detail = nil
+        } else {
+            code = "unknown"
+            detail = nil
+        }
+    }
 }
 
 public struct HookPart: Codable, Equatable {
@@ -189,13 +231,27 @@ public struct ClientResult: Codable, Equatable {
     public let reason: String?
     public let message: String
     public let skipped: [PartPlan]
+    /// Everything the client got, shared-folder skills included (absent from older runners and clients with none).
+    public let delivered: [PartPlan]
 
-    public init(client: ClientID, result: String, reason: String?, message: String, skipped: [PartPlan]) {
+    public init(client: ClientID, result: String, reason: String?, message: String, skipped: [PartPlan],
+                delivered: [PartPlan] = []) {
         self.client = client
         self.result = result
         self.reason = reason
         self.message = message
         self.skipped = skipped
+        self.delivered = delivered
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        client = try c.decode(ClientID.self, forKey: .client)
+        result = try c.decode(String.self, forKey: .result)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        message = try c.decode(String.self, forKey: .message)
+        skipped = try c.decodeIfPresent([PartPlan].self, forKey: .skipped) ?? []
+        delivered = try c.decodeIfPresent([PartPlan].self, forKey: .delivered) ?? []
     }
 }
 
@@ -206,13 +262,26 @@ public struct InventoryClient: Codable, Equatable {
     public let enabled: Bool
     public let path: String?
     public let skipped: [PartPlan]
+    public let delivered: [PartPlan]
 
-    public init(client: ClientID, result: String, enabled: Bool, path: String?, skipped: [PartPlan]) {
+    public init(client: ClientID, result: String, enabled: Bool, path: String?, skipped: [PartPlan],
+                delivered: [PartPlan] = []) {
         self.client = client
         self.result = result
         self.enabled = enabled
         self.path = path
         self.skipped = skipped
+        self.delivered = delivered
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        client = try c.decode(ClientID.self, forKey: .client)
+        result = try c.decode(String.self, forKey: .result)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        skipped = try c.decodeIfPresent([PartPlan].self, forKey: .skipped) ?? []
+        delivered = try c.decodeIfPresent([PartPlan].self, forKey: .delivered) ?? []
     }
 }
 

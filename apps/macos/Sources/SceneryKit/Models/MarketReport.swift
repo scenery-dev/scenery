@@ -10,7 +10,6 @@ public struct MarketReport: Codable, Equatable {
     public let results: [MarketResult]
     /// `market plan` only: what installing the plugin would do in each client.
     public let plan: PluginPlan?
-
     public init(schema: Int, command: String, presence: Presence, sources: [MarketSource], results: [MarketResult],
                 plan: PluginPlan? = nil) {
         self.schema = schema

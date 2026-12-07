@@ -8,6 +8,7 @@ import SwiftUI
 struct PluginInstallCard: View {
     let plan: PluginPlan?
     let results: [ClientResult]
+    var resultsAfterUpdate = false
     let loading: Bool
     let error: String?
     let findings: [DetailFinding]
@@ -43,7 +44,7 @@ struct PluginInstallCard: View {
 
     @ViewBuilder private var content: some View {
         if !results.isEmpty {
-            ClientLinesView(lines: PluginCardPresenter.resultLines(results))
+            ClientLinesView(lines: PluginCardPresenter.resultLines(results, afterUpdate: resultsAfterUpdate))
         } else if let plan {
             if let intro = heading.intro {
                 Text(intro)

@@ -10,7 +10,7 @@ use super::discoveries;
 use super::inventory_plugins;
 use super::marker::{db_ownership_in, is_builtin_path_in, DbOwnership};
 use super::{mcp_discovery, paths};
-use crate::market::adapters::{ClientId, PartKind, PluginParts, SkipReason};
+use crate::market::adapters::{ClientId, Delivery, PartKind, PartPlan, PluginParts, SkipReason};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use scenery_core::basic_check::{
@@ -78,11 +78,16 @@ pub struct InventoryClient {
     /// `installed` | `partial`.
     pub result: String,
     pub enabled: bool,
-    /// `~`-masked: where the client reads it (Claude Code's plugin folder, or
-    /// the shared skills folder), `None` when it got no files.
+    /// `~`-masked: where the client reads it (Claude Code's plugin folder, the
+    /// client's own folder for a parts client, or the shared skills folder),
+    /// `None` when it got no files.
     pub path: Option<String>,
     /// The parts this client did not get.
     pub skipped: Vec<SkippedPart>,
+    /// Commands, agents and skills this client was given (parts delivery:
+    /// each with what the translation could not carry over).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<PartPlan>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,19 +194,29 @@ fn fold_market_plugins(
         .filter(|m| m.provenance.part_of.is_some())
         .map(|m| m.inventory_id)
         .collect();
-    let native: HashSet<String> = installs
+    // Every folder or file any plugin record owns in a client, `pending` ones
+    // included (the Codex command-skill folders in the shared skills folder
+    // are what the skill scanner can see). Whether the plugin is on, off or
+    // still being installed, none of it is listed on its own.
+    let owned: HashSet<PathBuf> = super::local::market_owned_paths(conn, home)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    let shared_skills = home.join(".agents").join("skills");
+    // Claude Code's own listing of a plugin from a Scenery-made marketplace is
+    // dropped whatever state the record is in (a `pending` one too).
+    let all_rows = super::local::market_plugin_row_ids(conn);
+    let native: HashSet<String> = all_rows
         .iter()
-        .filter(|p| made.contains(&p.record.marketplace))
-        .map(|p| {
-            format!(
-                "plugin:claude-code:{}@{}",
-                p.record.name, p.record.marketplace
-            )
-        })
+        .filter(|(_, m)| made.contains(m) || installs.iter().any(|p| p.record.marketplace == *m))
+        .map(|(id, _)| id.replacen("plugin:shared:", "plugin:claude-code:", 1))
         .collect();
     items.retain(|i| {
         !(i.kind == "plugin" && i.client == "claude-code" && native.contains(&i.id))
             && !(i.kind == "skill" && i.client == "shared" && part_skills.contains(&i.id))
+            && !(i.kind == "skill"
+                && i.client == "shared"
+                && owned.contains(&shared_skills.join(&i.name)))
     });
     for p in installs {
         items.push(plugin_item(conn, home, root, &p));
@@ -235,6 +250,19 @@ fn plugin_item(
         tree_list.push(c);
     }
     tree_list.extend(live.skills.iter().map(|(_, t)| t.as_path()));
+    // The store is in the hash (a change to it counts) but not in the check:
+    // its files are the same ones the cache and the translated files came from.
+    let mut part_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut unread = 0usize;
+    for part in &live.parts {
+        match (part.state, part.is_dir) {
+            (super::local::PartState::Readable, true) => tree_list.push(&part.path),
+            (super::local::PartState::Readable, false) => {
+                part_files.push((shown(&part.path), part.path.clone()))
+            }
+            _ => unread += 1,
+        }
+    }
     for t in tree_list {
         if !t.is_dir() {
             checks.push(not_checked());
@@ -246,6 +274,10 @@ fn plugin_item(
             f.location = format!("{at}/{}", f.location);
         }
         checks.push(c);
+    }
+    checks.extend((0..unread).map(|_| not_checked()));
+    if !part_files.is_empty() {
+        checks.push(scenery_core::basic_check::check_files(&part_files, &[]));
     }
     let check = merge_checks(checks);
     let content_hash = live.hash.clone();
@@ -263,6 +295,8 @@ fn plugin_item(
             enabled: c.enabled,
             path: if c.client == ClientId::ClaudeCode && c.native.is_some() {
                 Some(shown(&claude_dir))
+            } else if c.delivery == Delivery::Parts {
+                Some(shown(&c.client.config_dir(home)))
             } else if c.client != ClientId::ClaudeCode && !rec.shared_skills.is_empty() {
                 Some(shown(&shared))
             } else {
@@ -277,6 +311,7 @@ fn plugin_item(
                     reason: s.reason,
                 })
                 .collect(),
+            delivered: c.delivered.clone(),
         })
         .collect();
     InventoryItem {

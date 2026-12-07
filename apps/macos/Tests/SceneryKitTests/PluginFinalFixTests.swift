@@ -34,7 +34,7 @@ struct PluginFinalFixTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         let m = try await model(market, folder, cache: "market-add.json")
-        market.planResult = .success(try Fixtures.plan("market-plan.json", alignedTo: "market-add.json"))
+        market.planResult = .success(try Fixtures.market("market-plan.json"))
         m.showCatalogDetail(writing)
         await m.pluginPlanSettled()
         #expect(m.currentPluginPlan != nil && m.pluginCardAction == .install)
@@ -59,7 +59,7 @@ struct PluginFinalFixTests {
         let market = try FakeMarketClient()
         let m = try await model(market, folder, cache: "market-list-plugin-update.json",
                                 inventory: "inventory-market-plugin.json")
-        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
+        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
         _ = await m.perform(.update, on: [writingRow])
         await m.pluginPlanSettled()
         #expect(m.pluginCardAction == .update && m.currentPluginPlan != nil)
@@ -79,7 +79,7 @@ struct PluginFinalFixTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         let m = try await model(market, folder, cache: "market-add.json")
-        market.planResult = .success(try Fixtures.plan("market-plan.json", alignedTo: "market-add.json"))
+        market.planResult = .success(try Fixtures.market("market-plan.json"))
         m.showCatalogDetail(writing)
         await m.pluginPlanSettled()
         // The catalog changes underneath without going through a refresh.
@@ -97,7 +97,7 @@ struct PluginFinalFixTests {
         let market = try FakeMarketClient()   // the recorded plan is not the catalog's commit
         let m = try await model(market, folder, cache: "market-list-plugin-update.json",
                                 inventory: "inventory-market-plugin.json")
-        market.planResult = .success(try Fixtures.plan("market-plan.json", alignedTo: "market-add.json"))
+        market.planResult = .success(try Fixtures.market("market-plan.json"))
         m.showCatalogDetail(writing)
         await m.pluginPlanSettled()
         #expect(m.currentPluginPlan == nil && m.pluginPlan == nil)
@@ -243,7 +243,7 @@ struct PluginFinalFixTests {
         let market = try FakeMarketClient()
         let m = try await model(market, folder, cache: "market-list-plugin-update.json",
                                 inventory: "inventory-market-plugin.json")
-        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
+        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
         // The installed page's Update opens the card ...
         m.showRepository(repo)
         m.marketSourceID = nil

@@ -468,7 +468,7 @@ struct PluginModelTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient()
         let m = try await model(try plain(), market, folder, cache: "market-list-plugin-update.json")
-        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
+        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
         #expect(m.catalogDetail == nil)
         await m.update([planID])
         await m.pluginPlanSettled()
@@ -660,6 +660,8 @@ struct PluginModelTests {
         let finish = try await model(runner, market, folder2, inventory: "inventory-market-plugin.json",
                                      cache: "market-list-missing-clients.json")
         #expect(try rows(finish).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .finishInstall])
+        // The recorded plan carries the hash of its own recording; the card shows only one that matches the catalog.
+        market.planResult = .success(try Fixtures.plan("market-plan.json", alignedTo: "market-list-missing-clients.json"))
         // Finish install opens the card with a fresh plan and runs nothing until the card's button is used.
         let ran = await finish.perform(.finishInstall, on: [writingRow])
         await finish.pluginPlanSettled()
@@ -738,7 +740,7 @@ struct PluginModelTests {
         let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
         let m = try await model(runner, market, folder, inventory: "inventory-market-plugin.json",
                                 cache: "market-list-plugin-update.json")
-        market.planResult = .success(try Fixtures.plan("market-plan-installed.json", alignedTo: "market-list-plugin-update.json"))
+        market.planResult = .success(try Fixtures.market("market-plan-installed.json"))
         _ = await m.perform(.update, on: [writingRow])
         await m.pluginPlanSettled()
         #expect(m.pluginCardAction == .update)

@@ -708,6 +708,17 @@ fn free_mode_skill_paths(conn: &Connection) -> std::collections::HashSet<PathBuf
         }
         out.insert(expected);
     }
+    // Folders a repo-marketplace plugin record owns (a Codex command's skill
+    // folder has no skill row, only a record entry; a `pending` plugin counts)
+    // are the plugin's, never a skill to discover or adopt.
+    if let Some(home) = agents.parent().and_then(Path::parent) {
+        for (path, _) in super::local::market_owned_paths(conn, home) {
+            if let Ok(c) = fs::canonicalize(&path) {
+                out.insert(c);
+            }
+            out.insert(path);
+        }
+    }
     out
 }
 

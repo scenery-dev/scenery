@@ -245,10 +245,12 @@ pub(super) fn restore_all_with(
             home,
             conn: &conn,
         };
-        let plugin_earlier: BTreeMap<String, String> =
-            super::market_plugin::recover_for_restore(&locked)
-                .into_iter()
-                .collect();
+        let recovered = super::market_plugin::recover_for_restore(&locked);
+        // What recovery moved to `~/Scenery-restored` is listed with the rest.
+        report
+            .set_aside
+            .extend(recovered.set_aside.iter().map(|p| mask(home, p)));
+        let plugin_earlier: BTreeMap<String, String> = recovered.failed.into_iter().collect();
         let rows = match local_state::list(&conn) {
             Ok(r) => r,
             Err(e) => {
@@ -299,7 +301,30 @@ pub(super) fn restore_all_with(
         // Skill folders market installs created, removed once everything is
         // restored (and only when empty).
         let mut created: Vec<String> = Vec::new();
+        // A plugin whose removal failed keeps its part skills too: its record
+        // still names them, so a re-run (or Turn on and off) finds them.
+        let held_plugins: std::collections::BTreeSet<String> = report
+            .results
+            .iter()
+            .filter(|r| {
+                r.result == LocalOutcome::Failed && market_plugins.iter().any(|p| p.id == r.id)
+            })
+            .map(|r| r.id.clone())
+            .collect();
         for row in skills.iter().chain(&stashed) {
+            if let Some(plugin) = market_of(row)
+                .and_then(|m| m.part_of)
+                .filter(|p| held_plugins.contains(p))
+            {
+                report.results.push(LocalResult::new(
+                    &row.id,
+                    LocalOutcome::Failed,
+                    format!(
+                        "Not restored: it belongs to {plugin}, which could not be removed yet. It was left as it is; run restore again."
+                    ),
+                ));
+                continue;
+            }
             if let Some(why) = earlier.get(&row.id) {
                 report.results.push(LocalResult::new(
                     &row.id,

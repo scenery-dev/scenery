@@ -456,6 +456,9 @@ fn prove_fake_launchctl(path: &str, fake_bin: &Path, log: &Path) {
 const MARKET_REPO: &str = "scenery-fixtures/market-demo";
 const MARKET_SHA_1: &str = "0123456789abcdef0123456789abcdef01234567";
 const MARKET_SHA_2: &str = "89abcdef0123456789abcdef0123456789abcdef";
+/// The plugin scenario has other trees at its commits: its own fake SHAs.
+const PLUGIN_SHA_1: &str = "fedcba9876543210fedcba9876543210fedcba98";
+const PLUGIN_SHA_2: &str = "76543210fedcba9876543210fedcba9876543210";
 
 fn market_item(path: &str) -> String {
     format!("market:{MARKET_REPO}:skill:{path}")
@@ -632,8 +635,10 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(clients[0]["summary"], "everything", "{v}");
     assert_eq!(clients[0]["starts_mcp"][0]["command"], "npx -y lint-mcp");
     assert_eq!(clients[1]["client"], "codex");
-    // Its only skill is installed alone, so the shared folder gets nothing.
-    assert_eq!(clients[1]["summary"], "nothing_yet", "{v}");
+    // Its only skill is installed alone, so the shared folder gets no skill;
+    // the command goes in as a skill of its own (Codex takes parts).
+    assert_eq!(clients[1]["delivery"], "parts", "{v}");
+    assert_eq!(clients[1]["summary"], "some_parts", "{v}");
     let proofread_part = clients[1]["parts"]
         .as_array()
         .unwrap()
@@ -657,9 +662,10 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
             .unwrap_or_else(|| panic!("no {c}: {v}"))
     };
     assert_eq!(by_client("claude-code")["result"], "installed", "{v}");
-    // Codex's only skill is installed alone: nothing for it, no record.
-    assert_eq!(by_client("codex")["result"], "skipped", "{v}");
-    assert_eq!(by_client("codex")["reason"], "nothing_yet", "{v}");
+    // Codex's only skill is installed alone, but its command and the plugin's
+    // copy are delivered: a partial result with a record.
+    assert_eq!(by_client("codex")["result"], "partial", "{v}");
+    assert_eq!(by_client("codex")["delivered"][0]["kind"], "command", "{v}");
     assert_eq!(
         by_client("codex")["skipped"][0]["reason"],
         "installed_alone"
@@ -671,9 +677,10 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
         0,
     );
     let one = item_of(&v, plugin_row);
-    // Only Claude Code holds a record; Codex got nothing and is not listed.
-    assert_eq!(one["clients"].as_array().unwrap().len(), 1, "{one}");
+    // Claude Code and Codex hold a record.
+    assert_eq!(one["clients"].as_array().unwrap().len(), 2, "{one}");
     assert_eq!(one["clients"][0]["client"], "claude-code");
+    assert_eq!(one["clients"][1]["client"], "codex");
     assert!(one["content_hash"].as_str().is_some_and(|h| h.len() == 64));
     assert!(
         v["items"]
@@ -815,7 +822,15 @@ fn plugins_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
             json!({"mcpServers": {"lint": {"command": "npx", "args": ["-y", "lint-mcp"]}}})
                 .to_string(),
         ),
-        ("plugins/writing/commands/edit.md", "Edit the text.\n".into()),
+        (
+            "plugins/writing/commands/edit.md",
+            "---\ndescription: Edit the text.\n---\nEdit the text: $ARGUMENTS\n".into(),
+        ),
+        (
+            "plugins/writing/agents/reviewer.md",
+            "---\nname: reviewer\ndescription: Reviews text.\ntools: Read, Grep, Task\n---\nReview it.\n"
+                .into(),
+        ),
         (
             "plugins/writing/skills/proofread/SKILL.md",
             skill_md("proofread", proofread_body),
@@ -877,7 +892,7 @@ fn plugins_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
 
 /// Whole-plugin shapes the Mac app decodes beyond the first scenario: a client
 /// that shows up after the install (Finish install), an update, a plan with
-/// hooks and an unconfirmed Cursor, a blocked Claude Code, findings asked
+/// hooks and a Cursor with shared skills, a blocked Claude Code, findings asked
 /// about then accepted. Against a local mock GitHub, in throwaway homes.
 fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     let mut server = mockito::Server::new();
@@ -887,14 +902,14 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
             "GET",
             format!("/api/repos/{MARKET_REPO}/commits/HEAD").as_str(),
         )
-        .with_body(MARKET_SHA_1)
+        .with_body(PLUGIN_SHA_1)
         .create();
     let tar1 = server
         .mock(
             "GET",
-            format!("/codeload/{MARKET_REPO}/tar.gz/{MARKET_SHA_1}").as_str(),
+            format!("/codeload/{MARKET_REPO}/tar.gz/{PLUGIN_SHA_1}").as_str(),
         )
-        .with_body(plugins_tarball(MARKET_SHA_1, "Proofread v1."))
+        .with_body(plugins_tarball(PLUGIN_SHA_1, "Proofread v1."))
         .create();
     let id = |name: &str| format!("market:{MARKET_REPO}:plugin:{name}");
     let (writing, hooky, risky) = (id("writing"), id("hooky"), id("risky"));
@@ -944,7 +959,7 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(of("codex")["result"], "partial", "{v}");
 
     // A plan for a plugin with a hook and an MCP server, with Cursor present
-    // (its skills are delivered, unconfirmed).
+    // (its skills are delivered).
     fs::create_dir_all(home.join(".cursor")).unwrap();
     let v = rec.capture(
         &home,
@@ -993,8 +1008,9 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         .iter()
         .find(|c| c["client"] == "cursor")
         .unwrap();
+    // Cursor's shared-folder skills are confirmed (no `unconfirmed` note).
     assert!(
-        cursor["parts"]
+        !cursor["parts"]
             .as_array()
             .unwrap()
             .iter()
@@ -1041,14 +1057,14 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
             "GET",
             format!("/api/repos/{MARKET_REPO}/commits/HEAD").as_str(),
         )
-        .with_body(MARKET_SHA_2)
+        .with_body(PLUGIN_SHA_2)
         .create();
     let _tar2 = server
         .mock(
             "GET",
-            format!("/codeload/{MARKET_REPO}/tar.gz/{MARKET_SHA_2}").as_str(),
+            format!("/codeload/{MARKET_REPO}/tar.gz/{PLUGIN_SHA_2}").as_str(),
         )
-        .with_body(plugins_tarball(MARKET_SHA_2, "Proofread v2."))
+        .with_body(plugins_tarball(PLUGIN_SHA_2, "Proofread v2."))
         .create();
     let (code, out, err) = rec.run(&home, &["market", "refresh", MARKET_REPO, "--json"]);
     assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
@@ -1148,7 +1164,134 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     );
     assert_eq!(claude["starts_lsp"], json!([]), "{v}");
     assert_eq!(claude["also_runs"], json!([]), "{v}");
+    parts_scenario(rec, tmp_path, &mut server);
     rec.market_origin = None;
+}
+
+/// Commands and agents translated for Codex, Cursor and Gemini CLI: a plan, an
+/// install with one clash (a user's own Cursor agent), the inventory, and a
+/// restore that leaves only the user's file.
+fn parts_scenario(rec: &mut Recorder, tmp_path: &Path, _server: &mut mockito::ServerGuard) {
+    let writing = format!("market:{MARKET_REPO}:plugin:writing");
+    let home = new_home(tmp_path, "plugin-parts");
+    for c in [".claude", ".codex", ".cursor", ".gemini"] {
+        fs::create_dir_all(home.join(c)).unwrap();
+    }
+    let mine = "---\nname: reviewer\ndescription: Mine.\n---\nMy own reviewer.\n";
+    write(&home.join(".cursor/agents/reviewer.md"), mine);
+    let (code, out, err) = rec.run(&home, &["market", "add", MARKET_REPO, "--json"]);
+    assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
+
+    let v = rec.capture(
+        &home,
+        "market-plan-parts.json",
+        &["market", "plan", &writing, "--json"],
+        0,
+    );
+    let client = |v: &Value, c: &str| -> Value {
+        v["plan"]["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["client"] == c)
+            .unwrap_or_else(|| panic!("no client {c}: {v}"))
+            .clone()
+    };
+    let part = |c: &Value, kind: &str, name: &str| -> Value {
+        c["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["name"] == name)
+            .unwrap_or_else(|| panic!("no part {kind} {name}: {c}"))
+            .clone()
+    };
+    let codex = client(&v, "codex");
+    assert_eq!(codex["delivery"], "parts", "{v}");
+    let cmd = part(&codex, "command", "edit");
+    assert_eq!(cmd["losses"][0]["code"], "slash_name", "{cmd}");
+    let cursor = client(&v, "cursor");
+    let agent = part(&cursor, "agent", "reviewer");
+    assert_eq!(agent["delivery"], "skipped", "{agent}");
+    assert_eq!(agent["reason"], "name_taken", "{agent}");
+    let gemini = client(&v, "gemini-cli");
+    let agent = part(&gemini, "agent", "reviewer");
+    assert!(
+        agent["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["code"] == "tools_dropped" && l["detail"] == "Task"),
+        "{agent}"
+    );
+
+    let v = rec.capture(
+        &home,
+        "market-install-plugin-parts.json",
+        &["market", "install", &writing, "--json"],
+        0,
+    );
+    let clients = v["results"][0]["clients"].as_array().unwrap();
+    let of = |c: &str| clients.iter().find(|x| x["client"] == c).unwrap().clone();
+    assert_eq!(of("cursor")["result"], "partial", "{v}");
+    assert!(home.join(".codex/agents/reviewer.toml").is_file());
+    assert!(home.join(".cursor/commands/edit.md").is_file());
+    assert!(home.join(".gemini/commands/writing/edit.toml").is_file());
+    assert_eq!(
+        fs::read_to_string(home.join(".cursor/agents/reviewer.md")).unwrap(),
+        mine
+    );
+
+    let v = rec.capture(
+        &home,
+        "inventory-market-plugin-parts.json",
+        &["inventory", "--json"],
+        0,
+    );
+    let ids: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"skill:shared:writing-edit"), "{ids:?}");
+    let plugin = item_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo");
+    let codex = plugin["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "codex")
+        .unwrap();
+    assert_eq!(codex["path"], "~/.codex", "{plugin}");
+    assert!(
+        !codex["delivered"].as_array().unwrap().is_empty(),
+        "{plugin}"
+    );
+
+    // Restore leaves the three client folders holding only the user's file.
+    let (code, out, err) = rec.run(&home, &["local", "restore", "--json"]);
+    assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
+    let mut left = Vec::new();
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    for c in [".codex", ".cursor", ".gemini"] {
+        walk(&home, &home.join(c), &mut left);
+    }
+    assert_eq!(left, [".cursor/agents/reviewer.md".to_string()], "{left:?}");
+    // Nothing of Scenery's own market area is left either.
+    assert!(!data_dir(&home).join("market").exists());
+    assert_eq!(
+        fs::read_to_string(home.join(".cursor/agents/reviewer.md")).unwrap(),
+        mine
+    );
 }
 
 fn row_plugin_key(name: &str) -> String {

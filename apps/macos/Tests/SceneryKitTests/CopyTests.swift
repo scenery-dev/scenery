@@ -21,6 +21,52 @@ struct CopyTests {
         }
     }
 
+    @Test func part_and_loss_texts_are_exact() {
+        let expected: [(CopyKey, String)] = [
+            (.partDelivered, "%@ %@: %@"), (.partKindCommand, "Command"), (.partKindAgent, "Agent"),
+            (.partNameTaken, "%@: a file with this name is already there; Scenery leaves it as it is"),
+            (.partInvalidName, "%@: its name does not fit this client"),
+            (.partNoMappedTools, "%@: none of its tools exist in this client, so it is not added"),
+            (.partUnreadable, "%@: could not be read"),
+            (.partGeminiSyntax, "%@: it contains text Gemini CLI would run or read as a file, so it is not added"),
+            (.lossSlashName, "Run it as %@"), (.lossToolLimits, "Its tool limits are not kept"),
+            (.lossModel, "Its model choice is not kept"), (.lossArguments, "Text typed after its name is not passed in"),
+            (.lossArgumentsPositional, "Numbered arguments ($1, $2…) are not passed in"),
+            (.lossShellLines, "Shell lines are left as text"), (.lossFileRefs, "@file references are left as text"),
+            (.lossClaudeVariables, "Claude Code variables are left as text: %@"),
+            (.lossPluginRootSpace, "A shell line uses the plugin folder, whose path has a space"),
+            (.lossToolList, "Its tool list is not kept: %@"),
+            (.lossToolsDropped, "Tools this client does not have were dropped: %@"),
+            (.lossToolPatterns, "Tool limits are not kept"),
+            (.lossOtherSettings, "Settings this client has no place for: %@"),
+            (.lossGeminiSyntax, "Text that means something special in Gemini CLI is left as it is: %@"),
+            (.lossUnknown, "Something is not carried over: %@"),
+            (.toolListReadOnly, "it runs read-only"), (.toolListNoShell, "it runs without the shell"),
+            (.toolListEveryTool, "it can use every tool"), (.toolListBanUnreadable, "a tool ban could not be read"),
+            (.lossArgumentsLeftAsText, "Text typed after its name: this client does not document it, so it is left as text"),
+            (.lossToolPatternsDetail, "Tool limits are not kept: %@"), (.lossToolBanNotEnforced, "A ban is not enforced: %@"),
+            (.lossToolSharedWithBan, "Removed with a banned tool it shares: %@"),
+            (.lossToolEntryUnreadable, "A tool entry could not be read"),
+            (.lossSlashNameBare, "It is run under a different name"), (.partWithNote, "%@ (%@)"),
+            (.partsShowAll, "Show all %d"), (.partsShowFewer, "Show fewer"), (.partsShowAllFor, "Show all %d parts for %@"),
+            (.pluginResultPartial, "Installed; some parts were not added"),
+            (.pluginResultPartialUpdated, "Updated; some parts were not added"),
+            (.partsShowFewerFor, "Show fewer parts for %@"),
+            (.lossSettingsLoose, "Its settings were written in a way that had to be read loosely; check them"),
+            (.lossSettingsUnreadable, "Its settings could not be read and were left out"),
+            (.lossSharedSkillVisible, "Other clients that read the shared skills folder will also list it as a skill"),
+            (.lossShellRuns, "Its shell lines run in this client after it asks, whatever tool limits it had"),
+            (.toolListBuiltInOnly, "it can use only this client's built-in tools"),
+            (.partDeliveredTitle, "%@ %@"), (.partKindSkill, "Skill"), (.partKindHook, "Hook"),
+            (.partKindMcpServer, "MCP server"), (.partKindLsp, "Language server"), (.partKindOther, "Part"),
+            (.pluginPartKindOther, "Other parts"),
+            (.planFinishAddsParts, "Finish install adds its commands and agents afterwards."),
+            (.pluginTurnOnNote, "Enable it to update."),
+            (.catalogEnableToUpdateNote, "Enable it from the installed list to update."),
+        ]
+        for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
+    }
+
     @Test func no_overclaiming_words() throws {
         let banned = try NSRegularExpression(
             pattern: #"(?i)\b(safe|safely|safety|clean|secure|secured|secures|guarantee[sd]?)\b"#)

@@ -36,6 +36,18 @@ pub struct PluginDescription {
     pub skills: Vec<SkillPart>,
     pub commands: Vec<String>,
     pub agents: Vec<String>,
+    /// The `.md` file behind each of `commands` (same stems, same order).
+    #[serde(default)]
+    pub command_files: Vec<FilePart>,
+    /// The `.md` file behind each of `agents`.
+    #[serde(default)]
+    pub agent_files: Vec<FilePart>,
+    /// Stems of further `.md` files (in another folder) whose stem is already
+    /// in `commands` / `agents`: listed as skipped parts, never translated.
+    #[serde(default)]
+    pub command_dupes: Vec<String>,
+    #[serde(default)]
+    pub agent_dupes: Vec<String>,
     pub hooks: Vec<HookPart>,
     pub mcp_servers: Vec<McpPart>,
     /// Name and command line, like `mcp_servers` (the environment is never
@@ -62,6 +74,15 @@ pub struct SkillPart {
     /// Repo-relative.
     pub path: String,
     /// Path inside the plugin tree.
+    pub dest: String,
+}
+
+/// One command or agent file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FilePart {
+    /// The file stem.
+    pub name: String,
+    /// Path inside the materialised tree.
     pub dest: String,
 }
 
@@ -266,8 +287,12 @@ pub(super) fn describe_in(
 
     // Parts.
     let in_dir = |rel: &str| dir.join(rel);
-    let commands = md_names(snapshot, &folder, defaults, "commands", &named["commands"])?;
-    let agents = md_names(snapshot, &folder, defaults, "agents", &named["agents"])?;
+    let (command_files, command_dupes) =
+        md_files(snapshot, &folder, defaults, "commands", &named["commands"])?;
+    let (agent_files, agent_dupes) =
+        md_files(snapshot, &folder, defaults, "agents", &named["agents"])?;
+    let commands: Vec<String> = command_files.iter().map(|f| f.name.clone()).collect();
+    let agents: Vec<String> = agent_files.iter().map(|f| f.name.clone()).collect();
 
     let mut hook_values = Vec::new();
     if defaults {
@@ -374,6 +399,10 @@ pub(super) fn describe_in(
         skills,
         commands,
         agents,
+        command_files,
+        agent_files,
+        command_dupes,
+        agent_dupes,
         hooks,
         mcp_servers,
         lsp_servers,
@@ -703,14 +732,15 @@ fn add_tree(snapshot: &Path, rel: &str, out: &mut BTreeSet<String>) -> Result<()
     Ok(())
 }
 
-/// File stems of the `.md` files of a plugin's `commands`/`agents`.
-fn md_names(
+/// The `.md` files of a plugin's `commands`/`agents`, one per file stem
+/// (the first file wins for a repeated stem), sorted by stem.
+fn md_files(
     snapshot: &Path,
     folder: &str,
     defaults: bool,
     default_dir: &str,
     named: &[String],
-) -> Result<Vec<String>, DescribeError> {
+) -> Result<(Vec<FilePart>, Vec<String>), DescribeError> {
     let mut roots: Vec<String> = named
         .iter()
         .map(|p| join_path(folder, p))
@@ -718,7 +748,8 @@ fn md_names(
     if defaults {
         roots.push(join_path(folder, default_dir)?);
     }
-    let mut found = BTreeSet::new();
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
+    let mut dupes: BTreeSet<String> = BTreeSet::new();
     for r in roots {
         let mut files = BTreeSet::new();
         if add_tree(snapshot, &r, &mut files).is_err() {
@@ -727,12 +758,28 @@ fn md_names(
         for f in files {
             if let Some(stem) = f.strip_suffix(".md") {
                 if let Some(n) = stem.rsplit('/').next().filter(|n| !n.is_empty()) {
-                    found.insert(n.to_string());
+                    let dest = dest_of(folder, &f);
+                    match found.get(n) {
+                        None => {
+                            found.insert(n.to_string(), dest);
+                        }
+                        // The same file reached through two roots is one file.
+                        Some(first) if *first == dest => {}
+                        Some(_) => {
+                            dupes.insert(n.to_string());
+                        }
+                    }
                 }
             }
         }
     }
-    Ok(found.into_iter().collect())
+    Ok((
+        found
+            .into_iter()
+            .map(|(name, dest)| FilePart { name, dest })
+            .collect(),
+        dupes.into_iter().collect(),
+    ))
 }
 
 fn hooks_of(values: &[Value]) -> Vec<HookPart> {

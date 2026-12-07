@@ -15,7 +15,7 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, market_plugin_installs,
+    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, market_plugin_row_ids,
     plugin_preflight, remove_skill, set_market_plugin_enabled, set_plugin_enabled,
     set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome, LocalResult,
     SkillSource,
@@ -391,9 +391,9 @@ fn market_plugin_row(id: &str, env: &LocalEnv) -> Option<String> {
         return None;
     }
     let conn = scenery_core::state::open_read_only_no_new_files(&db).ok()?;
-    market_plugin_installs(&conn)
+    market_plugin_row_ids(&conn)
         .iter()
-        .any(|p| p.row_id == row)
+        .any(|(id, _)| *id == row)
         .then_some(row)
 }
 

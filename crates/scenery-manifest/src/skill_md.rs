@@ -264,7 +264,7 @@ pub fn frontmatter_as_json(content: &str) -> Option<serde_json::Value> {
 /// Split a SKILL.md `content` string into the YAML block (between `---` fences)
 /// and the Markdown body after the closing fence. Returns `None` if the
 /// fences are absent or malformed.
-fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+pub fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
     let after_open = content.strip_prefix("---\n")?;
 
     // Common case: a closing "---" followed by a newline (and, usually, a

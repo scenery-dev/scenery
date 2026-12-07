@@ -172,6 +172,12 @@ struct ItemDetailView<Banners: View>: View {
     private func findingView(_ finding: DetailFinding) -> some View { FindingRow(finding: finding) }
 
     @ViewBuilder private var actionsRow: some View {
+        if let note = detail.turnOnNote {
+            Text(note)
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         let share = detail.moreActions.contains(.shareWithTeam)
         let remove = detail.moreActions.contains(.remove)
         let update = detail.actions.contains(.update)

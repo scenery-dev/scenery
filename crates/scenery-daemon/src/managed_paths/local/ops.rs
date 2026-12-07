@@ -516,6 +516,13 @@ fn run_command_with(
             ));
         }
     }
+    if let Some(plugin) = owning_plugin(&conn, home, &slug) {
+        return LocalResult::new(
+            id,
+            LocalOutcome::Unsupported,
+            refusal(&conn, id, &slug, &plugin),
+        );
+    }
     run_on_row(
         &Locked {
             state,
@@ -539,6 +546,52 @@ pub(super) fn part_message(row_id: &str) -> String {
         .and_then(|r| r.split('@').next())
         .unwrap_or(row_id);
     format!("This skill belongs to the plugin {name}; turn the plugin off or remove it instead.")
+}
+
+/// The plugin a folder in `~/.agents/skills` belongs to when a `market_plugin`
+/// record (any state, a `pending` one too) owns that exact path (a Codex
+/// command's skill folder), else `None`. Read-only.
+pub(super) fn owning_plugin(conn: &Connection, home: &Path, slug: &str) -> Option<String> {
+    let path = canonical_path(home, slug);
+    let owner = super::market_owned_paths(conn, home)
+        .into_iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, name)| name)?;
+    // A plugin's own part skill has its own row and its own refusal (the
+    // `part_of` check). Only a live row that names THIS plugin counts: a
+    // leftover `removed` row, or another plugin's part row, does not un-hide a
+    // folder the owner holds.
+    let own_part = local_state::get(conn, &format!("skill:shared:{slug}"))
+        .ok()
+        .flatten()
+        .filter(|r| r.kind == "skill" && r.state != "removed")
+        .and_then(|r| market_of(&r).and_then(|m| m.part_of))
+        .is_some_and(|row_id| {
+            row_id
+                .strip_prefix("plugin:shared:")
+                .and_then(|r| r.split('@').next())
+                == Some(owner.as_str())
+        });
+    (!own_part).then_some(owner)
+}
+
+/// The refusal for an id whose folder a plugin owns. "Part of the plugin"
+/// only for the plugin's own item (`skill:shared:<slug>` with no row of the
+/// user's); otherwise the name is what clashes. Nothing was changed.
+pub(super) fn refusal(conn: &Connection, id: &str, slug: &str, plugin: &str) -> String {
+    let users_row = local_state::get(conn, &format!("skill:shared:{slug}"))
+        .ok()
+        .flatten()
+        .is_some_and(|r| r.kind == "skill" && r.state != "removed");
+    if id == format!("skill:shared:{slug}") && !users_row {
+        format!(
+            "This is part of the {plugin} plugin. Manage the plugin instead. Nothing was changed."
+        )
+    } else {
+        format!(
+            "The name {slug} is in use by the {plugin} plugin. Turn the plugin off or remove it first, or rename your skill, then try again. Nothing was changed."
+        )
+    }
 }
 
 /// Run one operation on `id` for a caller that already holds the command lock

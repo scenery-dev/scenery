@@ -485,6 +485,9 @@ enum SnapshotRenderer {
             Scenario(name: "market-detail-plugin-card", tall: true) {
                 root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing")))
             },
+            Scenario(name: "market-detail-plugin-card-parts", tall: true) {
+                root(try await c.marketModel("market-plan-parts.json", open: demoRepo, detail: item("plugin", "writing")))
+            },
             Scenario(name: "market-detail-plugin-card-hooks", tall: true) {
                 root(try await c.marketModel("market-plan-hooks.json", open: demoRepo, detail: item("plugin", "hooky")))
             },
@@ -517,6 +520,31 @@ enum SnapshotRenderer {
             Scenario(name: "market-detail-plugin-results", tall: true) {
                 let m = try await c.marketModel("market-install-plugin.json", open: demoRepo, detail: item("plugin", "writing"),
                                                 inventory: "inventory-market-plugin.json", planFile: "market-plan-installed.json")
+                await m.runPluginCardAction(.install)
+                return root(m)
+            },
+            Scenario(name: "market-detail-plugin-card-many-parts", tall: true) {
+                // The parts plan with 12 more commands for Codex (a copy in the scratch folder; the fixture is untouched).
+                let file = try c.marketFile("market-plan-parts.json", name: "market-plan-many-parts.json") { object in
+                    guard var plan = object["plan"] as? [String: Any], var clients = plan["clients"] as? [[String: Any]],
+                          let i = clients.firstIndex(where: { $0["client"] as? String == "codex" }),
+                          var parts = clients[i]["parts"] as? [[String: Any]],
+                          let command = parts.first(where: { $0["kind"] as? String == "command" }) else { return }
+                    for n in 1...12 {
+                        var more = command
+                        more["name"] = "command-\(n)"
+                        more["path"] = "~/.agents/skills/writing-command-\(n)"
+                        parts.append(more)
+                    }
+                    clients[i]["parts"] = parts
+                    plan["clients"] = clients
+                    object["plan"] = plan
+                }
+                return root(try await c.marketModel(file, open: demoRepo, detail: item("plugin", "writing")))
+            },
+            Scenario(name: "market-detail-plugin-results-parts", tall: true) {
+                let m = try await c.marketModel("market-install-plugin-parts.json", open: demoRepo, detail: item("plugin", "writing"),
+                                                inventory: "inventory-market-plugin-parts.json", planFile: "market-plan-parts.json")
                 await m.runPluginCardAction(.install)
                 return root(m)
             },
@@ -562,6 +590,43 @@ enum SnapshotRenderer {
                 let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-install-plugin.json")
                 m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
                 return root(m)
+            },
+            Scenario(name: "detail-installed-market-plugin-parts", tall: true) {
+                let m = try await c.model(inventory: "inventory-market-plugin-parts.json", marketFile: "market-install-plugin-parts.json")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                return root(m)
+            },
+            Scenario(name: "detail-installed-market-plugin-off-update", tall: true) {
+                // A plugin turned off while an update waits: the page says to enable it first and offers no Update.
+                let off = try c.marketFile("inventory-market-plugin.json", name: "inventory-plugin-off.json") { object in
+                    var items = object["items"] as? [[String: Any]] ?? []
+                    if let i = items.firstIndex(where: { $0["kind"] as? String == "plugin" }) {
+                        items[i]["state"] = "disabled"
+                        items[i]["enabled"] = false
+                        object["items"] = items
+                    }
+                }
+                let m = try await c.model(inventory: off, marketFile: "market-list-plugin-update.json")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                return root(m)
+            },
+            Scenario(name: "market-detail-plugin-off-update", tall: true) {
+                let list = try c.marketFile("market-list-plugin-update.json", name: "market-plugin-off.json") { object in
+                    var sources = object["sources"] as? [[String: Any]] ?? []
+                    for si in sources.indices {
+                        var items = sources[si]["items"] as? [[String: Any]] ?? []
+                        for i in items.indices where items[i]["kind"] as? String == "plugin" && items[i]["installed"] is [String: Any] {
+                            var installed = items[i]["installed"] as? [String: Any] ?? [:]
+                            installed["state"] = "disabled"
+                            items[i]["installed"] = installed
+                        }
+                        sources[si]["items"] = items
+                    }
+                    object["sources"] = sources
+                }
+                return root(try await c.marketModel(list, open: demoRepo, detail: item("plugin", "writing"),
+                                                    inventory: "inventory-market-plugin.json",
+                                                    planFile: "market-plan-installed.json"))
             },
             Scenario(name: "detail-installed-market-plugin-update", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-list-plugin-update.json")

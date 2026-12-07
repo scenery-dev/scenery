@@ -177,6 +177,15 @@ fn run(
     if !recover_earlier_attempts(state, home, slug, &conn, sources, out) {
         return;
     }
+    if let Some(plugin) = super::ops::owning_plugin(&conn, home, slug) {
+        for i in 0..out.len() {
+            if out[i].is_none() {
+                let msg = super::ops::refusal(&conn, &sources[i].id, slug, &plugin);
+                set(out, i, sources, LocalOutcome::Unsupported, &msg);
+            }
+        }
+        return;
+    }
 
     let canon_is_dir = fs::symlink_metadata(&canonical)
         .map(|m| m.is_dir())

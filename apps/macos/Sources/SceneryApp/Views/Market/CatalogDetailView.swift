@@ -18,6 +18,7 @@ struct CatalogDetailView<Banners: View>: View {
     var planLoading = false
     var planError: String? = nil
     var results: [ClientResult] = []
+    var resultsAfterUpdate = false
     /// The card's one button (the model decides).
     var cardAction: PluginCardAction? = nil
     var onRunPluginAction: (PluginCardAction) -> Void = { _ in }
@@ -136,7 +137,7 @@ struct CatalogDetailView<Banners: View>: View {
     }
 
     private var installCard: some View {
-        PluginInstallCard(plan: plan, results: results, loading: planLoading, error: planError,
+        PluginInstallCard(plan: plan, results: results, resultsAfterUpdate: resultsAfterUpdate, loading: planLoading, error: planError,
                           findings: detail.findings, missingClients: item.installed?.missingClients ?? [],
                           action: cardAction, isBusy: isBusy,
                           onRun: onRunPluginAction, onRetry: { onOpen(item.id) })

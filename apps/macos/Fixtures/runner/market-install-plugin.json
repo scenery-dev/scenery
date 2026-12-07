@@ -13,9 +13,28 @@
         },
         {
           "client": "codex",
-          "message": "Nothing in this plugin can be installed in this client yet.",
-          "reason": "nothing_yet",
-          "result": "skipped",
+          "delivered": [
+            {
+              "delivery": "translated",
+              "kind": "command",
+              "losses": [
+                {
+                  "code": "slash_name",
+                  "detail": "$writing-edit"
+                },
+                {
+                  "code": "shared_skill_visible"
+                }
+              ],
+              "name": "edit",
+              "note": null,
+              "path": "~/.agents/skills/writing-edit",
+              "reason": null
+            }
+          ],
+          "message": "Installed in Codex; 2 parts were not added.",
+          "reason": null,
+          "result": "partial",
           "skipped": [
             {
               "delivery": "skipped",
@@ -23,13 +42,6 @@
               "name": "proofread",
               "note": null,
               "reason": "installed_alone"
-            },
-            {
-              "delivery": "skipped",
-              "kind": "command",
-              "name": "edit",
-              "note": null,
-              "reason": "not_yet"
             },
             {
               "delivery": "skipped",
@@ -87,7 +99,7 @@
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:writing",
       "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
-      "message": "Installed writing in Claude Code.",
+      "message": "Installed writing in Claude Code, Codex.",
       "result": "installed"
     }
   ],

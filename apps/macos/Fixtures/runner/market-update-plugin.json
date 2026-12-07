@@ -13,17 +13,54 @@
         },
         {
           "client": "codex",
-          "message": "Updated its skills in the shared skills folder.",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "proofread",
+              "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "translated",
+              "kind": "command",
+              "losses": [
+                {
+                  "code": "slash_name",
+                  "detail": "$writing-edit"
+                },
+                {
+                  "code": "shared_skill_visible"
+                },
+                {
+                  "code": "arguments",
+                  "detail": "text after the name is not passed in"
+                }
+              ],
+              "name": "edit",
+              "note": null,
+              "path": "~/.agents/skills/writing-edit",
+              "reason": null
+            },
+            {
+              "delivery": "translated",
+              "kind": "agent",
+              "losses": [
+                {
+                  "code": "tool_list",
+                  "detail": "shell turned off"
+                }
+              ],
+              "name": "reviewer",
+              "note": null,
+              "path": "~/.codex/agents/reviewer.toml",
+              "reason": null
+            }
+          ],
+          "message": "Updated in Codex; 1 part was not added.",
           "reason": null,
           "result": "partial",
           "skipped": [
-            {
-              "delivery": "skipped",
-              "kind": "command",
-              "name": "edit",
-              "note": null,
-              "reason": "not_yet"
-            },
             {
               "delivery": "skipped",
               "kind": "mcp_server",
@@ -34,7 +71,7 @@
           ]
         }
       ],
-      "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+      "content_hash": "97e7001c5f176f83f79a522a5dffa6c24ec43792a02f7948ecac5701be9544d8",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:writing",
       "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
@@ -45,7 +82,7 @@
   "schema": 1,
   "sources": [
     {
-      "commit": "89abcdef0123456789abcdef0123456789abcdef",
+      "commit": "76543210fedcba9876543210fedcba9876543210",
       "fetched_at": "2026-12-02T14:02:00.000000Z",
       "id": "scenery-fixtures/market-demo",
       "items": [
@@ -102,7 +139,7 @@
           "install_name": "grabber",
           "installed": {
             "accepted_findings": true,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
             "inventory_id": "skill:shared:grabber",
             "part_of": "market:scenery-fixtures/market-demo:plugin:risky",
@@ -137,7 +174,7 @@
           "install_name": "proofread",
           "installed": {
             "accepted_findings": false,
-            "commit": "89abcdef0123456789abcdef0123456789abcdef",
+            "commit": "76543210fedcba9876543210fedcba9876543210",
             "content_hash": "033ee0e58896a66f45335d412b3ed9c34535fcd761a073c072a2ccb20f7f22a4",
             "inventory_id": "skill:shared:proofread",
             "part_of": "market:scenery-fixtures/market-demo:plugin:writing",
@@ -157,16 +194,16 @@
         },
         {
           "check": {
-            "files_checked": 5,
+            "files_checked": 6,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+          "content_hash": "97e7001c5f176f83f79a522a5dffa6c24ec43792a02f7948ecac5701be9544d8",
           "contents": {
-            "agents": 0,
+            "agents": 1,
             "commands": 1,
             "hooks": 0,
             "mcp_servers": 1,
@@ -179,8 +216,8 @@
           "install_name": null,
           "installed": {
             "accepted_findings": false,
-            "commit": "89abcdef0123456789abcdef0123456789abcdef",
-            "content_hash": "5cb07140522e8da88665075df13e13ff69265ab9774ce2ca678507f59a3cdf10",
+            "commit": "76543210fedcba9876543210fedcba9876543210",
+            "content_hash": "97e7001c5f176f83f79a522a5dffa6c24ec43792a02f7948ecac5701be9544d8",
             "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
             "missing_clients": [
               "cursor"
@@ -271,7 +308,7 @@
           "install_name": null,
           "installed": {
             "accepted_findings": true,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
             "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
             "state": "managed"

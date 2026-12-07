@@ -13,16 +13,34 @@
         },
         {
           "client": "codex",
-          "message": "Installed 1 skill in the shared skills folder.",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "grabber",
+              "note": null,
+              "reason": null
+            }
+          ],
+          "message": "Installed in Codex.",
           "reason": null,
-          "result": "partial",
+          "result": "installed",
           "skipped": []
         },
         {
           "client": "cursor",
-          "message": "Installed 1 skill in the shared skills folder.",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "grabber",
+              "note": null,
+              "reason": null
+            }
+          ],
+          "message": "Installed in Cursor.",
           "reason": null,
-          "result": "partial",
+          "result": "installed",
           "skipped": []
         },
         {
@@ -80,7 +98,7 @@
   "schema": 1,
   "sources": [
     {
-      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "commit": "fedcba9876543210fedcba9876543210fedcba98",
       "fetched_at": "2026-12-02T14:02:00.000000Z",
       "id": "scenery-fixtures/market-demo",
       "items": [
@@ -137,7 +155,7 @@
           "install_name": "grabber",
           "installed": {
             "accepted_findings": true,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "f355455d5014446c7d4497b9be534b962299cb518a4cb996cc88cd647ebef274",
             "inventory_id": "skill:shared:grabber",
             "part_of": "market:scenery-fixtures/market-demo:plugin:risky",
@@ -172,7 +190,7 @@
           "install_name": "proofread",
           "installed": {
             "accepted_findings": false,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "3c83cbd10b8261169934be2b9d14a9eea5b0fee2cbae053856123dafcadf66a4",
             "inventory_id": "skill:shared:proofread",
             "part_of": "market:scenery-fixtures/market-demo:plugin:writing",
@@ -192,16 +210,16 @@
         },
         {
           "check": {
-            "files_checked": 5,
+            "files_checked": 6,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+          "content_hash": "5726f3003ec0927b7c22ae5893dcdf60a16eaba00d8bfa581f8e49b635cf8565",
           "contents": {
-            "agents": 0,
+            "agents": 1,
             "commands": 1,
             "hooks": 0,
             "mcp_servers": 1,
@@ -214,8 +232,8 @@
           "install_name": null,
           "installed": {
             "accepted_findings": false,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
-            "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
+            "content_hash": "5726f3003ec0927b7c22ae5893dcdf60a16eaba00d8bfa581f8e49b635cf8565",
             "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
             "missing_clients": [
               "cursor"
@@ -306,7 +324,7 @@
           "install_name": null,
           "installed": {
             "accepted_findings": true,
-            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
             "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
             "state": "managed"

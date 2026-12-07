@@ -592,8 +592,40 @@ fn plan_json_has_plan_and_planned_result() {
     assert_eq!(plan["clients"].as_array().unwrap().len(), 8);
     assert_eq!(plan["clients"][0]["client"], "claude-code");
     assert_eq!(plan["clients"][0]["summary"], "everything");
-    assert_eq!(plan["clients"][1]["summary"], "skills_only");
+    assert_eq!(plan["clients"][1]["delivery"], "parts");
+    assert_eq!(plan["clients"][1]["summary"], "everything");
     assert_eq!(plan["clients"][2]["summary"], "not_on_this_mac");
+}
+
+#[test]
+fn plan_json_shows_codex_parts_with_losses() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    let (code, v) = run(plan_args(PLUGIN_ID), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let codex = &v["plan"]["clients"][1];
+    assert_eq!(codex["client"], "codex");
+    assert_eq!(codex["delivery"], "parts");
+    let cmd = codex["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "command")
+        .unwrap_or_else(|| panic!("no command part: {codex}"));
+    assert_eq!(cmd["delivery"], "translated", "{cmd}");
+    assert_eq!(cmd["losses"][0]["code"], "slash_name", "{cmd}");
+    assert!(
+        cmd["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("~/.agents/skills/"),
+        "{cmd}"
+    );
+    // Nothing was written.
+    assert!(!e.home.join(".agents").exists());
 }
 
 #[test]
@@ -704,9 +736,13 @@ fn install_plugin_json_has_client_results() {
     assert_eq!(clients[0]["client"], "claude-code");
     assert_eq!(clients[0]["result"], "installed");
     assert_eq!(clients[1]["client"], "codex");
-    assert_eq!(clients[1]["result"], "partial");
-    assert_eq!(clients[1]["skipped"][0]["kind"], "command");
-    assert_eq!(clients[1]["skipped"][0]["reason"], "not_yet");
+    assert_eq!(clients[1]["result"], "installed");
+    assert!(clients[1]["skipped"].as_array().unwrap().is_empty());
+    assert!(clients[1]["delivered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["kind"] == "command" && p["delivery"] == "translated"));
     assert_eq!(clients[2]["client"], "cursor");
     assert_eq!(clients[2]["result"], "skipped");
     assert_eq!(clients[2]["reason"], "client_absent");
@@ -887,7 +923,7 @@ fn install_on_installed_plugin_finishes_missing_clients() {
     assert_eq!(v["results"][0]["result"], "installed", "{v}");
     let clients = v["results"][0]["clients"].as_array().unwrap();
     assert_eq!(clients[0]["result"], "up_to_date");
-    assert_eq!(clients[1]["result"], "partial");
+    assert_eq!(clients[1]["result"], "installed");
     assert!(e.home.join(".agents/skills/proofread/SKILL.md").is_file());
     assert!(plugin_item(&v)["installed"]
         .get("missing_clients")
@@ -959,4 +995,64 @@ fn a_kept_scratch_folder_that_cannot_be_moved_is_never_deleted_by_a_failed_resto
         "the user's edit\n",
         "the user's copy was deleted"
     );
+}
+
+#[test]
+fn a_failed_restore_keeps_the_parked_copy_of_a_turned_off_plugin() {
+    use crate::uninstall::free::restore_free_mode;
+    use scenery_daemon::managed_paths::local::{market_plugin_installs, set_market_plugin_enabled};
+    let t = tempfile::tempdir().unwrap();
+    let (e, f) = plugin_ready(t.path());
+    let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let state = AppState::bootstrap_in(e.root.clone()).unwrap();
+    let off = set_market_plugin_enabled(&state, &e.home, "plugin:shared:w@scn-o-r", false);
+    assert_eq!(format!("{:?}", off.result), "Off", "{}", off.message);
+    // The user edits the parked copy of the command's skill.
+    let conn = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    let parked: Vec<std::path::PathBuf> = market_plugin_installs(&conn)[0]
+        .record
+        .clients
+        .iter()
+        .flat_map(|c| c.parked.iter().map(|p| std::path::PathBuf::from(&p.at)))
+        .collect();
+    drop(conn);
+    assert!(!parked.is_empty());
+    let edited = parked[0].join("SKILL.md");
+    std::fs::write(&edited, "the user's edit\n").unwrap();
+    // `~/Scenery-restored` is a file: nothing can be set aside, so it fails.
+    std::fs::write(e.home.join("Scenery-restored"), "not a folder").unwrap();
+    let done = restore_free_mode(&state, &e.home, true);
+    assert!(done.failed, "{:?}", done.report.results);
+    assert_eq!(
+        std::fs::read_to_string(&edited).unwrap(),
+        "the user's edit\n",
+        "the parked copy was deleted by the purge"
+    );
+    // Once the way is clear, a second restore sets the edit aside.
+    std::fs::remove_file(e.home.join("Scenery-restored")).unwrap();
+    let done = restore_free_mode(&state, &e.home, true);
+    assert!(!done.failed, "{:?}", done.report.results);
+    let mut found = false;
+    for entry in walkdir_files(&e.home.join("Scenery-restored")) {
+        if std::fs::read_to_string(&entry).is_ok_and(|t| t == "the user's edit\n") {
+            found = true;
+        }
+    }
+    assert!(found, "{:?}", done.report.set_aside);
+}
+
+fn walkdir_files(p: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let q = e.path();
+            if q.is_dir() {
+                out.extend(walkdir_files(&q));
+            } else {
+                out.push(q);
+            }
+        }
+    }
+    out
 }

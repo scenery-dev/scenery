@@ -135,6 +135,8 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var pluginCardIntent: PluginCardAction?
     /// Catalog plugin id -> what the last install or update did in each client. In memory only.
     @Published public internal(set) var pluginResults: [String: [ClientResult]] = [:]
+    /// Whether the results above came from an Update (a partial one then reads "Updated; ...").
+    @Published public internal(set) var pluginResultsAfterUpdate: [String: Bool] = [:]
     var planTask: Task<Void, Never>?
     /// The installed page whose Update or Finish install opened the plugin card open now; Back returns to it.
     var cardCameFromDetailID: String?

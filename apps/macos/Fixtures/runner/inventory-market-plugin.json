@@ -23,7 +23,7 @@
     },
     {
       "check": {
-        "files_checked": 4,
+        "files_checked": 6,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",
@@ -38,9 +38,46 @@
           "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
           "result": "installed",
           "skipped": []
+        },
+        {
+          "client": "codex",
+          "delivered": [
+            {
+              "delivery": "translated",
+              "kind": "command",
+              "losses": [
+                {
+                  "code": "slash_name",
+                  "detail": "$writing-edit"
+                },
+                {
+                  "code": "shared_skill_visible"
+                }
+              ],
+              "name": "edit",
+              "note": null,
+              "path": "~/.agents/skills/writing-edit",
+              "reason": null
+            }
+          ],
+          "enabled": true,
+          "path": "~/.codex",
+          "result": "partial",
+          "skipped": [
+            {
+              "kind": "skill",
+              "name": "proofread",
+              "reason": "installed_alone"
+            },
+            {
+              "kind": "mcp_server",
+              "name": "lint",
+              "reason": "not_yet"
+            }
+          ]
         }
       ],
-      "content_hash": "a9d56c83f0c65b590fe61eb8e1a712234113d3be8bd7e76540e78df405af23ba",
+      "content_hash": "112dde9912f54c91d3f6ad20d20e76ec6c6590e4706cad2d4e93ef122c933f86",
       "enabled": true,
       "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
       "kind": "plugin",

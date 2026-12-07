@@ -20,6 +20,10 @@ fn desc() -> PluginDescription {
         }],
         commands: vec!["edit".into()],
         agents: vec!["rev".into()],
+        command_files: Vec::new(),
+        agent_files: Vec::new(),
+        command_dupes: Vec::new(),
+        agent_dupes: Vec::new(),
         hooks: vec![HookPart {
             event: "SessionStart".into(),
             commands: vec!["~/bin/x.sh".into()],
@@ -54,6 +58,7 @@ fn plan_with(home: &Path, d: &PluginDescription, taken: &[&str]) -> PluginPlan {
             shared_taken: &taken,
             owned_marketplaces: &BTreeSet::new(),
             installed: None,
+            source: None,
         },
     )
 }
@@ -118,18 +123,32 @@ fn absent_clients_are_not_on_this_mac() {
 #[test]
 fn other_clients_get_skills_only_and_not_yet_parts() {
     let h = tempfile::tempdir().unwrap();
-    mk(h.path(), &[".codex"]);
+    mk(h.path(), &[".codeium/windsurf"]);
     let p = plan_with(h.path(), &desc(), &[]);
-    let c = client(&p, ClientId::Codex);
+    let c = client(&p, ClientId::Windsurf);
     assert_eq!(c.summary, Summary::SkillsOnly);
     assert_eq!(c.delivery, Delivery::SkillsOnly);
     for x in &c.parts {
         match x.kind {
             PartKind::Skill => assert_eq!(x.delivery, PartDelivery::SharedFolder),
             PartKind::LspServer => assert_eq!(x.reason, Some(SkipReason::NoClientSupport)),
+            PartKind::Command | PartKind::Agent => {
+                assert_eq!(x.delivery, PartDelivery::Skipped);
+                assert!(matches!(
+                    x.reason,
+                    Some(SkipReason::NotYet | SkipReason::NoClientSupport)
+                ));
+            }
             _ => {
                 assert_eq!(x.delivery, PartDelivery::Skipped);
-                assert_eq!(x.reason, Some(SkipReason::NotYet), "{:?}", x.kind);
+                assert!(
+                    matches!(
+                        x.reason,
+                        Some(SkipReason::NotYet | SkipReason::NoClientSupport)
+                    ),
+                    "{:?}",
+                    x.kind
+                );
             }
         }
     }
@@ -182,9 +201,9 @@ fn extra_clients_are_skills_only_with_no_client_support() {
 }
 
 #[test]
-fn cursor_skills_are_marked_unconfirmed() {
+fn cursor_shared_skills_are_no_longer_unconfirmed() {
     let h = tempfile::tempdir().unwrap();
-    mk(h.path(), &[".cursor", ".codex"]);
+    mk(h.path(), &[".cursor", ".codex", ".pi/agent"]);
     let p = plan_with(h.path(), &desc(), &[]);
     let skill = |c| {
         client(&p, c)
@@ -195,8 +214,9 @@ fn cursor_skills_are_marked_unconfirmed() {
             .note
             .clone()
     };
-    assert_eq!(skill(ClientId::Cursor).as_deref(), Some("unconfirmed"));
+    assert_eq!(skill(ClientId::Cursor), None);
     assert_eq!(skill(ClientId::Codex), None);
+    assert_eq!(skill(ClientId::Pi).as_deref(), Some("unconfirmed"));
 }
 
 #[test]
@@ -243,7 +263,7 @@ fn already_in_claude_code_blocks_only_claude() {
         c.blocked.as_ref().unwrap().reason,
         "installed_by_claude_code"
     );
-    assert_eq!(client(&p, ClientId::Codex).summary, Summary::SkillsOnly);
+    assert_eq!(client(&p, ClientId::Codex).delivery, Delivery::Parts);
     assert!(c.runs_hooks.is_empty() && c.starts_mcp.is_empty());
     assert!(c.starts_lsp.is_empty() && c.also_runs.is_empty());
     assert!(c
@@ -408,6 +428,7 @@ fn owned_marketplace_does_not_block_second_plugin() {
             shared_taken: &taken,
             owned_marketplaces: &owned,
             installed: None,
+            source: None,
         },
     );
     let c = client(&p, ClientId::ClaudeCode);

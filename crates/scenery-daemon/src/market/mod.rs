@@ -59,6 +59,10 @@ pub struct ClientResult {
     pub reason: Option<String>,
     pub message: String,
     pub skipped: Vec<adapters::PartPlan>,
+    /// What the client was given (parts delivery only): skills in the shared
+    /// folder and translated commands and agents, with what each lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<adapters::PartPlan>,
 }
 
 impl MarketResult {

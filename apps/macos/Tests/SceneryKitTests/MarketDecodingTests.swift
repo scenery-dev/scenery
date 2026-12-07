@@ -5,7 +5,7 @@ import Testing
 struct MarketDecodingTests {
     @Test func every_market_fixture_decodes() throws {
         let entries = try Fixtures.manifest().filter { $0.file.hasPrefix("market-") }
-        #expect(entries.count == 24)
+        #expect(entries.count == 26)
         for entry in entries {
             let result = try Fixtures.market(entry.file)
             #expect(result.report.schema == 1, "\(entry.file)")

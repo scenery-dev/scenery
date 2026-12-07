@@ -27,7 +27,10 @@ impl SkillsOnlyPlanner {
 
     /// Delivery of the skills here has not been confirmed on a real client.
     fn unconfirmed(&self) -> bool {
-        !matches!(self.client, ClientId::Codex | ClientId::GeminiCli)
+        !matches!(
+            self.client,
+            ClientId::Codex | ClientId::GeminiCli | ClientId::Cursor
+        )
     }
 }
 
@@ -46,6 +49,8 @@ impl ClientPlanner for SkillsOnlyPlanner {
             delivery: PartDelivery::Skipped,
             reason: Some(reason),
             note: None,
+            losses: Vec::new(),
+            path: None,
         };
         let later = self.parts_reason();
         let mut parts = Vec::new();
@@ -65,6 +70,8 @@ impl ClientPlanner for SkillsOnlyPlanner {
                     delivery: PartDelivery::SharedFolder,
                     reason: None,
                     note: self.unconfirmed().then(|| "unconfirmed".to_string()),
+                    losses: Vec::new(),
+                    path: None,
                 });
             }
         }

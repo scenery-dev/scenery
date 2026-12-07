@@ -93,12 +93,13 @@ use lock::try_lock_commands;
 use manage::manage_skill_with;
 pub use market_install::{
     install_market_skill, market_installs, settled_view, tree_is_as_installed,
-    uninstall_market_skill, update_market_skill, MarketInstall, MarketInstallRequest,
+    uninstall_market_skill, update_market_skill, valid_name, MarketInstall, MarketInstallRequest,
 };
 pub use market_plugin::{
-    install_market_plugin, live_trees, market_marketplaces, market_plugin_installs,
-    missing_clients, plan_inputs, set_market_plugin_enabled, uninstall_market_plugin,
-    update_market_plugin, LiveTrees, MarketPluginInstall, PlanInputs, PluginRequest,
+    install_market_plugin, live_trees, market_marketplaces, market_owned_paths,
+    market_plugin_installs, market_plugin_row_ids, missing_clients, missing_clients_with,
+    plan_inputs, set_market_plugin_enabled, uninstall_market_plugin, update_market_plugin,
+    LivePart, LiveTrees, MarketPluginInstall, PartState, PlanInputs, PluginRequest,
 };
 use paths::mask;
 pub use record::MarketProvenance;

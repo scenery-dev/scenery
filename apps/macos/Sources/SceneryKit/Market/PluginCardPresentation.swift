@@ -10,11 +10,61 @@ public struct ClientLine: Equatable, Identifiable {
     public let status: String
     /// Muted lines under it: parts left out, and why.
     public let detail: [String]
+    /// One line per command or agent translated for this client ("Command edit: ~/.cursor/commands/edit.md"),
+    /// each followed by one indented line per thing it loses. Shown in normal secondary text.
+    public let delivered: [DeliveredPart]
     /// Things the user should know before installing: hooks that run, MCP and language servers that start, and
     /// anything else the plugin runs.
     public let disclosures: [Disclosure]
     /// A quiet line: nothing to install yet, not on this Mac. Never an error.
     public let muted: Bool
+
+    public init(id: ClientID, key: String, title: String, status: String, detail: [String], delivered: [DeliveredPart] = [],
+                disclosures: [Disclosure], muted: Bool) {
+        self.id = id
+        self.key = key
+        self.title = title
+        self.status = status
+        self.detail = detail
+        self.delivered = delivered
+        self.disclosures = disclosures
+        self.muted = muted
+    }
+}
+
+/// One command or agent translated for a client: "Command edit", where it was written (shown in monospace,
+/// selectable), and one line for each thing the translation loses.
+public struct DeliveredPart: Equatable {
+    /// The kind in words ("Command") and the part's name ("edit").
+    public let kind: String
+    public let name: String
+    /// Where it was written, `~`-masked; nil when the runner gave none.
+    public let path: String?
+    /// A delivery this app does not know, as the runner wrote it; nil for a translated part.
+    public let note: String?
+    public let losses: [String]
+
+    public init(kind: String, name: String, path: String?, note: String? = nil, losses: [String] = []) {
+        self.kind = kind
+        self.name = name
+        self.path = path
+        self.note = note
+        self.losses = losses
+    }
+
+    /// "Command edit".
+    public var title: String { Copy.format(.partDeliveredTitle, kind, name) }
+
+    /// The headline: the title, with an unknown delivery word after a colon ("Agent r: brand_new").
+    public var headline: String {
+        note.map { Copy.format(.partDelivered, kind, name, $0) } ?? title
+    }
+
+    /// One line for tests and accessibility: "Command edit: ~/.cursor/commands/edit.md".
+    public var text: String {
+        if let path { return Copy.format(.partDelivered, kind, name, path) }
+        return headline
+    }
 }
 
 /// One thing a plugin would run: a headline ("Runs hooks on 2 events") and, under it, every command.
@@ -73,21 +123,29 @@ public enum PluginCardPresenter {
             let key = "\(index):\(c.client.rawValue)"
             let discloses = disclosures(for: c)
             if action == .update {
+                let hasRecord = c.installed || c.summary == .installed
+                if missing.contains(c.client) && hasRecord {
+                    // An older install with skills only: its skills are updated, its commands and agents come with Finish install.
+                    return ClientLine(id: c.client, key: key, title: c.client.title,
+                                      status: Copy.text(.planGetsNewVersion), detail: [Copy.text(.planFinishAddsParts)],
+                                      disclosures: discloses, muted: false)
+                }
                 if missing.contains(c.client) {
                     return ClientLine(id: c.client, key: key, title: c.client.title,
                                       status: Copy.text(.planNotPartOfUpdate), detail: [], disclosures: [], muted: true)
                 }
-                if c.installed || c.summary == .installed {
+                if hasRecord {
                     return ClientLine(id: c.client, key: key, title: c.client.title,
                                       status: Copy.text(.planGetsNewVersion), detail: skipLines(c.parts),
-                                      disclosures: discloses, muted: false)
+                                      delivered: deliveredLines(c.parts), disclosures: discloses, muted: false)
                 }
             }
             let (status, muted) = planStatus(c)
             // A client that gets nothing is one quiet line.
-            let detail: [String] = c.summary == .notOnThisMac || c.summary == .nothingYet ? [] : skipLines(c.parts)
-            return ClientLine(id: c.client, key: key, title: c.client.title, status: status, detail: detail,
-                              disclosures: discloses, muted: muted)
+            let quiet = c.summary == .notOnThisMac || c.summary == .nothingYet
+            return ClientLine(id: c.client, key: key, title: c.client.title, status: status,
+                              detail: quiet ? [] : skipLines(c.parts),
+                              delivered: quiet ? [] : deliveredLines(c.parts), disclosures: discloses, muted: muted)
         }
     }
 
@@ -96,7 +154,8 @@ public enum PluginCardPresenter {
     }
 
     /// Right after an install or update: one line per client.
-    public static func resultLines(_ results: [ClientResult]) -> [ClientLine] {
+    /// `afterUpdate`: the results came from an Update, so a partial one reads "Updated; ...".
+    public static func resultLines(_ results: [ClientResult], afterUpdate: Bool = false) -> [ClientLine] {
         results.enumerated().map { index, r in
             let status: String
             var muted = false
@@ -106,10 +165,16 @@ public enum PluginCardPresenter {
             case "off": status = Copy.text(.pluginResultOff)
             case "on": status = Copy.text(.pluginResultOn)
             case "removed": status = Copy.text(.pluginResultRemoved)
-            case "partial": status = Copy.text(.pluginResultPartial)
+            case "partial": status = Copy.text(afterUpdate ? .pluginResultPartialUpdated : .pluginResultPartial)
             case "failed":
-                status = r.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? Copy.text(.pluginResultFailedNoReason) : Copy.format(.pluginResultFailed, r.message)
+                let message = r.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if message.hasSuffix("was put back as it was.") {
+                    // A client put back as it was after another one failed: unchanged, not failed. The runner's words alone.
+                    status = message
+                    muted = true
+                } else {
+                    status = message.isEmpty ? Copy.text(.pluginResultFailedNoReason) : Copy.format(.pluginResultFailed, message)
+                }
             case "skipped":
                 muted = true
                 switch r.reason {
@@ -119,9 +184,10 @@ public enum PluginCardPresenter {
                 }
             default: status = r.message.isEmpty ? Copy.text(.planBlockedFallback) : r.message
             }
-            let detail = r.reason == "client_absent" || r.reason == "nothing_yet" ? [] : skipLines(r.skipped)
+            let quiet = r.reason == "client_absent" || r.reason == "nothing_yet"
             return ClientLine(id: r.client, key: "\(index):\(r.client.rawValue)", title: r.client.title, status: status,
-                              detail: detail, disclosures: [], muted: muted)
+                              detail: (quiet ? [] : skipLines(r.skipped)),
+                              delivered: quiet ? [] : deliveredLines(r.delivered), disclosures: [], muted: muted)
         }
     }
 
@@ -129,11 +195,12 @@ public enum PluginCardPresenter {
     public static func installedLines(_ clients: [InventoryClient]) -> [ClientLine] {
         clients.enumerated().map { index, c in
             let status: String
-            if c.result == "partial" { status = Copy.text(.pluginResultPartial) }
-            else if !c.enabled { status = Copy.text(.pluginClientOff) }
+            if !c.enabled { status = Copy.text(.pluginClientOff) }
+            else if c.result == "partial" { status = Copy.text(.pluginResultPartial) }
             else { status = Copy.text(.planInstalled) }
             return ClientLine(id: c.client, key: "\(index):\(c.client.rawValue)", title: c.client.title,
-                              status: status, detail: skipLines(c.skipped), disclosures: [], muted: false)
+                              status: status, detail: skipLines(c.skipped),
+                              delivered: deliveredLines(c.delivered), disclosures: [], muted: false)
         }
     }
 
@@ -206,6 +273,111 @@ public enum PluginCardPresenter {
         return Copy.format(key, a.detail)
     }
 
+    /// One entry per translated command or agent: its kind and name, where it was written, and each thing the
+    /// translation loses. A part with a delivery this app does not know is still listed, with the runner's
+    /// word. Shared-folder skills, native parts and skipped parts give no entry here.
+    public static func deliveredLines(_ parts: [PartPlan]) -> [DeliveredPart] {
+        var out: [DeliveredPart] = []
+        for p in parts {
+            let kind = kindSingular(p.kind)
+            switch p.delivery {
+            case "skipped", "shared_folder", "native": continue
+            case "translated":
+                let path = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty
+                out.append(DeliveredPart(kind: kind, name: p.name, path: path, losses: p.losses.flatMap(lossTexts)))
+            default:
+                out.append(DeliveredPart(kind: kind, name: p.name, path: nil, note: p.delivery))
+            }
+        }
+        return out
+    }
+
+    /// The words for one loss, one or more lines; a code this app does not know is shown with its detail (or
+    /// the code itself). A known code that arrives without its detail reads as its own text without it.
+    static func lossTexts(_ loss: Loss) -> [String] {
+        let detail = loss.detail?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        /// The text with its detail, or without when there is none ("Its tool list is not kept: %@" -> "Its tool list is not kept").
+        func with(_ key: CopyKey) -> [String] {
+            if let d = detail { return [Copy.format(key, d)] }
+            return [Copy.text(key).replacingOccurrences(of: ": %@", with: "")]
+        }
+        switch loss.code {
+        case "slash_name": return detail.map { [Copy.format(.lossSlashName, $0)] } ?? [Copy.text(.lossSlashNameBare)]
+        case "arguments":
+            if detail == "positional" { return [Copy.text(.lossArgumentsPositional)] }
+            if let d = detail, d.contains("not documented") { return [Copy.text(.lossArgumentsLeftAsText)] }
+            return [Copy.text(.lossArguments)]
+        case "claude_variables": return with(.lossClaudeVariables)
+        case "plugin_root_space": return [Copy.text(.lossPluginRootSpace)]
+        case "tool_limits": return [Copy.text(.lossToolLimits)]
+        case "model": return [Copy.text(.lossModel)]
+        case "shell_lines": return [Copy.text(.lossShellLines)]
+        case "file_refs": return [Copy.text(.lossFileRefs)]
+        case "other_settings": return with(.lossOtherSettings)
+        case "tool_list":
+            guard let d = detail else { return with(.lossToolList) }
+            let pieces = d.components(separatedBy: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let words = pieces.map { piece -> String in
+                switch piece {
+                case "read-only": return Copy.text(.toolListReadOnly)
+                case "shell turned off": return Copy.text(.toolListNoShell)
+                case "can use every tool": return Copy.text(.toolListEveryTool)
+                case "a ban could not be read": return Copy.text(.toolListBanUnreadable)
+                case "only its built-in tools": return Copy.text(.toolListBuiltInOnly)
+                default: return piece
+                }
+            }
+            return [Copy.format(.lossToolList, words.joined(separator: "; "))]
+        case "tools_dropped":
+            guard let d = detail else { return with(.lossToolsDropped) }
+            var plain: [String] = []
+            var extra: [String] = []
+            for piece in d.components(separatedBy: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !piece.isEmpty {
+                let shared = " (same tool as a banned one)"
+                if piece == "(unreadable entry)" { extra.append(Copy.text(.lossToolEntryUnreadable)) }
+                else if piece.hasSuffix(shared) {
+                    extra.append(Copy.format(.lossToolSharedWithBan, String(piece.dropLast(shared.count))))
+                } else { plain.append(piece) }
+            }
+            return (plain.isEmpty ? [] : [Copy.format(.lossToolsDropped, plain.joined(separator: ", "))]) + extra
+        case "tool_patterns":
+            guard let d = detail else { return [Copy.text(.lossToolPatterns)] }
+            let marker = "; not enforced:"
+            var allow = d
+            var ban: String?
+            if let r = d.range(of: marker) {
+                allow = String(d[..<r.lowerBound])
+                ban = String(d[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            } else if d.hasPrefix("not enforced:") {
+                allow = ""
+                ban = String(d.dropFirst("not enforced:".count)).trimmingCharacters(in: .whitespaces)
+            }
+            allow = allow.trimmingCharacters(in: .whitespaces)
+            var out: [String] = []
+            if !allow.isEmpty { out.append(Copy.format(.lossToolPatternsDetail, allow)) }
+            if let ban, !ban.isEmpty { out.append(Copy.format(.lossToolBanNotEnforced, ban)) }
+            return out.isEmpty ? [Copy.text(.lossToolPatterns)] : out
+        case "gemini_syntax": return with(.lossGeminiSyntax)
+        case "settings_loose": return [Copy.text(.lossSettingsLoose)]
+        case "settings_unreadable": return [Copy.text(.lossSettingsUnreadable)]
+        case "shared_skill_visible": return [Copy.text(.lossSharedSkillVisible)]
+        case "shell_runs": return [Copy.text(.lossShellRuns)]
+        default: return [Copy.format(.lossUnknown, detail ?? loss.code)]
+        }
+    }
+
+    private static func kindSingular(_ kind: String) -> String {
+        switch kind {
+        case "command": return Copy.text(.partKindCommand)
+        case "agent": return Copy.text(.partKindAgent)
+        case "skill": return Copy.text(.partKindSkill)
+        case "hook": return Copy.text(.partKindHook)
+        case "mcp_server": return Copy.text(.partKindMcpServer)
+        case "lsp_server": return Copy.text(.partKindLsp)
+        default: return Copy.text(.partKindOther)
+        }
+    }
+
     /// One muted line per kind and reason for the parts left out; `client_absent` and `blocked` say nothing
     /// here (the status line does). A client that reads the shared skills folder unconfirmed says so once.
     private static func skipLines(_ parts: [PartPlan]) -> [String] {
@@ -213,7 +385,7 @@ public enum PluginCardPresenter {
         var seen = Set<String>()
         for p in parts where p.isSkipped {
             guard let reason = p.reason, reason != "client_absent", reason != "blocked" else { continue }
-            let line: String
+            var line: String
             let key: String
             switch reason {
             case "installed_alone":
@@ -225,11 +397,24 @@ public enum PluginCardPresenter {
             case "no_client_support":
                 line = Copy.format(.partNoClientSupport, kindTitle(p.kind))
                 key = reason + "|" + p.kind
+            case "name_taken", "invalid_name", "no_mapped_tools", "unreadable", "gemini_syntax":
+                let named = kindSingular(p.kind) + " " + p.name
+                let k: CopyKey = reason == "name_taken" ? .partNameTaken : reason == "invalid_name" ? .partInvalidName
+                    : reason == "no_mapped_tools" ? .partNoMappedTools : reason == "unreadable" ? .partUnreadable
+                    : .partGeminiSyntax
+                line = Copy.format(k, named)
+                key = reason + "|" + p.kind + "|" + p.name
             default:
                 line = Copy.format(.partSkippedOther, kindTitle(p.kind))
                 key = reason + "|" + p.kind
             }
-            if seen.insert(key).inserted { lines.append(line) }
+            var unique = key
+            // What the runner says about this part (for example which file has the same name) follows the line.
+            if let note = p.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty, note != "unconfirmed" {
+                line = Copy.format(.partWithNote, line, note)
+                unique += "|" + note
+            }
+            if seen.insert(unique).inserted { lines.append(line) }
         }
         if parts.contains(where: { $0.note == "unconfirmed" }) { lines.append(Copy.text(.partUnconfirmed)) }
         return lines
@@ -244,7 +429,11 @@ public enum PluginCardPresenter {
         case "hook": return Copy.text(.pluginPartKindHooks)
         case "mcp_server": return Copy.text(.pluginPartKindMcp)
         case "lsp_server": return Copy.text(.catalogCountLsp)
-        default: return kind.replacingOccurrences(of: "_", with: " ")
+        default: return Copy.text(.pluginPartKindOther)
         }
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

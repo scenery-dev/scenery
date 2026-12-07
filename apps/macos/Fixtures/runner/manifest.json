@@ -467,6 +467,34 @@
   },
   {
     "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-parts.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:writing",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-install-plugin-parts.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-market-plugin-parts.json"
+  },
+  {
+    "argv": [
       "local",
       "manage",
       "--from",

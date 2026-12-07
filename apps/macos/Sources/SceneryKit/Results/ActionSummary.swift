@@ -64,6 +64,11 @@ public enum ActionSummarizer {
             switch item.result {
             case .managed, .disabled, .enabled, .removed, .off, .on, .restored:
                 succeeded.append(item.id)
+                // A whole plugin's Turn on or off that says more than a confirmation (a part left out, files kept
+                // after finishing an earlier command) is shown in the runner's own words.
+                if item.id.hasPrefix("plugin:shared:"), RunnerMessage.saysMore(item.message) {
+                    notices.append(ItemNotice(id: item.id, text: item.message))
+                }
             case .conflict:
                 sawConflict = true
                 // Only copies that differ can be chosen between. Any other

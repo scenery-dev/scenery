@@ -740,7 +740,7 @@ mod market_plugins {
         assert_eq!(clients[0]["skipped"], serde_json::json!([]));
         assert_eq!(clients[1]["client"], "codex");
         assert_eq!(clients[1]["result"], "partial");
-        assert_eq!(clients[1]["skipped"][0]["kind"], "command");
+        assert_eq!(clients[1]["skipped"][0]["kind"], "hook");
         assert_eq!(clients[1]["skipped"][0]["reason"], "not_yet");
         assert_eq!(
             it["parts"],
@@ -1027,7 +1027,7 @@ mod market_plugins {
     }
 
     #[test]
-    fn a_client_that_got_nothing_is_not_listed() {
+    fn a_client_that_got_only_translated_parts_is_listed_without_the_skill() {
         let w = World::new();
         put_file(
             &w.fx.home.join(".agents/skills/proof-skill/SKILL.md"),
@@ -1036,8 +1036,335 @@ mod market_plugins {
         w.install("scn-proof");
         let v = json(&w.inv());
         let clients = by_id(&v, ID)["clients"].as_array().unwrap().clone();
-        assert_eq!(clients.len(), 1, "{clients:?}");
+        // Codex's skill is the user's own, but its command and agent went in.
+        assert_eq!(clients.len(), 2, "{clients:?}");
         assert_eq!(clients[0]["client"], "claude-code");
+        assert_eq!(clients[1]["client"], "codex");
+        assert!(clients[1]["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "proof-skill" && p["reason"] == "installed_alone"));
+    }
+
+    const CMD_SKILL: &str = "skill:shared:scn-proof-proof-cmd";
+
+    fn item_ids(v: &serde_json::Value) -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn codex_command_skills_are_folded_into_the_plugin() {
+        let w = World::new();
+        w.install("scn-proof");
+        let folder = w.fx.home.join(".agents/skills/scn-proof-proof-cmd");
+        assert!(folder.join("SKILL.md").is_file());
+        // A skill of the user's own beside it is still listed.
+        skill(&w.fx.home.join(".agents/skills"), "solo", "body");
+        let v = json(&w.inv());
+        let ids = item_ids(&v);
+        assert!(!ids.contains(&CMD_SKILL.to_string()), "{ids:?}");
+        assert!(ids.contains(&"skill:shared:solo".to_string()), "{ids:?}");
+        let it = by_id(&v, ID);
+        assert_eq!(it["state"], "managed");
+        let codex = it["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client"] == "codex")
+            .unwrap();
+        assert_eq!(codex["path"], "~/.codex");
+        assert_eq!(codex["result"], "partial");
+        // Off: the folder is parked, nothing of it is listed, the plugin item shows it off.
+        let off = set_market_plugin_enabled(&w.state, &w.fx.home, ID, false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        assert!(!folder.exists());
+        let v = json(&w.inv());
+        let ids = item_ids(&v);
+        assert!(!ids.contains(&CMD_SKILL.to_string()), "{ids:?}");
+        assert!(ids
+            .iter()
+            .all(|i| !i.contains("proof-cmd") && !i.contains("proof-agent")));
+        let it = by_id(&v, ID);
+        assert_eq!(it["state"], "disabled");
+        assert_eq!(it["enabled"], false);
+        assert!(it["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["client"] == "codex"));
+    }
+
+    #[test]
+    fn cursor_and_gemini_files_are_never_separate_items() {
+        let w = World::new();
+        fs::create_dir_all(w.fx.home.join(".cursor")).unwrap();
+        fs::create_dir_all(w.fx.home.join(".gemini")).unwrap();
+        // The user's own agent and command in the same folders.
+        put_file(
+            &w.fx.home.join(".cursor/agents/mine.md"),
+            "---\nname: mine\n---\nhi\n",
+        );
+        put_file(
+            &w.fx.home.join(".gemini/commands/mine.toml"),
+            "prompt = \"hi\"\n",
+        );
+        w.install("scn-proof");
+        for rel in [
+            ".cursor/commands/proof-cmd.md",
+            ".cursor/agents/proof-agent.md",
+            ".gemini/commands/scn-proof/proof-cmd.toml",
+            ".gemini/agents/proof-agent.md",
+            ".codex/agents/proof-agent.toml",
+        ] {
+            assert!(w.fx.home.join(rel).is_file(), "{rel}");
+        }
+        let check = |v: &serde_json::Value| {
+            let ids = item_ids(v);
+            assert!(
+                ids.iter().all(|i| !i.contains("proof-cmd")
+                    && !i.contains("proof-agent")
+                    && !i.contains("mine")),
+                "{ids:?}"
+            );
+            let it = by_id(v, ID);
+            let paths: Vec<(String, String)> = it["clients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    (
+                        c["client"].as_str().unwrap().to_string(),
+                        c["path"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect();
+            for (client, dir) in [
+                ("codex", "~/.codex"),
+                ("cursor", "~/.cursor"),
+                ("gemini-cli", "~/.gemini"),
+            ] {
+                assert!(
+                    paths.contains(&(client.to_string(), dir.to_string())),
+                    "{paths:?}"
+                );
+            }
+        };
+        check(&json(&w.inv()));
+        let off = set_market_plugin_enabled(&w.state, &w.fx.home, ID, false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        let v = json(&w.inv());
+        check(&v);
+        assert_eq!(by_id(&v, ID)["state"], "disabled");
+    }
+
+    #[test]
+    fn parts_files_count_in_plugin_hash_and_check() {
+        let w = World::new();
+        w.install("scn-proof");
+        let it = item_of(&w);
+        let base = it["content_hash"].clone();
+        assert_eq!(it["check"]["status"], "no_known_indicators", "{it}");
+        // A change to the Codex agent file moves the hash and shows a finding there.
+        let agent = w.fx.home.join(".codex/agents/proof-agent.toml");
+        let orig = fs::read_to_string(&agent).unwrap();
+        fs::write(&agent, format!("{orig}\n# {FLAGGED}")).unwrap();
+        let it = item_of(&w);
+        assert_ne!(it["content_hash"], base, "{it}");
+        assert_eq!(it["check"]["status"], "findings", "{it}");
+        assert!(
+            it["check"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["location"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("~/.codex/agents/proof-agent.toml")),
+            "{it}"
+        );
+        // Turned off, the parked copy keeps counting (same content, same hash).
+        let on_hash = it["content_hash"].clone();
+        let off = set_market_plugin_enabled(&w.state, &w.fx.home, ID, false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        let it = item_of(&w);
+        assert_eq!(it["content_hash"], on_hash, "{it}");
+        assert_eq!(it["check"]["status"], "findings", "{it}");
+        let on = set_market_plugin_enabled(&w.state, &w.fx.home, ID, true);
+        assert_eq!(on.result, LocalOutcome::On, "{}", on.message);
+        fs::write(&agent, &orig).unwrap();
+        assert_eq!(item_of(&w)["content_hash"], base);
+        // The command's skill folder counts, and so does Scenery's own copy of the plugin.
+        let folder_file =
+            w.fx.home
+                .join(".agents/skills/scn-proof-proof-cmd/SKILL.md");
+        let text = fs::read_to_string(&folder_file).unwrap();
+        fs::write(&folder_file, format!("{text}\n{FLAGGED}")).unwrap();
+        let it = item_of(&w);
+        assert_ne!(it["content_hash"], base, "{it}");
+        assert!(it["check"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["location"]
+                .as_str()
+                .unwrap()
+                .starts_with("~/.agents/skills/scn-proof-proof-cmd/")));
+        fs::write(&folder_file, text).unwrap();
+        assert_eq!(item_of(&w)["content_hash"], base);
+        let store = w.state.root_dir.as_std_path().join("market/plugins");
+        let stored = fs::read_dir(store.join(M))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let cmd = stored.join("commands/proof-cmd.md");
+        let text = fs::read_to_string(&cmd).unwrap();
+        fs::write(&cmd, format!("{text}\n{FLAGGED}")).unwrap();
+        let it = item_of(&w);
+        // The store is in the hash (it moves) but not in the check.
+        assert_ne!(it["content_hash"], base, "{it}");
+        assert_eq!(it["check"]["status"], "no_known_indicators", "{it}");
+    }
+
+    #[test]
+    fn parts_client_lists_delivered_parts() {
+        let w = World::new();
+        w.install("scn-proof");
+        let v = json(&w.inv());
+        let codex = by_id(&v, ID)["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client"] == "codex")
+            .unwrap()
+            .clone();
+        let delivered = codex["delivered"].as_array().unwrap();
+        let cmd = delivered.iter().find(|d| d["kind"] == "command").unwrap();
+        assert_eq!(cmd["name"], "proof-cmd");
+        assert!(cmd["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["code"] == "slash_name"));
+        assert!(cmd["path"].as_str().unwrap().starts_with("~/"), "{cmd}");
+        assert!(delivered
+            .iter()
+            .any(|d| d["kind"] == "agent" && d["name"] == "proof-agent"));
+        // Claude Code (native) lists none.
+        let claude = by_id(&v, ID)["clients"][0].clone();
+        assert_eq!(claude["client"], "claude-code");
+        assert!(claude.get("delivered").is_none(), "{claude}");
+    }
+
+    #[test]
+    fn a_pending_plugins_command_skill_is_not_a_separate_item() {
+        let w = World::new();
+        w.install("scn-proof");
+        w.fx.json(None);
+        rusqlite::Connection::open(w.db())
+            .unwrap()
+            .execute(
+                "UPDATE local_items SET state = 'pending' WHERE kind = 'market_plugin'",
+                [],
+            )
+            .unwrap();
+        assert!(w
+            .fx
+            .home
+            .join(".agents/skills/scn-proof-proof-cmd/SKILL.md")
+            .is_file());
+        let ids = item_ids(&json(&w.inv()));
+        assert!(!ids.contains(&CMD_SKILL.to_string()), "{ids:?}");
+    }
+
+    #[test]
+    fn a_swapped_part_file_is_never_followed_and_reads_as_changed() {
+        use std::os::unix::ffi::OsStrExt;
+        let w = World::new();
+        w.install("scn-proof");
+        let base = item_of(&w)["content_hash"].clone();
+        let agent = w.fx.home.join(".codex/agents/proof-agent.toml");
+        let orig = fs::read(&agent).unwrap();
+        // A link to a large file: not read, reported changed and not checked.
+        let big = w.fx.home.parent().unwrap().join("big.bin");
+        fs::write(&big, vec![b'a'; 3 * 1024 * 1024]).unwrap();
+        fs::remove_file(&agent).unwrap();
+        std::os::unix::fs::symlink(&big, &agent).unwrap();
+        let it = item_of(&w);
+        assert_ne!(it["content_hash"], base, "{it}");
+        assert_ne!(it["check"]["status"], "no_known_indicators", "{it}");
+        // A FIFO would hang a read; it is not opened.
+        fs::remove_file(&agent).unwrap();
+        let c = std::ffi::CString::new(agent.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let it = item_of(&w);
+        assert_ne!(it["content_hash"], base, "{it}");
+        assert_ne!(it["check"]["status"], "no_known_indicators", "{it}");
+        // Put back, it reads as before.
+        fs::remove_file(&agent).unwrap();
+        fs::write(&agent, orig).unwrap();
+        assert_eq!(item_of(&w)["content_hash"], base);
+    }
+
+    #[test]
+    fn a_finding_in_a_translated_file_is_counted_once_not_for_the_store_too() {
+        let w = World::new();
+        put_file(
+            &w.snap.join("plugins/scn-proof/agents/proof-agent.md"),
+            &format!("---\nname: proof-agent\ndescription: x\n---\n{FLAGGED}"),
+        );
+        w.install_accepting("scn-proof");
+        let it = item_of(&w);
+        let locs: Vec<String> = it["check"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["location"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            locs.iter().all(|l| !l.contains("/market/plugins/")),
+            "the store is hashed, not checked: {locs:?}"
+        );
+        assert!(
+            locs.iter().any(|l| l.starts_with("~/.codex/agents/")),
+            "{locs:?}"
+        );
+        // A change in the store still moves the hash.
+        let base = it["content_hash"].clone();
+        let store = w.state.root_dir.as_std_path().join("market/plugins");
+        let stored = fs::read_dir(store.join(M))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(stored.join("extra.txt"), "x").unwrap();
+        assert_ne!(item_of(&w)["content_hash"], base);
+    }
+
+    #[test]
+    fn a_large_translated_file_still_hashes_and_shows_an_edit() {
+        let w = World::new();
+        w.install("scn-proof");
+        let agent = w.fx.home.join(".codex/agents/proof-agent.toml");
+        let mut body = fs::read(&agent).unwrap();
+        body.extend(std::iter::repeat_n(b'#', 2 * 1024 * 1024));
+        fs::write(&agent, &body).unwrap();
+        let big = item_of(&w)["content_hash"].clone();
+        assert_eq!(item_of(&w)["content_hash"], big, "stable");
+        let last = body.len() - 1;
+        body[last] = b'!';
+        fs::write(&agent, &body).unwrap();
+        let edited = item_of(&w)["content_hash"].clone();
+        assert_ne!(edited, big);
+        assert!(edited.is_string(), "{edited}");
     }
 
     #[test]

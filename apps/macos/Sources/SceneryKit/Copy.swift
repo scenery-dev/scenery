@@ -96,6 +96,17 @@ public enum CopyKey: String, CaseIterable {
     // Whole plugins
     case pluginCardTitle, pluginInstall, planEverything, planSkillsOnly, planNothingYet, planNotOnThisMac, planInstalled
     case partNotYet, partInstalledAlone, partNoClientSupport, partSkippedOther, partUnconfirmed
+    case partDelivered, partKindCommand, partKindAgent, partNameTaken, partInvalidName, partNoMappedTools
+    case partUnreadable, partGeminiSyntax
+    case lossSlashName, lossToolLimits, lossModel, lossArguments, lossArgumentsPositional, lossArgumentsLeftAsText
+    case lossShellLines, lossFileRefs, lossClaudeVariables, lossPluginRootSpace, lossToolList, lossToolsDropped
+    case lossToolPatterns, lossToolPatternsDetail, lossOtherSettings, lossGeminiSyntax, lossUnknown
+    case toolListReadOnly, toolListNoShell, toolListEveryTool, toolListBanUnreadable
+    case partsShowAll, partsShowFewer, partsShowAllFor, partsShowFewerFor
+    case lossSettingsLoose, lossSettingsUnreadable, lossSharedSkillVisible, lossShellRuns, toolListBuiltInOnly
+    case partDeliveredTitle, partKindSkill, partKindHook, partKindMcpServer, partKindLsp, partKindOther, pluginPartKindOther
+    case pluginResultPartialUpdated, planFinishAddsParts, pluginTurnOnNote, catalogEnableToUpdateNote
+    case lossSlashNameBare, lossToolEntryUnreadable, lossToolSharedWithBan, lossToolBanNotEnforced, partWithNote
     case planRunsHooks, planRunsOneHook, planStartsMcp, planStartsOneMcp, planMcpCommand, planBlockedFallback
     case pluginResultFailed, pluginResultPartial, pluginResultInstalled, pluginFinishInstall, pluginUpdate, pluginClientOff
     case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
@@ -481,6 +492,60 @@ public enum Copy {
         case .partInstalledAlone: return "%@: you already have this skill; Scenery leaves it as it is"
         case .partNoClientSupport: return "%@: this client has no such feature"
         case .partSkippedOther: return "%@: not installed in this client"
+        case .partDelivered: return "%@ %@: %@"
+        case .partKindCommand: return "Command"
+        case .partKindAgent: return "Agent"
+        case .partNameTaken: return "%@: a file with this name is already there; Scenery leaves it as it is"
+        case .partInvalidName: return "%@: its name does not fit this client"
+        case .partNoMappedTools: return "%@: none of its tools exist in this client, so it is not added"
+        case .partUnreadable: return "%@: could not be read"
+        case .partGeminiSyntax: return "%@: it contains text Gemini CLI would run or read as a file, so it is not added"
+        case .lossSlashName: return "Run it as %@"
+        case .lossToolLimits: return "Its tool limits are not kept"
+        case .lossModel: return "Its model choice is not kept"
+        case .lossArguments: return "Text typed after its name is not passed in"
+        case .lossArgumentsPositional: return "Numbered arguments ($1, $2…) are not passed in"
+        case .lossArgumentsLeftAsText: return "Text typed after its name: this client does not document it, so it is left as text"
+        case .lossShellLines: return "Shell lines are left as text"
+        case .lossFileRefs: return "@file references are left as text"
+        case .lossClaudeVariables: return "Claude Code variables are left as text: %@"
+        case .lossPluginRootSpace: return "A shell line uses the plugin folder, whose path has a space"
+        case .lossToolList: return "Its tool list is not kept: %@"
+        case .lossToolsDropped: return "Tools this client does not have were dropped: %@"
+        case .lossToolPatterns: return "Tool limits are not kept"
+        case .lossToolPatternsDetail: return "Tool limits are not kept: %@"
+        case .lossToolBanNotEnforced: return "A ban is not enforced: %@"
+        case .lossToolSharedWithBan: return "Removed with a banned tool it shares: %@"
+        case .lossToolEntryUnreadable: return "A tool entry could not be read"
+        case .lossSlashNameBare: return "It is run under a different name"
+        case .partWithNote: return "%@ (%@)"
+        case .partsShowAllFor: return "Show all %d parts for %@"
+        case .lossOtherSettings: return "Settings this client has no place for: %@"
+        case .lossGeminiSyntax: return "Text that means something special in Gemini CLI is left as it is: %@"
+        case .lossUnknown: return "Something is not carried over: %@"
+        case .toolListReadOnly: return "it runs read-only"
+        case .toolListNoShell: return "it runs without the shell"
+        case .toolListEveryTool: return "it can use every tool"
+        case .toolListBanUnreadable: return "a tool ban could not be read"
+        case .partsShowAll: return "Show all %d"
+        case .partsShowFewer: return "Show fewer"
+        case .partsShowFewerFor: return "Show fewer parts for %@"
+        case .lossSettingsLoose: return "Its settings were written in a way that had to be read loosely; check them"
+        case .lossSettingsUnreadable: return "Its settings could not be read and were left out"
+        case .lossSharedSkillVisible: return "Other clients that read the shared skills folder will also list it as a skill"
+        case .lossShellRuns: return "Its shell lines run in this client after it asks, whatever tool limits it had"
+        case .toolListBuiltInOnly: return "it can use only this client's built-in tools"
+        case .partDeliveredTitle: return "%@ %@"
+        case .partKindSkill: return "Skill"
+        case .partKindHook: return "Hook"
+        case .partKindMcpServer: return "MCP server"
+        case .partKindLsp: return "Language server"
+        case .partKindOther: return "Part"
+        case .pluginPartKindOther: return "Other parts"
+        case .pluginResultPartialUpdated: return "Updated; some parts were not added"
+        case .planFinishAddsParts: return "Finish install adds its commands and agents afterwards."
+        case .pluginTurnOnNote: return "Enable it to update."
+        case .catalogEnableToUpdateNote: return "Enable it from the installed list to update."
         case .partUnconfirmed: return "Skills: this client reading the shared skills folder is not yet confirmed"
         case .planRunsHooks: return "Runs hooks on %d events"
         case .planRunsOneHook: return "Runs hooks on 1 event"
@@ -489,7 +554,7 @@ public enum Copy {
         case .planMcpCommand: return "%@: %@"
         case .planBlockedFallback: return "Not installed in this client"
         case .pluginResultFailed: return "Failed: %@"
-        case .pluginResultPartial: return "Skills only for now"
+        case .pluginResultPartial: return "Installed; some parts were not added"
         case .pluginResultInstalled: return "Installed"
         case .pluginFinishInstall: return "Finish install"
         case .pluginUpdate: return "Update"

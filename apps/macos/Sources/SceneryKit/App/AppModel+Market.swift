@@ -282,7 +282,13 @@ extension AppModel {
     /// The runner's own message for every result that did not go through (findings are asked about, not shown here).
     private func noteFailures(_ results: [MarketResult]) {
         let done: Set<MarketOutcome> = [.added, .refreshed, .upToDate, .removed, .installed, .updated, .uninstalled, .hasFindings]
-        let messages = results.filter { !done.contains($0.result) }.map(\.message).filter { !$0.isEmpty }
+        var messages = results.filter { !done.contains($0.result) }.map(\.message).filter { !$0.isEmpty }
+        // A plugin command that worked but says more than a confirmation (files kept for the user after
+        // finishing an earlier command, a part left out) is shown as the runner wrote it, whole and per client.
+        for r in results where done.contains(r.result) && !r.clients.isEmpty {
+            if RunnerMessage.saysMore(r.message) { messages.append(r.message) }
+            for c in r.clients where c.result != "failed" && RunnerMessage.saysMore(c.message) { messages.append(c.message) }
+        }
         if !messages.isEmpty { actionMessage = messages.joined(separator: " ") }
     }
 
@@ -469,7 +475,10 @@ extension AppModel {
             return true
         case .success(let result):
             let results = result.report.results
-            for r in results where !r.clients.isEmpty { pluginResults[r.id] = r.clients }
+            for r in results where !r.clients.isEmpty {
+                pluginResults[r.id] = r.clients
+                pluginResultsAfterUpdate[r.id] = update.contains(r.id)
+            }
             if accept {
                 // What the user accepted stays on: a Refresh does not turn it off while its content is unchanged.
                 // The hash is the one the rescan now shows for the installed item: for a plugin it is a live

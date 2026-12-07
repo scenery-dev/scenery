@@ -264,7 +264,7 @@ fn failed(message: impl Into<String>) -> ApplyError {
 const CHANGED_MSG: &str = "Claude Code changed its settings while Scenery was installing. Quit Claude Code and try again; nothing was changed.";
 
 /// The home without a trailing slash, `//` or `.` parts.
-fn norm_home(home: &Path) -> PathBuf {
+pub(super) fn norm_home(home: &Path) -> PathBuf {
     home.components().collect()
 }
 
@@ -453,7 +453,7 @@ impl Planner<'_> {
 }
 
 /// Folders on the way to `dir` that do not exist yet, outermost first.
-fn missing_dirs(dir: &Path) -> Result<Vec<PathBuf>, ApplyError> {
+pub(super) fn missing_dirs(dir: &Path) -> Result<Vec<PathBuf>, ApplyError> {
     let mut missing = Vec::new();
     let mut cur = dir;
     loop {
@@ -778,15 +778,22 @@ pub fn apply_native(
                 path: s(&plugin_src),
                 kind: "dir".into(),
                 hash: tree_hash.clone(),
+                part: None,
+                next_hash: None,
             },
             WrittenPath {
                 path: cache_str.clone(),
                 kind: "dir".into(),
                 hash: tree_hash,
+                part: None,
+                next_hash: None,
             },
         ],
         edits: cl_edits,
         skipped: Vec::new(),
+        delivered: Vec::new(),
+        plugin: None,
+        parked: Vec::new(),
         native: Some(NativeInstall {
             marketplace: m.clone(),
             key: key.clone(),
@@ -801,6 +808,8 @@ pub fn apply_native(
             path: s(&listing),
             kind: "file".into(),
             hash: sha_hex(&initial_listing),
+            part: None,
+            next_hash: None,
         }],
         edits: mk_edits,
     });
@@ -1128,7 +1137,7 @@ fn is_empty_obj_file(file: &Path) -> bool {
 }
 
 /// Remove the folders Scenery made that are empty now, innermost first.
-fn sweep_dirs(home: &Path, ledger: &mut CreatedLedger) {
+pub(super) fn sweep_dirs(home: &Path, ledger: &mut CreatedLedger) {
     let mut all: Vec<String> = ledger.dirs.iter().cloned().collect();
     all.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in all {
@@ -1513,11 +1522,15 @@ fn update_native_inner(
             path: s(&plugin_src),
             kind: "dir".into(),
             hash: tree_hash.clone(),
+            part: None,
+            next_hash: None,
         },
         WrittenPath {
             path: s(&new_cache),
             kind: "dir".into(),
             hash: tree_hash,
+            part: None,
+            next_hash: None,
         },
     ];
     if let Some(n) = new.native.as_mut() {

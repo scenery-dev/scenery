@@ -47,10 +47,15 @@ use crate::market::adapters::claude::{
     apply_native, release_marketplace, remove_native, set_native_enabled, update_native, ApplyCtx,
     ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
 };
+use crate::market::adapters::parts::{
+    apply_parts, plugin_store, remove_parts as remove_client_parts, remove_store,
+    remove_store_checked, set_parts_enabled, update_parts_deferred, write_store, PartsCtx,
+    PartsHooks, UpdateUndo, UPDATE_TURNED_OFF,
+};
 use crate::market::adapters::{
-    plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
+    parts_client, plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
     MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx, PluginParts,
-    PluginPlan,
+    PluginPlan, WrittenPath,
 };
 use crate::market::plugin::{
     marketplace_name, materialise, plugin_check, plugin_hash, PluginDescription, SkillPart,
@@ -62,7 +67,7 @@ use scenery_core::{
     basic_check::Finding,
     local_state::{self, LocalItem},
     restore_journal::RestoreJournal,
-    safe_copy::{tree_fingerprint_clean, unique_token},
+    safe_copy::{copy_tree, tree_fingerprint_clean, unique_token},
     skill_tree::survey_full,
     state::AppState,
 };
@@ -109,6 +114,16 @@ pub(super) struct PluginHooks {
     /// Called after each shared skill (0-based): `Fail` makes it fail,
     /// `Crash` pretends the process died.
     pub(super) skill_gate: Box<dyn Fn(usize) -> StepHook>,
+    /// The parts engine's step hook for a client: called with the client and
+    /// the index of each file written (`Fail` undoes that client, `Crash`
+    /// pretends the process died).
+    pub(super) parts: std::rc::Rc<dyn Fn(ClientId, usize) -> StepHook>,
+    /// An update's store swap: `true` after step 0 (the record names the
+    /// clients), 1 (old copy kept) or 2 (new copy in place) pretends the
+    /// process died.
+    pub(super) store_step: Box<dyn Fn(u8) -> bool>,
+    /// `true` makes putting the old plugin copy back fail (an update rollback).
+    pub(super) put_back_fails: Box<dyn Fn() -> bool>,
 }
 
 impl PluginHooks {
@@ -117,6 +132,9 @@ impl PluginHooks {
             claude: ApplyHooks::real(),
             after_claude: Box::new(|| false),
             skill_gate: Box::new(|_| StepHook::Go),
+            parts: std::rc::Rc::new(|_, _| StepHook::Go),
+            store_step: Box::new(|_| false),
+            put_back_fails: Box::new(|| false),
         }
     }
 }
@@ -190,6 +208,127 @@ fn save_ledger(conn: &Connection, ledger: &CreatedLedger) -> anyhow::Result<()> 
         "managed",
         ledger,
     )
+}
+
+fn client_word(c: ClientId) -> String {
+    serde_json::to_value(c)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "client".into())
+}
+
+fn client_ledger_id(c: ClientId) -> String {
+    format!("ledger:{}", client_word(c))
+}
+
+/// What Scenery made in a parts client's folders (`ledger:<client>`).
+fn load_client_ledger(conn: &Connection, c: ClientId) -> CreatedLedger {
+    local_state::get(conn, &client_ledger_id(c))
+        .ok()
+        .flatten()
+        .and_then(|i| parse(&i))
+        .unwrap_or_default()
+}
+
+fn save_client_ledger(
+    conn: &Connection,
+    c: ClientId,
+    ledger: &CreatedLedger,
+) -> anyhow::Result<()> {
+    put(
+        conn,
+        &client_ledger_id(c),
+        KIND_LEDGER,
+        &client_word(c),
+        "managed",
+        ledger,
+    )
+}
+
+/// Is a parts-delivery record of `c` left on any plugin row?
+fn parts_records_remain(conn: &Connection, c: ClientId) -> bool {
+    plugin_rows(conn).iter().any(|p| {
+        p.rec
+            .clients
+            .iter()
+            .any(|r| r.client == c && r.delivery == Delivery::Parts)
+    })
+}
+
+/// Save `c`'s ledger, or delete it when no record of that client is left.
+fn settle_client_ledger(conn: &Connection, c: ClientId, ledger: &CreatedLedger) {
+    if parts_records_remain(conn, c) {
+        let _ = save_client_ledger(conn, c, ledger);
+    } else {
+        let _ = local_state::delete(conn, &client_ledger_id(c));
+    }
+}
+
+/// Remove the folders a ledger says Scenery made, deepest first, only when
+/// they are real folders under `home` and empty.
+fn sweep_ledger_dirs(home: &Path, ledger: &mut CreatedLedger) {
+    let mut all: Vec<String> = ledger.dirs.iter().cloned().collect();
+    all.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    for d in all {
+        let p = Path::new(&d);
+        let plain = p
+            .strip_prefix(home)
+            .is_ok_and(|r| r.components().all(|c| matches!(c, Component::Normal(_))));
+        if !plain {
+            continue;
+        }
+        let real_dir = fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let empty = fs::read_dir(p).is_ok_and(|mut r| r.next().is_none());
+        if real_dir && empty && fs::remove_dir(p).is_ok() {
+            ledger.dirs.remove(&d);
+        }
+    }
+}
+
+/// Remove the empty folders left under `<data>/market/parked` and
+/// `<data>/market/plugins` (the top folders themselves stay). Only empty
+/// folders; never a file.
+fn prune_market_dirs(root: &Path) {
+    fn prune(dir: &Path) {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    prune(&p);
+                    let _ = fs::remove_dir(&p);
+                }
+            }
+        }
+    }
+    for d in ["parked", "plugins"] {
+        prune(&root.join("market").join(d));
+    }
+}
+
+/// Remove Scenery's copy of the plugin; an edited one is set aside (its new
+/// path, `~`-masked, goes to `set_aside`), never deleted.
+fn drop_store(
+    home: &Path,
+    root: &Path,
+    st: &WrittenPath,
+    set_aside: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if let Some(p) = remove_store_checked(home, root, st)? {
+        set_aside.push(tilde(home, &p));
+    }
+    Ok(())
+}
+
+fn data_root(state: &AppState) -> &Path {
+    state.root_dir.as_std_path()
+}
+
+/// The record of a parts client, with `rec`'s other clients, as one saved row.
+fn with_client(base: &MarketPluginRecord, c: &ClientRecord) -> MarketPluginRecord {
+    let mut r = base.clone();
+    r.clients.retain(|x| x.client != c.client);
+    r.clients.push(c.clone());
+    r
 }
 
 fn parse<T: serde::de::DeserializeOwned>(item: &LocalItem) -> Option<T> {
@@ -305,6 +444,39 @@ pub fn market_plugin_installs(conn: &Connection) -> Vec<MarketPluginInstall> {
         .collect()
 }
 
+/// Every file or folder a plugin record owns in a client, with the plugin's
+/// name: the recorded `files`, the parked copies' original paths and the
+/// shared skills an install in flight is placing. Every record counts, a
+/// `pending` one too (its files are on disk before the row settles).
+/// Read-only.
+pub fn market_owned_paths(conn: &Connection, home: &Path) -> Vec<(PathBuf, String)> {
+    let shared = home.join(".agents").join("skills");
+    let mut out = Vec::new();
+    for p in plugin_rows(conn) {
+        let name = p.rec.name.clone();
+        for c in &p.rec.clients {
+            for f in c.files.iter().chain(c.parked.iter().map(|k| &k.file)) {
+                out.push((PathBuf::from(&f.path), name.clone()));
+            }
+        }
+        if let Some(a) = &p.rec.adding {
+            for sk in &a.skills {
+                out.push((shared.join(sk), name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// `(row id, marketplace)` of EVERY plugin record, a `pending` one too.
+/// Read-only.
+pub fn market_plugin_row_ids(conn: &Connection) -> Vec<(String, String)> {
+    plugin_rows(conn)
+        .into_iter()
+        .map(|p| (p.item.id, p.rec.marketplace))
+        .collect()
+}
+
 /// The marketplaces Scenery made in Claude Code. Read-only.
 pub fn market_marketplaces(conn: &Connection) -> Vec<MarketplaceRecord> {
     marketplace_rows(conn)
@@ -334,6 +506,19 @@ fn inputs_for(home: &Path, conn: Option<&Connection>, name: &str, repo: &str) ->
         .iter()
         .flat_map(|r| r.shared_skills.iter().cloned())
         .collect();
+    // A command's skill folder this plugin wrote (Codex) is its own too, on or
+    // off: planning the same plugin again never sees it as the user's.
+    let shared_dir = home.join(".agents").join("skills");
+    for c in installed.iter().flat_map(|r| r.clients.iter()) {
+        for f in c.files.iter().chain(c.parked.iter().map(|k| &k.file)) {
+            let p = Path::new(&f.path);
+            if p.parent() == Some(shared_dir.as_path()) {
+                if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
+                    own.insert(n.to_string());
+                }
+            }
+        }
+    }
     if let Some(c) = conn {
         for r in local_state::list(c).unwrap_or_default() {
             if r.kind == "skill"
@@ -380,18 +565,68 @@ fn inputs_for(home: &Path, conn: Option<&Connection>, name: &str, repo: &str) ->
 /// takes the plugin whole), another client only when one of the plugin's
 /// skills is not installed alone. Read-only.
 pub fn missing_clients(home: &Path, conn: &Connection, p: &MarketPluginInstall) -> Vec<ClientId> {
+    missing_clients_with(home, conn, p, &|| None)
+}
+
+/// [`missing_clients`] that, for a skills-only record of a client that now
+/// takes parts, asks `fresh_plan` (computed lazily, at most once) what an
+/// install would deliver and lists the client only when that is something the
+/// record does not hold. A plan that cannot be made counts as "something".
+pub fn missing_clients_with(
+    home: &Path,
+    conn: &Connection,
+    p: &MarketPluginInstall,
+    fresh_plan: &dyn Fn() -> Option<PluginPlan>,
+) -> Vec<ClientId> {
+    // Finish install is refused while the plugin is off for any client, so
+    // it is not offered either.
+    if p.state == "disabled" || partly_turned_off(&p.record) {
+        return Vec::new();
+    }
+    let plan_cell: std::cell::OnceCell<Option<PluginPlan>> = std::cell::OnceCell::new();
     let inputs = inputs_for(home, Some(conn), &p.record.name, &p.record.provenance.repo);
     let skills = p.record.parts.as_ref().map(|x| x.skills.clone());
+    // Commands or agents a parts client could be given.
+    let has_translatable = p
+        .record
+        .parts
+        .as_ref()
+        .is_some_and(|x| !x.commands.is_empty() || !x.agents.is_empty());
+    let skill_free = skills
+        .as_ref()
+        .is_some_and(|l| l.iter().any(|n| !inputs.shared_taken.contains(n)));
     ClientId::ALL
         .iter()
         .copied()
         .filter(|c| c.is_present(home))
-        .filter(|c| !p.record.clients.iter().any(|r| r.client == *c))
-        .filter(|c| {
-            *c == ClientId::ClaudeCode
-                || skills
-                    .as_ref()
-                    .is_some_and(|l| l.iter().any(|n| !inputs.shared_taken.contains(n)))
+        .filter(|c| match p.record.clients.iter().find(|r| r.client == *c) {
+            None => {
+                *c == ClientId::ClaudeCode
+                    || skill_free
+                    || (parts_client(*c).is_some() && has_translatable)
+            }
+            // A skills-only record of a client that now takes parts
+            // (Decision 7): finishing the install adds them.
+            Some(r) => {
+                r.delivery == Delivery::SkillsOnly
+                    && parts_client(*c).is_some()
+                    && has_translatable
+                    && r.enabled
+                    && match plan_cell.get_or_init(fresh_plan) {
+                        None => true,
+                        Some(plan) => plan.clients.iter().any(|cp| {
+                            cp.client == *c
+                                && cp.delivery == Delivery::Parts
+                                && cp.parts.iter().any(|x| {
+                                    x.delivery == PartDelivery::Translated
+                                        && !r
+                                            .delivered
+                                            .iter()
+                                            .any(|d| d.kind == x.kind && d.name == x.name)
+                                })
+                        }),
+                    }
+            }
         })
         .collect()
 }
@@ -404,8 +639,91 @@ pub struct LiveTrees {
     /// `(slug, folder)` of each part skill this plugin installed, where it is
     /// now (the shared folder, or Scenery's folder while turned off).
     pub skills: Vec<(String, PathBuf)>,
+    /// Every translated command and agent file (or folder) a parts client
+    /// holds for the plugin, where it is now (in the client, or in Scenery's
+    /// parked folder while the plugin is off).
+    pub parts: Vec<LivePart>,
+    /// Scenery's own copy of the plugin (`${CLAUDE_PLUGIN_ROOT}` for the
+    /// translated parts), when a parts client holds one.
+    pub store: Option<PathBuf>,
     /// `None` when the plugin has no tree at all.
     pub hash: Option<String>,
+}
+
+/// One translated file or folder of a parts client.
+pub struct LivePart {
+    /// `<client>:<command|agent>:<name>`, or the file name for a part-less entry.
+    pub label: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// What the path is on disk, looked at without following a link.
+    pub state: PartState,
+}
+
+/// What a recorded path is, judged with `symlink_metadata` only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PartState {
+    /// A regular file (any size) or a real folder: safe to read.
+    Readable,
+    /// Not there.
+    Missing,
+    /// A link, a FIFO or other special file, a folder where a file was
+    /// written (or the reverse), or a path outside the home and the data
+    /// folder. Never read; counts as changed.
+    Unsafe,
+}
+
+/// Is `path` under `base` with only plain components after it?
+fn plain_under(path: &Path, base: &Path) -> bool {
+    path.strip_prefix(base).is_ok_and(|rest| {
+        rest.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    })
+}
+
+/// SHA-256 of a regular file of any size, read in blocks (bounded memory).
+pub(super) fn hash_file(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Never follow a link swapped in after the check, never block on a
+        // FIFO swapped in after it.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(mut f) = opts.open(path) else {
+        return "unreadable".into();
+    };
+    // Judge the opened handle, not the path.
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return "unreadable".into();
+    }
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(_) => return "unreadable".into(),
+        }
+    }
+    hex::encode(h.finalize())
+}
+
+fn part_state(path: &Path, is_dir: bool, home: &Path, root: Option<&Path>) -> PartState {
+    if !(plain_under(path, home) || root.is_some_and(|r| plain_under(path, r))) {
+        return PartState::Unsafe;
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PartState::Missing,
+        Err(_) => PartState::Unsafe,
+        Ok(m) if is_dir && m.is_dir() => PartState::Readable,
+        Ok(m) if !is_dir && m.is_file() => PartState::Readable,
+        Ok(_) => PartState::Unsafe,
+    }
 }
 
 /// The trees of plugin `rec` (row `row_id`) and their combined fingerprint:
@@ -442,7 +760,55 @@ pub fn live_trees(
         skills.push((r.slug, path));
     }
     skills.sort();
-    let hash = (cache.is_some() || !skills.is_empty()).then(|| {
+    let mut parts: Vec<LivePart> = Vec::new();
+    for c in rec.clients.iter().filter(|c| c.delivery == Delivery::Parts) {
+        let word = serde_json::to_value(c.client)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let label = |f: &WrittenPath| {
+            format!(
+                "{word}:{}",
+                f.part.clone().unwrap_or_else(|| {
+                    Path::new(&f.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+            )
+        };
+        for f in &c.files {
+            let path = PathBuf::from(&f.path);
+            let is_dir = f.kind == "dir";
+            parts.push(LivePart {
+                label: label(f),
+                state: part_state(&path, is_dir, home, root),
+                path,
+                is_dir,
+            });
+        }
+        // Where a turned-off file is kept; the content is what counts, so the
+        // hash is the same on and off.
+        for k in &c.parked {
+            if parts.iter().all(|p| p.path != Path::new(&k.file.path)) {
+                let path = PathBuf::from(&k.at);
+                let is_dir = k.file.kind == "dir";
+                parts.push(LivePart {
+                    label: label(&k.file),
+                    state: part_state(&path, is_dir, home, root),
+                    path,
+                    is_dir,
+                });
+            }
+        }
+    }
+    parts.sort_by(|a, b| a.label.cmp(&b.label));
+    let store = rec
+        .store
+        .as_ref()
+        .filter(|_| !parts.is_empty())
+        .map(|s| PathBuf::from(&s.path));
+    let hash = (cache.is_some() || !skills.is_empty() || !parts.is_empty()).then(|| {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         if let Some(c) = &cache {
@@ -463,11 +829,34 @@ pub fn live_trees(
             };
             h.update(format!("skill:{slug}:{fp}\n"));
         }
+        for p in &parts {
+            let fp = match (p.state, p.is_dir) {
+                (PartState::Readable, true) => survey_full(&p.path)
+                    .map(|s| s.tree_hash)
+                    .unwrap_or_else(|_| "unreadable".into()),
+                (PartState::Readable, false) => hash_file(&p.path),
+                (PartState::Missing, _) => "missing".into(),
+                (PartState::Unsafe, _) => "unreadable".into(),
+            };
+            h.update(format!("part:{}:{fp}\n", p.label));
+        }
+        if let Some(st) = &store {
+            let fp = match part_state(st, true, home, root) {
+                PartState::Readable => {
+                    tree_fingerprint_clean(st).unwrap_or_else(|_| "unreadable".into())
+                }
+                PartState::Missing => "missing".into(),
+                PartState::Unsafe => "unreadable".into(),
+            };
+            h.update(format!("store:{fp}\n"));
+        }
         hex::encode(h.finalize())
     });
     LiveTrees {
         cache,
         skills,
+        parts,
+        store,
         hash,
     }
 }
@@ -523,7 +912,31 @@ fn client_result(
         reason: reason.map(str::to_string),
         message: message.into(),
         skipped,
+        delivered: Vec::new(),
     }
+}
+
+/// The result of a parts client's record.
+fn parts_result(rec: &ClientRecord, verb: &str) -> ClientResult {
+    let n = rec.skipped.len();
+    let message = if n == 0 {
+        format!("{verb} in {}.", client_label(rec.client))
+    } else {
+        format!(
+            "{verb} in {}; {n} part{} not added.",
+            client_label(rec.client),
+            if n == 1 { " was" } else { "s were" }
+        )
+    };
+    let mut r = client_result(
+        rec.client,
+        if n == 0 { "installed" } else { "partial" },
+        None,
+        message,
+        rec.skipped.clone(),
+    );
+    r.delivered = rec.delivered.clone();
+    r
 }
 
 fn skipped_parts(c: &ClientPlan) -> Vec<PartPlan> {
@@ -664,7 +1077,7 @@ fn remove_parts(ctx: &Locked, row_id: &str, slugs: &[String]) -> (Vec<String>, V
 
 /// Undo the part of a plugin row an interrupted command was placing: all of a
 /// `pending` row, the `adding` part of a `managed` or `disabled` one.
-fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
+fn undo_in_flight(ctx: &Locked, row: &PluginRow, kept: &mut Vec<String>) -> Result<(), String> {
     let fresh = row.item.state == "pending";
     let adding = row.rec.adding.clone().unwrap_or_default();
     let in_flight = |c: &ClientRecord| fresh || adding.clients.contains(&c.client);
@@ -674,17 +1087,45 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
         adding.skills.clone()
     };
     let mut ledger = load_ledger(ctx.conn);
-    let mut set_aside = Vec::new();
+    let mut set_aside: Vec<String> = Vec::new();
     let mut errs: Vec<String> = Vec::new();
+    // Parts clients: their files come out from the saved record, and their
+    // ledgers are settled once the row no longer names them.
+    let mut parts_ledgers: Vec<(ClientId, CreatedLedger)> = Vec::new();
     for c in row.rec.clients.iter().rev().filter(|c| in_flight(c)) {
         if c.native.is_some() {
             if let Err(e) = remove_native(ctx.home, c, &mut ledger, &mut set_aside) {
                 errs.push(e);
             }
+        } else if c.delivery == Delivery::Parts {
+            let mut l = load_client_ledger(ctx.conn, c.client);
+            if let Err(e) =
+                remove_client_parts(ctx.home, data_root(ctx.state), c, &mut l, &mut set_aside)
+            {
+                errs.push(e);
+            }
+            let _ = save_client_ledger(ctx.conn, c.client, &l);
+            parts_ledgers.push((c.client, l));
         }
     }
     let _ = save_ledger(ctx.conn, &ledger);
     errs.extend(remove_parts(ctx, &row.item.id, &skills).0);
+    // Scenery's copy of the plugin goes with the last parts client.
+    let parts_left = row
+        .rec
+        .clients
+        .iter()
+        .any(|c| c.delivery == Delivery::Parts && !in_flight(c));
+    if errs.is_empty() && !parts_left {
+        if let Some(st) = &row.rec.store {
+            // Recovery of an interrupted store swap: the record's hash may name
+            // either copy, so nothing here can tell an edit from the swap;
+            // the copy is Scenery's own and goes unchecked.
+            if let Err(e) = remove_store(data_root(ctx.state), st) {
+                errs.push(format!("{e:#}"));
+            }
+        }
+    }
     // The marketplace goes once no native install is left in it.
     if errs.is_empty() && (fresh || adding.clients.contains(&ClientId::ClaudeCode)) {
         if let Err(e) = release_if_unused(
@@ -697,6 +1138,7 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
             errs.push(e);
         }
     }
+    kept.extend(set_aside.iter().cloned());
     if !errs.is_empty() {
         settle_ledger(ctx.conn, &ledger);
         return Err(errs.join(" "));
@@ -707,10 +1149,16 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow) -> Result<(), String> {
         let mut rec = row.rec.clone();
         rec.clients.retain(|c| !adding.clients.contains(&c.client));
         rec.shared_skills.retain(|s| !adding.skills.contains(s));
+        if !parts_left {
+            rec.store = None;
+        }
         rec.adding = None;
         save_plugin(ctx.conn, &row.item.state, &rec).map_err(|e| format!("{e:#}"))?;
     }
     settle_ledger(ctx.conn, &ledger);
+    for (c, l) in &parts_ledgers {
+        settle_client_ledger(ctx.conn, *c, l);
+    }
     Ok(())
 }
 
@@ -753,19 +1201,43 @@ fn sweep_scratch(state: &AppState) {
     }
 }
 
-/// Finish or undo every interrupted plugin command. One `(row id, message)` per
-/// row that could not be undone (its record is kept for the next command).
-fn recover_plugins(ctx: &Locked) -> Vec<(String, String)> {
+/// What recovery did: one `(row id, message)` per row that could not be
+/// undone (its record is kept for the next command), and every path of the
+/// user's it moved to `~/Scenery-restored` on the way.
+pub(super) struct Recovered {
+    pub failed: Vec<(String, String)>,
+    pub set_aside: Vec<String>,
+}
+
+impl Recovered {
+    /// A sentence for the message of the command that ran recovery.
+    fn note(&self, home: &Path) -> String {
+        if self.set_aside.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " While finishing an earlier interrupted command:{}",
+                kept_note(home, &self.set_aside)
+            )
+        }
+    }
+}
+
+/// Finish or undo every interrupted plugin command.
+fn recover_plugins(ctx: &Locked) -> Recovered {
     sweep_scratch(ctx.state);
-    let mut failed = Vec::new();
+    let mut out = Recovered {
+        failed: Vec::new(),
+        set_aside: Vec::new(),
+    };
     for row in plugin_rows(ctx.conn) {
         if row.item.state == "pending" || row.rec.adding.is_some() {
-            if let Err(e) = undo_in_flight(ctx, &row) {
-                failed.push((row.item.id.clone(), e));
+            if let Err(e) = undo_in_flight(ctx, &row, &mut out.set_aside) {
+                out.failed.push((row.item.id.clone(), e));
             }
         }
     }
-    failed
+    out
 }
 
 fn recovery_failure(
@@ -811,10 +1283,15 @@ pub(super) fn install_with(
         Err(r) => return *r,
     };
     let ctx = ready.locked(state, home);
-    if let Some(r) = recovery_failure(&ctx, &desc.item_id, &row_id, &recover_plugins(&ctx)) {
+    let recovered = recover_plugins(&ctx);
+    if let Some(mut r) = recovery_failure(&ctx, &desc.item_id, &row_id, &recovered.failed) {
+        // What recovery already set aside is still the user's to know about.
+        r.message.push_str(&recovered.note(home));
         return r;
     }
-    install_locked_plugin(&ctx, req, hooks, &row_id, &marketplace)
+    let mut r = install_locked_plugin(&ctx, req, hooks, &row_id, &marketplace);
+    r.message.push_str(&recovered.note(home));
+    r
 }
 
 /// What the install does for each client.
@@ -841,6 +1318,13 @@ fn install_locked_plugin(
                 desc,
                 MarketOutcome::NotSupported,
                 "Turn it on first, then install it in more clients.",
+            );
+        }
+        if partly_turned_off(&e.rec) {
+            return result_of(
+                desc,
+                MarketOutcome::NotSupported,
+                partly_off_message(&e.rec, "install it in more clients"),
             );
         }
         if e.rec.provenance.content_hash != req.expected_hash {
@@ -892,6 +1376,22 @@ fn install_locked_plugin(
     }
     let findings: Vec<Finding> = check.findings.clone();
 
+    // The plugin as it will be written. The plan reads this same tree, so what
+    // the plan says a translation loses is what the install writes.
+    let staging = match Staging::new(state, req.snapshot, desc) {
+        Ok(s) => s,
+        Err(e) => {
+            return result_of(
+                desc,
+                MarketOutcome::Failed,
+                format!(
+                    "Could not prepare the plugin: {}. Nothing was changed.",
+                    m(&format!("{e:#}"))
+                ),
+            )
+        }
+    };
+
     // What each client would get.
     let inputs = plan_inputs(home, Some(conn), desc);
     let plan_ctx = PlanCtx {
@@ -899,6 +1399,7 @@ fn install_locked_plugin(
         shared_taken: &inputs.shared_taken,
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: existing.as_ref().map(|e| &e.rec),
+        source: Some(&staging.0),
     };
     let plan: PluginPlan = plan_plugin(desc, &hash, check, &plan_ctx);
     let mut slots: Vec<Slot> = plan
@@ -909,9 +1410,18 @@ fn install_locked_plugin(
         .collect();
     let mut do_claude = false;
     let mut place: Vec<ClientId> = Vec::new();
+    let mut parts_todo: Vec<ClientId> = Vec::new();
     for s in &mut slots {
         let c = &s.plan;
-        if c.installed {
+        // A skills-only record of a client that now takes parts is finished.
+        let upgrade = c.delivery == Delivery::Parts
+            && existing.as_ref().is_some_and(|e| {
+                e.rec
+                    .clients
+                    .iter()
+                    .any(|r| r.client == c.client && r.delivery == Delivery::SkillsOnly)
+            });
+        if c.installed && !upgrade {
             s.result = Some(client_result(
                 c.client,
                 "up_to_date",
@@ -941,6 +1451,9 @@ fn install_locked_plugin(
             }
         } else if c.delivery == Delivery::SkillsOnly {
             place.push(c.client);
+        } else if c.delivery == Delivery::Parts && parts_client(c.client).is_some() {
+            place.push(c.client);
+            parts_todo.push(c.client);
         } else {
             s.result = Some(client_result(
                 c.client,
@@ -983,22 +1496,11 @@ fn install_locked_plugin(
         r.inventory_id = existing.as_ref().map(|_| row_id.to_string());
         r.content_hash = Some(hash);
         r.clients = slots.into_iter().filter_map(|s| s.result).collect();
+        drop(staging);
+        let _ = fs::remove_dir(market_tmp(state));
         return r;
     }
 
-    let staging = match Staging::new(state, req.snapshot, desc) {
-        Ok(s) => s,
-        Err(e) => {
-            return result_of(
-                desc,
-                MarketOutcome::Failed,
-                format!(
-                    "Could not prepare the plugin: {}. Nothing was changed.",
-                    m(&format!("{e:#}"))
-                ),
-            )
-        }
-    };
     let now = scenery_core::timefmt::now_rfc3339();
 
     // The row, naming what this command places, before anything is written.
@@ -1027,6 +1529,7 @@ fn install_locked_plugin(
             adding: None,
             parts: Some(PluginParts::of(desc)),
             installed_fingerprint: None,
+            store: None,
         },
     };
     let state_name = if fresh { "pending" } else { "managed" };
@@ -1206,7 +1709,10 @@ fn install_locked_plugin(
         } else {
             rec.shared_skills.retain(|s| !new_skills.contains(s));
             rec.shared_skills.extend(placed);
-            for s in slots.iter_mut().filter(|s| place.contains(&s.plan.client)) {
+            for s in slots
+                .iter_mut()
+                .filter(|s| place.contains(&s.plan.client) && !parts_todo.contains(&s.plan.client))
+            {
                 let skipped = skipped_parts(&s.plan);
                 let delivered = s
                     .plan
@@ -1223,6 +1729,9 @@ fn install_locked_plugin(
                     files: Vec::new(),
                     edits: Vec::new(),
                     skipped: skipped.clone(),
+                    delivered: Vec::new(),
+                    plugin: None,
+                    parked: Vec::new(),
                     native: None,
                 });
                 s.result = Some(client_result(
@@ -1239,8 +1748,169 @@ fn install_locked_plugin(
         }
     }
 
+    // The parts clients: Scenery's copy of the plugin, then each client's
+    // translated files (all or nothing per client, after the shared skills).
+    let mut stuck: Vec<ClientId> = Vec::new();
+    if skill_error.is_none() && !parts_todo.is_empty() {
+        let store_err = if rec.store.is_none() {
+            place_store(
+                state,
+                home,
+                conn,
+                &mut rec,
+                desc,
+                &staging.0,
+                marketplace,
+                state_name,
+            )
+            .err()
+        } else {
+            None
+        };
+        let phooks_for = |client: ClientId| {
+            let h = hooks.parts.clone();
+            PartsHooks {
+                after_file: Box::new(move |i| h(client, i)),
+            }
+        };
+        for client in &parts_todo {
+            let client = *client;
+            let Some(slot_ix) = slots.iter().position(|s| s.plan.client == client) else {
+                continue;
+            };
+            if let Some(why) = &store_err {
+                slots[slot_ix].result = Some(client_result(
+                    client,
+                    "failed",
+                    None,
+                    format!("Could not store the plugin: {}", m(why)),
+                    Vec::new(),
+                ));
+                if let Some(a) = rec.adding.as_mut() {
+                    a.clients.retain(|c| *c != client);
+                }
+                continue;
+            }
+            let Some(spec) = parts_client(client) else {
+                continue;
+            };
+            let old_ledger = load_client_ledger(conn, client);
+            let phooks = phooks_for(client);
+            let pctx = PartsCtx {
+                home,
+                data_root: data_root(state),
+                tree: &staging.0,
+                ledger: &old_ledger,
+                hooks: &phooks,
+            };
+            let base = rec.clone();
+            let last_saved: std::cell::RefCell<Option<(ClientRecord, CreatedLedger)>> =
+                std::cell::RefCell::new(None);
+            let applied = apply_parts(
+                &pctx,
+                spec,
+                desc,
+                &slots[slot_ix].plan,
+                &mut |r: &ClientRecord, l: &CreatedLedger| {
+                    let tx = conn.unchecked_transaction()?;
+                    save_plugin(&tx, state_name, &with_client(&base, r))?;
+                    save_client_ledger(&tx, client, l)?;
+                    tx.commit()?;
+                    *last_saved.borrow_mut() = Some((r.clone(), l.clone()));
+                    Ok(())
+                },
+            );
+            if applied.is_ok() {
+                if let Some(a) = rec.adding.as_mut() {
+                    a.clients.retain(|c| *c != client);
+                }
+            }
+            match applied {
+                Ok((crec, new_ledger)) => {
+                    let _ = save_client_ledger(conn, client, &new_ledger);
+                    slots[slot_ix].result = Some(parts_result(&crec, "Installed"));
+                    rec.clients.retain(|c| c.client != client);
+                    rec.clients.push(crec);
+                    let _ = save_plugin(conn, state_name, &rec);
+                }
+                Err(ApplyError::Crash) => return crashed(desc),
+                Err(e) => {
+                    // The engine undid what it wrote, but its own undo ignores
+                    // errors. Run the removal again on the last SAVED record:
+                    // the record is dropped only when that succeeds; otherwise
+                    // it stays, with `adding`, for the next command to retry.
+                    let mut left_over: Option<String> = None;
+                    let mut moved_aside: Vec<String> = Vec::new();
+                    if let Some((srec, mut sl)) = last_saved.into_inner() {
+                        if let Err(why) = remove_client_parts(
+                            home,
+                            data_root(state),
+                            &srec,
+                            &mut sl,
+                            &mut moved_aside,
+                        ) {
+                            left_over = Some(why);
+                            let _ = save_client_ledger(conn, client, &sl);
+                            rec.clients.retain(|c| c.client != client);
+                            rec.clients.push(srec);
+                            stuck.push(client);
+                        }
+                    }
+                    if left_over.is_none() {
+                        if let Some(a) = rec.adding.as_mut() {
+                            a.clients.retain(|c| *c != client);
+                        }
+                        let _ = save_plugin(conn, state_name, &rec);
+                        settle_client_ledger(conn, client, &old_ledger);
+                    } else {
+                        let _ = save_plugin(conn, state_name, &with_stuck(&rec, &stuck));
+                    }
+                    let (res, reason, mut msg) = match e {
+                        ApplyError::Blocked(b) => ("skipped", Some(b.reason), b.message),
+                        ApplyError::Failed { message } => ("failed", None, message),
+                        ApplyError::Crash => unreachable!(),
+                    };
+                    if let Some(why) = left_over {
+                        msg = format!(
+                            "{msg} Some of its files could not be removed ({why}). Fix access to them; the next Scenery command then removes them."
+                        );
+                    }
+                    msg.push_str(&kept_note(home, &moved_aside));
+                    slots[slot_ix].result = Some(client_result(
+                        client,
+                        res,
+                        reason.as_deref(),
+                        m(&msg),
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+        // Scenery's copy of the plugin is kept only while a client uses it.
+        if rec.store.is_some() && !rec.clients.iter().any(|c| c.delivery == Delivery::Parts) {
+            if let Some(st) = rec.store.take() {
+                let _ = drop_store(home, data_root(state), &st, &mut Vec::new());
+            }
+            let _ = save_plugin(conn, state_name, &rec);
+        }
+        // Nobody took the shared skills this command placed: take them back.
+        let any_place_ok = slots.iter().any(|s| {
+            place.contains(&s.plan.client)
+                && s.result
+                    .as_ref()
+                    .is_some_and(|r| r.result == "installed" || r.result == "partial")
+        });
+        if !any_place_ok {
+            let _ = remove_parts(ctx, row_id, &new_skills);
+            rec.shared_skills.retain(|s| !new_skills.contains(s));
+        }
+    }
+
     // Settle the row.
-    rec.adding = None;
+    rec.adding = (!stuck.is_empty()).then(|| Adding {
+        clients: stuck.clone(),
+        skills: Vec::new(),
+    });
     rec.clients.sort_by_key(|c| {
         ClientId::ALL
             .iter()
@@ -1253,7 +1923,14 @@ fn install_locked_plugin(
     } else if let Err(e) = {
         rec.installed_fingerprint =
             live_trees(conn, home, Some(state.root_dir.as_std_path()), &rec, row_id).hash;
-        save_plugin(conn, "managed", &rec)
+        // A fresh row whose only clients still hold files to remove stays
+        // `pending`, so the next command undoes it whole.
+        let st = if fresh && rec.clients.iter().all(|c| stuck.contains(&c.client)) {
+            "pending"
+        } else {
+            "managed"
+        };
+        save_plugin(conn, st, &rec)
     } {
         return result_of(
             desc,
@@ -1265,6 +1942,9 @@ fn install_locked_plugin(
         );
     }
     settle_ledger(conn, &ledger);
+    for c in &parts_todo {
+        settle_client_ledger(conn, *c, &load_client_ledger(conn, *c));
+    }
     drop(staging);
 
     let clients: Vec<ClientResult> = slots.into_iter().filter_map(|s| s.result).collect();
@@ -1304,6 +1984,87 @@ fn install_locked_plugin(
     r
 }
 
+/// Write Scenery's own copy of the plugin (what `${CLAUDE_PLUGIN_ROOT}` points
+/// at for a parts client). The record names the copy before it is written, so
+/// recovery always finds it; on failure `rec.store` is cleared again.
+#[allow(clippy::too_many_arguments)]
+fn place_store(
+    state: &AppState,
+    home: &Path,
+    conn: &Connection,
+    rec: &mut MarketPluginRecord,
+    desc: &PluginDescription,
+    staged: &Path,
+    marketplace: &str,
+    state_name: &str,
+) -> Result<(), String> {
+    let copy = market_tmp(state).join(format!("new-store-{}", unique_token()));
+    let result = (|| -> anyhow::Result<()> {
+        copy_tree(staged, &copy).context("could not copy the plugin")?;
+        let hash = tree_fingerprint_clean(&copy).context("could not read the plugin copy")?;
+        rec.store = Some(WrittenPath {
+            path: plugin_store(data_root(state), marketplace, &desc.name)
+                .to_string_lossy()
+                .into_owned(),
+            kind: "dir".into(),
+            hash,
+            part: None,
+            next_hash: None,
+        });
+        save_plugin(conn, state_name, rec)?;
+        rec.store = Some(write_store(
+            data_root(state),
+            marketplace,
+            &desc.name,
+            &copy,
+        )?);
+        Ok(())
+    })();
+    if let Err(e) = result {
+        // Whatever was written (or only planned) goes again.
+        if let Some(st) = rec.store.take() {
+            let _ = drop_store(home, data_root(state), &st, &mut Vec::new());
+        }
+        let _ = save_plugin(conn, state_name, rec);
+        let _ = remove_any(&copy);
+        return Err(format!("{e:#}"));
+    }
+    Ok(())
+}
+
+/// Is any client of the plugin turned off (or part way through turning off or
+/// on, with files parked)? Update and finish-install refuse then, so no client
+/// is silently left on an old version.
+fn partly_turned_off(rec: &MarketPluginRecord) -> bool {
+    rec.clients
+        .iter()
+        .any(|c| !c.enabled || !c.parked.is_empty())
+}
+
+/// Why update or Finish install is refused: a client is off, or a file of
+/// the plugin is still set aside because something of the user's holds its
+/// place (see Turn on).
+fn partly_off_message(rec: &MarketPluginRecord, then: &str) -> String {
+    if rec.clients.iter().all(|c| c.enabled) && rec.clients.iter().any(|c| !c.parked.is_empty()) {
+        format!(
+            "Some translated files are still set aside because something of yours is in their place. Move it, turn the plugin off and on again, then {then}."
+        )
+    } else {
+        format!("Some of its clients are turned off. Turn it on first, then {then}.")
+    }
+}
+
+/// `rec` as saved while `stuck` clients still hold files to remove: they stay
+/// named in `adding` so recovery finds them.
+fn with_stuck(rec: &MarketPluginRecord, stuck: &[ClientId]) -> MarketPluginRecord {
+    let mut r = rec.clone();
+    r.adding = Some(Adding {
+        clients: stuck.to_vec(),
+        skills: Vec::new(),
+    });
+    r
+}
+
 fn client_label(c: ClientId) -> &'static str {
     match c {
         ClientId::ClaudeCode => "Claude Code",
@@ -1327,7 +2088,36 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
         Err(r) => return *r,
     };
     let ctx = ready.locked(state, home);
-    let failed = recover_plugins(&ctx);
+    let interrupted = interrupted_install_name(&ctx, item_id);
+    let recovered = recover_plugins(&ctx);
+    let mut r = uninstall_locked_plugin(&ctx, item_id, &recovered.failed);
+    if let (Some(name), true) = (&interrupted, r.result == MarketOutcome::NotFound) {
+        r.message = undone_message(name, "remove");
+    }
+    r.message.push_str(&recovered.note(home));
+    r
+}
+
+/// The plugin's name when `id` names a row whose install was interrupted
+/// (still `pending`). Read before recovery runs, which undoes it.
+fn interrupted_install_name(ctx: &Locked, id: &str) -> Option<String> {
+    find_plugin(ctx.conn, id)
+        .filter(|r| r.item.state == "pending")
+        .map(|r| r.rec.name)
+}
+
+/// What a command says when recovery undid the interrupted install it was
+/// asked about: not "nothing was changed", which would be untrue.
+fn undone_message(name: &str, verb: &str) -> String {
+    format!("An interrupted install of {name} was undone, so there is nothing left to {verb}.")
+}
+
+fn uninstall_locked_plugin(
+    ctx: &Locked,
+    item_id: &str,
+    failed: &[(String, String)],
+) -> MarketResult {
+    let (state, home) = (ctx.state, ctx.home);
     let not_found = || {
         MarketResult::new(
             item_id,
@@ -1360,18 +2150,61 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     let mut set_aside: Vec<String> = Vec::new();
     let mut clients: Vec<ClientResult> = Vec::new();
     let mut errs: Vec<String> = Vec::new();
+    let mut parts_ledgers: Vec<(ClientId, CreatedLedger)> = Vec::new();
+    let mut parts_failed = false;
+    // The record as it stands while clients come out: each client that is out
+    // is saved as gone at once, so a retry after a partial failure never meets
+    // a user's file at the path of a client already removed.
+    let mut remaining = rec.clone();
+    let progress = |done: ClientId, remaining: &mut MarketPluginRecord| {
+        remaining.clients.retain(|x| x.client != done);
+        let _ = save_plugin(ctx.conn, &row.item.state, remaining);
+    };
 
     // Last client first.
     for c in rec.clients.iter().rev() {
-        let r = if is_claude(c) {
+        let r = if c.delivery == Delivery::Parts {
+            // Translated files first, hash-checked; an edited one is set aside.
+            let mut l = load_client_ledger(ctx.conn, c.client);
+            let mut mine: Vec<String> = Vec::new();
+            let res = remove_client_parts(home, data_root(state), c, &mut l, &mut mine);
+            let _ = save_client_ledger(ctx.conn, c.client, &l);
+            parts_ledgers.push((c.client, l.clone()));
+            let note = kept_note(home, &mine);
+            set_aside.extend(mine);
+            match res {
+                Ok(()) => {
+                    progress(c.client, &mut remaining);
+                    // The client is out of the record: settle its ledger now,
+                    // so a failure further on does not leave its row behind.
+                    settle_client_ledger(ctx.conn, c.client, &l);
+                    client_result(
+                        c.client,
+                        "removed",
+                        None,
+                        format!("Removed from {}.{note}", client_label(c.client)),
+                        Vec::new(),
+                    )
+                }
+                Err(e) => {
+                    parts_failed = true;
+                    errs.push(e.clone());
+                    client_result(c.client, "failed", None, mask(home, &e), Vec::new())
+                }
+            }
+        } else if is_claude(c) {
             match remove_native(home, c, &mut ledger, &mut set_aside) {
-                Ok(()) => client_result(
-                    c.client,
-                    "removed",
-                    None,
-                    "Removed from Claude Code.",
-                    Vec::new(),
-                ),
+                Ok(()) => {
+                    let _ = save_ledger(ctx.conn, &ledger);
+                    progress(c.client, &mut remaining);
+                    client_result(
+                        c.client,
+                        "removed",
+                        None,
+                        "Removed from Claude Code.",
+                        Vec::new(),
+                    )
+                }
                 Err(e) => {
                     errs.push(e.clone());
                     client_result(c.client, "failed", None, mask(home, &e), Vec::new())
@@ -1391,7 +2224,7 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     clients.sort_by_key(|c| ClientId::ALL.iter().position(|a| *a == c.client));
     let _ = save_ledger(ctx.conn, &ledger);
     let (part_errs, kept_parts) = remove_parts(
-        &ctx,
+        ctx,
         &row.item.id,
         &with_parts_on_disk(ctx.conn, &row.item.id, &rec.shared_skills),
     );
@@ -1408,9 +2241,17 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
         }
     }
     errs.extend(part_errs);
+    // Scenery's copy of the plugin goes once every parts client is out.
+    if !parts_failed {
+        if let Some(st) = &rec.store {
+            if let Err(e) = drop_store(home, data_root(state), st, &mut set_aside) {
+                errs.push(format!("{e:#}"));
+            }
+        }
+    }
     if errs.is_empty() {
         if let Err(e) = release_if_unused(
-            &ctx,
+            ctx,
             &rec.marketplace,
             &row.item.id,
             &mut ledger,
@@ -1436,6 +2277,10 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
     }
     let _ = local_state::delete(ctx.conn, &row.item.id);
     settle_ledger(ctx.conn, &ledger);
+    for (c, l) in &parts_ledgers {
+        settle_client_ledger(ctx.conn, *c, l);
+    }
+    prune_market_dirs(data_root(state));
     let mut r = MarketResult::new(
         item_id,
         MarketOutcome::Uninstalled,
@@ -1464,6 +2309,8 @@ pub fn uninstall_market_plugin(state: &AppState, home: &Path, item_id: &str) -> 
 /// [`PluginRestore::marketplaces`] and [`PluginRestore::finish`].
 pub(super) struct PluginRestore {
     ledger: CreatedLedger,
+    /// The ledgers of parts clients, loaded when a plugin of theirs is restored.
+    parts_ledgers: std::collections::BTreeMap<String, (ClientId, CreatedLedger)>,
     /// Marketplaces a plugin that could not be removed still lives in.
     held: BTreeSet<String>,
     /// A record could not be undone: the records that name what is left stay.
@@ -1472,7 +2319,7 @@ pub(super) struct PluginRestore {
 
 /// Finish or undo what an interrupted install or update left (the same
 /// recovery every command runs). One `(row id, why)` per row it could not undo.
-pub(super) fn recover_for_restore(ctx: &Locked) -> Vec<(String, String)> {
+pub(super) fn recover_for_restore(ctx: &Locked) -> Recovered {
     recover_plugins(ctx)
 }
 
@@ -1480,6 +2327,7 @@ impl PluginRestore {
     pub(super) fn new(ctx: &Locked) -> Self {
         Self {
             ledger: load_ledger(ctx.conn),
+            parts_ledgers: std::collections::BTreeMap::new(),
             held: BTreeSet::new(),
             failed: false,
         }
@@ -1532,6 +2380,38 @@ impl PluginRestore {
                 }
             }
             let _ = save_ledger(ctx.conn, &self.ledger);
+            // Parts clients: translated files (parked copies included) come
+            // out hash-checked, an edited one is set aside, then the store.
+            // When Claude Code's copy could not come out, the plugin stays whole:
+            // its translated files, parked copies and store are left for the
+            // next run.
+            let native_ok = errs.is_empty();
+            let mut parts_failed = !native_ok;
+            for c in rec
+                .clients
+                .iter()
+                .rev()
+                .filter(|c| native_ok && c.delivery == Delivery::Parts)
+            {
+                let entry = self
+                    .parts_ledgers
+                    .entry(client_word(c.client))
+                    .or_insert_with(|| (c.client, load_client_ledger(ctx.conn, c.client)));
+                let r =
+                    remove_client_parts(ctx.home, data_root(ctx.state), c, &mut entry.1, &mut mine);
+                let _ = save_client_ledger(ctx.conn, c.client, &entry.1);
+                if let Err(e) = r {
+                    parts_failed = true;
+                    errs.push(e);
+                }
+            }
+            if !parts_failed {
+                if let Some(st) = &rec.store {
+                    if let Err(e) = drop_store(ctx.home, data_root(ctx.state), st, &mut mine) {
+                        errs.push(format!("{e:#}"));
+                    }
+                }
+            }
             let shown: Vec<String> = mine.iter().map(|p| tilde(ctx.home, Path::new(p))).collect();
             set_aside.extend(shown.iter().cloned());
             if !errs.is_empty() {
@@ -1629,6 +2509,37 @@ impl PluginRestore {
         {
             let _ = save_ledger(ctx.conn, &self.ledger);
         }
+        for (client, ledger) in self.parts_ledgers.values() {
+            if !self.failed && !any_failed && !parts_records_remain(ctx.conn, *client) {
+                let _ = local_state::delete(ctx.conn, &client_ledger_id(*client));
+            } else {
+                let _ = save_client_ledger(ctx.conn, *client, ledger);
+            }
+        }
+        // A client ledger no record of that client needs any more (its row
+        // outlived the records, e.g. after a crash) goes too: its recorded
+        // folders when empty, then the row.
+        if !self.failed && !any_failed {
+            let stray: Vec<(ClientId, String)> = local_state::list(ctx.conn)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.kind == KIND_LEDGER)
+                .filter_map(|r| {
+                    let c = ClientId::ALL
+                        .iter()
+                        .copied()
+                        .find(|c| client_ledger_id(*c) == r.id)?;
+                    Some((c, r.id))
+                })
+                .filter(|(c, _)| *c != ClientId::ClaudeCode && !parts_records_remain(ctx.conn, *c))
+                .collect();
+            for (c, id) in stray {
+                let mut l = load_client_ledger(ctx.conn, c);
+                sweep_ledger_dirs(ctx.home, &mut l);
+                let _ = local_state::delete(ctx.conn, &id);
+            }
+        }
+        prune_market_dirs(data_root(ctx.state));
         let dirs = shared_dirs(ctx.conn);
         remove_dirs_if_empty(&dirs);
         if !any_failed {
@@ -1697,10 +2608,15 @@ pub(super) fn update_with(
         Err(r) => return *r,
     };
     let ctx = ready.locked(state, home);
-    if let Some(r) = recovery_failure(&ctx, &desc.item_id, &row_id, &recover_plugins(&ctx)) {
+    let recovered = recover_plugins(&ctx);
+    if let Some(mut r) = recovery_failure(&ctx, &desc.item_id, &row_id, &recovered.failed) {
+        // What recovery already set aside is still the user's to know about.
+        r.message.push_str(&recovered.note(home));
         return r;
     }
-    update_locked_plugin(&ctx, req, &row_id, hooks)
+    let mut r = update_locked_plugin(&ctx, req, &row_id, hooks);
+    r.message.push_str(&recovered.note(home));
+    r
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1725,6 +2641,13 @@ fn update_locked_plugin(
             desc,
             MarketOutcome::NotSupported,
             "Turn it on first, then update.",
+        );
+    }
+    if partly_turned_off(&row.rec) {
+        return result_of(
+            desc,
+            MarketOutcome::NotSupported,
+            partly_off_message(&row.rec, "update"),
         );
     }
     let mut rec = row.rec.clone();
@@ -1794,6 +2717,7 @@ fn update_locked_plugin(
             shared_taken: &inputs.shared_taken,
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: Some(&rec),
+            source: Some(&staging.0),
         },
     );
     let mut results: Vec<ClientResult> = Vec::new();
@@ -2100,6 +3024,20 @@ fn update_locked_plugin(
             .iter_mut()
             .filter(|c| c.client != ClientId::ClaudeCode)
         {
+            if c.delivery == Delivery::Parts {
+                // Its translated files are updated below; a failed shared
+                // skill update fails the client here.
+                if let Some(why) = &skill_error {
+                    results.push(client_result(
+                        c.client,
+                        "failed",
+                        None,
+                        format!("Could not update the plugin's skills: {}", m(why)),
+                        Vec::new(),
+                    ));
+                }
+                continue;
+            }
             if let Some(p) = plan.clients.iter().find(|p| p.client == c.client) {
                 c.skipped = skipped_parts(p);
             }
@@ -2122,11 +3060,35 @@ fn update_locked_plugin(
             results.push(res);
         }
     }
+
+    // The parts clients' translated files.
+    let mut parts_problem: Option<String> = None;
+    let mut keep_adding = false;
+    if skill_error.is_none() {
+        match update_parts_clients(
+            ctx,
+            desc,
+            &plan,
+            &staging.0,
+            &mut rec,
+            hooks,
+            &mut results,
+            &mut note,
+        ) {
+            Ok(()) => {}
+            Err(PartsUpdateStop::Crash) => return crashed(desc),
+            Err(PartsUpdateStop::Problem(why)) => parts_problem = Some(why),
+            Err(PartsUpdateStop::Stuck(why)) => {
+                parts_problem = Some(why);
+                keep_adding = true;
+            }
+        }
+    }
     results.sort_by_key(|c| ClientId::ALL.iter().position(|a| *a == c.client));
 
     // The record catches up only when everything worked, so a failed part is
     // tried again by the next update.
-    let problem = skill_error.clone().or(claude_problem);
+    let problem = skill_error.clone().or(claude_problem).or(parts_problem);
     if problem.is_none() {
         rec.version = desc.version.clone();
         rec.provenance = new_prov;
@@ -2135,7 +3097,9 @@ fn update_locked_plugin(
         rec.provenance.update_backups = new_prov.update_backups;
         rec.provenance.edited_backups = new_prov.edited_backups;
     }
-    rec.adding = None;
+    if !keep_adding {
+        rec.adding = None;
+    }
     rec.installed_fingerprint =
         live_trees(conn, home, Some(state.root_dir.as_std_path()), &rec, row_id).hash;
     let saved = save_plugin(conn, "managed", &rec);
@@ -2153,6 +3117,353 @@ fn update_locked_plugin(
     r.findings = findings;
     r.clients = results;
     r
+}
+
+enum PartsUpdateStop {
+    #[cfg_attr(not(test), allow(dead_code))]
+    Crash,
+    /// Something is left half done: `adding` stays in the record so the next
+    /// command takes the parts clients and the store out whole.
+    Stuck(String),
+    Problem(String),
+}
+
+/// Test-only marker the parts engine uses for a simulated crash.
+#[cfg(test)]
+const ENGINE_CRASH: &str = "injected crash";
+
+/// Update every parts client of `rec` to the staged plugin, all or nothing as
+/// a group with Scenery's own copy of the plugin: the record names the clients
+/// (`adding`) before the copy is touched, the old copy is kept (copied, so the
+/// live one is only ever replaced by `write_store`'s swap), every client is
+/// updated but not made final, and only when all of them worked do the old
+/// files go. On any failure the clients already updated are rolled back and the
+/// old copy of the plugin is put back. A turned-off client is a problem
+/// (nothing is changed), never a silent skip. Results are added to `results`.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn update_parts_clients(
+    ctx: &Locked,
+    desc: &PluginDescription,
+    plan: &PluginPlan,
+    staged: &Path,
+    rec: &mut MarketPluginRecord,
+    hooks: &PluginHooks,
+    results: &mut Vec<ClientResult>,
+    note: &mut String,
+) -> Result<(), PartsUpdateStop> {
+    let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
+    let m = |s: &str| mask(home, s);
+    let marketplace = rec.marketplace.clone();
+    let off: Vec<&ClientRecord> = rec
+        .clients
+        .iter()
+        .filter(|c| c.delivery == Delivery::Parts && (!c.enabled || !c.parked.is_empty()))
+        .collect();
+    if !off.is_empty() {
+        for c in &off {
+            results.push(client_result(
+                c.client,
+                "skipped",
+                Some("turned_off"),
+                format!(
+                    "It is turned off in {}, so it was not updated. Turn it on first.",
+                    client_label(c.client)
+                ),
+                c.skipped.clone(),
+            ));
+        }
+        return Err(PartsUpdateStop::Problem(
+            "a client of this plugin is turned off".into(),
+        ));
+    }
+    let active: Vec<ClientId> = rec
+        .clients
+        .iter()
+        .filter(|c| c.delivery == Delivery::Parts)
+        .map(|c| c.client)
+        .collect();
+    if active.is_empty() {
+        return Ok(());
+    }
+    let crash_at = |step: u8| (hooks.store_step)(step);
+
+    // The record names the clients before anything is touched: a crash from
+    // here on is undone by recovery (every parts client of the update comes
+    // out, and with the last one the store).
+    rec.adding = Some(Adding {
+        clients: active.clone(),
+        skills: Vec::new(),
+    });
+    if let Err(e) = save_plugin(conn, "managed", rec) {
+        rec.adding = None;
+        let why = format!("Could not record the update: {e:#}");
+        for c in &active {
+            results.push(client_result(*c, "failed", None, m(&why), Vec::new()));
+        }
+        return Err(PartsUpdateStop::Problem(why));
+    }
+    if crash_at(0) {
+        return Err(PartsUpdateStop::Crash);
+    }
+
+    // Scenery's copy: the old one is copied aside, the new one swapped in.
+    let scratch = market_tmp(state);
+    let dest = plugin_store(data_root(state), &marketplace, &desc.name);
+    let new_copy = scratch.join(format!("new-store-{}", unique_token()));
+    let old_keep = scratch.join(format!("old-store-{}", unique_token()));
+    let old_store = rec.store.clone();
+    let mut kept_old = false;
+    let swap = (|| -> anyhow::Result<Option<WrittenPath>> {
+        copy_tree(staged, &new_copy).context("could not copy the plugin")?;
+        if fs::symlink_metadata(&dest).is_ok() {
+            copy_tree(&dest, &old_keep).context("could not keep the old plugin copy")?;
+            kept_old = true;
+        }
+        if crash_at(1) {
+            return Ok(None);
+        }
+        let w = write_store(data_root(state), &marketplace, &desc.name, &new_copy)?;
+        Ok(Some(w))
+    })();
+    let new_store = match swap {
+        Ok(Some(w)) => w,
+        Ok(None) => return Err(PartsUpdateStop::Crash),
+        Err(e) => {
+            let _ = remove_any(&new_copy);
+            let _ = remove_any(&old_keep);
+            rec.adding = None;
+            let _ = save_plugin(conn, "managed", rec);
+            let why = format!("Could not store the new plugin copy: {e:#}");
+            for c in &active {
+                results.push(client_result(*c, "failed", None, m(&why), Vec::new()));
+            }
+            return Err(PartsUpdateStop::Problem(why));
+        }
+    };
+    // The old copy of the plugin back in place: the same atomic swap as the
+    // way in, which keeps the new copy when it fails. `old_keep` is only
+    // deleted once that worked.
+    let put_back = || -> Result<(), String> {
+        if (hooks.put_back_fails)() {
+            return Err("injected failure".into());
+        }
+        if kept_old {
+            write_store(data_root(state), &marketplace, &desc.name, &old_keep)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        } else {
+            // There was no copy before: the new one goes.
+            remove_any(&dest).map_err(|e| format!("{e:#}"))
+        }
+    };
+    rec.store = Some(new_store);
+    if crash_at(2) {
+        return Err(PartsUpdateStop::Crash);
+    }
+
+    struct Done {
+        client: ClientId,
+        ix: usize,
+        old: ClientRecord,
+        old_ledger: CreatedLedger,
+        new_ledger: CreatedLedger,
+        undo: UpdateUndo,
+    }
+    let mut done: Vec<Done> = Vec::new();
+    let mut problem: Option<String> = None;
+    for client in &active {
+        let client = *client;
+        let (Some(spec), Some(ix)) = (
+            parts_client(client),
+            rec.clients.iter().position(|c| c.client == client),
+        ) else {
+            continue;
+        };
+        let Some(cplan) = plan.clients.iter().find(|p| p.client == client) else {
+            continue;
+        };
+        let old = rec.clients[ix].clone();
+        let old_ledger = load_client_ledger(conn, client);
+        let h = hooks.parts.clone();
+        let phooks = PartsHooks {
+            after_file: Box::new(move |i| h(client, i)),
+        };
+        let pctx = PartsCtx {
+            home,
+            data_root: data_root(state),
+            tree: staged,
+            ledger: &old_ledger,
+            hooks: &phooks,
+        };
+        let base = rec.clone();
+        let r = update_parts_deferred(
+            &pctx,
+            spec,
+            desc,
+            cplan,
+            &old,
+            &scratch,
+            &mut |r: &ClientRecord, l: &CreatedLedger| {
+                let tx = conn.unchecked_transaction()?;
+                save_plugin(&tx, "managed", &with_client(&base, r))?;
+                save_client_ledger(&tx, client, l)?;
+                tx.commit()?;
+                Ok(())
+            },
+        );
+        match r {
+            Ok((nrec, new_ledger, undo)) => {
+                rec.clients[ix] = nrec;
+                done.push(Done {
+                    client,
+                    ix,
+                    old,
+                    old_ledger,
+                    new_ledger,
+                    undo,
+                });
+            }
+            #[cfg(test)]
+            Err(e) if e == ENGINE_CRASH => return Err(PartsUpdateStop::Crash),
+            Err(e) => {
+                // The engine put this client back: its old record is right.
+                let _ = save_client_ledger(conn, client, &old_ledger);
+                let turned_off = e == UPDATE_TURNED_OFF;
+                results.push(client_result(
+                    client,
+                    if turned_off { "skipped" } else { "failed" },
+                    turned_off.then_some("turned_off"),
+                    if turned_off {
+                        "It is turned off, so it was not updated. Turn it on first.".to_string()
+                    } else {
+                        m(&e)
+                    },
+                    old.skipped.clone(),
+                ));
+                problem = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(why) = problem {
+        // All or nothing: the clients already updated go back too, then the
+        // old copy of the plugin.
+        let failing = results
+            .last()
+            .map_or("a client", |r| client_label(r.client));
+        let mut rolled: Vec<(ClientId, ClientRecord)> = Vec::new();
+        let mut unplaced: Vec<(ClientId, Vec<String>)> = Vec::new();
+        for d in done.into_iter().rev() {
+            let stuck_files = d.undo.rollback();
+            if !stuck_files.is_empty() {
+                unplaced.push((d.client, stuck_files));
+            }
+            rec.clients[d.ix] = d.old.clone();
+            let _ = save_client_ledger(conn, d.client, &d.old_ledger);
+            rolled.push((d.client, d.old));
+        }
+        if !unplaced.is_empty() {
+            // Some old files could not go back: the record keeps `adding`, so
+            // the next command takes these clients out whole and Finish
+            // install adds them back.
+            let msg = format!(
+                "{why} Some files of the old version could not be put back, so the next Scenery command takes the plugin out of these clients; install it again afterwards."
+            );
+            for (client, old) in rolled {
+                let left = unplaced.iter().find(|(c, _)| *c == client);
+                results.push(client_result(
+                    client,
+                    "failed",
+                    None,
+                    match left {
+                        Some((_, files)) => m(&format!(
+                            "Not updated: {failing} could not be updated ({why}), and these files could not be put back: {}. The next Scenery command takes it out of {}.",
+                            files.join(", "),
+                            client_label(client)
+                        )),
+                        None => format!(
+                            "{} was put back as it was, but another client could not be; the next Scenery command takes it out.",
+                            client_label(client)
+                        ),
+                    },
+                    old.skipped.clone(),
+                ));
+            }
+            let _ = save_plugin(conn, "managed", rec);
+            return Err(PartsUpdateStop::Stuck(msg));
+        }
+        match put_back() {
+            Ok(()) => {
+                rec.store = old_store;
+                for (client, old) in rolled {
+                    results.push(client_result(
+                        client,
+                        "failed",
+                        None,
+                        format!(
+                            "Not updated: {failing} could not be updated ({}), so {} was put back as it was.",
+                            m(&why),
+                            client_label(client)
+                        ),
+                        old.skipped.clone(),
+                    ));
+                }
+                let _ = remove_any(&old_keep);
+                rec.adding = None;
+                return match save_plugin(conn, "managed", rec) {
+                    Ok(()) => Err(PartsUpdateStop::Problem(why)),
+                    Err(e) => Err(PartsUpdateStop::Stuck(format!(
+                        "{why} The update was undone but Scenery could not record that ({e:#}); its next command finishes the clean-up."
+                    ))),
+                };
+            }
+            Err(e) => {
+                // The old copy could not go back: leave the record naming
+                // the clients, so the next command takes them and the new
+                // copy out whole. `old_keep` stays.
+                let msg = format!(
+                    "{why} The old copy of the plugin could not be put back ({e}), so the next Scenery command removes it from these clients; install it again afterwards."
+                );
+                for (client, old) in rolled {
+                    results.push(client_result(
+                        client,
+                        "failed",
+                        None,
+                        format!(
+                            "{} was put back as it was, but the plugin's own copy could not be; the next Scenery command takes it out.",
+                            client_label(client)
+                        ),
+                        old.skipped.clone(),
+                    ));
+                }
+                let _ = save_plugin(conn, "managed", rec);
+                return Err(PartsUpdateStop::Stuck(msg));
+            }
+        }
+    }
+    // Every client worked: the update is final.
+    let mut set_aside: Vec<String> = Vec::new();
+    for d in done {
+        let mut ledger = d.new_ledger;
+        d.undo.commit(&mut ledger, &mut set_aside);
+        let _ = save_client_ledger(conn, d.client, &ledger);
+        results.push(parts_result(&rec.clients[d.ix], "Updated"));
+    }
+    note.push_str(&kept_note(home, &set_aside));
+    let _ = remove_any(&old_keep);
+    rec.adding = None;
+    if let Err(e) = save_plugin(conn, "managed", rec) {
+        // `adding` is still in the saved record, so the next command takes
+        // the parts clients out; say so.
+        rec.adding = Some(Adding {
+            clients: active.clone(),
+            skills: Vec::new(),
+        });
+        return Err(PartsUpdateStop::Stuck(format!(
+            "The files were updated but Scenery could not record it ({e:#}); its next command takes the plugin out of those clients, so install it again afterwards."
+        )));
+    }
+    Ok(())
 }
 
 /// Back up the plugin folder in the marketplace through the restore journal.
@@ -2191,7 +3502,24 @@ pub fn set_market_plugin_enabled(
         Err(r) => return fail(r.message),
     };
     let ctx = ready.locked(state, home);
-    let failed = recover_plugins(&ctx);
+    let interrupted = interrupted_install_name(&ctx, row_id);
+    let recovered = recover_plugins(&ctx);
+    let mut r = set_enabled_locked(&ctx, row_id, on, &recovered.failed);
+    if let (Some(name), true) = (&interrupted, r.result == LocalOutcome::NotFound) {
+        r.message = undone_message(name, if on { "turn on" } else { "turn off" });
+    }
+    r.message.push_str(&recovered.note(home));
+    r
+}
+
+fn set_enabled_locked(
+    ctx: &Locked,
+    row_id: &str,
+    on: bool,
+    failed: &[(String, String)],
+) -> LocalResult {
+    let (state, home) = (ctx.state, ctx.home);
+    let fail = |m: String| LocalResult::new(row_id, LocalOutcome::Failed, m);
     let own = find_plugin(ctx.conn, row_id).map(|r| r.item.id);
     if let Some((_, why)) = failed
         .iter()
@@ -2227,20 +3555,82 @@ pub fn set_market_plugin_enabled(
         match (state_now.as_deref(), on) {
             (Some("disabled"), false) | (Some("managed"), true) => {}
             // A folder the user deleted by hand has nothing to move.
-            (Some("managed"), false) | (Some("disabled"), true) if tree_missing(&ctx, &slug) => {}
+            (Some("managed"), false) | (Some("disabled"), true) if tree_missing(ctx, &slug) => {}
             (Some("managed"), false) => {
-                let r = run_command_locked(&ctx, &id, toggle::disable);
+                let r = run_command_locked(ctx, &id, toggle::disable);
                 if r.result != LocalOutcome::Disabled {
                     errs.push(format!("{slug}: {}", r.message));
                 }
             }
             (Some("disabled"), true) => {
-                let r = run_command_locked(&ctx, &id, toggle::enable);
+                let r = run_command_locked(ctx, &id, toggle::enable);
                 if r.result != LocalOutcome::Enabled {
                     errs.push(format!("{slug}: {}", r.message));
                 }
             }
             _ => errs.push(format!("{slug}: the skill is missing")),
+        }
+    }
+    // The translated files of a parts client move out of (or back into) the
+    // client; the record is saved before every move.
+    let plugin_key = format!("{}@{}", rec.name, rec.marketplace);
+    let current = row.item.state.clone();
+    let mut left_notes: Vec<String> = Vec::new();
+    for ix in 0..rec.clients.len() {
+        if rec.clients[ix].delivery != Delivery::Parts {
+            continue;
+        }
+        let client = rec.clients[ix].client;
+        let mut crec = rec.clients[ix].clone();
+        let mut ledger = load_client_ledger(ctx.conn, client);
+        let base = rec.clone();
+        // Turn on: a file whose place now holds something of the user's stays
+        // parked (and recorded, so uninstall and restore still handle it); the
+        // rest goes back.
+        let mut left_out: Vec<crate::market::adapters::Parked> = Vec::new();
+        if on {
+            let (stay, go): (Vec<_>, Vec<_>) = crec
+                .parked
+                .drain(..)
+                .partition(|k| fs::symlink_metadata(&k.file.path).is_ok());
+            crec.parked = go;
+            left_out = stay;
+        }
+        let pending_left = left_out.clone();
+        let r = set_parts_enabled(
+            home,
+            data_root(state),
+            &plugin_key,
+            &mut crec,
+            &mut ledger,
+            &mut |r: &ClientRecord, l: &CreatedLedger| {
+                let mut r = r.clone();
+                r.parked.extend(pending_left.iter().cloned());
+                let tx = ctx.conn.unchecked_transaction()?;
+                save_plugin(&tx, &current, &with_client(&base, &r))?;
+                save_client_ledger(&tx, client, l)?;
+                tx.commit()?;
+                Ok(())
+            },
+            on,
+        );
+        match r {
+            Ok(()) => {
+                for k in &left_out {
+                    left_notes.push(format!(
+                        "{} left out {} ({}): something of yours is already there",
+                        client_label(client),
+                        k.file.part.as_deref().unwrap_or("a file"),
+                        tilde(home, Path::new(&k.file.path))
+                    ));
+                }
+                crec.parked.extend(left_out);
+                rec.clients[ix] = crec;
+            }
+            Err(e) => {
+                // What the engine left is saved; the record stays as it was.
+                errs.push(format!("{}: {e}", client_label(client)));
+            }
         }
     }
     if !errs.is_empty() {
@@ -2251,7 +3641,11 @@ pub fn set_market_plugin_enabled(
             mask(home, &errs.join(" "))
         ));
     }
-    for c in &mut rec.clients {
+    for c in rec
+        .clients
+        .iter_mut()
+        .filter(|c| c.delivery != Delivery::Parts)
+    {
         c.enabled = on;
     }
     if let Err(e) = save_plugin(ctx.conn, if on { "managed" } else { "disabled" }, &rec) {
@@ -2260,12 +3654,26 @@ pub fn set_market_plugin_enabled(
             mask(home, &format!("{e:#}"))
         ));
     }
+    prune_market_dirs(data_root(state));
     if on {
-        LocalResult::new(
-            row_id,
-            LocalOutcome::On,
-            format!("Turned {} on in every client.", rec.name),
-        )
+        // Never claim "every client" while a file is still parked.
+        if left_notes.is_empty() {
+            for c in rec.clients.iter().filter(|c| !c.parked.is_empty()) {
+                left_notes.push(format!(
+                    "{} still has files set aside",
+                    client_label(c.client)
+                ));
+            }
+        }
+        let mut msg = format!("Turned {} on in every client.", rec.name);
+        if !left_notes.is_empty() {
+            msg = format!(
+                "Turned {} on, except: {}. Move it, then turn the plugin off and on again.",
+                rec.name,
+                left_notes.join("; ")
+            );
+        }
+        LocalResult::new(row_id, LocalOutcome::On, msg)
     } else {
         LocalResult::new(
             row_id,

@@ -1010,6 +1010,113 @@ mod plugins {
         assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
     }
 
+    fn codex_agent(w: &World) -> PathBuf {
+        w.env.home.join(".codex/agents/proof-agent.toml")
+    }
+
+    #[test]
+    fn restore_removes_codex_parts_and_sets_aside_edits() {
+        let w = World::new(&[".claude", ".codex"]);
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        assert!(codex_agent(&w).is_file());
+        let mut text = fs::read_to_string(codex_agent(&w)).unwrap();
+        text.push_str("# my note\n");
+        fs::write(codex_agent(&w), &text).unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(
+            w.result(&rep, &pid("scn-proof", M)).result,
+            LocalOutcome::Removed
+        );
+        assert!(!codex_agent(&w).exists());
+        assert!(!w.env.home.join(".codex/agents").exists());
+        assert!(!w.env.agents("scn-proof-proof-cmd").exists());
+        // The edited agent is kept whole, and listed.
+        assert!(
+            texts(&w.env.home.join("Scenery-restored")).contains(&text),
+            "{:?}",
+            rep.set_aside
+        );
+        assert!(!rep.set_aside.is_empty());
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        assert!(!w.env.root().join("market/plugins").exists());
+        assert_eq!(
+            without_restored(snapshot(&w.env.home)),
+            without_restored(before)
+        );
+    }
+
+    #[test]
+    fn restore_of_disabled_plugin_removes_parked_parts() {
+        let w = World::new(&[".claude", ".codex"]);
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        let id = pid("scn-proof", M);
+        let off = set_market_plugin_enabled(&w.env.state, &w.env.home, &id, false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        assert!(!codex_agent(&w).exists());
+        // The user edits the parked copy while the plugin is off.
+        let installs = super::market_plugin::market_plugin_installs(&w.env.conn());
+        let agent_copy = installs[0]
+            .record
+            .clients
+            .iter()
+            .flat_map(|c| c.parked.iter())
+            .map(|p| PathBuf::from(&p.at))
+            .find(|p| p.extension().is_some_and(|x| x == "toml"))
+            .unwrap();
+        let mut text = fs::read_to_string(&agent_copy).unwrap();
+        text.push_str("# edited while off\n");
+        fs::write(&agent_copy, &text).unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert!(
+            texts(&w.env.home.join("Scenery-restored")).contains(&text),
+            "{:?}",
+            rep.set_aside
+        );
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        assert!(!w.env.root().join("market/plugins").exists());
+        assert_eq!(
+            without_restored(snapshot(&w.env.home)),
+            without_restored(before)
+        );
+    }
+
+    #[test]
+    fn restore_with_four_clients_leaves_the_home_as_it_was() {
+        let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        for p in [
+            ".codex/agents/proof-agent.toml",
+            ".cursor/commands/proof-cmd.md",
+            ".cursor/agents/proof-agent.md",
+            ".gemini/commands/scn-proof/proof-cmd.toml",
+            ".gemini/agents/proof-agent.md",
+        ] {
+            assert!(w.env.home.join(p).is_file(), "{p}");
+        }
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(snapshot(&w.env.home), before);
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+        assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+    }
+
     #[test]
     fn restore_after_a_part_folder_was_deleted_by_hand() {
         let w = World::new(&[".codex"]);

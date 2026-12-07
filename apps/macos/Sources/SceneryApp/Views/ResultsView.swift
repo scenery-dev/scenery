@@ -26,6 +26,7 @@ struct ResultsView: View {
                             onUninstall: { ids in Task { await model.uninstall(ids) } },
                             plan: model.currentPluginPlan, planLoading: model.pluginPlanLoading, planError: model.pluginPlanError,
                             results: model.pluginResults[catalogDetail.item.id] ?? [],
+                            resultsAfterUpdate: model.pluginResultsAfterUpdate[catalogDetail.item.id] ?? false,
                             cardAction: model.pluginCardAction,
                             onRunPluginAction: { action in Task { await model.runPluginCardAction(action) } }) {
                             if let error = model.error { RootView.errorBanner(model, error) }

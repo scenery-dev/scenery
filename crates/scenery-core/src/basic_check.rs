@@ -421,19 +421,22 @@ fn check_tree_with(root: &Path, full: bool) -> CheckResult {
         capped,
         ..
     } = walk_tree(root, full);
-    check_listed(&files, &[], skipped, capped)
+    check_listed(&files, &[], skipped, capped, false)
 }
 
 /// Check exactly these files (`(path shown in findings, path on disk)`) with
 /// the tree check's limits, plus each `(name, command line)` as an MCP
-/// command. Used where the set of files is not a folder.
+/// command. Used where the set of files is not a folder. The files are named
+/// by records, so each is opened without following a link and without
+/// blocking, and only a regular file is read (a FIFO or link swapped in
+/// reads as skipped).
 pub fn check_files(
     files: &[(String, std::path::PathBuf)],
     commands: &[(String, String)],
 ) -> CheckResult {
     let capped = files.len() > MAX_FILES_PER_ITEM;
     let files = &files[..files.len().min(MAX_FILES_PER_ITEM)];
-    check_listed(files, commands, 0, capped)
+    check_listed(files, commands, 0, capped, true)
 }
 
 fn check_listed(
@@ -441,11 +444,17 @@ fn check_listed(
     commands: &[(String, String)],
     mut skipped: usize,
     capped: bool,
+    strict: bool,
 ) -> CheckResult {
     let mut findings = Vec::new();
     let mut checked = 0;
     for (rel, path) in files {
-        let Ok(file) = fs::File::open(path) else {
+        let opened = if strict {
+            open_regular(path)
+        } else {
+            fs::File::open(path).ok()
+        };
+        let Some(file) = opened else {
             skipped += 1;
             continue;
         };
@@ -473,6 +482,20 @@ fn check_listed(
         findings.extend(check_tool_text(name, command));
     }
     finish(findings, checked, skipped, capped)
+}
+
+/// Open `path` for reading without following a link or blocking on a FIFO,
+/// and only if the opened handle is a regular file.
+fn open_regular(path: &Path) -> Option<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path).ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
 }
 
 /// MCP config entry: `check_tool_text(name, "<command> <args joined by space>")`.

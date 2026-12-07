@@ -324,7 +324,8 @@ pub fn tree_is_as_installed(home: &Path, root: Option<&Path>, m: &MarketInstall)
     survey_full(&dir).is_ok_and(|sv| sv.tree_hash == settled_view(home, m).content_hash)
 }
 
-fn valid_name(name: &str) -> bool {
+/// Phase 1's skill folder-name rule (also used for plugin command skills).
+pub fn valid_name(name: &str) -> bool {
     validate_single_component("skill name", name).is_ok() && !name.starts_with('.')
 }
 
@@ -424,7 +425,19 @@ fn install_locked_with(ctx: &Locked, req: &MarketInstallRequest, hooks: &Hooks) 
     let canonical = canonical_path(home, slug);
     let claude_link = claude_link_path(home, slug);
 
-    // The name must be free everywhere Scenery would write.
+    // The name must be free everywhere Scenery would write, and a folder a
+    // plugin owns (even one it holds turned off) is not free.
+    if !part {
+        if let Some(plugin) = super::ops::owning_plugin(conn, home, slug) {
+            return result(
+                req.item_id,
+                MarketOutcome::NameTaken,
+                format!(
+                    "The name {slug} is in use by the {plugin} plugin. Scenery left it alone and installed nothing."
+                ),
+            );
+        }
+    }
     match local_state::get(conn, &row_id(slug)) {
         Ok(Some(row)) if row.state != "removed" => {
             if market_of(&row).is_some_and(|m| m.item_id == req.item_id) {

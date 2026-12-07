@@ -17,7 +17,7 @@ use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     install_market_plugin, install_market_skill, market_installs, market_plugin_installs,
-    missing_clients, plan_inputs, uninstall_market_plugin, uninstall_market_skill,
+    missing_clients_with, plan_inputs, uninstall_market_plugin, uninstall_market_skill,
     update_market_plugin, update_market_skill, MarketInstallRequest, PluginRequest,
 };
 use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
@@ -345,7 +345,14 @@ fn read_installs(env: &MarketEnv) -> Vec<(String, InstalledInfo)> {
     };
     let plugins = market_plugin_installs(&conn).into_iter().map(|p| {
         // Present clients (their folder exists) that hold no record of it.
-        let missing: Vec<String> = missing_clients(&env.home, &conn, &p)
+        // A skills-only record of a client that now takes parts is offered
+        // Finish install only when a fresh plan would deliver something new.
+        let fresh = || {
+            let sources = store::load_sources(env.root.as_std_path()).ok()?;
+            let (src, item) = find(&sources, &p.record.provenance.item_id)?;
+            plan_core(&p.record.provenance.item_id, env, src, item).1
+        };
+        let missing: Vec<String> = missing_clients_with(&env.home, &conn, &p, &fresh)
             .iter()
             .filter_map(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_string))
             .collect();
@@ -876,6 +883,17 @@ fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
             None,
         );
     }
+    plan_core(id, env, src, item)
+}
+
+/// The plan of one plugin item from the saved snapshot. Reads only.
+fn plan_core(
+    id: &str,
+    env: &MarketEnv,
+    src: &StoredSource,
+    item: &CatalogItem,
+) -> (MarketResult, Option<PluginPlan>) {
+    use MarketOutcome::*;
     let snapshot = store::snapshot_dir(env.root.as_std_path(), &src.id, &src.commit);
     let planned = describe(&snapshot, src, item)
         .map_err(|e| format!("{e:?}"))
@@ -904,11 +922,15 @@ fn plan_one(id: &str, env: &MarketEnv) -> (MarketResult, Option<PluginPlan>) {
         .then(|| scenery_core::state::open_read_only_no_new_files(&db).ok())
         .flatten();
     let inputs = plan_inputs(&env.home, conn.as_ref(), &desc);
+    // The plugin's own folder in the snapshot: the same files an install
+    // stages, so a translation loses here exactly what it loses when written.
+    let source = snapshot.join(&desc.folder);
     let ctx = PlanCtx {
         home: &env.home,
         shared_taken: &inputs.shared_taken,
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: inputs.installed.as_ref(),
+        source: Some(&source),
     };
     let plan = plan_plugin(&desc, &hash, check, &ctx);
     let mut r = MarketResult::new(

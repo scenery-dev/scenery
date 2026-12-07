@@ -261,7 +261,7 @@ struct SharedPluginRowTests {
                 == [.turnOff, .remove, .finishInstall])
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         #expect(RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both).actions
-                == [.turnOn, .remove, .update, .finishInstall])
+                == [.turnOn, .remove], "the runner refuses Update and Finish install while off")
         #expect(RowPresenter.make(try pluginItem(), managementAllowed: true,
                                   market: [itemID: PluginMarketState(updateAvailable: false, missingClients: [])]).actions
                 == [.turnOff, .remove])
@@ -295,7 +295,7 @@ struct SharedPluginRowTests {
     @Test func detail_shows_client_lines_and_parts_instead_of_installed_in() throws {
         let d = try #require(DetailPresenter.make(copies: [try pluginItem()], managementAllowed: true))
         #expect(d.installedIn.isEmpty)
-        #expect(d.clientLines.map(\.id) == [.claudeCode] && d.clientLines[0].status == Copy.text(.planInstalled))
+        #expect(d.clientLines.map(\.id) == [.claudeCode, .codex] && d.clientLines[0].status == Copy.text(.planInstalled))
         // The catalog page's order: Commands, Agents, Skills, Hooks, MCP servers.
         #expect(d.parts.map(\.label) == [Copy.text(.pluginPartsCommands), Copy.text(.pluginPartsAgents),
                                          Copy.text(.pluginPartKindSkills), Copy.text(.pluginPartsHooks), Copy.text(.pluginPartsMcp)])

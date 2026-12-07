@@ -209,6 +209,11 @@ public enum RowPresenter {
         }
     }
 
+    /// A market plugin that is turned off, wholly or in any one client (judged from the item's own data).
+    static func isOffAnywhere(_ item: InventoryItem) -> Bool {
+        item.state == .disabled || item.clients?.contains { !$0.enabled } == true
+    }
+
     /// A whole plugin Scenery installed from a repository: one row for every client.
     static func isSharedPlugin(_ item: InventoryItem) -> Bool { item.kind == .plugin && item.client == "shared" }
 
@@ -238,7 +243,8 @@ public enum RowPresenter {
                 case .disabled: acts = [.turnOn, .remove]
                 case .unmanaged, .synced, .unknown: return []
                 }
-                if let state = item.source.flatMap({ market[$0.itemId] }) {
+                // The runner refuses Update and Finish install while the plugin is off in any client.
+                if !isOffAnywhere(item), let state = item.source.flatMap({ market[$0.itemId] }) {
                     if state.updateAvailable { acts.append(.update) }
                     if !state.missingClients.isEmpty { acts.append(.finishInstall) }
                 }

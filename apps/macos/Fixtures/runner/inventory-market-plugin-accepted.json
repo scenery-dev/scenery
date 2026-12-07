@@ -35,16 +35,34 @@
         },
         {
           "client": "codex",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "grabber",
+              "note": null,
+              "reason": null
+            }
+          ],
           "enabled": true,
-          "path": "~/.agents/skills",
-          "result": "partial",
+          "path": "~/.codex",
+          "result": "installed",
           "skipped": []
         },
         {
           "client": "cursor",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "grabber",
+              "note": null,
+              "reason": null
+            }
+          ],
           "enabled": true,
-          "path": "~/.agents/skills",
-          "result": "partial",
+          "path": "~/.cursor",
+          "result": "installed",
           "skipped": []
         }
       ],
@@ -69,7 +87,7 @@
       "source": {
         "accepted_content_hash": "0b4a4d42bf0125c95fab6a08ae1b471255ac64a9f3da45990500391433a11c2b",
         "accepted_findings": true,
-        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
         "item_id": "market:scenery-fixtures/market-demo:plugin:risky",
         "origin": "local_market",
         "repo": "scenery-fixtures/market-demo"
@@ -78,7 +96,7 @@
     },
     {
       "check": {
-        "files_checked": 5,
+        "files_checked": 9,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",
@@ -96,15 +114,54 @@
         },
         {
           "client": "codex",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "proofread",
+              "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "translated",
+              "kind": "command",
+              "losses": [
+                {
+                  "code": "slash_name",
+                  "detail": "$writing-edit"
+                },
+                {
+                  "code": "shared_skill_visible"
+                },
+                {
+                  "code": "arguments",
+                  "detail": "text after the name is not passed in"
+                }
+              ],
+              "name": "edit",
+              "note": null,
+              "path": "~/.agents/skills/writing-edit",
+              "reason": null
+            },
+            {
+              "delivery": "translated",
+              "kind": "agent",
+              "losses": [
+                {
+                  "code": "tool_list",
+                  "detail": "shell turned off"
+                }
+              ],
+              "name": "reviewer",
+              "note": null,
+              "path": "~/.codex/agents/reviewer.toml",
+              "reason": null
+            }
+          ],
           "enabled": true,
-          "path": "~/.agents/skills",
+          "path": "~/.codex",
           "result": "partial",
           "skipped": [
-            {
-              "kind": "command",
-              "name": "edit",
-              "reason": "not_yet"
-            },
             {
               "kind": "mcp_server",
               "name": "lint",
@@ -113,7 +170,7 @@
           ]
         }
       ],
-      "content_hash": "357d479f3324e005f50c940df84ed5c0bfde2cf0ade2ac11bd347fa50a81ee0c",
+      "content_hash": "42239237ed8b7b4223bc4a4515524fb03f01bd4fe5d06c22f42285327262c00f",
       "enabled": true,
       "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
       "kind": "plugin",
@@ -121,7 +178,9 @@
       "name": "writing",
       "paid_only": false,
       "parts": {
-        "agents": [],
+        "agents": [
+          "reviewer"
+        ],
         "commands": [
           "edit"
         ],
@@ -137,7 +196,7 @@
       "protected": false,
       "source": {
         "accepted_findings": false,
-        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
         "item_id": "market:scenery-fixtures/market-demo:plugin:writing",
         "origin": "local_market",
         "repo": "scenery-fixtures/market-demo"

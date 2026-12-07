@@ -18,6 +18,10 @@ struct ClientLinesView: View {
 
 private struct ClientLineRow: View {
     let line: ClientLine
+    @State private var showAll = false
+
+    /// A plugin can have 20 commands: past this many parts the rest sit behind "Show all N".
+    private static let visibleParts = 4
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -37,6 +41,7 @@ private struct ClientLineRow: View {
                     .font(Theme.Font.small)
                     .foregroundColor(line.muted ? Theme.textMuted : Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                deliveredBlock
                 ForEach(Array(line.detail.enumerated()), id: \.offset) { _, text in
                     Text(text)
                         .font(Theme.Font.meta)
@@ -49,7 +54,64 @@ private struct ClientLineRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        // A new plan, another plugin: the list starts collapsed again.
+        .onChange(of: line.delivered) { _ in showAll = false }
+    }
+}
+
+extension ClientLineRow {
+    /// The translated parts: each a kind and name, its path in monospace (selectable, middle-truncated to two
+    /// lines: the end of a path is what tells files apart), and its loss lines wrapped under it. Normal text,
+    /// no icon. Past a few parts the rest sit behind a "Show all N" disclosure.
+    @ViewBuilder fileprivate var deliveredBlock: some View {
+        let parts = line.delivered
+        let shown = showAll ? parts : Array(parts.prefix(Self.visibleParts))
+        if !parts.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(part.headline)
+                            .font(Theme.Font.meta)
+                            .foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let path = part.path {
+                            Text(path)
+                                .font(Theme.Font.mono)
+                                .foregroundColor(Theme.text)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .help(path)
+                                .padding(.leading, 12)
+                        }
+                        ForEach(Array(part.losses.enumerated()), id: \.offset) { _, loss in
+                            Text(loss)
+                                .font(Theme.Font.meta)
+                                .foregroundColor(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 12)
+                        }
+                    }
+                }
+                if parts.count > Self.visibleParts {
+                    Button { showAll.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showAll ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .accessibilityHidden(true)
+                            Text(showAll ? Copy.text(.partsShowFewer) : Copy.format(.partsShowAll, parts.count))
+                                .font(Theme.Font.meta.weight(.medium))
+                        }
+                        .foregroundColor(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showAll ? Copy.format(.partsShowFewerFor, line.title)
+                                                : Copy.format(.partsShowAllFor, parts.count, line.title))
+                }
+            }
+        }
     }
 }
 
