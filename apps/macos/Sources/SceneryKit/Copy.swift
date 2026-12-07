@@ -91,6 +91,7 @@ public enum CopyKey: String, CaseIterable {
     case catalogPluginSkills, marketplaceIntro
     case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
+    case suggestedRepositories, suggestedAnthropicSkills, suggestedMattPocockSkills, suggestedVercelAgentSkills, suggestedAddLabel
 
     // Whole plugins
     case pluginCardTitle, pluginInstall, planEverything, planSkillsOnly, planNothingYet, planNotOnThisMac, planInstalled
@@ -463,6 +464,11 @@ public enum Copy {
         case .catalogNotInstalled: return "Not installed"
         case .catalogEmptyHint: return "Refresh Repository downloads the latest copy."
         case .detailInstalledFrom: return "Installed from %@ (%@)"
+        case .suggestedRepositories: return "Suggested"
+        case .suggestedAnthropicSkills: return "Anthropic's example skills"
+        case .suggestedMattPocockSkills: return "Matt Pocock's skills for everyday engineering"
+        case .suggestedVercelAgentSkills: return "Vercel's agent skills"
+        case .suggestedAddLabel: return "Add %@"
 
         case .pluginCardTitle: return "Install for every client"
         case .pluginInstall: return "Install"

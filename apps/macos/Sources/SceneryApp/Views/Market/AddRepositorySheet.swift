@@ -4,15 +4,17 @@ import SwiftUI
 /// Add repository: one field for `owner/repo` or a GitHub URL. Progress and failures show inside the sheet.
 /// Return adds, Escape cancels.
 struct AddRepositorySheet: View {
+    let suggestions: [SuggestedRepository]
     let progress: String?
     let error: String?
     let onAdd: (String) -> Void
     let onCancel: () -> Void
     @State private var text: String
 
-    init(initialText: String = "", progress: String?, error: String?,
+    init(initialText: String = "", linkedIds: [String] = [], progress: String?, error: String?,
          onAdd: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
         _text = State(initialValue: initialText)
+        self.suggestions = SuggestedRepositories.notLinked(linkedIds: linkedIds)
         self.progress = progress
         self.error = error
         self.onAdd = onAdd
@@ -37,6 +39,29 @@ struct AddRepositorySheet: View {
                 .font(Theme.Font.meta)
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            if !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ScnFieldLabel(Copy.text(.suggestedRepositories))
+                    ForEach(suggestions) { suggestion in
+                        HStack(spacing: Theme.Metric.gapSmall) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(suggestion.id)
+                                    .font(Theme.Font.small)
+                                    .foregroundColor(Theme.text)
+                                Text(suggestion.description)
+                                    .font(Theme.Font.meta)
+                                    .foregroundColor(Theme.textMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: Theme.Metric.gapSmall)
+                            Button(Copy.text(.addRepositoryButton)) { onAdd(suggestion.id) }
+                                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                                .disabled(busy)
+                                .accessibilityLabel(Copy.format(.suggestedAddLabel, suggestion.id))
+                        }
+                    }
+                }
+            }
             if let progress {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

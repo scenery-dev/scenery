@@ -582,6 +582,9 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-add-repository", fit: true) {
                 sheet(AddRepositorySheet(progress: nil, error: nil, onAdd: { _ in }, onCancel: {}))
             },
+            Scenario(name: "sheet-add-repository-one-linked", fit: true) {
+                sheet(AddRepositorySheet(linkedIds: ["Anthropics/Skills"], progress: nil, error: nil, onAdd: { _ in }, onCancel: {}))
+            },
             Scenario(name: "sheet-add-repository-progress", fit: true) {
                 sheet(AddRepositorySheet(initialText: "acme-labs/agent-skills", progress: Copy.format(.addRepositoryProgress, "acme-labs/agent-skills"),
                                          error: nil, onAdd: { _ in }, onCancel: {}))

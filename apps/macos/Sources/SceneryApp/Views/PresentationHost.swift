@@ -59,6 +59,7 @@ struct PresentationHost: ViewModifier {
             }
         case .addRepository:
             AddRepositorySheet(
+                linkedIds: model.marketReport?.sources.map(\.id) ?? [],
                 progress: model.addRepositoryProgress, error: model.addRepositoryError,
                 onAdd: { text in Task { await model.addRepository(text) } },
                 onCancel: { model.cancelAddRepository() })
