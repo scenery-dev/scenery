@@ -2,7 +2,7 @@
   "items": [
     {
       "check": {
-        "files_checked": 2,
+        "files_checked": 3,
         "files_skipped": 0,
         "findings": [
           {
@@ -78,7 +78,7 @@
     },
     {
       "check": {
-        "files_checked": 4,
+        "files_checked": 5,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",

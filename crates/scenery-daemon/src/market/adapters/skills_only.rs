@@ -91,7 +91,7 @@ impl ClientPlanner for SkillsOnlyPlanner {
         parts.extend(
             desc.lsp_servers
                 .iter()
-                .map(|n| skipped(PartKind::LspServer, n, SkipReason::NoClientSupport)),
+                .map(|m| skipped(PartKind::LspServer, &m.name, SkipReason::NoClientSupport)),
         );
         let installed = has_record(ctx, self.client);
         let summary = if installed {
@@ -113,6 +113,8 @@ impl ClientPlanner for SkillsOnlyPlanner {
             parts,
             runs_hooks: Vec::new(),
             starts_mcp: Vec::new(),
+            starts_lsp: Vec::new(),
+            also_runs: Vec::new(),
             blocked: None,
             installed,
         }

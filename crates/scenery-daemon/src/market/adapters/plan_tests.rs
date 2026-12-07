@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::market::plugin::{marketplace_name, PluginDescription, SkillPart};
+use crate::market::plugin::{marketplace_name, AlsoRuns, PluginDescription, SkillPart};
 use scenery_core::basic_check::not_checked;
 use std::fs;
 
@@ -28,7 +28,15 @@ fn desc() -> PluginDescription {
             name: "srv".into(),
             command: "npx -y pkg".into(),
         }],
-        lsp_servers: vec!["ls".into()],
+        lsp_servers: vec![McpPart {
+            name: "ls".into(),
+            command: "gopls serve".into(),
+        }],
+        also_runs: vec![AlsoRuns {
+            kind: "bin".into(),
+            detail: "bin/tool".into(),
+            check: None,
+        }],
         manifests: vec!["claude".into()],
         entry: Default::default(),
         files: Vec::new(),
@@ -76,6 +84,9 @@ fn claude_present_gets_everything_with_disclosure() {
     assert_eq!(c.delivery, Delivery::Native);
     assert_eq!(c.summary, Summary::Everything);
     assert_eq!(c.starts_mcp[0].command, "npx -y pkg");
+    assert_eq!(c.starts_lsp[0].name, "ls");
+    assert_eq!(c.starts_lsp[0].command, "gopls serve");
+    assert_eq!(c.also_runs[0].kind, "bin");
     assert_eq!(c.runs_hooks.len(), 1);
     assert!(c.parts.iter().all(|x| x.delivery == PartDelivery::Native));
 }
@@ -234,10 +245,63 @@ fn already_in_claude_code_blocks_only_claude() {
     );
     assert_eq!(client(&p, ClientId::Codex).summary, Summary::SkillsOnly);
     assert!(c.runs_hooks.is_empty() && c.starts_mcp.is_empty());
+    assert!(c.starts_lsp.is_empty() && c.also_runs.is_empty());
     assert!(c
         .parts
         .iter()
         .all(|x| x.reason == Some(SkipReason::Blocked)));
+}
+
+fn claude_with_installed(keys: &[&str], known: Option<serde_json::Value>) -> ClientPlan {
+    let h = tempfile::tempdir().unwrap();
+    mk(h.path(), &[".claude"]);
+    let plugins = h.path().join(".claude/plugins");
+    let map: serde_json::Map<String, serde_json::Value> = keys
+        .iter()
+        .map(|k| (k.to_string(), serde_json::json!([{"scope": "user"}])))
+        .collect();
+    write_json(
+        &plugins.join("installed_plugins.json"),
+        serde_json::json!({"version": 2, "plugins": map}),
+    );
+    if let Some(k) = known {
+        write_json(&plugins.join("known_marketplaces.json"), k);
+    }
+    let p = plan_with(h.path(), &desc(), &[]);
+    client(&p, ClientId::ClaudeCode).clone()
+}
+
+#[test]
+fn same_name_from_another_repos_marketplace_blocks_claude_and_names_it() {
+    // The other marketplace is a different repo, or not even in the known list.
+    for known in [
+        Some(
+            serde_json::json!({"claude-plugins-official": {"source": {"source": "github", "repo": "anthropics/claude-plugins-official"}}}),
+        ),
+        None,
+    ] {
+        let c = claude_with_installed(&["w@claude-plugins-official"], known);
+        assert_eq!(c.summary, Summary::Blocked);
+        let b = c.blocked.unwrap();
+        assert_eq!(b.reason, "installed_by_claude_code");
+        assert!(
+            b.message.contains("claude-plugins-official"),
+            "{}",
+            b.message
+        );
+        assert!(c.runs_hooks.is_empty() && c.starts_mcp.is_empty());
+    }
+}
+
+#[test]
+fn own_marketplace_or_other_plugin_name_does_not_block() {
+    let ours = marketplace_name("Owner/Repo");
+    let c = claude_with_installed(&[&format!("w@{ours}")], None);
+    assert!(c.blocked.is_none(), "{:?}", c.blocked);
+    assert_eq!(c.summary, Summary::Everything);
+    let c = claude_with_installed(&["other@claude-plugins-official", "ww@x"], None);
+    assert!(c.blocked.is_none(), "{:?}", c.blocked);
+    assert_eq!(c.summary, Summary::Everything);
 }
 
 #[test]

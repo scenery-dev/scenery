@@ -161,14 +161,14 @@
         },
         {
           "check": {
-            "files_checked": 5,
+            "files_checked": 11,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "c71cd5a0b4643bca5609edfd6efa17c054116958706ffa8b6692ad007f262fa0",
+          "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
           "contents": {
             "agents": 0,
             "commands": 0,

@@ -11,6 +11,7 @@
     },
     "clients": [
       {
+        "also_runs": [],
         "blocked": null,
         "client": "claude-code",
         "delivery": "native",
@@ -40,6 +41,7 @@
         ],
         "present": true,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [
           {
             "command": "npx -y lint-mcp",
@@ -49,6 +51,7 @@
         "summary": "everything"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "codex",
         "delivery": "none",
@@ -78,10 +81,12 @@
         ],
         "present": true,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "nothing_yet"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "cursor",
         "delivery": "none",
@@ -111,10 +116,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "gemini-cli",
         "delivery": "none",
@@ -144,10 +151,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "antigravity",
         "delivery": "none",
@@ -177,10 +186,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "vs-code",
         "delivery": "none",
@@ -210,10 +221,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "windsurf",
         "delivery": "none",
@@ -243,10 +256,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "pi",
         "delivery": "none",
@@ -276,6 +291,7 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       }

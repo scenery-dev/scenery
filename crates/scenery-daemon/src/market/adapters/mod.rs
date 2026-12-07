@@ -8,7 +8,7 @@ use scenery_core::basic_check::CheckResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::plugin::{HookPart, McpPart, PluginDescription};
+use super::plugin::{AlsoRuns, HookPart, McpPart, PluginDescription};
 use crate::managed_paths::local::MarketProvenance;
 
 pub mod claude;
@@ -152,6 +152,12 @@ pub struct ClientPlan {
     pub parts: Vec<PartPlan>,
     pub runs_hooks: Vec<HookPart>,
     pub starts_mcp: Vec<McpPart>,
+    /// Language servers Claude Code starts (native Claude Code only).
+    pub starts_lsp: Vec<McpPart>,
+    /// Other code the plugin runs or settings it changes (native Claude Code
+    /// only): `bin/` programs, monitors, workflows, output styles, hook
+    /// modules, MCP bundles, frontmatter hooks.
+    pub also_runs: Vec<AlsoRuns>,
     pub blocked: Option<Blocked>,
     pub installed: bool,
 }
@@ -245,7 +251,11 @@ pub(crate) fn all_parts(
             .iter()
             .map(|m| mk(PartKind::McpServer, &m.name)),
     );
-    v.extend(desc.lsp_servers.iter().map(|n| mk(PartKind::LspServer, n)));
+    v.extend(
+        desc.lsp_servers
+            .iter()
+            .map(|m| mk(PartKind::LspServer, &m.name)),
+    );
     v
 }
 
@@ -258,6 +268,8 @@ pub(crate) fn absent_plan(client: ClientId, desc: &PluginDescription) -> ClientP
         parts: all_parts(desc, PartDelivery::Skipped, Some(SkipReason::ClientAbsent)),
         runs_hooks: Vec::new(),
         starts_mcp: Vec::new(),
+        starts_lsp: Vec::new(),
+        also_runs: Vec::new(),
         blocked: None,
         installed: false,
     }

@@ -38,7 +38,13 @@ pub struct PluginDescription {
     pub agents: Vec<String>,
     pub hooks: Vec<HookPart>,
     pub mcp_servers: Vec<McpPart>,
-    pub lsp_servers: Vec<String>,
+    /// Name and command line, like `mcp_servers` (the environment is never
+    /// included).
+    pub lsp_servers: Vec<McpPart>,
+    /// Other things the plugin runs or changes in Claude Code that no other
+    /// list shows: `bin/` programs, monitors, workflows, output styles, hook
+    /// modules, MCP bundles and hooks written in skill or command frontmatter.
+    pub also_runs: Vec<AlsoRuns>,
     /// Which of "claude", "codex", "cursor", "gemini" the plugin ships.
     pub manifests: Vec<String>,
     /// The marketplace entry's component fields, verbatim. Never serialised:
@@ -70,6 +76,18 @@ pub struct McpPart {
     pub name: String,
     /// `cmd arg1 arg2`, or the url. The environment is never included.
     pub command: String,
+}
+
+/// One more thing a plugin runs or changes. `kind` is one of `frontmatter_hook`,
+/// `bin`, `monitor`, `workflow`, `output_style`, `hook_module`, `mcp_bundle`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AlsoRuns {
+    pub kind: String,
+    pub detail: String,
+    /// The command line the basic check looks at, when there is one. Never
+    /// serialised (the detail already shows it).
+    #[serde(skip)]
+    pub check: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -300,17 +318,18 @@ pub(super) fn describe_in(
             resolve_value(&dir, v, &mut lsp_values)?;
         }
     }
-    let mut lsp_servers: Vec<String> = lsp_values
-        .iter()
-        .filter_map(|v| {
-            v.get("lspServers")
-                .and_then(Value::as_object)
-                .or(v.as_object())
-        })
-        .flat_map(|m| m.keys().cloned())
-        .collect();
-    lsp_servers.sort();
-    lsp_servers.dedup();
+    let lsp_servers = lsp_of(&lsp_values);
+    let also_runs = also_runs_of(&AlsoCtx {
+        snapshot,
+        dir: &dir,
+        folder: &folder,
+        files: &files,
+        skills: &skills,
+        command_roots: &named["commands"],
+        plugin_json: plugin_json.as_ref().and_then(Value::as_object),
+        entry: &entry,
+        hook_values: &hook_values,
+    })?;
 
     let mut manifests = Vec::new();
     for (f, n) in [
@@ -332,7 +351,8 @@ pub(super) fn describe_in(
             .map(str::to_string)
     });
 
-    let hash = hash_files(snapshot, &folder, &files).map_err(|e| unreadable(format!("{e:#}")))?;
+    let hash =
+        hash_files(snapshot, &folder, &files, &entry).map_err(|e| unreadable(format!("{e:#}")))?;
     let version_of = |v: Option<&Value>| {
         v.and_then(|v| v.get("version"))
             .and_then(Value::as_str)
@@ -357,10 +377,180 @@ pub(super) fn describe_in(
         hooks,
         mcp_servers,
         lsp_servers,
+        also_runs,
         manifests,
         entry,
         files,
     })
+}
+
+struct AlsoCtx<'a> {
+    snapshot: &'a Path,
+    dir: &'a Path,
+    folder: &'a str,
+    /// Repo-relative files of the tree that gets installed.
+    files: &'a [String],
+    skills: &'a [SkillPart],
+    /// Command folders or files the plugin names (`commands`).
+    command_roots: &'a [String],
+    plugin_json: Option<&'a Map<String, Value>>,
+    entry: &'a Map<String, Value>,
+    hook_values: &'a [Value],
+}
+
+const FRONTMATTER_CAP: u64 = 1024 * 1024;
+
+fn under(dest: &str, root: &str) -> bool {
+    dest == root || dest.strip_prefix(root).is_some_and(|r| r.starts_with('/'))
+}
+
+/// What the install holds that runs code or changes how Claude Code behaves
+/// and is not a command, agent, skill, hook file, MCP or LSP server (those have
+/// their own lists). Only what the install copies is looked at, so what is
+/// listed is what Claude Code would load.
+fn also_runs_of(c: &AlsoCtx) -> Result<Vec<AlsoRuns>, DescribeError> {
+    let mut out: Vec<AlsoRuns> = Vec::new();
+    let mut add = |kind: &str, detail: String, check: Option<String>| {
+        out.push(AlsoRuns {
+            kind: kind.into(),
+            detail,
+            check,
+        });
+    };
+    let roots = |key: &str| -> Result<Vec<String>, DescribeError> {
+        match c.plugin_json.and_then(|m| m.get(key)) {
+            Some(v) => path_values(v),
+            None => Ok(Vec::new()),
+        }
+    };
+    let workflow_roots = roots("workflows")?;
+    let style_roots = roots("outputStyles")?;
+    let dests: Vec<(String, &String)> = c.files.iter().map(|f| (dest_of(c.folder, f), f)).collect();
+
+    for (d, _) in &dests {
+        if d.starts_with("bin/") {
+            add("bin", d.clone(), None);
+        }
+        if d.ends_with(".js")
+            && (d.starts_with("workflows/") || workflow_roots.iter().any(|r| under(d, r)))
+        {
+            add("workflow", d.clone(), None);
+        }
+        if d.ends_with(".md")
+            && (d.starts_with("output-styles/") || style_roots.iter().any(|r| under(d, r)))
+        {
+            add("output_style", d.clone(), None);
+        }
+    }
+
+    // Monitors: shell commands Claude Code keeps running in the background.
+    let mut monitor_values: Vec<Value> = Vec::new();
+    if dests.iter().any(|(d, _)| d == "monitors/monitors.json") {
+        push_json_file(&c.dir.join("monitors/monitors.json"), &mut monitor_values)?;
+    }
+    let experimental = c
+        .plugin_json
+        .and_then(|m| m.get("experimental"))
+        .and_then(Value::as_object);
+    for v in [
+        experimental.and_then(|e| e.get("monitors")),
+        c.plugin_json.and_then(|m| m.get("monitors")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if v.is_array() {
+            monitor_values.push(v.clone());
+        } else {
+            for p in path_values(v)? {
+                push_json_file(&c.dir.join(p), &mut monitor_values)?;
+            }
+        }
+    }
+    for list in monitor_values.iter().filter_map(Value::as_array) {
+        for m in list {
+            if let Some(cmd) = m.get("command").and_then(Value::as_str) {
+                let name = m.get("name").and_then(Value::as_str).unwrap_or("monitor");
+                add("monitor", format!("{name}: {cmd}"), Some(cmd.to_string()));
+            }
+        }
+    }
+
+    // Hook modules: JavaScript that runs inside Claude Code.
+    for v in c.hook_values {
+        if let Some(mods) = v.get("modules").and_then(Value::as_array) {
+            for m in mods.iter().filter_map(Value::as_str) {
+                add("hook_module", m.to_string(), None);
+            }
+        }
+    }
+
+    // Packaged MCP servers.
+    for src in [c.plugin_json, Some(c.entry)].into_iter().flatten() {
+        if let Some(v) = src.get("mcpServers") {
+            for p in path_values(v)? {
+                if is_bundle(&p) {
+                    add("mcp_bundle", p, None);
+                }
+            }
+        }
+    }
+
+    // Hooks written in a skill's or command's own frontmatter.
+    for (d, repo_rel) in &dests {
+        let base = d.rsplit('/').next().unwrap_or(d);
+        let label = if base == "SKILL.md" {
+            let parent = d
+                .strip_suffix("SKILL.md")
+                .unwrap_or("")
+                .trim_end_matches('/');
+            let name = c
+                .skills
+                .iter()
+                .find(|s| s.dest == parent)
+                .map(|s| s.name.clone())
+                .or_else(|| {
+                    parent
+                        .rsplit('/')
+                        .next()
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "skill".to_string());
+            format!("skill {name}")
+        } else if d.ends_with(".md")
+            && (d.starts_with("commands/") || c.command_roots.iter().any(|r| under(d, r)))
+        {
+            format!("command {}", base.trim_end_matches(".md"))
+        } else {
+            continue;
+        };
+        let path = c.snapshot.join(repo_rel);
+        if fs::metadata(&path).map_or(true, |m| m.len() > FRONTMATTER_CAP) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(hooks) = scenery_manifest::skill_md::frontmatter_as_json(&text)
+            .and_then(|fm| fm.get("hooks").cloned())
+        else {
+            continue;
+        };
+        for h in hooks_of(&[hooks]) {
+            for cmd in h.commands {
+                add(
+                    "frontmatter_hook",
+                    format!("{label}, {}: {cmd}", h.event),
+                    Some(cmd),
+                );
+            }
+        }
+    }
+
+    out.sort_by(|a, b| (&a.kind, &a.detail).cmp(&(&b.kind, &b.detail)));
+    out.dedup_by(|a, b| a.kind == b.kind && a.detail == b.detail);
+    Ok(out)
 }
 
 /// This plugin's entry in the snapshot's `marketplace.json` (by the position
@@ -440,9 +630,18 @@ fn resolve_value(dir: &Path, v: &Value, out: &mut Vec<Value>) -> Result<(), Desc
         return Ok(());
     }
     for p in path_values(v)? {
+        if is_bundle(&p) {
+            continue;
+        }
         push_json_file(&dir.join(p), out)?;
     }
     Ok(())
+}
+
+/// A packaged MCP server (`.mcpb` or the older `.dxt`), not a JSON file.
+fn is_bundle(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with(".mcpb") || p.ends_with(".dxt")
 }
 
 /// Add a JSON file's content when it exists. One that is there but too big
@@ -598,10 +797,20 @@ fn safe_url(u: &str) -> String {
 }
 
 fn mcp_of(values: &[Value]) -> Vec<McpPart> {
+    servers_of(values, "mcpServers")
+}
+
+/// Language servers: a file maps each name straight to its config, an inline
+/// value may wrap the map in `lspServers`.
+fn lsp_of(values: &[Value]) -> Vec<McpPart> {
+    servers_of(values, "lspServers")
+}
+
+fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for v in values {
         let map = v
-            .get("mcpServers")
+            .get(wrapper)
             .and_then(Value::as_object)
             .or_else(|| v.as_object());
         let Some(map) = map else { continue };
@@ -645,7 +854,50 @@ fn owner_exec(_: &fs::Metadata) -> bool {
     false
 }
 
-fn hash_files(snapshot: &Path, folder: &str, files: &[String]) -> anyhow::Result<String> {
+/// The JSON with every object's keys in sorted order, compact.
+fn canonical_json(v: &Value) -> String {
+    // A serde_json map keeps insertion order only with a feature some other
+    // crate may switch on; build the text by hand so the order is ours.
+    fn write(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(m) => {
+                out.push('{');
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                for (i, k) in keys.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(k.clone()).to_string());
+                    out.push(':');
+                    write(&m[k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(v, &mut out);
+    out
+}
+
+fn hash_files(
+    snapshot: &Path,
+    folder: &str,
+    files: &[String],
+    entry: &Map<String, Value>,
+) -> anyhow::Result<String> {
     use anyhow::Context;
     let mut lines: Vec<(String, String)> = Vec::new();
     for f in files {
@@ -679,13 +931,21 @@ fn hash_files(snapshot: &Path, folder: &str, files: &[String]) -> anyhow::Result
     for (_, l) in lines {
         total.update(l.as_bytes());
     }
+    // The marketplace entry's component fields are written into the
+    // marketplace listing Claude Code loads, so a change there is a change.
+    if !entry.is_empty() {
+        total.update(b"entry\0");
+        total.update(canonical_json(&Value::Object(entry.clone())).as_bytes());
+        total.update(b"\n");
+    }
     Ok(hex::encode(total.finalize()))
 }
 
 /// SHA-256 over the sorted `<dest>\0<sha256>\0<0|1 owner-exec>\n` lines of
-/// exactly the files `materialise` writes. Writes nothing.
+/// exactly the files `materialise` writes, then (when the marketplace entry
+/// has component fields) its fields in canonical form. Writes nothing.
 pub fn plugin_hash(snapshot: &Path, desc: &PluginDescription) -> anyhow::Result<String> {
-    hash_files(snapshot, &desc.folder, &desc.files)
+    hash_files(snapshot, &desc.folder, &desc.files, &desc.entry)
 }
 
 /// Copy the plugin's files into `dest` (created), keeping owner-exec.
@@ -717,20 +977,36 @@ pub fn materialise(snapshot: &Path, desc: &PluginDescription, dest: &Path) -> an
     Ok(())
 }
 
-/// The basic check over exactly the files a plugin install holds, plus each
-/// MCP server's command. Locations are relative to the plugin tree. Writes
-/// nothing.
+/// The basic check over exactly the files a plugin install holds, plus every
+/// command the plugin makes Claude Code run, wherever it is declared: each
+/// hook, MCP and language server command and each monitor or frontmatter hook
+/// command. Locations are relative to the plugin tree. Writes nothing.
 pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
     let files: Vec<(String, PathBuf)> = desc
         .files
         .iter()
         .map(|f| (dest_of(&desc.folder, f), snapshot.join(f)))
         .collect();
-    let commands: Vec<(String, String)> = desc
+    let mut commands: Vec<(String, String)> = desc
         .mcp_servers
         .iter()
         .map(|m| (m.name.clone(), m.command.clone()))
         .collect();
+    commands.extend(
+        desc.lsp_servers
+            .iter()
+            .map(|m| (format!("lsp {}", m.name), m.command.clone())),
+    );
+    for h in &desc.hooks {
+        for c in &h.commands {
+            commands.push((format!("hook {}", h.event), c.clone()));
+        }
+    }
+    for a in &desc.also_runs {
+        if let Some(c) = &a.check {
+            commands.push((format!("{} {}", a.kind, a.detail), c.clone()));
+        }
+    }
     check_files(&files, &commands)
 }
 

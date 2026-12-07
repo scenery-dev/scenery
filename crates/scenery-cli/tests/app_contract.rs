@@ -791,7 +791,8 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
 }
 
 /// A mock repo with three plugins: `writing` (a skill, a command, an MCP
-/// server), `hooky` (a hook and an MCP server) and `risky` (a skill the basic
+/// server), `hooky` (a hook, an MCP server, a language server, a `bin/`
+/// program and a monitor) and `risky` (a skill the basic
 /// check flags).
 fn plugins_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
     let plugin_json = |name: &str| json!({"name": name, "version": "1.0.0"}).to_string();
@@ -838,6 +839,19 @@ fn plugins_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
         (
             "plugins/hooky/skills/tidy/SKILL.md",
             skill_md("tidy", "Tidy up."),
+        ),
+        (
+            "plugins/hooky/.lsp.json",
+            json!({"gopls": {"command": "gopls", "args": ["serve"],
+                "extensionToLanguage": {".go": "go"}}})
+            .to_string(),
+        ),
+        ("plugins/hooky/bin/tidy-tool", "#!/bin/sh\necho tidy\n".into()),
+        (
+            "plugins/hooky/monitors/monitors.json",
+            json!([{"name": "errors", "command": "tail -F ./logs/error.log",
+                "description": "Error log"}])
+            .to_string(),
         ),
         (
             "plugins/risky/.claude-plugin/plugin.json",
@@ -940,6 +954,36 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     );
     let claude = &v["plan"]["clients"][0];
     assert_eq!(claude["runs_hooks"][0]["event"], "PreToolUse", "{v}");
+    // A language server and the other things the plugin runs are disclosed
+    // (with no environment), only for Claude Code.
+    assert_eq!(claude["starts_lsp"][0]["name"], "gopls", "{v}");
+    assert_eq!(claude["starts_lsp"][0]["command"], "gopls serve", "{v}");
+    let also: Vec<(String, String)> = claude["also_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["kind"].as_str().unwrap().to_string(),
+                a["detail"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        also,
+        [
+            ("bin".to_string(), "bin/tidy-tool".to_string()),
+            (
+                "monitor".to_string(),
+                "errors: tail -F ./logs/error.log".to_string()
+            )
+        ],
+        "{v}"
+    );
+    for c in v["plan"]["clients"].as_array().unwrap().iter().skip(1) {
+        assert_eq!(c["starts_lsp"], json!([]), "{v}");
+        assert_eq!(c["also_runs"], json!([]), "{v}");
+    }
     let cursor = v["plan"]["clients"]
         .as_array()
         .unwrap()

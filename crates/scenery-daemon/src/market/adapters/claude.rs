@@ -21,7 +21,6 @@ use crate::managed_paths::local::json_edit::{
 use crate::managed_paths::plugin_marketplace::{
     copy_dir_recursive, installed_plugin_entry, known_marketplace_entry, settings_marketplace_entry,
 };
-use crate::market::input::parse_repo_input;
 use crate::market::plugin::{marketplace_name, PluginDescription};
 
 pub struct ClaudeNativePlanner;
@@ -47,17 +46,6 @@ fn blocked(reason: &str, message: &str) -> Option<Blocked> {
     })
 }
 
-/// The repo (`owner/repo`, lowercase) a `known_marketplaces.json` entry points at.
-fn source_repo(entry: &Value) -> Option<String> {
-    let src = entry.get("source")?;
-    let text = match src.get("source").and_then(Value::as_str) {
-        Some("github") => src.get("repo").and_then(Value::as_str)?,
-        Some("git") => src.get("url").and_then(Value::as_str)?,
-        _ => return None,
-    };
-    parse_repo_input(text).ok().map(|r| r.id().to_lowercase())
-}
-
 fn why_blocked(desc: &PluginDescription, ctx: &PlanCtx) -> Option<Blocked> {
     let home = ctx.home;
     let claude = ClientId::ClaudeCode.config_dir(home);
@@ -70,25 +58,27 @@ fn why_blocked(desc: &PluginDescription, ctx: &PlanCtx) -> Option<Blocked> {
     let known = read_json(&plugins_dir.join("known_marketplaces.json"))
         .ok()
         .flatten();
-    // 1. The same repo's plugin is already in Claude Code through another marketplace.
-    if let (Some(inst), Some(known)) = (&installed, &known) {
+    // 1. Claude Code already has a plugin of this name from any marketplace
+    // that is not Scenery's own for this repo, whatever its source. A second
+    // copy would run every hook and server twice.
+    if let Some(inst) = &installed {
         let plugins = inst.get("plugins").unwrap_or(inst);
         if let Some(map) = plugins.as_object() {
             let prefix = format!("{}@", desc.name);
-            for key in map.keys() {
-                let Some(m) = key.strip_prefix(&prefix) else {
-                    continue;
-                };
-                if m == ours {
-                    continue;
-                }
-                let theirs = known.get(m).and_then(source_repo);
-                if theirs.as_deref() == Some(desc.repo.to_lowercase().as_str()) {
-                    return blocked(
-                        "installed_by_claude_code",
-                        "Claude Code already has this plugin from this repository. Scenery left it alone.",
-                    );
-                }
+            let mut others: Vec<&str> = map
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix))
+                .filter(|m| *m != ours)
+                .collect();
+            others.sort_unstable();
+            if let Some(m) = others.first() {
+                return blocked(
+                    "installed_by_claude_code",
+                    &format!(
+                        "Claude Code already has a plugin named {} from the {m} marketplace. Scenery left it alone, so its hooks and servers do not run twice.",
+                        desc.name
+                    ),
+                );
             }
         }
     }
@@ -99,7 +89,7 @@ fn why_blocked(desc: &PluginDescription, ctx: &PlanCtx) -> Option<Blocked> {
         Err(()) => {
             return blocked(
                 "settings_unusable",
-                "Claude Code's settings.json cannot be edited safely (a link, or not valid JSON). Scenery left it alone.",
+                "Claude Code's settings.json cannot be edited (it is a link, or not valid JSON). Scenery left it alone.",
             )
         }
     };
@@ -177,6 +167,16 @@ impl ClientPlanner for ClaudeNativePlanner {
             },
             starts_mcp: if native {
                 desc.mcp_servers.clone()
+            } else {
+                Vec::new()
+            },
+            starts_lsp: if native {
+                desc.lsp_servers.clone()
+            } else {
+                Vec::new()
+            },
+            also_runs: if native {
+                desc.also_runs.clone()
             } else {
                 Vec::new()
             },

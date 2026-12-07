@@ -915,7 +915,7 @@ fn not_supported_message(reason: Option<&str>) -> &'static str {
         Some("invalid_name") => "This plugin's name cannot be used as an install name.",
         Some("duplicate_name") => "Another plugin in this repository has the same name.",
         Some("source_missing") => "This plugin's folder is missing or empty in the repository.",
-        Some("source_unreadable") => "Scenery could not read this plugin's files safely.",
+        Some("source_unreadable") => "Scenery could not read this plugin's files.",
         Some("external_source") => {
             "This plugin lives in another repository. Link that repository instead."
         }

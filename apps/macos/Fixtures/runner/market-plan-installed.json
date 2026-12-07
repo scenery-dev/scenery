@@ -11,6 +11,7 @@
     },
     "clients": [
       {
+        "also_runs": [],
         "blocked": null,
         "client": "claude-code",
         "delivery": "native",
@@ -40,6 +41,7 @@
         ],
         "present": true,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [
           {
             "command": "npx -y lint-mcp",
@@ -49,6 +51,7 @@
         "summary": "installed"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "codex",
         "delivery": "skills_only",
@@ -78,10 +81,12 @@
         ],
         "present": true,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "installed"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "cursor",
         "delivery": "skills_only",
@@ -111,10 +116,12 @@
         ],
         "present": true,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "skills_only"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "gemini-cli",
         "delivery": "none",
@@ -144,10 +151,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "antigravity",
         "delivery": "none",
@@ -177,10 +186,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "vs-code",
         "delivery": "none",
@@ -210,10 +221,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "windsurf",
         "delivery": "none",
@@ -243,10 +256,12 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       },
       {
+        "also_runs": [],
         "blocked": null,
         "client": "pi",
         "delivery": "none",
@@ -276,6 +291,7 @@
         ],
         "present": false,
         "runs_hooks": [],
+        "starts_lsp": [],
         "starts_mcp": [],
         "summary": "not_on_this_mac"
       }
@@ -457,14 +473,14 @@
         },
         {
           "check": {
-            "files_checked": 5,
+            "files_checked": 11,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "c71cd5a0b4643bca5609edfd6efa17c054116958706ffa8b6692ad007f262fa0",
+          "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
           "contents": {
             "agents": 0,
             "commands": 0,

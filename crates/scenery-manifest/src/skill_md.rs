@@ -249,6 +249,18 @@ pub fn frontmatter_name_description(content: &str) -> (Option<String>, Option<St
     (text("name"), text("description"))
 }
 
+/// The frontmatter block as JSON, for a reader that needs one field it does
+/// not otherwise model (a plugin skill's `hooks`). `None` when there is no
+/// frontmatter, it is not valid YAML, or it is not a mapping.
+pub fn frontmatter_as_json(content: &str) -> Option<serde_json::Value> {
+    let (yaml, _) = split_frontmatter(content)?;
+    let value = serde_yaml::from_str::<serde_yaml::Value>(yaml).ok()?;
+    if !matches!(value, serde_yaml::Value::Mapping(_)) {
+        return None;
+    }
+    serde_json::to_value(&value).ok()
+}
+
 /// Split a SKILL.md `content` string into the YAML block (between `---` fences)
 /// and the Markdown body after the closing fence. Returns `None` if the
 /// fences are absent or malformed.

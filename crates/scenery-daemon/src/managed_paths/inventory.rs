@@ -13,7 +13,9 @@ use super::{mcp_discovery, paths};
 use crate::market::adapters::{ClientId, PartKind, PluginParts, SkipReason};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
-use scenery_core::basic_check::{check_command, check_tree, not_checked, CheckResult};
+use scenery_core::basic_check::{
+    check_command, check_tree, check_tree_full, not_checked, CheckResult,
+};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -238,7 +240,7 @@ fn plugin_item(
             checks.push(not_checked());
             continue;
         }
-        let mut c = check_tree(t);
+        let mut c = check_tree_full(t);
         let at = shown(t);
         for f in &mut c.findings {
             f.location = format!("{at}/{}", f.location);

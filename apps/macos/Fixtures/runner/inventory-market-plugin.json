@@ -23,7 +23,7 @@
     },
     {
       "check": {
-        "files_checked": 3,
+        "files_checked": 4,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",
