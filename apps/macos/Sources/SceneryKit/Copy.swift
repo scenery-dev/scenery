@@ -34,9 +34,13 @@ public enum CopyKey: String, CaseIterable {
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
     // Adoption report, enable-failing confirm, manage
-    case reportCardTitleOne, reportCardTitleMany, reportCardTitleNone, reportBackupIntro
-    case reportTurnedOffOne, reportTurnedOffMany, reportNeedsChoiceOne, reportNeedsChoiceMany
-    case reportMcpListedOnly, reportRestoreHint, reportShowList, reportHideList
+    case setupManagedOne, setupManagedMany, setupNone, setupCheckedOnly
+    case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
+    // Settings page and the Teams lock
+    case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
+    case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
+    // What Scenery did, on an item's page
+    case detailSceneryLabel, detailNoteManaged, detailNoteTurnedOff, detailNoteNeedsChoice
     case enableFailingTitleOne, enableFailingTitleMany, enableFailingBodyOne, enableFailingBodyMany
     case cancel
     case conflictTitle, conflictKeep
@@ -236,20 +240,30 @@ public enum Copy {
         case .stateListedOnly: return "listed only"
         case .stateTeamsFeature: return "Teams feature"
 
-        case .reportCardTitleOne: return "Scenery now manages 1 skill"
-        case .reportCardTitleMany: return "Scenery now manages %d skills"
-        case .reportCardTitleNone: return "Scenery checked this Mac"
-        case .reportBackupIntro: return "Originals are backed up in"
-        case .reportTurnedOffOne: return "1 tool was turned off because it failed the basic check:"
-        case .reportTurnedOffMany: return "%d tools were turned off because they failed the basic check:"
-        case .reportNeedsChoiceOne:
-            return "1 tool needs your choice because its copies differ. Use its Manage button to pick the one to keep:"
-        case .reportNeedsChoiceMany:
-            return "%d tools need your choice because their copies differ. Use each Manage button to pick the one to keep:"
-        case .reportMcpListedOnly: return "MCP servers are listed only. Managing them is a Teams feature."
-        case .reportRestoreHint: return "To undo all of this, use Restore original setup at the bottom of this page."
-        case .reportShowList: return "Show the list"
-        case .reportHideList: return "Hide the list"
+        case .setupManagedOne: return "Scenery now manages 1 skill. The original is backed up."
+        case .setupManagedMany: return "Scenery now manages %d skills. The originals are backed up."
+        case .setupNone: return "Scenery is not managing any skills yet."
+        case .setupCheckedOnly: return "Scenery checked this Mac."
+        case .setupTurnedOffOne: return "1 was turned off by the check."
+        case .setupTurnedOffMany: return "%d were turned off by the check."
+        case .setupNeedsChoiceOne: return "1 needs your choice."
+        case .setupNeedsChoiceMany: return "%d need your choice."
+        case .openSettings: return "Open Settings"
+        case .sidebarSettings: return "Settings"
+        case .menuSettings: return "Settings\u{2026}"
+        case .settingsSetupTitle: return "Your setup"
+        case .settingsBackupIntro: return "Originals are backed up in"
+        case .settingsRestoreNote: return "Puts every skill and plugin back where it was and stops Scenery managing this Mac."
+        case .settingsTeamsTitle: return "Scenery for Teams"
+        case .settingsTeamsBody:
+            return "Teams adds sync across your team, IT review and a gateway for MCP servers."
+        case .settingsReportTitle: return "Report"
+        case .settingsReportBody: return "A one-page report of what the basic check found on this Mac."
+        case .teamsLockHelp: return "A Scenery Teams and Enterprise feature. Contact us for details."
+        case .detailSceneryLabel: return "Scenery"
+        case .detailNoteManaged: return "Scenery manages this skill. The original is backed up."
+        case .detailNoteTurnedOff: return "Scenery turned this off because it failed the basic check. The findings are below."
+        case .detailNoteNeedsChoice: return "Scenery has not taken this over yet. Use Manage to decide which copy to keep."
         case .enableFailingTitleOne: return "Enable %@? It failed the basic check."
         case .enableFailingTitleMany: return "Enable %d tools that failed the basic check?"
         case .enableFailingBodyOne:

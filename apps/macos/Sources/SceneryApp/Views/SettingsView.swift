@@ -1,0 +1,81 @@
+import SceneryKit
+import SwiftUI
+
+/// The Settings page: what Scenery did here and the backups, Scenery for Teams, and the report.
+struct SettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        let busy = model.isBusy
+        VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+            Text(Copy.text(.sidebarSettings))
+                .font(Theme.Font.pageTitle)
+                .kerning(Theme.Metric.pageTitleTracking)
+                .foregroundColor(Theme.text)
+                .accessibilityAddTraits(.isHeader)
+            section(.settingsSetupTitle) {
+                if let message = model.setupMessage {
+                    Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let path = model.backupFolderPath {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Copy.text(.settingsBackupIntro)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                            Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 12)
+                        Button(Copy.text(.showInFinder)) {
+                            if let url = model.backupFolderURL { ExternalLinks.revealInFinder(url) }
+                        }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    }
+                }
+                if model.restoreAvailable {
+                    Divider()
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(Copy.text(.settingsRestoreNote)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 12)
+                        Button(Copy.text(.restoreButton)) { model.requestRestore() }
+                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                            .disabled(busy)
+                    }
+                }
+            }
+            section(.settingsTeamsTitle) {
+                Text(Copy.text(.settingsTeamsBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    if model.enableVisible {
+                        Button(Copy.text(.enableSync)) { model.openEnable() }
+                            .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                            .disabled(busy)
+                    }
+                    Button(Copy.text(.requestDemo)) { model.openLeadForm(demo: true) }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                        .disabled(busy || model.isSubmittingLead)
+                }
+            }
+            section(.settingsReportTitle) {
+                Text(Copy.text(.settingsReportBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
+                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                    .disabled(busy || model.isSubmittingLead)
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: CopyKey, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Copy.text(title)).font(Theme.Font.sectionTitle).foregroundColor(Theme.text)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnCard()
+    }
+}

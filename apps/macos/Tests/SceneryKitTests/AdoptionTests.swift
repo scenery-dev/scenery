@@ -121,7 +121,6 @@ struct AdoptionTests {
         #expect(report.turnedOff.map(\.name) == ["a"])
         #expect(report.needsChoice.isEmpty)
         #expect(report.backupFolder == backup)
-        #expect(report.mcpCount == 1)
         #expect(m.saved?.snapshot.inventory.items.first { $0.id == "skill:shared:a" }?.state == .disabled)
     }
 

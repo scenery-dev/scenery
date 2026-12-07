@@ -95,8 +95,11 @@ public final class AppModel: ObservableObject {
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
+            settingsShowing = false
         }
     }
+    /// The Settings page is the screen (the sidebar's Settings row). Not saved.
+    @Published public internal(set) var settingsShowing = false
     /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
     /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
     @Published public private(set) var selection: Set<String> = []
@@ -171,7 +174,7 @@ public final class AppModel: ObservableObject {
     private var retriedPendingLeads = false
     private let handover: HandoverClient?
     private let bundleURL: URL
-    private let home: URL
+    let home: URL
     private let registry: URL
     private let enableRecords: EnableRecordStore
     private let fallbackStatus: RunnerStatusSource?
@@ -506,6 +509,7 @@ public final class AppModel: ObservableObject {
     /// A new scan is on screen: the open detail page and the ticks follow their tool by kind and name
     /// (ids change when a skill is managed), and whatever is gone is dropped.
     private func followScan(from old: SavedScan?) {
+        if saved == nil { settingsShowing = false }
         let now = ResultsSections.visible(saved?.snapshot.inventory
             ?? Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: [])).items
         if let oldItems = old?.snapshot.inventory.items {
@@ -586,6 +590,38 @@ public final class AppModel: ObservableObject {
         guard let inventory = saved?.snapshot.inventory,
               ResultsSections.visible(inventory).items.contains(where: { $0.id == id }) else { return }
         detailItemID = id
+    }
+
+    /// A click on any sidebar row (also on the row already highlighted): shows that page and leaves any
+    /// detail page, catalog page or Settings. Leaving the Status screen is safe, so a click there returns to
+    /// the results first; the other screens (Enable sync, the restore report) hide the sidebar and own their
+    /// Back or Close, so a click that reaches the model there is ignored. Nothing is saved.
+    public func selectSidebar(_ target: SidebarTarget) {
+        if route == .status, saved != nil, !isBusy { route = .results }
+        guard resultsShowing else { return }
+        switch target {
+        case .category(let category):
+            // The setter resets the detail, repository and Settings state, also for the same category.
+            sidebarSelection = category
+            clearPluginPlan()
+        case .repository(let id):
+            settingsShowing = false
+            showRepository(id)
+        case .settings:
+            sidebarSelection = sidebarSelection
+            clearPluginPlan()
+            settingsShowing = true
+        }
+    }
+
+    /// Settings… (Cmd-,): on the results screen with no sheet showing.
+    public var canOpenSettings: Bool { resultsShowing && !presentationActive }
+
+    /// The row the sidebar highlights.
+    public var sidebarTarget: SidebarTarget {
+        if settingsShowing { return .settings }
+        if marketplaceVisible, let id = marketSourceID { return .repository(id) }
+        return .category(sidebarSelection)
     }
 
     public func closeDetail() {
@@ -740,21 +776,36 @@ public final class AppModel: ObservableObject {
         let byID = Dictionary(inventory.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         report.turnedOff = report.turnedOff.filter { tool in tool.ids.contains { byID[$0]?.state == .disabled } }
         report.needsChoice = report.needsChoice.filter { tool in tool.ids.contains { byID[$0]?.state == .unmanaged } }
-        report.mcpCount = ResultsSections.displayCounts(inventory).mcpServers
         return report.isEmpty ? nil : report
     }
 
     public func dismissAdoptionReport() { adoptionReport = nil }
 
+    /// Where the originals are backed up: the folder the last run named, else the known backups folder
+    /// (`~/Library/Application Support/Scenery/restore-backups`). Nil when neither is there; nothing is created.
+    public var backupFolderPath: String? {
+        for path in [adoptionReport?.backupFolder, BackupLocation.defaultFolder].compactMap({ $0 }) where realFolder(path) != nil {
+            return path
+        }
+        return nil
+    }
+
     /// The backup folder as a real folder on this Mac, when it is there.
-    public var backupFolderURL: URL? {
-        guard let path = adoptionReport?.backupFolder else { return nil }
+    public var backupFolderURL: URL? { backupFolderPath.flatMap(realFolder) }
+
+    private func realFolder(_ path: String) -> URL? {
         let url = path.hasPrefix("~/")
             ? home.appendingPathComponent(String(path.dropFirst(2)))
             : URL(fileURLWithPath: path)
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue ? url : nil
     }
+
+    /// The notice after a run: the same short message as Settings, from the run's own report.
+    public var adoptionNotice: String? { adoptionReportToShow.map(SetupSummary.message) }
+
+    /// The Settings page's message, from the saved scan (it survives dismissing the notice and a relaunch).
+    public var setupMessage: String? { saved.map { SetupSummary.message($0.snapshot.inventory) } }
 
     /// "Get started" and Refresh. In free mode: scan; manage every skill that is not managed
     /// (nothing is kept apart, differing copies stay for the user's choice); turn off every
@@ -886,7 +937,7 @@ public final class AppModel: ObservableObject {
         let report = AdoptionReport(
             adopted: tools(managedNow, in: inventory), turnedOff: tools(turnedOffIDs, in: current),
             needsChoice: tools(needsChoice, in: inventory),
-            backupFolder: BackupLocation.commonFolder(of: backupMessages), mcpCount: 0)
+            backupFolder: BackupLocation.commonFolder(of: backupMessages))
         if !report.adopted.isEmpty || !report.turnedOff.isEmpty || !report.needsChoice.isEmpty {
             adoptionReport = report
         }

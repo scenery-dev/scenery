@@ -100,6 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func toggleSidebar() { shell?.toggleSidebar() }
 
+    @objc func openSettings() {
+        guard let model, model.canOpenSettings else { return }
+        model.selectSidebar(.settings)
+    }
+
     @objc func showStatus() {
         guard let model, model.canUse(.status) else { return }
         model.showStatus()
@@ -120,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return model?.canRefreshRepository ?? false
         case #selector(goBack):
             return model?.canGoBackFromMenu ?? false
+        case #selector(openSettings):
+            return model?.canOpenSettings ?? false
         case #selector(showStatus):
             return model?.canUse(.status) ?? false
         case #selector(openEnableSync):

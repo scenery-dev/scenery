@@ -68,6 +68,8 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let parts: [LabelledCount]
     /// The names of the MCP servers the plugin bundles (the inventory has no commands for them).
     public let mcpServers: [String]
+    /// What Scenery did for this skill: managed (original backed up), turned off by the check, or waiting for a choice. Nil otherwise.
+    public let sceneryNote: String?
 }
 
 public enum DetailPresenter {
@@ -114,7 +116,8 @@ public enum DetailPresenter {
                       s.updateAvailable || !s.missingClients.isEmpty else { return nil }
                 return Copy.text(.pluginTurnOnNote)
             },
-            parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [])
+            parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
+            sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)))
     }
 
     /// Commands, Agents, Skills, Hooks, MCP servers, then Language servers when there are any: the catalog
@@ -129,6 +132,17 @@ public enum DetailPresenter {
             out.append(LabelledCount(label: Copy.text(.pluginPartsLsp), count: p.lspServers.count))
         }
         return out
+    }
+
+    /// The models carry no per-item backup path, so the note says only that the original is backed up
+    /// (the folder is on the Settings page). A skill installed from a repository has no original to back up.
+    private static func sceneryNote(_ items: [InventoryItem], failing: Bool, offersManage: Bool) -> String? {
+        let skills = items.filter { $0.kind == .skill }
+        guard !skills.isEmpty else { return nil }
+        if failing, skills.contains(where: { $0.state == .disabled }) { return Copy.text(.detailNoteTurnedOff) }
+        if skills.allSatisfy({ $0.state == .managed && $0.source == nil }) { return Copy.text(.detailNoteManaged) }
+        if offersManage, skills.contains(where: { $0.state == .unmanaged }) { return Copy.text(.detailNoteNeedsChoice) }
+        return nil
     }
 
     private static func sourceLine(_ items: [InventoryItem]) -> String? {

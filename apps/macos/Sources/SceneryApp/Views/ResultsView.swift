@@ -17,7 +17,9 @@ struct ResultsView: View {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                    if let catalogDetail = model.catalogDetail, model.catalogShowing {
+                    if model.settingsShowing {
+                        SettingsView(model: model)
+                    } else if let catalogDetail = model.catalogDetail, model.catalogShowing {
                         CatalogDetailView(
                             detail: catalogDetail, isBusy: isBusy, onBack: model.closeDetail,
                             onOpen: { model.showCatalogDetail($0) },
@@ -132,20 +134,6 @@ struct ResultsView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
-                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                    .disabled(isBusy || model.isSubmittingLead)
-                Button(Copy.text(.requestDemo)) { model.openLeadForm(demo: true) }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                    .disabled(isBusy || model.isSubmittingLead)
-                Spacer()
-                if model.restoreAvailable {
-                    Button(Copy.text(.restoreButton)) { model.requestRestore() }
-                        .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
-                        .disabled(isBusy)
-                }
-            }
             Text(Copy.text(.basicCheckScope))
                 .font(Theme.Font.note)
                 .foregroundColor(Theme.textMuted)

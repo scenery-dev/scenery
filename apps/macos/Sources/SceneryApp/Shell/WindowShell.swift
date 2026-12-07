@@ -4,7 +4,7 @@ import SceneryKit
 import SwiftUI
 
 /// The hand-built main window: unified toolbar (brand at the leading edge,
-/// Status / Enable sync at the trailing edge) over an `NSSplitViewController`
+/// Status at the trailing edge) over an `NSSplitViewController`
 /// with a native sidebar item and the screen. Nothing here sets an autosave
 /// name, so the window, toolbar and split never write preferences.
 /// A toolbar item that decides for itself whether it is enabled. AppKit re-validates toolbar items
@@ -26,7 +26,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         static let back = NSToolbarItem.Identifier("scenery.back")
         static let brand = NSToolbarItem.Identifier("scenery.brand")
         static let status = NSToolbarItem.Identifier("scenery.status")
-        static let enable = NSToolbarItem.Identifier("scenery.enable")
     }
 
     let window: NSWindow
@@ -37,7 +36,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private var subscription: AnyCancellable?
     private var backItem: ValidatingToolbarItem?
     private var statusButton: NSButton?
-    private var enableButton: NSButton?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
     /// What the shell last set the sidebar to; a difference means the user dragged the divider.
@@ -117,21 +115,17 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         syncToolbarItems()
     }
 
-    /// The trailing button the results header used to show: Enable sync, else Status.
+    /// The trailing button: Status when management is off. Enable sync lives in Settings (and the View menu).
     private var wantedTrailing: NSToolbarItem.Identifier? {
-        switch model?.toolbarTrailing {
-        case .enableSync: return Item.enable
-        case .status: return Item.status
-        case nil: return nil
-        }
+        model?.toolbarTrailing == .status ? Item.status : nil
     }
 
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
         let wanted = wantedTrailing
         let current = toolbar.items.map(\.itemIdentifier)
-        if current.last != wanted && !(wanted == nil && !current.contains(Item.status) && !current.contains(Item.enable)) {
-            for (i, id) in current.enumerated().reversed() where id == Item.status || id == Item.enable {
+        if current.last != wanted && !(wanted == nil && !current.contains(Item.status)) {
+            for (i, id) in current.enumerated().reversed() where id == Item.status {
                 toolbar.removeItem(at: i)
             }
             if let wanted { toolbar.insertItem(withItemIdentifier: wanted, at: toolbar.items.count) }
@@ -140,7 +134,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         backItem?.validate()
         toolbar.validateVisibleItems()
         statusButton?.isEnabled = !model.isBusy
-        enableButton?.isEnabled = !model.isBusy
     }
 
     // MARK: NSToolbarDelegate
@@ -150,7 +143,7 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.back, Item.brand, .flexibleSpace, Item.status, Item.enable]
+        [Item.back, Item.brand, .flexibleSpace, Item.status]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -185,12 +178,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             item.view = button
             item.label = Copy.text(.statusButton)
             item.paletteLabel = item.label
-        case Item.enable:
-            let button = makeButton(Copy.text(.enableSync), #selector(openEnable))
-            enableButton = button
-            item.view = button
-            item.label = Copy.text(.enableSync)
-            item.paletteLabel = item.label
         default:
             return nil
         }
@@ -207,5 +194,4 @@ final class WindowShell: NSObject, NSToolbarDelegate {
 
     @objc private func goBack() { model?.closeDetail() }
     @objc private func showStatus() { model?.showStatus() }
-    @objc private func openEnable() { model?.openEnable() }
 }

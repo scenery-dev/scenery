@@ -70,7 +70,7 @@ struct TriStateCheckbox: NSViewRepresentable {
 }
 
 /// The State column and the detail page's state control: a button for what can
-/// be done, a chip for a label, the clickable chip for the Teams feature.
+/// be done, a chip for a label, the clickable lock for a Teams feature.
 struct StateControlView: View {
     let control: StateControl
     let isTeamsFeature: Bool
@@ -84,12 +84,17 @@ struct StateControlView: View {
         case .enable: stateButton(.turnOn, color: Theme.accent)
         case .label(let text, let tone):
             if isTeamsFeature {
+                // Only a lock; the click opens the upgrade sheet, which is the way to reach out.
                 Button { onAction(.teamsFeature) } label: {
-                    ChipView(text: text, tone: tone)
-                        .frame(minHeight: 28)
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.textMuted)
+                        .frame(minWidth: 28, minHeight: 28, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(Copy.text(.teamsLockHelp))
+                .accessibilityLabel(Copy.text(.teamsLockHelp))
                 .disabled(isBusy)
             } else if !text.isEmpty {
                 ChipView(text: text, tone: tone, lines: 2)

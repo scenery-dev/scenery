@@ -685,6 +685,25 @@ enum SnapshotRenderer {
                 await m.adoptAll()
                 return root(m)
             },
+            Scenario(name: "results-settings") {
+                // The Settings page after the same run (with sync on offer, as on a Mac with no full runner).
+                let (after, off) = try c.adoptedFiles()
+                let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", status: "status-none.json",
+                                          disable: off, later: ["inventory-managed.json", after], makeBackups: true)
+                await m.adoptAll()
+                m.selectSidebar(.settings)
+                return root(m)
+            },
+            Scenario(name: "results-mcp-lock") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.selectSidebar(.category(.mcp))
+                return root(m)
+            },
+            Scenario(name: "detail-managed-note") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.showDetail("skill:shared:pdf-tools")
+                return root(m)
+            },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
             Scenario(name: "results-selected") {
                 let m = try await c.model()

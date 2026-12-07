@@ -65,6 +65,12 @@ struct ItemDetailView<Banners: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let note = detail.sceneryNote {
+                field(.detailSceneryLabel) {
+                    Text(note).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             field(.detailState) {
                 HStack(spacing: 10) {
                     if !detail.stateText.isEmpty, !isLabel {

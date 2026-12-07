@@ -6,6 +6,8 @@ enum MainMenu {
     static func make(target: AnyObject) -> NSMenu {
         let bar = NSMenu()
         bar.addItem(submenu(Copy.text(.appName), [
+            item(.menuSettings, #selector(AppDelegate.openSettings), ",", target: target),
+            .separator(),
             item(.menuHide, #selector(NSApplication.hide(_:)), "h"),
             item(.menuHideOthers, #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item(.menuShowAll, #selector(NSApplication.unhideAllApplications(_:)), ""),

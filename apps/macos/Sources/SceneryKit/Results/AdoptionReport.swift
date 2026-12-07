@@ -22,22 +22,22 @@ public struct AdoptionReport: Equatable {
     public var needsChoice: [ReportTool]
     /// `~`-masked folder that holds the backups of the originals (nil when none was named).
     public var backupFolder: String?
-    /// MCP servers found on this Mac (listed only). Set when the report is shown.
-    public var mcpCount: Int
 
     public init(adopted: [ReportTool], turnedOff: [ReportTool], needsChoice: [ReportTool],
-                backupFolder: String?, mcpCount: Int) {
+                backupFolder: String?) {
         self.adopted = adopted
         self.turnedOff = turnedOff
         self.needsChoice = needsChoice
         self.backupFolder = backupFolder
-        self.mcpCount = mcpCount
     }
 
     public var isEmpty: Bool { adopted.isEmpty && turnedOff.isEmpty && needsChoice.isEmpty }
 }
 
 public enum BackupLocation {
+    /// Where the runner keeps the originals, `~`-masked.
+    public static let defaultFolder = "~/Library/Application Support/Scenery/restore-backups"
+
     /// The runner's manage messages name where each original went
     /// (`... backed up at ~/Library/Application Support/Scenery/restore-backups/<ts>/adopted/<name>.`).
     /// This is the folder all of those share, `~`-masked; nil when no message names one.

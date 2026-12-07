@@ -1,5 +1,12 @@
 import Foundation
 
+/// What a sidebar row shows.
+public enum SidebarTarget: Hashable {
+    case category(SidebarCategory)
+    case repository(String)
+    case settings
+}
+
 /// The sidebar's rows on the results screen. Held by the model, never saved.
 public enum SidebarCategory: CaseIterable, Equatable, Hashable {
     case all, skills, plugins, mcp

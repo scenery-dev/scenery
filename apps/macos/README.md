@@ -24,7 +24,7 @@ A `swift run` build finds the helper through `SCENERY_APP_HELPER=<path to scener
 
 ## How the app behaves
 
-Launching writes nothing and runs nothing: a saved scan is shown as it was, otherwise Welcome waits. **Get started** (one informed click) and every **Refresh** scan this Mac, take over managing every unmanaged skill (originals are backed up and Restore original setup brings them back), turn off tools that fail the basic check, and rescan. A report card under the results title lists what happened and where the backups are. Differing copies of a skill are never decided for the user; they keep a Manage button. Enabling a tool that failed the check asks first and is remembered until its content changes. MCP servers are listed only. With a full runner installed the app only scans. Restore original setup returns to Welcome and nothing runs until Get started.
+Launching writes nothing and runs nothing: a saved scan is shown as it was, otherwise Welcome waits. **Get started** (one informed click) and every **Refresh** scan this Mac, take over managing every unmanaged skill (originals are backed up and Restore original setup brings them back), turn off tools that fail the basic check, and rescan. A short notice under the results title says what happened; the backup folder, Restore original setup, Enable sync, Request a demo and Get a report live on the Settings page (sidebar, Cmd-,). Differing copies of a skill are never decided for the user; they keep a Manage button. Enabling a tool that failed the check asks first and is remembered until its content changes. MCP servers are listed only. With a full runner installed the app only scans. Restore original setup returns to Welcome and nothing runs until Get started.
 
 ## Packaging notes
 

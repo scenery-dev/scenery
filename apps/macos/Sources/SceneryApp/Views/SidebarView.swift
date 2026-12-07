@@ -11,40 +11,34 @@ struct SidebarView: View {
         .all: "square.grid.2x2", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
     ]
 
-    /// What the list selects: an installed category or a linked repository.
-    enum Item: Hashable {
-        case category(SidebarCategory)
-        case repository(String)
-    }
-
-    private var selection: Item? {
-        if model.marketplaceVisible, let id = model.marketSourceID { return .repository(id) }
-        return .category(model.sidebarSelection)
-    }
-
+    /// Arrow keys and clicks on a new row go through the list's selection; a click on the row that is
+    /// already highlighted never reaches that binding, so each row also reports its own click. Both end
+    /// in `selectSidebar`, which shows the page and leaves any detail page.
     var body: some View {
         let counts = model.saved.map { ResultsSections.categoryCounts($0.snapshot.inventory) } ?? [:]
-        List(selection: Binding<Item?>(
-            get: { selection },
-            set: { new in
-                switch new {
-                case .category(let category)?: model.sidebarSelection = category
-                case .repository(let id)?: model.showRepository(id)
-                case nil: break
-                }
-            })) {
+        List(selection: Binding<SidebarTarget?>(
+            get: { model.sidebarTarget },
+            set: { new in if let new { model.selectSidebar(new) } })) {
             ForEach(SidebarCategory.allCases, id: \.self) { category in
                 row(category, count: counts[category] ?? 0)
-                    .tag(Item.category(category) as Item?)
+                    .tag(SidebarTarget.category(category) as SidebarTarget?)
+                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(category)) })
             }
             if model.marketplaceVisible {
                 Section(header: Text(Copy.text(.sidebarMarketplace))) {
                     ForEach(model.marketReport?.sources ?? []) { source in
                         repositoryRow(source)
-                            .tag(Item.repository(source.id) as Item?)
+                            .tag(SidebarTarget.repository(source.id) as SidebarTarget?)
+                            .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.repository(source.id)) })
                     }
                     addRow
                 }
+            }
+            // Its own unlabeled section, apart from the lists above.
+            Section {
+                settingsRow
+                    .tag(SidebarTarget.settings as SidebarTarget?)
+                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.settings) })
             }
         }
         .listStyle(.sidebar)
@@ -52,8 +46,27 @@ struct SidebarView: View {
         .background(Theme.chrome)
     }
 
+    private var settingsRow: some View {
+        let selected = model.settingsShowing
+        return HStack(spacing: 8) {
+            Image(systemName: "gearshape")
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            Text(Copy.text(.sidebarSettings))
+                .font(.system(size: 14))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Copy.text(.sidebarSettings))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private func repositoryRow(_ source: MarketSource) -> some View {
-        let selected = model.marketSourceID == source.id
+        let selected = model.sidebarTarget == .repository(source.id)
         let count = CatalogPresenter.rows(source).count
         return HStack(spacing: 8) {
             Image(systemName: "shippingbox")
@@ -105,7 +118,7 @@ struct SidebarView: View {
     }
 
     private func row(_ category: SidebarCategory, count: Int) -> some View {
-        let selected = model.sidebarSelection == category
+        let selected = model.sidebarTarget == .category(category)
         return HStack(spacing: 8) {
             Image(systemName: Self.symbols[category] ?? "circle")
                 .frame(width: 18)
