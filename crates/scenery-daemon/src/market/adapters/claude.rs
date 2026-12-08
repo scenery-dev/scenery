@@ -440,6 +440,10 @@ impl Planner<'_> {
                 value: value.clone(),
                 created_parents: o.created_parents,
             },
+            part: None,
+            written: true,
+            off: false,
+            next: None,
         })
     }
 
@@ -550,11 +554,16 @@ type EditLog = Vec<(ConfigEdit, EditOutcome)>;
 /// nothing logs nothing, so a rollback never takes back a member that was
 /// there before; `VerifyFailed` comes after the write, so it is logged.
 fn write_edit(home: &Path, ed: &ConfigEdit, log: &mut EditLog) -> Result<(), ApplyError> {
+    // Claude Code records only member inserts; other kinds are the config
+    // engine's.
     let EditOp::InsertMember {
         path,
         value,
         created_parents,
-    } = &ed.op;
+    } = &ed.op
+    else {
+        return Ok(());
+    };
     let p: Vec<&str> = path.iter().map(String::as_str).collect();
     let file = Path::new(&ed.file);
     match edit_file(file, &MemberEdit::Insert { path: &p, value }, true, &|_| {}) {
@@ -590,7 +599,10 @@ fn reconcile(a: &mut ClaudeApplied, log: &EditLog) -> bool {
             path,
             created_parents,
             ..
-        } = &planned.op;
+        } = &planned.op
+        else {
+            continue;
+        };
         if o.created_file == planned.created_file && o.created_parents == *created_parents {
             continue;
         }
@@ -619,10 +631,12 @@ fn reconcile(a: &mut ClaudeApplied, log: &EditLog) -> bool {
         let fix = |e: &mut ConfigEdit| {
             if same(e) {
                 e.created_file = o.created_file;
-                let EditOp::InsertMember {
+                if let EditOp::InsertMember {
                     created_parents, ..
-                } = &mut e.op;
-                *created_parents = o.created_parents;
+                } = &mut e.op
+                {
+                    *created_parents = o.created_parents;
+                }
             }
         };
         a.record.edits.iter_mut().for_each(fix);
@@ -1077,7 +1091,9 @@ fn undo_edit(home: &Path, ed: &ConfigEdit, ledger: &mut CreatedLedger) -> Result
             "A Scenery record names a file Scenery does not edit, so it was left alone.".into(),
         );
     }
-    let EditOp::InsertMember { path, .. } = &ed.op;
+    let EditOp::InsertMember { path, .. } = &ed.op else {
+        return Ok(());
+    };
     let file = Path::new(&ed.file);
     let lbl = label(home, file);
     let fail = |e: EditError| e.message(&lbl);
@@ -1542,8 +1558,9 @@ fn update_native_inner(
             .iter_mut()
             .filter(|e| Path::new(&e.file) == installed_file)
         {
-            let EditOp::InsertMember { value, .. } = &mut ed.op;
-            *value = installed_value.clone();
+            if let EditOp::InsertMember { value, .. } = &mut ed.op {
+                *value = installed_value.clone();
+            }
         }
     }
     // Until the update is done the record also names the old folders with the

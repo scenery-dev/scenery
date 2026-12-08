@@ -726,3 +726,225 @@ fn a_repeated_stem_in_another_folder_is_listed_not_dropped() {
     // The same file reached twice is not a repeat.
     assert!(!desc(d.path(), "w").commands.is_empty());
 }
+
+fn one_plugin(root: &Path, files: &[(&str, &str)]) {
+    write(
+        root,
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w"}]}"#,
+    );
+    write(
+        root,
+        "plugins/w/.claude-plugin/plugin.json",
+        r#"{"name":"w","version":"1.0.0"}"#,
+    );
+    for (p, b) in files {
+        write(root, &format!("plugins/w/{p}"), b);
+    }
+}
+
+#[test]
+fn mcp_defs_keep_full_config_and_last_declaration_wins() {
+    let d = tempfile::tempdir().unwrap();
+    one_plugin(
+        d.path(),
+        &[
+            (
+                ".mcp.json",
+                r#"{"mcpServers":{"b":{"command":"old","args":["1"]},"a":{"type":"http","url":"https://x/y?k=1","headers":{"A":"s3cret"}},"bad":"./x.mcpb"}}"#,
+            ),
+            ("commands/c.md", "c\n"),
+        ],
+    );
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w","mcpServers":{"b":{"command":"new","env":{"T":"v"}}}}]}"#,
+    );
+    let p = desc(d.path(), "w");
+    let names: Vec<_> = p.mcp_defs.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "b"]);
+    assert_eq!(
+        names,
+        p.mcp_servers
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+    );
+    let a = &p.mcp_defs[0].config;
+    assert_eq!(a["headers"]["A"], "s3cret");
+    assert_eq!(a["type"], "http");
+    let b = &p.mcp_defs[1].config;
+    assert_eq!(b["command"], "new");
+    assert_eq!(b["env"]["T"], "v");
+    assert!(!b.contains_key("args"));
+}
+
+#[test]
+fn mcp_defs_are_never_serialised() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    let p = desc(d.path(), "w");
+    assert_eq!(p.mcp_defs.len(), 1);
+    assert_eq!(p.mcp_defs[0].config["env"]["TOKEN"], "s3cret");
+    assert!(!p.hook_sources.is_empty());
+    let text = serde_json::to_string(&p).unwrap();
+    assert!(!text.contains("s3cret"));
+    assert!(!text.contains("mcp_defs") && !text.contains("hook_sources"));
+    let back: PluginDescription = serde_json::from_str(&text).unwrap();
+    assert!(back.mcp_defs.is_empty() && back.hook_sources.is_empty());
+}
+
+#[test]
+fn claude_hook_sources_keep_file_and_event_map() {
+    let d = tempfile::tempdir().unwrap();
+    dedicated_fixture(d.path());
+    let p = desc(d.path(), "w");
+    assert_eq!(p.hook_sources.len(), 1);
+    let s = &p.hook_sources[0];
+    assert_eq!(s.origin, HookOrigin::Claude);
+    assert_eq!(s.file.as_deref(), Some("hooks/hooks.json"));
+    assert!(s.value.get("SessionStart").is_some());
+}
+
+#[test]
+fn codex_manifest_hooks_override_and_empty_means_none() {
+    let d = tempfile::tempdir().unwrap();
+    one_plugin(
+        d.path(),
+        &[
+            (
+                "hooks/hooks.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"}]}]}}"#,
+            ),
+            (
+                ".codex-plugin/plugin.json",
+                r#"{"name":"w","hooks":"../codex-hooks.json"}"#,
+            ),
+            (
+                "codex-hooks.json",
+                r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"b"}]}]}}"#,
+            ),
+        ],
+    );
+    let p = desc(d.path(), "w");
+    let codex: Vec<_> = p
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Codex)
+        .collect();
+    assert_eq!(codex.len(), 1);
+    assert_eq!(codex[0].file.as_deref(), Some("codex-hooks.json"));
+    assert!(codex[0].value.get("SessionStart").is_some());
+    assert!(p
+        .hook_sources
+        .iter()
+        .any(|s| s.origin == HookOrigin::Claude));
+
+    // Inline and empty: no hooks for Codex.
+    write(
+        d.path(),
+        "plugins/w/.codex-plugin/plugin.json",
+        r#"{"name":"w","hooks":{}}"#,
+    );
+    let p = desc(d.path(), "w");
+    let codex: Vec<_> = p
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Codex)
+        .collect();
+    assert_eq!(codex.len(), 1);
+    assert_eq!(codex[0].file, None);
+    assert_eq!(codex[0].value, serde_json::json!({}));
+}
+
+#[test]
+fn cursor_hook_file_from_manifest_or_cursor_events_only() {
+    let d = tempfile::tempdir().unwrap();
+    // Claude event names are not Cursor's: no Cursor source.
+    one_plugin(
+        d.path(),
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"}]}]}}"#,
+        )],
+    );
+    let p = desc(d.path(), "w");
+    assert!(p
+        .hook_sources
+        .iter()
+        .all(|s| s.origin != HookOrigin::Cursor));
+    // Every event a Cursor event: the file is Cursor's too.
+    write(
+        d.path(),
+        "plugins/w/hooks/hooks.json",
+        r#"{"version":1,"hooks":{"stop":[{"command":"./a.sh"}]}}"#,
+    );
+    let p = desc(d.path(), "w");
+    let cursor: Vec<_> = p
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Cursor)
+        .collect();
+    assert_eq!(cursor.len(), 1);
+    assert_eq!(cursor[0].file.as_deref(), Some("hooks/hooks.json"));
+    assert!(cursor[0].value.get("stop").is_some());
+    // The manifest's `hooks` wins over the default file.
+    write(
+        d.path(),
+        "plugins/w/.cursor-plugin/plugin.json",
+        r#"{"name":"w","hooks":"./cursor/h.json"}"#,
+    );
+    write(
+        d.path(),
+        "plugins/w/cursor/h.json",
+        r#"{"version":1,"hooks":{"sessionStart":[{"command":"x"}]}}"#,
+    );
+    let p = desc(d.path(), "w");
+    let cursor: Vec<_> = p
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Cursor)
+        .collect();
+    assert_eq!(cursor.len(), 1);
+    assert_eq!(cursor[0].file.as_deref(), Some("cursor/h.json"));
+    assert!(cursor[0].value.get("sessionStart").is_some());
+}
+
+#[test]
+fn hook_file_outside_the_tree_is_unreadable() {
+    let d = tempfile::tempdir().unwrap();
+    // A shared folder: only the plugin.json, skills and default folders are
+    // copied, so a hook file elsewhere is not in the store.
+    write(
+        d.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"w","source":"./plugins/w"},{"name":"v","source":"./plugins/w"}]}"#,
+    );
+    write(
+        d.path(),
+        "plugins/w/.claude-plugin/plugin.json",
+        r#"{"name":"w"}"#,
+    );
+    write(d.path(), "plugins/w/commands/c.md", "c\n");
+    write(
+        d.path(),
+        "plugins/w/.codex-plugin/plugin.json",
+        r#"{"hooks":"../elsewhere/h.json"}"#,
+    );
+    write(
+        d.path(),
+        "plugins/w/elsewhere/h.json",
+        r#"{"hooks":{"Stop":[]}}"#,
+    );
+    let p = desc(d.path(), "w");
+    assert!(!p.files.iter().any(|f| f.contains("elsewhere")));
+    let codex: Vec<_> = p
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Codex)
+        .collect();
+    assert_eq!(codex.len(), 1);
+    assert_eq!(codex[0].value, serde_json::Value::Null);
+    assert_eq!(codex[0].file.as_deref(), Some("elsewhere/h.json"));
+}

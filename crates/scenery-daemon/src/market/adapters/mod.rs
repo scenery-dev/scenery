@@ -13,6 +13,7 @@ use crate::managed_paths::local::MarketProvenance;
 
 pub mod claude;
 pub mod codex;
+pub mod config_parts;
 pub mod cursor;
 pub mod gemini;
 pub mod parts;
@@ -120,6 +121,8 @@ pub enum PartDelivery {
     Native,
     SharedFolder,
     Translated,
+    /// An entry in the client's config file (MCP server, hook).
+    Config,
     Skipped,
 }
 
@@ -142,6 +145,18 @@ pub enum SkipReason {
     NoMappedTools,
     /// The source file could not be read (missing, a link, too big, not text).
     Unreadable,
+    /// The client's config file cannot be edited safely (the note says why).
+    ConfigUnusable,
+    /// A client setting turns the feature off or already covers it.
+    ClientSettings,
+    /// A variable the client cannot give the entry (the note names it).
+    Variables,
+    /// The plugin ships no hook file in this client's format.
+    NoHookFile,
+    /// The plugin's own file for this client says it has none here.
+    NotForThisClient,
+    /// A relative path in a command that would not resolve from the client.
+    RelativePath,
 }
 
 /// Something a translation could not carry over. `code` is a fixed word.
@@ -164,6 +179,9 @@ pub struct PartPlan {
     /// `~`-masked target of a translated part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The server's name in this client (config parts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -312,6 +330,7 @@ pub(crate) fn all_parts(
         note: None,
         losses: Vec::new(),
         path: None,
+        key: None,
     };
     let mut v = Vec::new();
     v.extend(desc.skills.iter().map(|s| mk(PartKind::Skill, &s.name)));
@@ -377,6 +396,13 @@ pub enum EditOp {
         value: Value,
         created_parents: usize,
     },
+    /// An element appended to the array at `path` (hooks).
+    AppendElement { path: Vec<String>, value: Value },
+    /// An appended, marked TOML block: its exact `text` and the tables in it.
+    TomlBlock {
+        text: String,
+        tables: Vec<(Vec<String>, Value)>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -385,6 +411,31 @@ pub struct ConfigEdit {
     pub file: String,
     pub created_file: bool,
     pub op: EditOp,
+    /// `mcp:<key>` | `hook:<event>` for a part of a plugin (config parts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// False for an edit recorded before it was written (recovery).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub written: bool,
+    /// True while the plugin is off: the entry is out of the file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    /// Only in a record saved while an update is in flight: what the edit
+    /// becomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<EditOp>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

@@ -160,6 +160,7 @@ fn skipped_part(kind: PartKind, name: &str, reason: SkipReason, note: Option<Str
         note,
         losses: Vec::new(),
         path: None,
+        key: None,
     }
 }
 
@@ -230,6 +231,7 @@ fn translated_plan(kind: PartKind, name: &str, home: &Path, t: &Translated) -> P
         note: None,
         losses: t.losses.clone(),
         path: Some(mask(home, t.out.path())),
+        key: None,
     }
 }
 

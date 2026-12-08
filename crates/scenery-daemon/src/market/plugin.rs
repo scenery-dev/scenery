@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::adapters::config_parts::CURSOR_HOOK_EVENTS;
 use super::catalog::{join_rel, normalise_folder, read_json_capped, CatalogItem};
 use super::store::StoredSource;
 
@@ -63,6 +64,14 @@ pub struct PluginDescription {
     /// inline server definitions can hold secrets. Re-read from the snapshot.
     #[serde(skip)]
     pub entry: Map<String, Value>,
+    /// The whole config of each MCP server, same names and order as
+    /// `mcp_servers` (the last declaration of a name wins, as in Claude Code's
+    /// docs). Never serialised (it can hold secrets): re-read from the snapshot.
+    #[serde(skip)]
+    pub mcp_defs: Vec<McpDef>,
+    /// Where each client's hook definitions come from. Never serialised.
+    #[serde(skip)]
+    pub hook_sources: Vec<HookSource>,
     /// Repo-relative files the materialised tree holds, sorted.
     pub files: Vec<String>,
 }
@@ -97,6 +106,33 @@ pub struct McpPart {
     pub name: String,
     /// `cmd arg1 arg2`, or the url. The environment is never included.
     pub command: String,
+}
+
+/// One MCP server with its full config (env and headers included).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpDef {
+    pub name: String,
+    pub config: Map<String, Value>,
+}
+
+/// Whose hook format a `HookSource` is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookOrigin {
+    Claude,
+    Codex,
+    Cursor,
+}
+
+/// One place hooks are declared. `value` is the event map (a `hooks` wrapper
+/// is already taken off); `Value::Null` means the source is named but
+/// unreadable (a hook file that is not in the plugin tree or not JSON). `{}`
+/// is a source that declares no hooks. `file` is the plugin-folder-relative
+/// path of the file it came from, `None` for an inline value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookSource {
+    pub origin: HookOrigin,
+    pub value: Value,
+    pub file: Option<String>,
 }
 
 /// One more thing a plugin runs or changes. `kind` is one of `frontmatter_hook`,
@@ -294,9 +330,14 @@ pub(super) fn describe_in(
     let commands: Vec<String> = command_files.iter().map(|f| f.name.clone()).collect();
     let agents: Vec<String> = agent_files.iter().map(|f| f.name.clone()).collect();
 
-    let mut hook_values = Vec::new();
+    let mut hook_tagged: Vec<(Value, Option<String>)> = Vec::new();
     if defaults {
-        push_json_file(&in_dir("hooks/hooks.json"), &mut hook_values)?;
+        let mut one = Vec::new();
+        push_json_file(&in_dir("hooks/hooks.json"), &mut one)?;
+        hook_tagged.extend(
+            one.into_iter()
+                .map(|v| (v, Some("hooks/hooks.json".to_string()))),
+        );
     }
     for src in [
         Some(&entry),
@@ -306,9 +347,10 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("hooks") {
-            resolve_value(&dir, v, &mut hook_values)?;
+            resolve_tagged(&dir, v, &mut hook_tagged)?;
         }
     }
+    let hook_values: Vec<Value> = hook_tagged.iter().map(|(v, _)| v.clone()).collect();
     let hooks = hooks_of(&hook_values);
 
     let mut mcp_values = Vec::new();
@@ -327,6 +369,7 @@ pub(super) fn describe_in(
         }
     }
     let mcp_servers = mcp_of(&mcp_values);
+    let mcp_defs = server_defs(&mcp_values, "mcpServers");
 
     let mut lsp_values = Vec::new();
     if defaults {
@@ -355,6 +398,8 @@ pub(super) fn describe_in(
         entry: &entry,
         hook_values: &hook_values,
     })?;
+
+    let hook_sources = hook_sources_of(&dir, &folder, &files, defaults, &hook_tagged);
 
     let mut manifests = Vec::new();
     for (f, n) in [
@@ -409,6 +454,8 @@ pub(super) fn describe_in(
         also_runs,
         manifests,
         entry,
+        mcp_defs,
+        hook_sources,
         files,
     })
 }
@@ -654,15 +701,30 @@ fn path_values(v: &Value) -> Result<Vec<String>, DescribeError> {
 /// A component field's JSON: an object as is, a path (or paths) read from the
 /// plugin folder (a missing or unparsable file adds nothing).
 fn resolve_value(dir: &Path, v: &Value, out: &mut Vec<Value>) -> Result<(), DescribeError> {
+    let mut tagged = Vec::new();
+    resolve_tagged(dir, v, &mut tagged)?;
+    out.extend(tagged.into_iter().map(|(v, _)| v));
+    Ok(())
+}
+
+/// `resolve_value` that also keeps the plugin-relative path each file value
+/// came from (`None` for an inline object).
+fn resolve_tagged(
+    dir: &Path,
+    v: &Value,
+    out: &mut Vec<(Value, Option<String>)>,
+) -> Result<(), DescribeError> {
     if v.is_object() {
-        out.push(v.clone());
+        out.push((v.clone(), None));
         return Ok(());
     }
     for p in path_values(v)? {
         if is_bundle(&p) {
             continue;
         }
-        push_json_file(&dir.join(p), out)?;
+        let mut one = Vec::new();
+        push_json_file(&dir.join(&p), &mut one)?;
+        out.extend(one.into_iter().map(|x| (x, Some(p.clone()))));
     }
     Ok(())
 }
@@ -882,6 +944,164 @@ fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
     out.into_iter()
         .map(|(name, command)| McpPart { name, command })
         .collect()
+}
+
+/// The full config of each MCP server, in name order; the last valid
+/// declaration of a name wins. Same filter as `servers_of`, so the names match
+/// `mcp_servers` exactly.
+fn server_defs(values: &[Value], wrapper: &str) -> Vec<McpDef> {
+    let mut out: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for v in values {
+        let map = v
+            .get(wrapper)
+            .and_then(Value::as_object)
+            .or_else(|| v.as_object());
+        let Some(map) = map else { continue };
+        for (name, srv) in map {
+            let Some(obj) = srv.as_object() else { continue };
+            let runs = obj.get("command").is_some_and(Value::is_string)
+                || obj.get("url").is_some_and(Value::is_string);
+            if runs {
+                out.insert(name.clone(), obj.clone());
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(name, config)| McpDef { name, config })
+        .collect()
+}
+
+/// A hook value's event map: the `hooks` wrapper taken off, else the object.
+fn event_map(v: &Value) -> Option<Value> {
+    v.get("hooks")
+        .filter(|h| h.is_object())
+        .or_else(|| v.is_object().then_some(v))
+        .cloned()
+}
+
+/// Resolve `p` against the folder `base` (components, relative to the plugin
+/// folder); `None` when it leaves the plugin.
+fn resolve_from(base: &[&str], p: &str) -> Option<String> {
+    let mut parts: Vec<String> = base.iter().map(|b| b.to_string()).collect();
+    for c in Path::new(p).components() {
+        match c {
+            Component::Normal(n) => parts.push(n.to_str()?.to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Every place hooks are declared, per client format. A file the plugin
+/// tree does not hold (or that is not JSON) gives a source with a `Null`
+/// value, so a client's own override is still seen as an override.
+fn hook_sources_of(
+    dir: &Path,
+    folder: &str,
+    files: &[String],
+    defaults: bool,
+    claude: &[(Value, Option<String>)],
+) -> Vec<HookSource> {
+    let in_tree = |rel: &str| join_rel(folder, rel).is_some_and(|r| files.contains(&r));
+    let mut out = Vec::new();
+    for (v, file) in claude {
+        match file {
+            Some(f) if !in_tree(f) => out.push(HookSource {
+                origin: HookOrigin::Claude,
+                value: Value::Null,
+                file: file.clone(),
+            }),
+            _ => {
+                if let Some(value) = event_map(v) {
+                    out.push(HookSource {
+                        origin: HookOrigin::Claude,
+                        value,
+                        file: file.clone(),
+                    });
+                }
+            }
+        }
+    }
+    // A client manifest's `hooks`: an inline map, or a path (or paths) to a
+    // JSON file, relative to `base`.
+    let manifest = |origin: HookOrigin, manifest: &str, base: &[&str]| -> Option<Vec<HookSource>> {
+        let path = dir.join(manifest);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let doc = read_json_capped(&path).ok()?;
+        let h = doc.get("hooks")?;
+        let items: Vec<&Value> = match h {
+            Value::Array(a) => a.iter().collect(),
+            other => vec![other],
+        };
+        let mut srcs = Vec::new();
+        for it in items {
+            match it {
+                Value::Object(_) => {
+                    if let Some(value) = event_map(it) {
+                        srcs.push(HookSource {
+                            origin,
+                            value,
+                            file: None,
+                        });
+                    }
+                }
+                Value::String(p) => {
+                    let rel = resolve_from(base, p);
+                    let value = rel
+                        .as_deref()
+                        .filter(|r| in_tree(r))
+                        .and_then(|r| read_json_capped(&dir.join(r)).ok())
+                        .and_then(|v| event_map(&v))
+                        .unwrap_or(Value::Null);
+                    srcs.push(HookSource {
+                        origin,
+                        value,
+                        file: rel,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Some(srcs)
+    };
+    if let Some(s) = manifest(
+        HookOrigin::Codex,
+        ".codex-plugin/plugin.json",
+        &[".codex-plugin"],
+    ) {
+        out.extend(s);
+    }
+    match manifest(HookOrigin::Cursor, ".cursor-plugin/plugin.json", &[]) {
+        Some(s) => out.extend(s),
+        None if defaults => {
+            // `hooks/hooks.json` is a Cursor file only when every event in it
+            // is one Cursor has.
+            let found = claude
+                .iter()
+                .find(|(_, f)| f.as_deref() == Some("hooks/hooks.json"));
+            if let Some((v, f)) = found {
+                let map = event_map(v);
+                let cursor = map.as_ref().and_then(Value::as_object).is_some_and(|m| {
+                    !m.is_empty() && m.keys().all(|k| CURSOR_HOOK_EVENTS.contains(&k.as_str()))
+                });
+                if let (true, Some(value), true) = (cursor, map, in_tree("hooks/hooks.json")) {
+                    out.push(HookSource {
+                        origin: HookOrigin::Cursor,
+                        value,
+                        file: f.clone(),
+                    });
+                }
+            }
+        }
+        None => {}
+    }
+    out
 }
 
 // ------------------------------------------------------------ hash and copy

@@ -200,7 +200,9 @@ fn second_plugin_reuses_the_marketplace() {
             !ed.file.ends_with("known_marketplaces.json"),
             "no known_marketplaces edit"
         );
-        let EditOp::InsertMember { path, .. } = &ed.op;
+        let EditOp::InsertMember { path, .. } = &ed.op else {
+            panic!("member insert")
+        };
         assert_ne!(path[0], "extraKnownMarketplaces");
     }
     assert_eq!(

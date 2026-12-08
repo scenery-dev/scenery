@@ -51,6 +51,7 @@ impl ClientPlanner for SkillsOnlyPlanner {
             note: None,
             losses: Vec::new(),
             path: None,
+            key: None,
         };
         let later = self.parts_reason();
         let mut parts = Vec::new();
@@ -72,6 +73,7 @@ impl ClientPlanner for SkillsOnlyPlanner {
                     note: self.unconfirmed().then(|| "unconfirmed".to_string()),
                     losses: Vec::new(),
                     path: None,
+                    key: None,
                 });
             }
         }

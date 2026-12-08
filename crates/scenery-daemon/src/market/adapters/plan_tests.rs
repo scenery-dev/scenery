@@ -43,6 +43,8 @@ fn desc() -> PluginDescription {
         }],
         manifests: vec!["claude".into()],
         entry: Default::default(),
+        mcp_defs: Vec::new(),
+        hook_sources: Vec::new(),
         files: Vec::new(),
     }
 }
