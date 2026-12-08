@@ -161,6 +161,12 @@ pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigT
     };
     let cfg = &def.config;
     let kind = cfg.get("type").and_then(Value::as_str);
+    if cfg.get("type").is_some_and(|t| !t.is_string()) {
+        return skip(
+            SkipReason::NoClientSupport,
+            "the server type is not one Codex supports",
+        );
+    }
     let remote = match kind {
         Some("stdio") | None if cfg.contains_key("command") => false,
         Some("http") => true,
@@ -169,6 +175,12 @@ pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigT
             return skip(
                 SkipReason::NoClientSupport,
                 "Codex documents streamable HTTP only",
+            )
+        }
+        Some(other) if other != "stdio" => {
+            return skip(
+                SkipReason::NoClientSupport,
+                format!("the server type {other} is not one Codex supports"),
             )
         }
         _ => {
@@ -213,7 +225,9 @@ pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigT
                 return skip(SkipReason::Unreadable, "its env is not a map of text");
             };
             for (k, v) in pairs {
-                if v == format!("${{{k}}}") {
+                // `CLAUDE_PLUGIN_ROOT` is not in Codex's environment at run time
+                // for user-level config: it stays a literal value below.
+                if v == format!("${{{k}}}") && k != "CLAUDE_PLUGIN_ROOT" {
                     forward.push(k);
                 } else {
                     env_pairs.push((k, v));
@@ -367,11 +381,6 @@ fn codex_event(
             format!("Codex has no {event} event"),
         );
     }
-    let all = Value::Array(groups.iter().map(|g| (*g).clone()).collect());
-    let v = vars_in(&all);
-    if !v.blocked.is_empty() {
-        return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
-    }
     let mut outs = Vec::new();
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     let mut not_carried: BTreeSet<String> = BTreeSet::new();
@@ -384,13 +393,6 @@ fn codex_event(
             return unreadable("a hook group has no hooks list");
         };
         let matcher = g.get("matcher").and_then(Value::as_str);
-        if origin == HookOrigin::Claude {
-            for t in matcher.map(missing_tools).unwrap_or_default() {
-                if !matcher_tools.contains(&t) {
-                    matcher_tools.push(t);
-                }
-            }
-        }
         let mut written = Vec::new();
         for h in handlers {
             let Some(h) = h.as_object() else {
@@ -408,6 +410,14 @@ fn codex_event(
             let Some(command) = h.get("command").and_then(Value::as_str) else {
                 return unreadable("a command hook has no command");
             };
+            // Only a handler that is kept can skip the event for a variable.
+            let used = vars_in(&Value::String(command.to_string()));
+            if !used.blocked.is_empty() {
+                return skip(
+                    SkipReason::Variables,
+                    format!("uses {}", names(&used.blocked)),
+                );
+            }
             let command = match shell_root(command, ROOT_VAR, root) {
                 Ok(c) => c,
                 Err(e) => return skip(SkipReason::Variables, e),
@@ -415,12 +425,39 @@ fn codex_event(
             let mut one = Map::new();
             one.insert("type".into(), json!("command"));
             one.insert("command".into(), json!(command));
-            if let Some(t) = h.get("timeout").filter(|t| t.is_number()) {
-                one.insert("timeout".into(), t.clone());
+            match h.get("timeout") {
+                Some(t) if t.is_number() => {
+                    one.insert("timeout".into(), t.clone());
+                }
+                Some(_) => {
+                    not_carried.insert("timeout (not a number)".into());
+                }
+                None => {}
+            }
+            // Same name, same meaning on Codex's hooks page (checked 2026-12-07):
+            // `async`: "Set `async` to `true` to run a command hook in the
+            // background while Codex continues."; `statusMessage`: "Optional
+            // message shown while the hook runs."
+            if let Some(a) = h.get("async").and_then(Value::as_bool) {
+                one.insert("async".into(), json!(a));
+            }
+            if let Some(m) = h.get("statusMessage").and_then(Value::as_str) {
+                one.insert("statusMessage".into(), json!(m));
             }
             for k in h.keys() {
-                if !matches!(k.as_str(), "type" | "command" | "timeout") {
-                    not_carried.insert(k.clone());
+                match k.as_str() {
+                    "type" | "command" | "timeout" => {}
+                    "async" if h[k].is_boolean() => {}
+                    "statusMessage" if h[k].is_string() => {}
+                    "if" => {
+                        not_carried.insert(
+                            "if (without it the hook runs more often than the author intended)"
+                                .into(),
+                        );
+                    }
+                    other => {
+                        not_carried.insert(other.to_string());
+                    }
                 }
             }
             written.push(Value::Object(one));
@@ -433,6 +470,13 @@ fn codex_event(
             group.insert("matcher".into(), json!(m));
         }
         group.insert("hooks".into(), Value::Array(written));
+        if origin == HookOrigin::Claude {
+            for t in matcher.map(missing_tools).unwrap_or_default() {
+                if !matcher_tools.contains(&t) {
+                    matcher_tools.push(t);
+                }
+            }
+        }
         outs.push(ConfigOut::Element {
             file: hooks_json(home),
             path: vec!["hooks".into(), event.to_string()],

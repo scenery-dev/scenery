@@ -1196,29 +1196,97 @@ mod config_parts_codex {
         assert_eq!(by("PostCompact").0, SkipReason::Variables);
     }
 
+    fn first_element(t: ConfigTranslation) -> (Value, Vec<Loss>) {
+        let (outs, _, losses) = written(t);
+        let ConfigOut::Element { value, .. } = &outs[0] else {
+            panic!()
+        };
+        (value.clone(), losses)
+    }
+
     #[test]
-    fn async_is_dropped_with_other_settings_loss() {
+    fn async_and_status_message_are_carried_other_keys_are_a_loss() {
         let h = home();
         let d = desc(
             Vec::new(),
             claude(
                 json!({"Stop": [{"hooks": [{"type": "command", "command": "x",
-                "async": true, "statusMessage": "s"}]}]}),
+                "async": true, "statusMessage": "s", "if": "Bash(git *)", "shell": "bash",
+                "timeout": "30"}]}]}),
             ),
         );
         let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
+        let (value, losses) = first_element(t);
+        assert_eq!(value["hooks"][0]["async"], json!(true));
+        assert_eq!(value["hooks"][0]["statusMessage"], json!("s"));
+        assert!(value["hooks"][0].get("timeout").is_none());
+        assert_eq!(losses.len(), 1);
+        let d = losses[0].detail.clone().unwrap();
+        assert!(d.contains("if (without it the hook runs more often"), "{d}");
+        assert!(
+            d.contains("shell") && d.contains("timeout (not a number)"),
+            "{d}"
+        );
+        assert!(!d.contains("async") && !d.contains("statusMessage"), "{d}");
+    }
+
+    #[test]
+    fn partly_skipped_group_writes_the_rest_and_no_empty_group() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(json!({
+                "Stop": [
+                    {"matcher": "Read", "hooks": [{"type": "prompt", "prompt": "${CLAUDE_PLUGIN_DATA}"}]},
+                    {"hooks": [{"type": "prompt", "prompt": "p"}, {"type": "command", "command": "ok"},
+                               {"type": "command", "args": ["a"]}]}
+                ]
+            })),
+        );
+        let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
         let (outs, _, losses) = written(t);
+        assert_eq!(outs.len(), 1, "no group for the all-skipped one");
         let ConfigOut::Element { value, .. } = &outs[0] else {
             panic!()
         };
-        assert!(value["hooks"][0].get("async").is_none());
-        assert_eq!(
-            losses,
-            vec![Loss {
-                code: "other_settings".into(),
-                detail: Some("async, statusMessage".into())
-            }]
+        assert_eq!(value["hooks"].as_array().unwrap().len(), 1);
+        assert_eq!(value["hooks"][0]["command"], json!("ok"));
+        // The skipped group's matcher is not reported.
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].code, "other_settings");
+        assert!(losses[0].detail.as_ref().unwrap().contains("prompt hooks"));
+    }
+
+    #[test]
+    fn a_skipped_handler_variable_does_not_skip_the_kept_handlers() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(json!({"Stop": [{"hooks": [
+                {"type": "prompt", "prompt": "${CLAUDE_PLUGIN_DATA}"},
+                {"type": "command", "command": "ok"}]}]})),
         );
+        let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
+        let (value, _) = first_element(t);
+        assert_eq!(value["hooks"][0]["command"], json!("ok"));
+    }
+
+    #[test]
+    fn matcher_tokens_are_whole_names() {
+        let h = home();
+        let loss = |m: &str| -> Vec<Loss> {
+            let d = desc(
+                Vec::new(),
+                claude(
+                    json!({"PreToolUse": [{"matcher": m, "hooks": [{"type": "command", "command": "x"}]}]}),
+                ),
+            );
+            written(codex_hooks(h.path(), &d, STORE).remove(0).1).2
+        };
+        assert!(loss("ReadFoo").is_empty());
+        assert!(loss(".*").is_empty());
+        assert!(loss("mcp__x__Read").is_empty());
+        assert_eq!(loss("Bash|Read")[0].detail.as_deref(), Some("Read"));
     }
 
     #[test]
@@ -1329,5 +1397,73 @@ mod config_parts_codex {
                 h.path().join(".codex/hooks.json")
             ]
         );
+    }
+
+    #[test]
+    fn root_in_env_is_literal_not_forwarded() {
+        let h = home();
+        let (outs, _, _) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "env": {"CLAUDE_PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}"}}),
+        ));
+        let ConfigOut::Table { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert!(value.get("env_vars").is_none());
+        assert!(value["env"].to_string().contains(STORE));
+    }
+
+    #[test]
+    fn unknown_or_odd_type_says_so_and_command_wins_over_url() {
+        let h = home();
+        for cfg in [
+            json!({"type": "grpc", "url": "https://x"}),
+            json!({"type": 5, "url": "https://x"}),
+        ] {
+            let (r, note) = skipped(mcp(&h, "s", cfg));
+            assert_eq!(r, SkipReason::NoClientSupport);
+            assert!(note.contains("not one Codex supports"), "{note}");
+        }
+        let (outs, _, losses) = written(mcp(&h, "s", json!({"command": "x", "url": "https://x"})));
+        let ConfigOut::Table { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(value["command"].as_str(), Some("x"));
+        assert!(value.get("url").is_none());
+        assert_eq!(losses[0].detail.as_deref(), Some("url"));
+    }
+
+    #[test]
+    fn non_text_env_or_args_are_unreadable() {
+        let h = home();
+        for cfg in [
+            json!({"command": "x", "env": {"A": 1}}),
+            json!({"command": "x", "args": ["a", 2]}),
+        ] {
+            assert_eq!(skipped(mcp(&h, "s", cfg)).0, SkipReason::Unreadable);
+        }
+    }
+
+    #[test]
+    fn secret_values_never_reach_notes_losses_or_disclosure() {
+        let h = home();
+        let secret = "s3cr3t-VALUE";
+        let cases = [
+            json!({"command": "x", "env": {"K": secret, "B": "${B}-x"}}),
+            json!({"command": "x", "env": {"K": secret}, "oauth": {"clientSecret": secret}}),
+            json!({"url": "https://x", "headers": {"Authorization": secret},
+                   "headersHelper": secret, "oauth": {"secret": secret}}),
+            json!({"url": "https://x", "headers": {"Authorization": format!("Bearer ${{T}} {secret}")}}),
+            json!({"type": "sse", "url": "https://x", "headers": {"A": secret}}),
+        ];
+        for cfg in cases {
+            let t = mcp(&h, "s", cfg);
+            let text = match t {
+                ConfigTranslation::Skip { note, .. } => format!("{note:?}"),
+                ConfigTranslation::Write { losses, key, .. } => format!("{losses:?}{key:?}"),
+            };
+            assert!(!text.contains(secret), "{text}");
+        }
     }
 }
