@@ -1808,4 +1808,212 @@ mod engine {
         assert!(!after.contains("w@scn-o-r") && !after.contains("w-toml-a"));
         assert!(after.contains(second.trim_start_matches('\n')));
     }
+
+    // -- fix round 2 ----------------------------------------------------------------------
+
+    #[test]
+    fn update_rollback_keeps_a_kept_copy_whose_table_was_not_put_back() {
+        let e = env();
+        let d1 = desc_with(&[("toml", "t")], &[]);
+        let d2 = desc_with(&[("other", "o")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        let t = read(&e, "config.toml").unwrap();
+        put(
+            &e,
+            "config.toml",
+            &t.replace("command = \"npx\"", "command = \"mine\""),
+        );
+        let mut undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
+        // A table that cannot be written again (a recorded value TOML cannot hold).
+        for st in undo.steps.iter_mut() {
+            if let Step::Removed(i, copies, _) = st {
+                if let EditOp::TomlBlock { tables, .. } = &mut undo.before[*i].op {
+                    tables[0].1 = json!({"x": null});
+                }
+                for c in copies.iter_mut() {
+                    if let CopyOf::Table(_, body) = &mut c.what {
+                        *body = "= not toml".into();
+                    }
+                }
+            }
+        }
+        let kept: Vec<String> = fs::read_dir(e.home.path().join("Scenery-restored"))
+            .unwrap()
+            .flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap())
+            .map(|f| f.unwrap().path().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        let stuck = undo.rollback(&mut rec, &mut ledger);
+        assert!(stuck.iter().any(|m| m.contains(&kept[0])), "{stuck:?}");
+        assert!(Path::new(&kept[0]).exists());
+        assert!(!has(&e, "config.toml", "w-toml"));
+    }
+
+    #[test]
+    fn update_rollback_does_not_bring_back_what_the_user_had_deleted() {
+        let e = env();
+        let d1 = desc_with(&[("a", "1"), ("b", "2"), ("toml", "t")], &[]);
+        let d2 = desc_with(&[("a", "1")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        // The user deletes a member and the table before the update.
+        let mut m = jread(&e, "mcp.json");
+        m["mcpServers"].as_object_mut().unwrap().remove("w-b");
+        put(&e, "mcp.json", &serde_json::to_string_pretty(&m).unwrap());
+        put(&e, "config.toml", "[x]\ny = 1\n");
+        let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
+        let stuck = undo.rollback(&mut rec, &mut ledger);
+        assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(!has(&e, "mcp.json", "w-b"));
+        assert!(!has(&e, "config.toml", "w-toml"));
+        assert!(has(&e, "mcp.json", "w-a"));
+    }
+
+    fn settled_copies(e: &Env) -> String {
+        let mut all = String::new();
+        if let Ok(rd) = fs::read_dir(e.home.path().join("Scenery-restored")) {
+            for d in rd {
+                for f in fs::read_dir(d.unwrap().path()).unwrap() {
+                    all.push_str(&fs::read_to_string(f.unwrap().path()).unwrap());
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn crash_in_an_update_never_loses_the_users_edit_or_leaves_scenerys_entries() {
+        let d1 = desc_with(
+            &[("a", "1"), ("b", "2"), ("c", "3"), ("toml", "t")],
+            &["Stop"],
+        );
+        let d2 = desc_with(
+            &[("a", "11"), ("c", "3"), ("new", "n"), ("toml", "t2")],
+            &["Stop", "Fresh"],
+        );
+        let mut crashes = 0;
+        for i in 0..30usize {
+            let e = env();
+            put(&e, "mcp.json", ALL);
+            put(&e, "hooks.json", "{\"hooks\": {\"Other\": []}}\n");
+            let (mut rec, mut ledger, _) = installed(&e, &d1);
+            // The user edits one Scenery entry (the update replaces it) and
+            // deletes another (the update drops it).
+            let mut m = jread(&e, "mcp.json");
+            m["mcpServers"]["w-a"] = json!({"command": "mine-a"});
+            m["mcpServers"].as_object_mut().unwrap().remove("w-b");
+            put(&e, "mcp.json", &serde_json::to_string_pretty(&m).unwrap());
+            let saved: Saved = Saved::default();
+            let hooks = ConfigHooks {
+                after_edit: Box::new(move |n| {
+                    if n == i {
+                        StepHook::Crash
+                    } else {
+                        StepHook::Go
+                    }
+                }),
+            };
+            let mp = mp_of(&rec);
+            let p = plan_for(&e, &d2, Some(&mp));
+            let outs = translate_config(&FAKE, e.home.path(), &d2, &p, STORE);
+            let r = update_config_deferred(
+                &ConfigCtx {
+                    home: e.home.path(),
+                    key: KEY,
+                    hooks: &hooks,
+                },
+                &FAKE,
+                &outs,
+                &mut rec,
+                &mut ledger,
+                &mut |r, l| {
+                    saved.borrow_mut().push((r.clone(), l.clone()));
+                    Ok(())
+                },
+            );
+            let Err(msg) = r else { break };
+            assert_eq!(msg, INJECTED_CRASH);
+            crashes += 1;
+            let (mut srec, mut sl) = saved.borrow().last().cloned().unwrap();
+            remove_config(
+                e.home.path(),
+                &FAKE,
+                "w",
+                &mut srec,
+                &mut sl,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let m = jread(&e, "mcp.json");
+            assert_eq!(
+                m,
+                json!({"mcpServers": {"mine": {"command": "x"}}, "hooks": {}}),
+                "crash after step {i}: no Scenery entry is left"
+            );
+            // The user's edited value is in the file or in a kept copy.
+            assert!(
+                settled_copies(&e).contains("mine-a"),
+                "crash after step {i}: the user's edit was lost"
+            );
+            assert!(read(&e, "config.toml").is_none(), "{i}");
+            assert_eq!(
+                jread(&e, "hooks.json"),
+                json!({"hooks": {"Other": []}}),
+                "{i}"
+            );
+        }
+        // Every one of the six steps was crashed after.
+        assert_eq!(crashes, 6);
+    }
+
+    #[test]
+    fn apply_saves_after_it_drops_an_emptied_toml_edit() {
+        let e = env();
+        let d = desc_with(&[("toml", "t"), ("lint", "x")], &[]);
+        let p = plan_for(&e, &d, None);
+        let outs = translate_config(&FAKE, e.home.path(), &d, &p, STORE);
+        // The table appears between plan and write: the TOML edit is emptied.
+        put(
+            &e,
+            "config.toml",
+            "[mcp_servers.w-toml]\ncommand = \"mine\"\n",
+        );
+        let (mut rec, mut ledger) = (rec0(), CreatedLedger::default());
+        let seen: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+        let toml_seen = RefCell::new(false);
+        apply_config(
+            &ConfigCtx {
+                home: e.home.path(),
+                key: KEY,
+                hooks: &real(),
+            },
+            &FAKE,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |r, _| {
+                let has_toml = r
+                    .edits
+                    .iter()
+                    .any(|x| matches!(x.op, EditOp::TomlBlock { .. }));
+                if has_toml {
+                    *toml_seen.borrow_mut() = true;
+                }
+                // A save with no edit at all, after the TOML edit was recorded.
+                if *toml_seen.borrow() && r.edits.is_empty() {
+                    seen.borrow_mut().push(0);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(
+            !seen.borrow().is_empty(),
+            "the dropped edit was never saved"
+        );
+        assert!(rec
+            .skipped
+            .iter()
+            .any(|x| x.reason == Some(SkipReason::NameTaken)));
+    }
 }

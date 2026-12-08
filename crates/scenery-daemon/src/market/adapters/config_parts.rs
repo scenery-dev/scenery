@@ -2051,7 +2051,51 @@ enum Step {
     Added(usize),
     /// A dropped entry, with what the user had in its place (saved to a
     /// kept copy before it was taken out).
-    Removed(usize, Vec<UserCopy>),
+    Removed(usize, Vec<UserCopy>, Present),
+}
+
+/// What was in the file when an update dropped an entry: a rollback puts
+/// back only what was there (an entry the user had deleted stays deleted).
+enum Present {
+    Whole(bool),
+    /// The tables of a TOML edit that were in the file.
+    Tables(Vec<Vec<String>>),
+}
+
+fn present_before(ed: &ConfigEdit) -> Present {
+    let file = Path::new(&ed.file);
+    match &ed.op {
+        EditOp::InsertMember { path, .. } => {
+            Present::Whole(matches!(read_member(file, &strs(path)), Ok(Some(_))))
+        }
+        EditOp::AppendElement { path, value } => {
+            let next = match &ed.next {
+                Some(EditOp::AppendElement { value: nv, .. }) => Some(nv),
+                _ => None,
+            };
+            Present::Whole(match elements_at(file, &strs(path)) {
+                Ok(Some(arr)) => {
+                    arr.contains(value)
+                        || next.is_some_and(|n| arr.contains(n))
+                        || !candidates(&arr, value).is_empty()
+                }
+                _ => false,
+            })
+        }
+        EditOp::TomlBlock { tables, .. } => {
+            let cur = match toml_block::read(file) {
+                Ok(TomlState::Text(t)) => t,
+                _ => return Present::Tables(Vec::new()),
+            };
+            Present::Tables(
+                tables
+                    .iter()
+                    .filter(|(p, _)| table_value(&cur, p).is_some())
+                    .map(|(p, _)| p.clone())
+                    .collect(),
+            )
+        }
+    }
 }
 
 /// What an update that is not final yet can still do: put every entry back
@@ -2069,11 +2113,90 @@ pub struct ConfigUndo {
 }
 
 impl ConfigUndo {
+    /// Put a dropped entry back as the USER had it (their copy, not Scenery's
+    /// old value); an entry that was not in the file when it was dropped
+    /// stays out. `Err` when something that was there could not be put back.
+    fn put_dropped(
+        &self,
+        ed: &ConfigEdit,
+        copies: &[UserCopy],
+        present: &Present,
+        rec: &ClientRecord,
+        ledger: &mut CreatedLedger,
+    ) -> Result<(), ()> {
+        let mut save = |_: &ClientRecord, _: &CreatedLedger| -> anyhow::Result<()> { Ok(()) };
+        let mut tmp = rec.clone();
+        tmp.edits = vec![ed.clone()];
+        match (&ed.op, present) {
+            (EditOp::TomlBlock { tables, .. }, Present::Tables(live)) => {
+                let keep: Vec<(Vec<String>, Value)> = tables
+                    .iter()
+                    .filter(|(p, _)| live.contains(p))
+                    .cloned()
+                    .collect();
+                if keep.is_empty() {
+                    return Ok(());
+                }
+                if keep.len() == tables.len() && copies.is_empty() {
+                    return put_back(&self.home, &self.key, &mut tmp, 0, ledger, &mut save)
+                        .map_err(|_| ());
+                }
+                let mut tbls = Vec::new();
+                let mut vals = Vec::new();
+                for (p, v) in &keep {
+                    let mine = copies.iter().find_map(|c| match &c.what {
+                        CopyOf::Table(cp, body) if cp == p => table_from_body(body, p),
+                        _ => None,
+                    });
+                    let t = mine.or_else(|| json_to_table(v)).ok_or(())?;
+                    vals.push((p.clone(), toml_block::table_json(&t)));
+                    tbls.push((p.clone(), t));
+                }
+                let paths: Vec<Vec<String>> = tbls.iter().map(|t| t.0.clone()).collect();
+                tmp.edits[0].op = EditOp::TomlBlock {
+                    text: String::new(),
+                    tables: vals,
+                };
+                tmp.edits[0].off = false;
+                tmp.edits[0].written = false;
+                let blk = toml_block::render(&self.key, &tbls);
+                put_edit(
+                    &self.home,
+                    &mut tmp,
+                    0,
+                    Some((blk, paths)),
+                    ledger,
+                    &mut save,
+                )
+                .map_err(|_| ())
+            }
+            (_, Present::Whole(false)) | (EditOp::TomlBlock { .. }, _) => Ok(()),
+            (op, Present::Whole(true)) | (op, Present::Tables(_)) => {
+                match (op, copies.first().map(|c| &c.what)) {
+                    (EditOp::InsertMember { path, .. }, Some(CopyOf::Member(v))) => {
+                        tmp.edits[0].op = EditOp::InsertMember {
+                            path: path.clone(),
+                            value: v.clone(),
+                            created_parents: 0,
+                        };
+                    }
+                    (EditOp::AppendElement { path, .. }, Some(CopyOf::Element(v))) => {
+                        tmp.edits[0].op = EditOp::AppendElement {
+                            path: path.clone(),
+                            value: v.clone(),
+                        };
+                    }
+                    _ => {}
+                }
+                put_back(&self.home, &self.key, &mut tmp, 0, ledger, &mut save).map_err(|_| ())
+            }
+        }
+    }
+
     /// Put the entries back as they were: new ones out, replaced ones back,
     /// dropped ones in again. Returns what could not be put back.
     pub fn rollback(self, rec: &mut ClientRecord, ledger: &mut CreatedLedger) -> Vec<String> {
         let mut stuck = Vec::new();
-        let mut save = |_: &ClientRecord, _: &CreatedLedger| -> anyhow::Result<()> { Ok(()) };
         for st in self.steps.iter().rev() {
             match st {
                 Step::Added(i) => {
@@ -2090,77 +2213,21 @@ impl ConfigUndo {
                         stuck.push(m);
                     }
                 }
-                Step::Removed(i, copies) => {
+                Step::Removed(i, copies, present) => {
                     let ed = self.before[*i].clone();
-                    let mut tmp = rec.clone();
-                    tmp.edits = vec![ed.clone()];
-                    // The user's own entry goes back, not Scenery's old one.
-                    let r = match &ed.op {
-                        EditOp::TomlBlock { tables, .. } if !copies.is_empty() => {
-                            let mut tbls = Vec::new();
-                            let mut vals = Vec::new();
-                            for (p, v) in tables {
-                                let mine = copies.iter().find_map(|c| match &c.what {
-                                    CopyOf::Table(cp, body) if cp == p => table_from_body(body, p),
-                                    _ => None,
-                                });
-                                match mine.or_else(|| json_to_table(v)) {
-                                    Some(t) => {
-                                        vals.push((p.clone(), toml_block::table_json(&t)));
-                                        tbls.push((p.clone(), t));
-                                    }
-                                    None => {
-                                        stuck.push(mask(&self.home, Path::new(&ed.file)));
-                                        break;
-                                    }
+                    match self.put_dropped(&ed, copies, present, rec, ledger) {
+                        Ok(()) => {
+                            for c in copies {
+                                let _ = fs::remove_file(&c.kept);
+                                if let Some(d) = Path::new(&c.kept).parent() {
+                                    let _ = fs::remove_dir(d);
                                 }
                             }
-                            let paths: Vec<Vec<String>> =
-                                tbls.iter().map(|t| t.0.clone()).collect();
-                            tmp.edits[0].op = EditOp::TomlBlock {
-                                text: String::new(),
-                                tables: vals,
-                            };
-                            tmp.edits[0].off = false;
-                            tmp.edits[0].written = false;
-                            let blk = toml_block::render(&self.key, &tbls);
-                            put_edit(
-                                &self.home,
-                                &mut tmp,
-                                0,
-                                Some((blk, paths)),
-                                ledger,
-                                &mut save,
-                            )
                         }
-                        op => {
-                            match (op, copies.first().map(|c| &c.what)) {
-                                (EditOp::InsertMember { path, .. }, Some(CopyOf::Member(v))) => {
-                                    tmp.edits[0].op = EditOp::InsertMember {
-                                        path: path.clone(),
-                                        value: v.clone(),
-                                        created_parents: 0,
-                                    };
-                                }
-                                (EditOp::AppendElement { path, .. }, Some(CopyOf::Element(v))) => {
-                                    tmp.edits[0].op = EditOp::AppendElement {
-                                        path: path.clone(),
-                                        value: v.clone(),
-                                    };
-                                }
-                                _ => {}
-                            }
-                            put_back(&self.home, &self.key, &mut tmp, 0, ledger, &mut save)
-                        }
-                    };
-                    if r.is_err() {
-                        stuck.push(mask(&self.home, Path::new(&ed.file)));
-                    } else {
-                        for c in copies {
-                            let _ = fs::remove_file(&c.kept);
-                            if let Some(d) = Path::new(&c.kept).parent() {
-                                let _ = fs::remove_dir(d);
-                            }
+                        Err(()) => {
+                            // Nothing was put back: the kept copies stay.
+                            stuck.push(mask(&self.home, Path::new(&ed.file)));
+                            stuck.extend(copies.iter().map(|c| format!("kept copy {}", c.kept)));
                         }
                     }
                 }
@@ -2227,7 +2294,7 @@ impl ConfigUndo {
             .steps
             .iter()
             .filter_map(|s| match s {
-                Step::Removed(i, _) => Some(*i),
+                Step::Removed(i, _, _) => Some(*i),
                 _ => None,
             })
             .collect();
@@ -2377,6 +2444,7 @@ pub fn update_config_deferred(
             Act::Drop(i) => {
                 save(rec, ledger).map_err(save_err)?;
                 let ed = rec.edits[*i].clone();
+                let present = present_before(&ed);
                 let copies = remove_edit(
                     &home,
                     &allowed,
@@ -2386,7 +2454,7 @@ pub fn update_config_deferred(
                     ledger,
                     &mut undo.aside,
                 )?;
-                undo.steps.push(Step::Removed(*i, copies));
+                undo.steps.push(Step::Removed(*i, copies, present));
                 Ok(())
             }
             Act::Replace(i) => {
