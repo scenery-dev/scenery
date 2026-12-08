@@ -416,7 +416,11 @@ public enum PluginCardPresenter {
                 line = Copy.format(.partNoClientSupport, kindTitle(p.kind))
                 key = reason + "|" + p.kind
             case "name_taken" where p.kind == "mcp_server" || p.key != nil:
-                line = Copy.format(.partConfigNameTaken, p.key ?? p.name)
+                // With a note from the runner (another Scenery plugin holds the name, or a sibling server
+                // has the same name) "you already have one" would be wrong: the note says why instead.
+                let hasNote = p.note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty != nil
+                    && p.note != "unconfirmed"
+                line = Copy.format(hasNote ? .partSkippedOther : .partConfigNameTaken, p.key ?? p.name)
                 key = reason + "|" + p.kind + "|" + (p.key ?? p.name)
             case "no_hook_file":
                 // The runner's note repeats this; one line says it for every event.

@@ -434,6 +434,14 @@ struct PluginPlanTests {
         #expect(codexLine.detail.contains { $0.hasPrefix("Hooks: this client has no such feature") })
     }
 
+    @Test func mcp_name_taken_with_a_note_shows_the_note_not_you_already_have_one() {
+        let part = PartPlan(kind: "mcp_server", name: "supermemory", delivery: "skipped", reason: "name_taken",
+                            note: "another plugin installed by Scenery uses this name", key: "supermemory-x")
+        let line = PluginCardPresenter.resultLines(
+            [ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [part])])[0]
+        #expect(line.detail == ["supermemory-x: not installed in this client (another plugin installed by Scenery uses this name)"])
+    }
+
     @Test func mcp_name_taken_names_the_key() throws {
         let plan = PluginCardPresenter.planLines(try configPlan())
         let cursor = try #require(plan.first { $0.id == .cursor })
