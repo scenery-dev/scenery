@@ -155,7 +155,7 @@ struct PluginFinalFixTests {
         #expect(line.discloses.contains("Program added to the command line: bin/tidy-tool"))
         #expect(line.discloses.contains("Background monitor errors: tail -F ./logs/error.log"))
         // Hooks, MCP, language servers, then the rest, in that order, before the button.
-        #expect(line.disclosures.map(\.headline) == ["Runs hooks on 1 event", "Starts 1 MCP server",
+        #expect(line.disclosures.map(\.headline) == ["Runs hooks on 2 events", "Starts 1 MCP server",
                                                      "Starts 1 language server", "Also runs"])
         // Other clients show none of it.
         #expect(plan.clients.filter { $0.client != .claudeCode }.allSatisfy { $0.startsLsp.isEmpty && $0.alsoRuns.isEmpty })

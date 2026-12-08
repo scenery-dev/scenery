@@ -43,13 +43,17 @@ public struct DeliveredPart: Equatable {
     /// A delivery this app does not know, as the runner wrote it; nil for a translated part.
     public let note: String?
     public let losses: [String]
+    /// Set for an MCP server or hook written into a config file: the line reads "MCP server key: file".
+    public let configKey: CopyKey?
 
-    public init(kind: String, name: String, path: String?, note: String? = nil, losses: [String] = []) {
+    public init(kind: String, name: String, path: String?, note: String? = nil, losses: [String] = [],
+                configKey: CopyKey? = nil) {
         self.kind = kind
         self.name = name
         self.path = path
         self.note = note
         self.losses = losses
+        self.configKey = configKey
     }
 
     /// "Command edit".
@@ -62,7 +66,10 @@ public struct DeliveredPart: Equatable {
 
     /// One line for tests and accessibility: "Command edit: ~/.cursor/commands/edit.md".
     public var text: String {
-        if let path { return Copy.format(.partDelivered, kind, name, path) }
+        if let path {
+            if let configKey { return Copy.format(configKey, name, path) }
+            return Copy.format(.partDelivered, kind, name, path)
+        }
         return headline
     }
 }
@@ -150,7 +157,12 @@ public enum PluginCardPresenter {
     }
 
     private static func disclosures(for c: ClientPlan) -> [Disclosure] {
-        discloses(hooks: c.runsHooks, mcp: c.startsMcp, lsp: c.startsLsp, also: c.alsoRuns)
+        var out = discloses(hooks: c.runsHooks, mcp: c.startsMcp, lsp: c.startsLsp, also: c.alsoRuns)
+        // Codex keeps new hooks switched off until the user reviews them in Codex itself.
+        if c.client == .codex, !c.runsHooks.isEmpty {
+            out.append(Disclosure(headline: Copy.text(.planCodexHookReview), lines: []))
+        }
+        return out
     }
 
     /// Right after an install or update: one line per client.
@@ -282,6 +294,11 @@ public enum PluginCardPresenter {
             let kind = kindSingular(p.kind)
             switch p.delivery {
             case "skipped", "shared_folder", "native": continue
+            case "config":
+                let path = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty
+                let key: CopyKey? = p.kind == "mcp_server" ? .partConfigMcp : p.kind == "hook" ? .partConfigHook : nil
+                out.append(DeliveredPart(kind: kind, name: p.key ?? p.name, path: path, note: path == nil ? p.delivery : nil,
+                                         losses: p.losses.flatMap(lossTexts), configKey: key))
             case "translated":
                 let path = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty
                 out.append(DeliveredPart(kind: kind, name: p.name, path: path, losses: p.losses.flatMap(lossTexts)))
@@ -358,6 +375,7 @@ public enum PluginCardPresenter {
             if let ban, !ban.isEmpty { out.append(Copy.format(.lossToolBanNotEnforced, ban)) }
             return out.isEmpty ? [Copy.text(.lossToolPatterns)] : out
         case "gemini_syntax": return with(.lossGeminiSyntax)
+        case "hook_matcher": return with(.lossHookMatcher)
         case "settings_loose": return [Copy.text(.lossSettingsLoose)]
         case "settings_unreadable": return [Copy.text(.lossSettingsUnreadable)]
         case "shared_skill_visible": return [Copy.text(.lossSharedSkillVisible)]
@@ -397,6 +415,31 @@ public enum PluginCardPresenter {
             case "no_client_support":
                 line = Copy.format(.partNoClientSupport, kindTitle(p.kind))
                 key = reason + "|" + p.kind
+            case "name_taken" where p.kind == "mcp_server" || p.key != nil:
+                line = Copy.format(.partConfigNameTaken, p.key ?? p.name)
+                key = reason + "|" + p.kind + "|" + (p.key ?? p.name)
+            case "no_hook_file":
+                // The runner's note repeats this; one line says it for every event.
+                line = Copy.text(.partNoHookFile)
+                key = reason
+                if seen.insert(key).inserted { lines.append(line) }
+                continue
+            case "not_for_this_client" where p.kind == "hook":
+                line = Copy.format(.partNotForThisClient, kindTitle(p.kind))
+                key = reason + "|" + p.kind
+            case "config_unusable", "client_settings", "variables", "not_for_this_client", "relative_path":
+                let named = kindSingular(p.kind) + " " + (p.key ?? p.name)
+                switch reason {
+                case "config_unusable":
+                    if let file = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty {
+                        line = Copy.format(.partConfigUnusable, named, file)
+                    } else { line = Copy.format(.partSkippedOther, named) }
+                case "client_settings": line = Copy.format(.partClientSettings, named)
+                case "variables": line = Copy.format(.partVariables, named)
+                case "relative_path": line = Copy.format(.partRelativePath, named)
+                default: line = Copy.format(.partNotForThisClient, named)
+                }
+                key = reason + "|" + p.kind + "|" + (p.key ?? p.name)
             case "name_taken", "invalid_name", "no_mapped_tools", "unreadable", "gemini_syntax":
                 let named = kindSingular(p.kind) + " " + p.name
                 let k: CopyKey = reason == "name_taken" ? .partNameTaken : reason == "invalid_name" ? .partInvalidName

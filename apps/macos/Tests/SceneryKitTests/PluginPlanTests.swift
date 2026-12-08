@@ -21,7 +21,7 @@ struct PluginPlanTests {
         #expect(p.clients[1].summary == .someParts && p.clients[1].present && p.clients[1].delivery == "parts")
         #expect(p.clients[2].summary == .notOnThisMac && !p.clients[2].present)
         #expect(p.clients[0].startsMcp == [McpPart(name: "lint", command: "npx -y lint-mcp")])
-        #expect(p.clients[1].parts.map(\.reason) == ["installed_alone", nil, "not_yet"])
+        #expect(p.clients[1].parts.map(\.reason) == ["installed_alone", nil, nil])
         #expect(p.clients[1].parts[1].delivery == "translated" && p.clients[1].parts[1].path == "~/.agents/skills/writing-edit")
         #expect(p.clients[1].parts[1].losses == [Loss(code: "slash_name", detail: "$writing-edit"), Loss(code: "shared_skill_visible")])
         #expect(p.check.status == .noKnownIndicators)
@@ -32,7 +32,7 @@ struct PluginPlanTests {
         #expect(r.result == .installed)
         #expect(r.clients.count == 8)
         #expect(r.clients[0].client == .claudeCode && r.clients[0].result == "installed")
-        #expect(r.clients[1].result == "partial" && r.clients[1].skipped.count == 2 && r.clients[1].delivered.count == 1)
+        #expect(r.clients[1].result == "partial" && r.clients[1].skipped.count == 1 && r.clients[1].delivered.count == 2)
         #expect(r.clients[2].reason == "client_absent")
         // A skill result has no clients.
         #expect(try Fixtures.market("market-install.json").report.results.allSatisfy { $0.clients.isEmpty })
@@ -45,7 +45,7 @@ struct PluginPlanTests {
         let p = try #require(plugins.first)
         #expect(p.client == "shared" && p.id == "plugin:shared:writing@scn-scenery-fixtures-market-demo")
         #expect(p.clients?.map(\.client) == [.claudeCode, .codex] && p.clients?[0].enabled == true)
-        #expect(p.clients?[1].path == "~/.codex" && p.clients?[1].delivered.count == 1)
+        #expect(p.clients?[1].path == "~/.codex" && p.clients?[1].delivered.count == 2)
         #expect(p.parts == PluginParts(skills: ["proofread"], commands: ["edit"], agents: [], hooks: 0, mcpServers: ["lint"]))
         // Items that are not plugins carry neither.
         #expect(inv.items.filter { $0.kind == .skill }.allSatisfy { $0.clients == nil && $0.parts == nil })
@@ -58,8 +58,8 @@ struct PluginPlanTests {
         #expect(claude.discloses == ["Starts 1 MCP server", "lint: npx -y lint-mcp"])
         #expect(claude.detail.isEmpty)
         let codex = try #require(lines.first { $0.id == .codex })
-        #expect(codex.status == Copy.text(.pluginPartKindCommands) && !codex.muted)
-        #expect(flat(codex.delivered) == ["Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
+        #expect(codex.status == "Commands, MCP servers" && !codex.muted)
+        #expect(flat(codex.delivered) == ["Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill", "MCP server writing-lint: ~/.codex/config.toml"])
         #expect(codex.detail.contains("proofread: you already have this skill; Scenery leaves it as it is"))
     }
 
@@ -119,7 +119,7 @@ struct PluginPlanTests {
         #expect(lines[0].status == Copy.text(.pluginResultInstalled) && !lines[0].muted)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == Copy.text(.pluginResultPartial) && !codex.muted)
-        #expect(flat(codex.delivered) == ["Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
+        #expect(flat(codex.delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
         #expect(lines.first { $0.id == .cursor }?.status == Copy.text(.planNotOnThisMac))
         let failed = ClientResult(client: .codex, result: "failed", reason: nil, message: "Disk full", skipped: [])
         let partial = ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [
@@ -137,7 +137,7 @@ struct PluginPlanTests {
         let p = try #require(inv.items.first { $0.kind == .plugin })
         let lines = PluginCardPresenter.installedLines(try #require(p.clients))
         #expect(lines.count == 2 && lines[0].status == Copy.text(.planInstalled) && !lines[0].muted)
-        #expect(lines[1].status == Copy.text(.pluginResultPartial) && flat(lines[1].delivered).first == "Command edit: ~/.agents/skills/writing-edit")
+        #expect(lines[1].status == Copy.text(.pluginResultPartial) && flat(lines[1].delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
         let off = InventoryClient(client: .codex, result: "installed", enabled: false, path: nil, skipped: [])
         #expect(PluginCardPresenter.installedLines([off])[0].status == Copy.text(.pluginClientOff))
     }
@@ -168,7 +168,8 @@ struct PluginPlanTests {
         let lines = PluginCardPresenter.resultLines(finish.clients)
         #expect(lines[0].id == .claudeCode && lines[0].status == Copy.text(.pluginResultUpToDate) && lines[0].muted)
         #expect(lines[0].status != finish.clients[0].message, "not the runner's raw text")
-        #expect(lines[1].status == Copy.text(.pluginResultPartial))
+        // Everything Codex can take is delivered: no longer partial.
+        #expect(lines[1].status == Copy.text(.pluginResultInstalled))
         func line(_ result: String) -> ClientLine {
             PluginCardPresenter.resultLines([ClientResult(client: .codex, result: result, reason: nil, message: "raw", skipped: [])])[0]
         }
@@ -182,11 +183,11 @@ struct PluginPlanTests {
         let hooks = try #require(try Fixtures.market("market-plan-hooks.json").report.plan)
         let lines = PluginCardPresenter.planLines(hooks)
         let claude = try #require(lines.first { $0.id == .claudeCode })
-        #expect(claude.discloses.first == Copy.text(.planRunsOneHook))
+        #expect(claude.discloses.first == "Runs hooks on 2 events")
         #expect(claude.discloses.contains("Starts 1 MCP server") && claude.discloses.contains("tidy: npx -y tidy-mcp"))
         #expect(claude.discloses.contains("PreToolUse runs: echo checking"))
         let cursor = try #require(lines.first { $0.id == .cursor })
-        #expect(cursor.status == Copy.text(.pluginPartKindSkills))
+        #expect(cursor.status == "Skills, MCP servers")
         #expect(!cursor.detail.contains(Copy.text(.partUnconfirmed)))
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(!codex.detail.contains(Copy.text(.partUnconfirmed)))
@@ -229,7 +230,7 @@ struct PluginPlanTests {
     @Test func parts_plan_fixture_decodes() throws {
         let p = try parts()
         let codex = try #require(p.clients.first { $0.client == .codex })
-        #expect(codex.summary == .someParts && codex.delivery == "parts")
+        #expect(codex.summary == .everything && codex.delivery == "parts")
         #expect(codex.parts.first { $0.kind == "command" }?.losses.first?.code == "slash_name")
         let cursor = try #require(p.clients.first { $0.client == .cursor })
         #expect(cursor.parts.first { $0.kind == "agent" }?.reason == "name_taken")
@@ -241,7 +242,7 @@ struct PluginPlanTests {
 
     @Test func old_fixtures_still_decode_without_losses() throws {
         let hooks = try #require(try Fixtures.market("market-plan-hooks.json").report.plan)
-        #expect(hooks.clients.flatMap(\.parts).allSatisfy { $0.losses.isEmpty && $0.path == nil })
+        #expect(hooks.clients.flatMap(\.parts).allSatisfy { $0.losses.isEmpty })
         let json = #"{"kind":"command","name":"x","delivery":"native","reason":null,"note":null}"#
         let part = try RunnerJSON.decoder().decode(PartPlan.self, from: Data(json.utf8))
         #expect(part.losses.isEmpty && part.path == nil)
@@ -261,13 +262,14 @@ struct PluginPlanTests {
             "  Run it as /edit",
             "  Text typed after its name: this client does not document it, so it is left as text",
             "  Settings this client has no place for: description",
+            "MCP server writing-lint: ~/.cursor/mcp.json",
         ])
         let codex = try #require(p.clients.first { $0.client == .codex })
         let lines = flat(PluginCardPresenter.deliveredLines(codex.parts))
         #expect(lines.contains("Agent reviewer: ~/.codex/agents/reviewer.toml"))
         #expect(lines.contains("  Its tool list is not kept: it runs without the shell"))
         // Shared-folder skills and skipped parts give no delivered line.
-        #expect(!lines.contains { $0.contains("proofread") || $0.contains("lint") })
+        #expect(!lines.contains { $0.contains("proofread") })
         let gemini = try #require(p.clients.first { $0.client == .geminiCli })
         #expect(flat(PluginCardPresenter.deliveredLines(gemini.parts)).contains("  Tools this client does not have were dropped: Task"))
     }
@@ -357,8 +359,9 @@ struct PluginPlanTests {
         let r = try #require(try Fixtures.market("market-install-plugin-parts.json").report.results.first)
         let lines = PluginCardPresenter.resultLines(r.clients)
         let gemini = try #require(lines.first { $0.id == .geminiCli })
-        #expect(flat(gemini.delivered).first == "Command edit: ~/.gemini/commands/writing/edit.toml")
-        #expect(gemini.detail == ["MCP servers: not yet in this client"])
+        #expect(flat(gemini.delivered).prefix(2) == ["MCP server writing-lint: ~/.gemini/settings.json",
+                                                     "Command edit: ~/.gemini/commands/writing/edit.toml"])
+        #expect(gemini.detail.isEmpty)
         let cursor = try #require(lines.first { $0.id == .cursor })
         #expect(cursor.detail.contains("Agent reviewer: a file with this name is already there; Scenery leaves it as it is"))
     }
@@ -368,11 +371,140 @@ struct PluginPlanTests {
         let plugin = try #require(inv.items.first { $0.kind == .plugin })
         let clients = try #require(plugin.clients)
         #expect(clients.map(\.client) == [.claudeCode, .codex, .cursor, .geminiCli])
-        #expect(clients[2].path == "~/.cursor" && clients[2].skipped.map(\.reason) == ["name_taken", "not_yet"])
+        #expect(clients[2].path == "~/.cursor" && clients[2].skipped.map(\.reason) == ["name_taken"])
         let lines = PluginCardPresenter.installedLines(clients)
         #expect(lines[0].delivered.isEmpty)
         #expect(flat(lines[1].delivered).contains("Agent reviewer: ~/.codex/agents/reviewer.toml"))
         #expect(lines[2].detail.contains("Agent reviewer: a file with this name is already there; Scenery leaves it as it is"))
-        #expect(flat(lines[3].delivered).first == "Command edit: ~/.gemini/commands/writing/edit.toml")
+        #expect(flat(lines[3].delivered).prefix(2) == ["MCP server writing-lint: ~/.gemini/settings.json",
+                                                      "Command edit: ~/.gemini/commands/writing/edit.toml"])
+    }
+
+    // MARK: MCP servers and hooks written into client config files
+
+    private func configPlan() throws -> PluginPlan {
+        try #require(try Fixtures.market("market-plan-config.json").report.plan)
+    }
+
+    @Test func config_plan_fixture_decodes() throws {
+        let p = try configPlan()
+        let codex = try #require(p.clients.first { $0.client == .codex })
+        let mcp = try #require(codex.parts.first { $0.kind == "mcp_server" })
+        #expect(mcp.delivery == "config" && mcp.key == "hooky-tidy" && mcp.name == "tidy" && mcp.path == "~/.codex/config.toml")
+        let line = try #require(PluginCardPresenter.planLines(p).first { $0.id == .codex })
+        #expect(line.discloses.contains("Starts 1 MCP server"))
+        #expect(line.discloses.contains("hooky-tidy: npx -y tidy-mcp"))
+        // Gemini starts the same server; Cursor does not (the name is taken).
+        let gemini = try #require(PluginCardPresenter.planLines(p).first { $0.id == .geminiCli })
+        #expect(gemini.discloses == ["Starts 1 MCP server", "hooky-tidy: npx -y tidy-mcp"])
+        let cursor = try #require(PluginCardPresenter.planLines(p).first { $0.id == .cursor })
+        #expect(cursor.disclosures.isEmpty)
+    }
+
+    @Test func codex_hooks_add_the_review_line() throws {
+        let lines = PluginCardPresenter.planLines(try configPlan())
+        let codex = try #require(lines.first { $0.id == .codex })
+        #expect(codex.disclosures.contains { $0.headline == "Codex asks you to review new hooks before they run" })
+        #expect(codex.discloses.contains("PreToolUse runs: echo checking"))
+        // Only Codex asks, and only when it gets hooks.
+        for other in lines where other.id != .codex {
+            #expect(!other.discloses.contains("Codex asks you to review new hooks before they run"))
+        }
+        let noHooks = ClientPlan(client: .codex, present: true, delivery: "parts", summary: .someParts, parts: [],
+                                 runsHooks: [], startsMcp: [McpPart(name: "k", command: "c")], blocked: nil, installed: false)
+        let plan = PluginPlan(itemId: "i", name: "n", version: "1", repo: "r", commit: "c", contentHash: "h",
+                              check: try configPlan().check, clients: [noHooks])
+        #expect(!PluginCardPresenter.planLines(plan)[0].discloses.contains(Copy.text(.planCodexHookReview)))
+    }
+
+    @Test func config_delivered_lines_name_key_and_file() throws {
+        let codex = try #require(try configPlan().clients.first { $0.client == .codex })
+        #expect(flat(PluginCardPresenter.deliveredLines(codex.parts)) == [
+            "Hook PreToolUse: ~/.codex/hooks.json",
+            "MCP server hooky-tidy: ~/.codex/config.toml",
+        ])
+        let r = try #require(try Fixtures.market("market-install-plugin-config.json").report.results.first)
+        let lines = PluginCardPresenter.resultLines(r.clients)
+        let codexLine = try #require(lines.first { $0.id == .codex })
+        #expect(codexLine.status == Copy.text(.pluginResultPartial))
+        #expect(flat(codexLine.delivered).contains("MCP server hooky-tidy: ~/.codex/config.toml"))
+        let gemini = try #require(lines.first { $0.id == .geminiCli })
+        #expect(flat(gemini.delivered) == ["MCP server hooky-tidy: ~/.gemini/settings.json"])
+        // The fixture's skipped Notification hook for Codex says what it is.
+        #expect(codexLine.detail.contains { $0.hasPrefix("Hooks: this client has no such feature") })
+    }
+
+    @Test func mcp_name_taken_names_the_key() throws {
+        let plan = PluginCardPresenter.planLines(try configPlan())
+        let cursor = try #require(plan.first { $0.id == .cursor })
+        #expect(cursor.detail.contains("hooky-tidy: you already have one with this name; Scenery leaves it as it is"))
+        let part = PartPlan(kind: "mcp_server", name: "supermemory", delivery: "skipped", reason: "name_taken", note: nil, key: "supermemory")
+        let line = PluginCardPresenter.resultLines(
+            [ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [part])])[0]
+        #expect(line.detail == ["supermemory: you already have one with this name; Scenery leaves it as it is"])
+        // A file part keeps its own wording.
+        let agent = PartPlan(kind: "agent", name: "a", delivery: "skipped", reason: "name_taken", note: nil)
+        #expect(PluginCardPresenter.resultLines(
+            [ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [agent])])[0].detail
+            == ["Agent a: a file with this name is already there; Scenery leaves it as it is"])
+    }
+
+    @Test func no_hook_file_and_not_yet_hooks_are_quiet_skip_lines() throws {
+        let lines = PluginCardPresenter.planLines(try configPlan())
+        let cursor = try #require(lines.first { $0.id == .cursor })
+        // Two hook events, one line.
+        #expect(cursor.detail.filter { $0.hasPrefix("Hooks:") } == ["Hooks: the plugin has no hook file for this client"])
+        let gemini = try #require(lines.first { $0.id == .geminiCli })
+        #expect(gemini.detail.filter { $0.hasPrefix("Hooks:") }.count == 1)
+        #expect(gemini.detail.contains { $0.hasPrefix("Hooks: not yet in this client") })
+        #expect(gemini.disclosures.allSatisfy { !$0.headline.contains("hook") })
+    }
+
+    @Test func new_config_skip_reasons_read_plainly() {
+        func detail(_ kind: String, _ name: String, _ reason: String, key: String? = nil, path: String? = nil,
+                    note: String? = nil) -> [String] {
+            let part = PartPlan(kind: kind, name: name, delivery: "skipped", reason: reason, note: note, path: path, key: key)
+            return PluginCardPresenter.resultLines(
+                [ClientResult(client: .codex, result: "partial", reason: nil, message: "", skipped: [part])])[0].detail
+        }
+        #expect(detail("mcp_server", "s", "config_unusable", key: "p-s", path: "~/.codex/config.toml")
+                == ["MCP server p-s: Scenery cannot edit ~/.codex/config.toml without risking its contents, so it is not added"])
+        #expect(detail("mcp_server", "s", "client_settings", key: "p-s")
+                == ["MCP server p-s: your settings for this client keep it from running, so it is not added"])
+        #expect(detail("hook", "Stop", "variables", note: "uses ${CLAUDE_PLUGIN_DATA}")
+                == ["Hook Stop: it uses settings this client cannot fill in, so it is not added (uses ${CLAUDE_PLUGIN_DATA})"])
+        #expect(detail("hook", "Stop", "not_for_this_client") == ["Hooks: the plugin leaves it out for this client"])
+        #expect(detail("hook", "Stop", "relative_path")
+                == ["Hook Stop: its command uses a path inside the plugin that this client cannot find"])
+    }
+
+    @Test func hook_matcher_loss_names_the_tools() {
+        #expect(PluginCardPresenter.lossTexts(Loss(code: "hook_matcher", detail: "Task, WebFetch"))
+                == ["It never runs for these tools, which this client does not have: Task, WebFetch"])
+        #expect(PluginCardPresenter.lossTexts(Loss(code: "other_settings", detail: "async"))
+                == ["Settings this client has no place for: async"])
+    }
+
+    @Test func installed_page_lists_config_parts() throws {
+        let inv = try Fixtures.inventory("inventory-market-plugin-config.json")
+        let plugin = try #require(inv.items.first { $0.kind == .plugin })
+        let clients = try #require(plugin.clients)
+        let lines = PluginCardPresenter.installedLines(clients)
+        let codex = try #require(lines.first { $0.id == .codex })
+        #expect(flat(codex.delivered) == ["Hook PreToolUse: ~/.codex/hooks.json", "MCP server hooky-tidy: ~/.codex/config.toml"])
+        let gemini = try #require(lines.first { $0.id == .geminiCli })
+        #expect(flat(gemini.delivered) == ["MCP server hooky-tidy: ~/.gemini/settings.json"])
+        let cursor = try #require(lines.first { $0.id == .cursor })
+        // The inventory lists a skipped part without its key, so the server's own name is used.
+        #expect(cursor.detail.contains("tidy: you already have one with this name; Scenery leaves it as it is"))
+        #expect(cursor.detail.contains("Hooks: the plugin has no hook file for this client"))
+    }
+
+    @Test func old_fixtures_still_decode_without_key() throws {
+        let hooks = try #require(try Fixtures.market("market-plan-hooks.json").report.plan)
+        let part = try RunnerJSON.decoder().decode(
+            PartPlan.self, from: Data(#"{"kind":"mcp_server","name":"x","delivery":"config","reason":null,"note":null,"path":"~/a"}"#.utf8))
+        #expect(part.key == nil)
+        #expect(flat(PluginCardPresenter.deliveredLines([part])) == ["MCP server x: ~/a"])
     }
 }

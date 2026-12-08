@@ -491,6 +491,9 @@ enum SnapshotRenderer {
             Scenario(name: "market-detail-plugin-card-hooks", tall: true) {
                 root(try await c.marketModel("market-plan-hooks.json", open: demoRepo, detail: item("plugin", "hooky")))
             },
+            Scenario(name: "market-detail-plugin-card-config", tall: true) {
+                root(try await c.marketModel("market-plan-config.json", open: demoRepo, detail: item("plugin", "hooky")))
+            },
             Scenario(name: "market-detail-plugin-card-loading", tall: true) {
                 root(try await c.marketModel("market-plan.json", open: demoRepo, detail: item("plugin", "writing"), planNeverAnswers: true))
             },
@@ -548,6 +551,12 @@ enum SnapshotRenderer {
                 await m.runPluginCardAction(.install)
                 return root(m)
             },
+            Scenario(name: "market-detail-plugin-results-config", tall: true) {
+                let m = try await c.marketModel("market-install-plugin-config.json", open: demoRepo, detail: item("plugin", "hooky"),
+                                                inventory: "inventory-market-plugin-config.json", planFile: "market-plan-config.json")
+                await m.runPluginCardAction(.install)
+                return root(m)
+            },
             Scenario(name: "market-detail-plugin-blocked", tall: true) {
                 root(try await c.marketModel("market-plan-blocked.json", open: demoRepo, detail: item("plugin", "hooky")))
             },
@@ -594,6 +603,11 @@ enum SnapshotRenderer {
             Scenario(name: "detail-installed-market-plugin-parts", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin-parts.json", marketFile: "market-install-plugin-parts.json")
                 m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                return root(m)
+            },
+            Scenario(name: "detail-installed-market-plugin-config", tall: true) {
+                let m = try await c.model(inventory: "inventory-market-plugin-config.json", marketFile: "market-install-plugin-config.json")
+                m.showDetail("plugin:shared:hooky@scn-scenery-fixtures-market-demo")
                 return root(m)
             },
             Scenario(name: "detail-installed-market-plugin-off-update", tall: true) {

@@ -102,6 +102,8 @@ public enum CopyKey: String, CaseIterable {
     case partNotYet, partInstalledAlone, partNoClientSupport, partSkippedOther, partUnconfirmed
     case partDelivered, partKindCommand, partKindAgent, partNameTaken, partInvalidName, partNoMappedTools
     case partUnreadable, partGeminiSyntax
+    case partConfigMcp, partConfigHook, partConfigUnusable, partClientSettings, partVariables, partNoHookFile
+    case partNotForThisClient, partRelativePath, partConfigNameTaken, lossHookMatcher, planCodexHookReview
     case lossSlashName, lossToolLimits, lossModel, lossArguments, lossArgumentsPositional, lossArgumentsLeftAsText
     case lossShellLines, lossFileRefs, lossClaudeVariables, lossPluginRootSpace, lossToolList, lossToolsDropped
     case lossToolPatterns, lossToolPatternsDetail, lossOtherSettings, lossGeminiSyntax, lossUnknown
@@ -514,6 +516,17 @@ public enum Copy {
         case .partNoMappedTools: return "%@: none of its tools exist in this client, so it is not added"
         case .partUnreadable: return "%@: could not be read"
         case .partGeminiSyntax: return "%@: it contains text Gemini CLI would run or read as a file, so it is not added"
+        case .partConfigMcp: return "MCP server %@: %@"
+        case .partConfigHook: return "Hook %@: %@"
+        case .partConfigUnusable: return "%@: Scenery cannot edit %@ without risking its contents, so it is not added"
+        case .partClientSettings: return "%@: your settings for this client keep it from running, so it is not added"
+        case .partVariables: return "%@: it uses settings this client cannot fill in, so it is not added"
+        case .partNoHookFile: return "Hooks: the plugin has no hook file for this client"
+        case .partNotForThisClient: return "%@: the plugin leaves it out for this client"
+        case .partRelativePath: return "%@: its command uses a path inside the plugin that this client cannot find"
+        case .partConfigNameTaken: return "%@: you already have one with this name; Scenery leaves it as it is"
+        case .lossHookMatcher: return "It never runs for these tools, which this client does not have: %@"
+        case .planCodexHookReview: return "Codex asks you to review new hooks before they run"
         case .lossSlashName: return "Run it as %@"
         case .lossToolLimits: return "Its tool limits are not kept"
         case .lossModel: return "Its model choice is not kept"

@@ -133,9 +133,12 @@ public struct PartPlan: Codable, Equatable {
     public let losses: [Loss]
     /// Where a translated part was (or would be) written, `~`-masked; also set on a part skipped as `name_taken`.
     public let path: String?
+    /// The entry name written into a client's config file for an MCP server (nil for anything else, and from
+    /// a runner that does not say).
+    public let key: String?
 
     public init(kind: String, name: String, delivery: String, reason: String?, note: String?,
-                losses: [Loss] = [], path: String? = nil) {
+                losses: [Loss] = [], path: String? = nil, key: String? = nil) {
         self.kind = kind
         self.name = name
         self.delivery = delivery
@@ -143,6 +146,7 @@ public struct PartPlan: Codable, Equatable {
         self.note = note
         self.losses = losses
         self.path = path
+        self.key = key
     }
 
     /// The runner's inventory lists a skipped part with only `kind`, `name` and `reason`.
@@ -155,6 +159,7 @@ public struct PartPlan: Codable, Equatable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         losses = try c.decodeIfPresent([Loss].self, forKey: .losses) ?? []
         path = try c.decodeIfPresent(String.self, forKey: .path)
+        key = try c.decodeIfPresent(String.self, forKey: .key)
     }
 
     var isSkipped: Bool { delivery == "skipped" }

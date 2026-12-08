@@ -589,7 +589,7 @@ struct PluginModelTests {
         #expect(results.count == 8 && results[0].client == .claudeCode && results[0].result == "installed")
         await m.updatePlugin(planID)
         #expect(market.calls.contains(.update([planID], false)))
-        #expect(m.pluginResults[planID]?.map(\.result).prefix(2) == ["installed", "partial"])
+        #expect(m.pluginResults[planID]?.map(\.result).prefix(2) == ["installed", "installed"])
         await m.uninstall([planID])
         #expect(m.pluginResults[planID] == nil)
     }
@@ -603,7 +603,7 @@ struct PluginModelTests {
         await m.installPlugin(planID)
         let lines = PluginCardPresenter.resultLines(try #require(m.pluginResults[planID]))
         #expect(lines[0].status == Copy.text(.pluginResultUpToDate) && lines[0].muted)
-        #expect(lines[1].status == Copy.text(.pluginResultPartial) && !lines[1].muted)
+        #expect(lines[1].status == Copy.text(.pluginResultInstalled) && !lines[1].muted)
     }
 
     @Test func after_an_install_the_open_card_reads_the_plan_again() async throws {
