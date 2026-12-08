@@ -504,3 +504,58 @@ fn toml_written_unverified_message_is_accurate() {
         "{m}"
     );
 }
+
+fn block_of(key: &str, name: &str, cmd: &str) -> Made {
+    let path = p(&["mcp_servers", name]);
+    let t = server(cmd, &["x"], &[]);
+    let rec = table_json(&t);
+    (
+        render(key, &[(path.clone(), t)]),
+        vec![path.clone()],
+        vec![(path, rec)],
+    )
+}
+
+#[test]
+fn toml_fallback_removal_leaves_the_next_plugins_block_alone() {
+    let d = tmp();
+    let f = d.path().join("config.toml");
+    fs::write(&f, "model = \"x\"\n").unwrap();
+    let (ba, ta, ra) = block_of("a@scn-o-r", "a", "node");
+    let (bb, tb, rb) = block_of("b@scn-o-r", "b", "node");
+    let aa = append(&f, &ba, &ta, false).unwrap();
+    let ab = append(&f, &bb, &tb, false).unwrap();
+    let with_b_only = {
+        let g = d.path().join("only-b.toml");
+        fs::write(&g, "model = \"x\"\n").unwrap();
+        append(&g, &bb, &tb, false).unwrap();
+        fs::read_to_string(&g).unwrap()
+    };
+    // The user edits a value in A's table, so A's exact text no longer fits.
+    let now = fs::read_to_string(&f).unwrap();
+    fs::write(
+        &f,
+        now.replace(
+            "command = \"node\"\nargs = [\"x\"]\n# <<< scenery plugin a",
+            "command = \"mine\"\nargs = [\"x\"]\n# <<< scenery plugin a",
+        ),
+    )
+    .unwrap();
+    let mut aside: Vec<String> = Vec::new();
+    let r = remove(&f, &aa.text, &ra, true, &mut |_, body| {
+        aside.push(body.to_string());
+        Ok(())
+    })
+    .unwrap();
+    assert!(!r.exact && r.set_aside == 1 && r.kept.is_empty(), "{r:?}");
+    assert!(
+        aside.iter().all(|b| !b.contains("scenery plugin")),
+        "{aside:?}"
+    );
+    // B's bytes are exactly what they were with B alone.
+    assert_eq!(fs::read_to_string(&f).unwrap(), with_b_only);
+    // And B removes by its exact path.
+    let r = remove(&f, &ab.text, &rb, true, &mut no_aside).unwrap();
+    assert!(r.exact, "{r:?}");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "model = \"x\"\n");
+}

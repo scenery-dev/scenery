@@ -547,7 +547,11 @@ fn find_cut(text: &str, table: &[String], markers: &[String]) -> Result<Option<C
         .iter()
         .find(|n| !n.path.starts_with(table))
         .map_or(text.len(), |n| line_start(text, n.start));
+    // Trailing: only THIS plugin's own begin and end lines are ours; the
+    // shared "Added by" line and another plugin's begin line belong to the
+    // next header.
     let is_marker = |l: &str| markers.iter().any(|m| m == l.trim());
+    let is_lead_marker = |l: &str| is_marker(l) || l.trim() == ADDED_BY;
     let is_comment = |l: &str| l.trim_start().starts_with('#');
     // Comment lines right above the next header belong to it, unless they are
     // Scenery's own markers.
@@ -573,7 +577,7 @@ fn find_cut(text: &str, table: &[String], markers: &[String]) -> Result<Option<C
     // Scenery's marker lines right above the header go with the cut.
     let mut cut_start = start;
     for &(s, e) in lines_in(text, 0..start).iter().rev() {
-        if is_marker(&text[s..e]) {
+        if is_lead_marker(&text[s..e]) {
             cut_start = s;
         } else {
             break;
@@ -659,13 +663,12 @@ pub(super) fn remove_with(
     set_aside: &mut dyn FnMut(&str, &str) -> anyhow::Result<()>,
     hook: &dyn Fn(&Path),
 ) -> Result<Removed, TomlError> {
+    // This plugin's own begin and end lines, from the text Scenery recorded.
     let markers: Vec<String> = text
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| {
-            l.starts_with("# >>> scenery plugin ")
-                || l.starts_with("# <<< scenery plugin ")
-                || l == ADDED_BY
+            l.starts_with("# >>> scenery plugin ") || l.starts_with("# <<< scenery plugin ")
         })
         .collect();
     for _ in 0..ATTEMPTS {

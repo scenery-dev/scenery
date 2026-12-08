@@ -1022,6 +1022,40 @@ mod config_parts_cursor {
     }
 
     #[test]
+    fn turn_off_and_on_recreate_the_created_hooks_file_with_its_version() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            cursor_src(json!({"stop": [{"command": "echo a"}]})),
+            &[],
+        );
+        let (_, mut rec, mut ledger) = install(&h, &d);
+        let installed = read(&h, ".cursor/hooks.json");
+        assert!(installed.contains("\"version\""));
+        let toggle = |on: bool, rec: &mut ClientRecord, ledger: &mut CreatedLedger| {
+            crate::market::adapters::config_parts::set_config_enabled(
+                h.path(),
+                &CURSOR,
+                KEY,
+                &[],
+                rec,
+                ledger,
+                &mut |_, _| Ok(()),
+                &mut Vec::new(),
+                on,
+            )
+            .unwrap();
+        };
+        toggle(false, &mut rec, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        toggle(true, &mut rec, &mut ledger);
+        assert_eq!(read(&h, ".cursor/hooks.json"), installed);
+        remove(&h, &mut rec, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        assert!(ledger.seeded_version.is_empty() && ledger.seeds.is_empty());
+    }
+
+    #[test]
     fn existing_hooks_file_without_version_gets_none_and_is_restored() {
         let h = home();
         fs::create_dir_all(h.path().join(".cursor")).unwrap();

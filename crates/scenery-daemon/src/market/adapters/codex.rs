@@ -434,21 +434,18 @@ fn codex_event(
                 }
                 None => {}
             }
-            // Same name, same meaning on Codex's hooks page (checked 2026-12-07):
-            // `async`: "Set `async` to `true` to run a command hook in the
-            // background while Codex continues."; `statusMessage`: "Optional
-            // message shown while the hook runs."
+            // `async` has the same meaning on Codex's hooks page (checked
+            // 2026-12-07): "Set `async` to `true` to run a command hook in the
+            // background while Codex continues." `statusMessage` is documented
+            // only in the MCP-tool hooks table there, so it is not carried
+            // (it is a loss like any other undocumented handler key).
             if let Some(a) = h.get("async").and_then(Value::as_bool) {
                 one.insert("async".into(), json!(a));
-            }
-            if let Some(m) = h.get("statusMessage").and_then(Value::as_str) {
-                one.insert("statusMessage".into(), json!(m));
             }
             for k in h.keys() {
                 match k.as_str() {
                     "type" | "command" | "timeout" => {}
                     "async" if h[k].is_boolean() => {}
-                    "statusMessage" if h[k].is_string() => {}
                     "if" => {
                         not_carried.insert(
                             "if (without it the hook runs more often than the author intended)"

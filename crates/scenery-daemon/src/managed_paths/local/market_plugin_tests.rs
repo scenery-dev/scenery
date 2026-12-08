@@ -4708,3 +4708,144 @@ fn a_config_file_that_cannot_be_parsed_is_unreadable_for_every_entry() {
     assert_eq!(of("mcp cursor scn-proof-proof-mcp"), PartState::Unsafe);
     assert_eq!(of("mcp codex scn-proof-proof-mcp"), PartState::Unsafe);
 }
+
+// ── Final review fixes ──
+
+/// A Codex install of a plugin with two hook groups on ONE event, the later
+/// edited by the user.
+fn two_groups_edited(f: &Fx) {
+    write(
+        &f.snap.join("plugins/scn-proof/hooks/hooks.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/a.sh\""}]},{"matcher":"Edit","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/b.sh\""}]}]}}"#,
+    );
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let text = fs::read_to_string(codex_hooks(f)).unwrap();
+    assert!(text.contains("b.sh") && text.contains("a.sh"), "{text}");
+    fs::write(codex_hooks(f), text.replace("b.sh\\\"", "b.sh\\\" --mine")).unwrap();
+    assert!(fs::read_to_string(codex_hooks(f))
+        .unwrap()
+        .contains("--mine"));
+}
+
+#[test]
+fn f1_uninstall_with_an_edited_later_hook_group_works() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    two_groups_edited(&f);
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(!codex_hooks(&f).exists());
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn f1_turn_off_and_restore_with_an_edited_later_hook_group_work() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    two_groups_edited(&f);
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    assert!(!codex_hooks(&f).exists());
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(fs::read_to_string(codex_hooks(&f))
+        .unwrap()
+        .contains("a.sh"));
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert!(!codex_hooks(&f).exists());
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn f5_a_deleted_hook_group_reads_missing_not_as_its_siblings_element() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    write(
+        &f.snap.join("plugins/scn-proof/hooks/hooks.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/a.sh\""}]},{"matcher":"Edit","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/b.sh\""}]}]}}"#,
+    );
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let mut doc = json(&codex_hooks(&f));
+    doc["hooks"]["PreToolUse"].as_array_mut().unwrap().pop();
+    fs::write(codex_hooks(&f), doc.to_string()).unwrap();
+    let mut states: Vec<_> = live_states(&f)
+        .into_iter()
+        .filter(|(l, _)| l.starts_with("hook codex"))
+        .map(|(_, s)| s)
+        .collect();
+    states.sort_by_key(|s| format!("{s:?}"));
+    assert_eq!(states, vec![PartState::Missing, PartState::Readable]);
+}
+
+fn cursor_hooks(f: &Fx) -> PathBuf {
+    home_file(f, ".cursor/hooks.json")
+}
+
+fn cursor_hook_plugin(f: &Fx) {
+    write(
+        &f.snap.join("plugins/scn-proof/.cursor-plugin/plugin.json"),
+        r#"{"name":"scn-proof","hooks":{"stop":[{"command":"${CURSOR_PLUGIN_ROOT}/hooks/check.sh"}]}}"#,
+    );
+}
+
+#[test]
+fn f7_turn_off_and_on_recreates_a_cursor_hooks_file_with_its_version() {
+    let f = Fx::new(&[".claude", ".cursor"]);
+    cursor_hook_plugin(&f);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let installed = fs::read(cursor_hooks(&f)).unwrap();
+    assert!(
+        String::from_utf8_lossy(&installed).contains("\"version\""),
+        "{}",
+        String::from_utf8_lossy(&installed)
+    );
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    assert!(!cursor_hooks(&f).exists());
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert_eq!(fs::read(cursor_hooks(&f)).unwrap(), installed);
+    // A second round, then uninstall: the file is gone.
+    set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(fs::read(cursor_hooks(&f)).unwrap(), installed);
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(!cursor_hooks(&f).exists());
+}
+
+#[test]
+fn f9_restore_removes_the_folders_scenery_made() {
+    // Straight after install, after off, after off/on, and after a failed
+    // first command's retry: nothing Scenery made is left.
+    for steps in [&[][..], &[false][..], &[false, true][..]] {
+        let f = Fx::new(&[".claude", ".codex", ".cursor", ".gemini"]);
+        let before = snapshot(&f.env.home);
+        assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+        assert!(f.env.home.join(".agents/skills").is_dir());
+        for on in steps {
+            let id = row_id("scn-proof");
+            set_market_plugin_enabled(&f.env.state, &f.env.home, &id, *on);
+        }
+        let report = restore_all(&f.env.state, &f.env.home);
+        assert!(
+            report
+                .results
+                .iter()
+                .all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            report.results
+        );
+        assert_eq!(snapshot(&f.env.home), before, "{steps:?}");
+        assert!(!f.env.home.join(".agents").exists());
+    }
+}

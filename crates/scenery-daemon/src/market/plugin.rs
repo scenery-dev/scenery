@@ -905,7 +905,7 @@ fn safe_url(u: &str) -> String {
     format!("{scheme}://{host}{path}")
 }
 
-fn mcp_of(values: &[Value]) -> Vec<McpPart> {
+pub(super) fn mcp_of(values: &[Value]) -> Vec<McpPart> {
     servers_of(values, "mcpServers")
 }
 
@@ -1269,6 +1269,20 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
     for h in &desc.hooks {
         for c in &h.commands {
             commands.push((format!("hook {}", h.event), c.clone()));
+        }
+    }
+    // The hooks Codex and Cursor run come from their own sources and replace
+    // Claude's for that client, so their commands are checked as well.
+    for s in &desc.hook_sources {
+        let client = match s.origin {
+            HookOrigin::Claude => continue,
+            HookOrigin::Codex => "codex",
+            HookOrigin::Cursor => "cursor",
+        };
+        for h in hooks_of(std::slice::from_ref(&s.value)) {
+            for c in h.commands {
+                commands.push((format!("hook {client} {}", h.event), c));
+            }
         }
     }
     for a in &desc.also_runs {

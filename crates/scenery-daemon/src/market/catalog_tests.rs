@@ -315,6 +315,27 @@ fn plugin_contents_are_counted() {
 }
 
 #[test]
+fn a_wrapperless_mcp_json_counts_its_servers() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(
+        r,
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{"name":"p","source":"./p"}]}"#,
+    );
+    write(
+        r,
+        "p/.mcp.json",
+        r#"{"supermemory":{"command":"node","args":["x.js"]}}"#,
+    );
+    skill(r, "p/skills/s1");
+    let c = build(r);
+    let p = by_id(&c, "market:o/r:plugin:p");
+    assert_eq!(p.contents.as_ref().unwrap().mcp_servers, 1);
+    assert_eq!(p.mcp_servers, vec!["supermemory".to_string()]);
+}
+
+#[test]
 fn malformed_marketplace_is_a_warning() {
     let d = tempfile::tempdir().unwrap();
     skill(d.path(), "skills/a");

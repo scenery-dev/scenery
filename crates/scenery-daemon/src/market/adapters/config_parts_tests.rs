@@ -306,6 +306,55 @@ fn new_types_serialise_as_the_contract_says_and_old_json_is_unchanged() {
 
 // -- the config engine, with a fake client ----------------------------------------------
 
+fn hook_edit(cmd: &str) -> ConfigEdit {
+    ConfigEdit {
+        file: "/h/.codex/hooks.json".into(),
+        created_file: false,
+        op: EditOp::AppendElement {
+            path: vec!["hooks".into(), "Stop".into()],
+            value: json!({"hooks": [{"type": "command", "command": cmd}]}),
+        },
+        part: Some("hook:Stop".into()),
+        written: true,
+        off: false,
+        next: None,
+    }
+}
+
+#[test]
+fn f5_edited_element_is_bounded_by_the_store_path_and_skips_siblings() {
+    let a = hook_edit("sh \"/D/market/plugins/m/a/x.sh\"");
+    let a2 = hook_edit("sh \"/D/market/plugins/m/a/y.sh\"");
+    let EditOp::AppendElement { value: va, .. } = &a.op else {
+        unreachable!()
+    };
+    // Plugin `ab`'s element is not plugin `a`'s, edited or not.
+    let ab =
+        json!({"hooks": [{"type": "command", "command": "sh \"/D/market/plugins/m/ab/x.sh\""}]});
+    assert_eq!(
+        edited_element(std::slice::from_ref(&ab), &a, std::slice::from_ref(&a)),
+        None
+    );
+    // An edited element of `a` is found.
+    let edited = json!({"hooks": [{"type": "command", "command": "sh \"/D/market/plugins/m/a/x.sh\" --mine"}]});
+    assert_eq!(
+        edited_element(&[ab.clone(), edited.clone()], &a, std::slice::from_ref(&a)),
+        Some(edited.clone())
+    );
+    // The sibling's own element is not this edit's even when this one's is gone.
+    let EditOp::AppendElement { value: vb, .. } = &a2.op else {
+        unreachable!()
+    };
+    assert_eq!(
+        edited_element(std::slice::from_ref(vb), &a, &[a.clone(), a2.clone()]),
+        None
+    );
+    assert_eq!(
+        edited_element(std::slice::from_ref(va), &a, &[a.clone(), a2.clone()]),
+        Some(va.clone())
+    );
+}
+
 mod engine {
     use super::*;
     use crate::market::adapters::parts::PartsPlanner;
@@ -1521,6 +1570,119 @@ mod engine {
         remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
         assert_eq!(jread(&e, "hooks.json")["hooks"]["Stop"], json!([mine]));
         assert!(aside.is_empty());
+    }
+
+    #[test]
+    fn crlf_files_are_edited_and_restored_byte_exact() {
+        let e = env();
+        put(
+            &e,
+            "config.toml",
+            "model = \"x\"\r\n\r\n[profiles.a]\r\nk = 1\r\n",
+        );
+        put(
+            &e,
+            "mcp.json",
+            "{\r\n  \"mcpServers\": {\r\n    \"mine\": {\"command\": \"x\"}\r\n  }\r\n}\r\n",
+        );
+        let before = snapshot(&e);
+        let d = desc_with(&[("tomlsrv", "t"), ("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let toml = read(&e, "config.toml").unwrap();
+        assert!(toml.contains("[mcp_servers.w-tomlsrv]"), "{toml}");
+        assert_eq!(
+            toml.matches('\n').count(),
+            toml.matches("\r\n").count(),
+            "{toml:?}"
+        );
+        let js = read(&e, "mcp.json").unwrap();
+        assert!(js.contains("w-lint"));
+        assert_eq!(
+            js.matches('\n').count(),
+            js.matches("\r\n").count(),
+            "{js:?}"
+        );
+        remove_config(
+            e.home.path(),
+            &FAKE,
+            "w",
+            &mut rec,
+            &mut ledger,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(snapshot(&e), before);
+    }
+
+    #[test]
+    fn removal_works_after_the_client_reorders_the_members() {
+        let e = env();
+        put(&e, "mcp.json", ALL);
+        let d = desc_with(&[("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        // The client rewrites the file with the members in another order.
+        let mut v = jread(&e, "mcp.json");
+        let ours = v["mcpServers"]["w-lint"].clone();
+        let mine = v["mcpServers"]["mine"].clone();
+        v["mcpServers"] = json!({"w-lint": ours, "mine": mine, "zzz": {"command": "z"}});
+        put(&e, "mcp.json", &serde_json::to_string_pretty(&v).unwrap());
+        let mut aside = Vec::new();
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert!(aside.is_empty() && rec.edits.is_empty());
+        let after = jread(&e, "mcp.json");
+        assert_eq!(
+            after["mcpServers"],
+            json!({"mine": {"command": "x"}, "zzz": {"command": "z"}})
+        );
+        let keys: Vec<_> = after["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["mine", "zzz"]);
+    }
+
+    /// Two hook groups of one plugin on ONE event, the user edited the later.
+    fn two_groups_later_edited(e: &Env) -> (ClientRecord, CreatedLedger) {
+        let d = desc_with(&[], &["PreToolUse", "PostToolUse"]);
+        let (mut rec, ledger, _) = installed(e, &d);
+        let a = json!({"matcher": "Bash", "hooks": [{"type": "command",
+            "command": format!("sh \"{STORE}/a.sh\"")}]});
+        let b = json!({"matcher": "Edit", "hooks": [{"type": "command",
+            "command": format!("sh \"{STORE}/b.sh\"")}]});
+        for (ed, v) in rec.edits.iter_mut().zip([&a, &b]) {
+            ed.op = EditOp::AppendElement {
+                path: vec!["hooks".into(), "PreToolUse".into()],
+                value: v.clone(),
+            };
+        }
+        let mut b2 = b.clone();
+        b2["hooks"][0]["command"] = json!(format!("sh \"{STORE}/b.sh\" --mine"));
+        put(
+            e,
+            "hooks.json",
+            &serde_json::to_string(&json!({"hooks": {"PreToolUse": [a, b2]}})).unwrap(),
+        );
+        (rec, ledger)
+    }
+
+    #[test]
+    fn f1_edited_later_hook_group_is_removed_not_ambiguous() {
+        let e = env();
+        let (mut rec, mut ledger) = two_groups_later_edited(&e);
+        let mut aside = Vec::new();
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert!(rec.edits.is_empty());
+        // The edited group was set aside, the unedited one is just gone.
+        assert_eq!(aside.len(), 1);
+        let left = read(&e, "hooks.json").unwrap_or_default();
+        assert!(!left.contains("b.sh") && !left.contains("a.sh"));
+    }
+
+    #[test]
+    fn f1_edited_later_hook_group_turns_off() {
+        let e = env();
+        let (mut rec, mut ledger) = two_groups_later_edited(&e);
+        off_on(&e, &mut rec, &mut ledger, &[], &mut |_, _| Ok(()), false).unwrap();
+        assert!(rec.edits.iter().all(|x| x.off));
+        let left = read(&e, "hooks.json").unwrap_or_default();
+        assert!(!left.contains("b.sh") && !left.contains("a.sh"));
     }
 
     fn drop_desc() -> (PluginDescription, PluginDescription) {

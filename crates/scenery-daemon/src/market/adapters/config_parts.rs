@@ -1340,6 +1340,7 @@ fn apply_groups(
         if let Some(v) = &g.seed {
             if pos > base && matches!(read_member(&g.file, &["version"]), Ok(None)) {
                 ledger.seeded_version.insert(s(&g.file));
+                ledger.seeds.insert(s(&g.file), v.clone());
                 save(rec, ledger).map_err(|e| failed(save_err(e)))?;
                 let _ = edit_file(
                     &g.file,
@@ -1443,12 +1444,51 @@ fn mentions(v: &Value, needle: &str) -> bool {
 /// The elements of `arr` that are Scenery's though they differ from `value`:
 /// they name Scenery's copy of the plugin. A recorded value with no such path
 /// has no fallback (a user's element with the same command is the user's).
-fn candidates(arr: &[Value], value: &Value) -> Vec<Value> {
+fn candidates(arr: &[Value], value: &Value, sibs: &[Value]) -> Vec<Value> {
     let needles = store_needles(value);
     arr.iter()
+        .filter(|e| !sibs.contains(e))
         .filter(|e| needles.iter().any(|n| mentions(e, n)))
         .cloned()
         .collect()
+}
+
+/// The element of `arr` that is this edit's: the recorded value, else one
+/// that names Scenery's copy of the plugin (an edited one) and is not a
+/// sibling edit's own value.
+pub(crate) fn edited_element(arr: &[Value], ed: &ConfigEdit, all: &[ConfigEdit]) -> Option<Value> {
+    let EditOp::AppendElement { value, .. } = &ed.op else {
+        return None;
+    };
+    if arr.contains(value) {
+        return Some(value.clone());
+    }
+    candidates(arr, value, &sibling_values(all, ed))
+        .into_iter()
+        .next()
+}
+
+/// The values (recorded and next) of the OTHER hook-element edits of the same
+/// record on the same file and path: an element equal to one of them belongs
+/// to that edit, never to this one's fuzzy match.
+fn sibling_values(all: &[ConfigEdit], ed: &ConfigEdit) -> Vec<Value> {
+    let EditOp::AppendElement { path, .. } = &ed.op else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for o in all {
+        if o.file != ed.file || o.op == ed.op {
+            continue;
+        }
+        for op in std::iter::once(&o.op).chain(o.next.iter()) {
+            if let EditOp::AppendElement { path: p, value } = op {
+                if p == path {
+                    out.push(value.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The value of the table at `path` in `text`, as JSON.
@@ -1506,12 +1546,14 @@ fn table_from_body(body: &str, path: &[String]) -> Option<toml_edit::Table> {
 /// the next value goes; a differing one is set aside first when the edit was
 /// written and left alone when it was not; an absent one is done), then
 /// whatever Scenery made around it that is empty again.
+#[allow(clippy::too_many_arguments)]
 fn remove_edit(
     home: &Path,
     allowed: &[PathBuf],
     client: ClientId,
     plugin: &str,
     ed: &ConfigEdit,
+    all: &[ConfigEdit],
     ledger: &mut CreatedLedger,
     set_aside: &mut Vec<String>,
 ) -> Result<Vec<UserCopy>, String> {
@@ -1576,7 +1618,7 @@ fn remove_edit(
                 } else if let Some(n) = next.filter(|n| arr.contains(n)) {
                     Some(n.clone())
                 } else if ed.written {
-                    let c = candidates(&arr, value);
+                    let c = candidates(&arr, value, &sibling_values(all, ed));
                     match c.len() {
                         0 => None,
                         1 => {
@@ -1714,6 +1756,7 @@ fn remove_edits(
 ) {
     let allowed = spec.config_files(home);
     let mut kept: Vec<ConfigEdit> = Vec::new();
+    let all = edits.clone();
     for ed in std::mem::take(edits).into_iter().rev() {
         // An `off` edit is out of the file; one that equals what was recorded
         // is still taken out (never set aside: a differing entry is not ours).
@@ -1731,6 +1774,7 @@ fn remove_edits(
             spec.client(),
             plugin,
             &probe,
+            &all,
             ledger,
             set_aside,
         ) {
@@ -1763,6 +1807,9 @@ pub fn remove_config(
         set_aside,
         &mut errors,
     );
+    // A seed is only for a file some edit of the record still names.
+    let files: BTreeSet<&String> = rec.edits.iter().map(|e| &e.file).collect();
+    ledger.seeds.retain(|f, _| files.contains(f));
     if errors.is_empty() {
         Ok(())
     } else {
@@ -1858,6 +1905,7 @@ pub fn set_config_enabled(
                 spec.client(),
                 &plugin,
                 &ed,
+                &rec.edits.clone(),
                 ledger,
                 set_aside,
             ) {
@@ -2006,6 +2054,7 @@ pub fn set_config_enabled(
                         spec.client(),
                         &plugin,
                         &ed,
+                        &rec.edits.clone(),
                         ledger,
                         &mut Vec::new(),
                     ) {
@@ -2027,6 +2076,31 @@ pub fn set_config_enabled(
                 });
             }
         }
+    }
+    // A file Scenery created again gets the `"version"` it got at install.
+    let mut seeded: BTreeSet<String> = BTreeSet::new();
+    for i in &put {
+        let e = &rec.edits[*i];
+        let Some(v) = ledger.seeds.get(&e.file).cloned() else {
+            continue;
+        };
+        if !e.created_file
+            || !seeded.insert(e.file.clone())
+            || !matches!(read_member(Path::new(&e.file), &["version"]), Ok(None))
+        {
+            continue;
+        }
+        ledger.seeded_version.insert(e.file.clone());
+        save(rec, ledger).map_err(save_err)?;
+        let _ = edit_file(
+            Path::new(&rec.edits[*i].file),
+            &MemberEdit::Insert {
+                path: &["version"],
+                value: &v,
+            },
+            false,
+            &|_| {},
+        );
     }
     save(rec, ledger).map_err(|e| {
         format!("The plugin was turned on but Scenery could not save its record: {e:#}")
@@ -2062,7 +2136,7 @@ enum Present {
     Tables(Vec<Vec<String>>),
 }
 
-fn present_before(ed: &ConfigEdit) -> Present {
+fn present_before(ed: &ConfigEdit, sibs: &[Value]) -> Present {
     let file = Path::new(&ed.file);
     match &ed.op {
         EditOp::InsertMember { path, .. } => {
@@ -2077,7 +2151,7 @@ fn present_before(ed: &ConfigEdit) -> Present {
                 Ok(Some(arr)) => {
                     arr.contains(value)
                         || next.is_some_and(|n| arr.contains(n))
-                        || !candidates(&arr, value).is_empty()
+                        || !candidates(&arr, value, sibs).is_empty()
                 }
                 _ => false,
             })
@@ -2207,6 +2281,7 @@ impl ConfigUndo {
                         self.client,
                         &self.plugin,
                         &ed,
+                        &rec.edits.clone(),
                         ledger,
                         &mut Vec::new(),
                     ) {
@@ -2474,13 +2549,15 @@ pub fn update_config_typed(
             Act::Drop(i) => {
                 save(rec, ledger).map_err(save_err)?;
                 let ed = rec.edits[*i].clone();
-                let present = present_before(&ed);
+                let sibs = sibling_values(&rec.edits, &ed);
+                let present = present_before(&ed, &sibs);
                 let copies = remove_edit(
                     &home,
                     &allowed,
                     spec.client(),
                     &plugin,
                     &ed,
+                    &rec.edits.clone(),
                     ledger,
                     &mut undo.aside,
                 )?;

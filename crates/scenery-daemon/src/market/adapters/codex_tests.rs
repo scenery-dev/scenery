@@ -1205,7 +1205,7 @@ mod config_parts_codex {
     }
 
     #[test]
-    fn async_and_status_message_are_carried_other_keys_are_a_loss() {
+    fn async_is_carried_status_message_and_other_keys_are_a_loss() {
         let h = home();
         let d = desc(
             Vec::new(),
@@ -1218,7 +1218,7 @@ mod config_parts_codex {
         let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
         let (value, losses) = first_element(t);
         assert_eq!(value["hooks"][0]["async"], json!(true));
-        assert_eq!(value["hooks"][0]["statusMessage"], json!("s"));
+        assert!(value["hooks"][0].get("statusMessage").is_none());
         assert!(value["hooks"][0].get("timeout").is_none());
         assert_eq!(losses.len(), 1);
         let d = losses[0].detail.clone().unwrap();
@@ -1227,7 +1227,7 @@ mod config_parts_codex {
             d.contains("shell") && d.contains("timeout (not a number)"),
             "{d}"
         );
-        assert!(!d.contains("async") && !d.contains("statusMessage"), "{d}");
+        assert!(d.contains("statusMessage") && !d.contains("async"), "{d}");
     }
 
     #[test]

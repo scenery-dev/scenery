@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::input::{parse_repo_input, RepoRef};
-use super::plugin::{describe_in, plugin_check, plugin_hash, DescribeError};
+use super::plugin::{describe_in, mcp_of, plugin_check, plugin_hash, DescribeError};
 
 pub const MAX_CATALOG_SKILLS: usize = 1000;
 pub const MAX_CATALOG_PLUGINS: usize = 500;
@@ -741,20 +741,20 @@ fn plugin_contents(snapshot: &Path, folder: &str) -> (usize, usize, usize, Vec<S
     {
         hooks.extend(m.keys().cloned());
     }
-    let mut servers: Vec<String> = Vec::new();
-    if let Some(m) = read_json(&dir.join(".mcp.json"))
-        .ok()
-        .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
-    {
-        servers.extend(m.keys().cloned());
+    // The same reading as the plugin description: `.mcp.json` with or without
+    // the `mcpServers` wrapper, and the manifest's inline `mcpServers`.
+    let mut values: Vec<Value> = Vec::new();
+    if let Ok(v) = read_json(&dir.join(".mcp.json")) {
+        values.push(v);
     }
     if let Some(m) = plugin_json
         .as_ref()
         .and_then(|v| v.get("mcpServers"))
-        .and_then(Value::as_object)
+        .filter(|m| m.is_object())
     {
-        servers.extend(m.keys().cloned());
+        values.push(serde_json::json!({ "mcpServers": m }));
     }
+    let servers: Vec<String> = mcp_of(&values).into_iter().map(|m| m.name).collect();
     (commands, agents, hooks.len(), servers)
 }
 

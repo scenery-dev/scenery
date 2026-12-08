@@ -48,8 +48,8 @@ use crate::market::adapters::claude::{
     ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
 };
 use crate::market::adapters::config_parts::{
-    apply_config, remove_config, set_config_enabled, translate_config, update_config_typed,
-    ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH,
+    apply_config, edited_element, remove_config, set_config_enabled, translate_config,
+    update_config_typed, ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH,
 };
 use crate::market::adapters::parts::{
     apply_parts, plugin_store, remove_parts as remove_client_parts, remove_store,
@@ -1028,15 +1028,6 @@ fn parse_config(path: &Path, home: &Path, toml: bool) -> Result<ParsedConfig, Pa
     }
 }
 
-fn strings_of(v: &serde_json::Value, out: &mut Vec<String>) {
-    match v {
-        serde_json::Value::String(x) => out.push(x.clone()),
-        serde_json::Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
-        serde_json::Value::Object(m) => m.values().for_each(|x| strings_of(x, out)),
-        _ => {}
-    }
-}
-
 /// Every MCP entry and hook element the records of `rec` say a parts client
 /// holds, read from the file now (a turned-off entry, or one not written yet,
 /// from the recorded value, so the hash is the same on and off). Nothing is
@@ -1093,7 +1084,6 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
                     let got = if recorded {
                         Ok(value.clone())
                     } else {
-                        let store = rec.store.as_ref().map(|s| s.path.clone());
                         cached(&mut files, &file, is_toml, home).and_then(|p| {
                             let ParsedConfig::Json(v) = p else {
                                 return Err(PartState::Unsafe);
@@ -1102,19 +1092,9 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
                                 .and_then(|a| a.as_array())
                                 .ok_or(PartState::Missing)?;
                             // As written, else the element that names
-                            // Scenery's copy of the plugin (an edited one).
-                            arr.iter()
-                                .find(|x| *x == value)
-                                .or_else(|| {
-                                    let st = store.as_deref()?;
-                                    arr.iter().find(|x| {
-                                        let mut all = Vec::new();
-                                        strings_of(x, &mut all);
-                                        all.iter().any(|t| t.contains(st))
-                                    })
-                                })
-                                .cloned()
-                                .ok_or(PartState::Missing)
+                            // Scenery's copy of the plugin (an edited one),
+                            // never another edit's own element.
+                            edited_element(arr, e, &c.edits).ok_or(PartState::Missing)
                         })
                     };
                     push(true, event, got);
