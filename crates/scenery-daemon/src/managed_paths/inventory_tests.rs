@@ -1610,4 +1610,53 @@ mod market_plugins {
         assert!(r[0].findings.is_empty(), "{:?}", r[0]);
         assert!(!r[1].findings.is_empty(), "{:?}", r[1]);
     }
+    #[test]
+    fn skipped_parts_carry_the_plans_note_key_and_path() {
+        let w = config_world();
+        // The user's own entry under the plugin's key: the Cursor server is
+        // skipped as taken.
+        fs::write(
+            cursor_mcp(&w),
+            serde_json::json!({"mcpServers": {KEY: {"command": "mine"}}}).to_string(),
+        )
+        .unwrap();
+        w.install("scn-proof");
+        let it = item_of(&w);
+        let cursor = it["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client"] == "cursor")
+            .unwrap();
+        let mcp = cursor["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == "mcp_server")
+            .unwrap_or_else(|| panic!("{cursor}"));
+        assert_eq!(mcp["reason"], "name_taken");
+        assert_eq!(mcp["key"], KEY);
+        assert_eq!(mcp["path"], "~/.cursor/mcp.json");
+        let hook = cursor["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == "hook")
+            .unwrap();
+        assert!(
+            hook["note"].as_str().is_some_and(|n| !n.is_empty()),
+            "{hook}"
+        );
+        // Additive: nothing is written for a part without them.
+        let sk = SkippedPart {
+            kind: PartKind::Hook,
+            name: "x".into(),
+            reason: None,
+            note: None,
+            key: None,
+            path: None,
+        };
+        let text = serde_json::to_string(&sk).unwrap();
+        assert!(!text.contains("note") && !text.contains("key") && !text.contains("path"));
+    }
 }

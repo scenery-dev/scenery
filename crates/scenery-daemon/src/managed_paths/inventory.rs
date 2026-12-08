@@ -95,6 +95,15 @@ pub struct SkippedPart {
     pub kind: PartKind,
     pub name: String,
     pub reason: Option<SkipReason>,
+    /// The runner's note for the part, when the plan had one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The name the client gets (an MCP server's config key).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The `~`-masked config file, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Where an installed skill came from (free-mode marketplace).
@@ -348,6 +357,9 @@ fn plugin_item(
                     kind: s.kind,
                     name: s.name.clone(),
                     reason: s.reason,
+                    note: s.note.clone(),
+                    key: s.key.clone(),
+                    path: s.path.clone(),
                 })
                 .collect(),
             delivered: c.delivered.clone(),

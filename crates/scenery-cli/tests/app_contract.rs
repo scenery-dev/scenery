@@ -1380,6 +1380,26 @@ fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
     let hook = part(&gemini, "hook", "PreToolUse");
     assert_eq!(hook["delivery"], "skipped", "{hook}");
     assert_eq!(hook["reason"], "not_yet", "{hook}");
+    // `runs_hooks` and `starts_mcp` list only what is delivered: not Codex's
+    // skipped Notification event, not Cursor's server that is taken.
+    let events = |c: &Value| -> Vec<String> {
+        c["runs_hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["event"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(events(&codex), ["PreToolUse"], "{codex}");
+    assert!(
+        cursor["runs_hooks"].as_array().unwrap().is_empty(),
+        "{cursor}"
+    );
+    assert!(
+        cursor["starts_mcp"].as_array().unwrap().is_empty(),
+        "{cursor}"
+    );
+    assert_eq!(gemini["starts_mcp"][0]["name"], "hooky-tidy", "{gemini}");
 
     let v = rec.capture(
         &home,
@@ -1406,6 +1426,30 @@ fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
             && i["name"] == "hooky-tidy")),
         "{v}"
     );
+    // The installed page names skipped parts as the card does.
+    let plugin = item_of(&v, "plugin:shared:hooky@scn-scenery-fixtures-market-demo");
+    let skipped = |c: &str| -> Vec<Value> {
+        plugin["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["client"] == c)
+            .unwrap()["skipped"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let cursor_mcp = skipped("cursor")
+        .into_iter()
+        .find(|p| p["kind"] == "mcp_server")
+        .unwrap();
+    assert_eq!(cursor_mcp["key"], "hooky-tidy", "{cursor_mcp}");
+    assert_eq!(cursor_mcp["path"], "~/.cursor/mcp.json", "{cursor_mcp}");
+    let notification = skipped("codex")
+        .into_iter()
+        .find(|p| p["name"] == "Notification")
+        .unwrap();
+    assert_eq!(notification["note"], "Codex has no Notification event");
     // The user's own Cursor entry (the clash) and Codex entry are still listed.
     assert!(
         items.iter().any(|i| i["id"] == "mcp:cursor:hooky-tidy"),

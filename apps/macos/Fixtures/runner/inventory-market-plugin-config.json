@@ -95,6 +95,7 @@
             {
               "kind": "hook",
               "name": "Notification",
+              "note": "Codex has no Notification event",
               "reason": "no_client_support"
             },
             {
@@ -122,16 +123,20 @@
             {
               "kind": "hook",
               "name": "Notification",
+              "note": "the plugin ships no Cursor hook file",
               "reason": "no_hook_file"
             },
             {
               "kind": "hook",
               "name": "PreToolUse",
+              "note": "the plugin ships no Cursor hook file",
               "reason": "no_hook_file"
             },
             {
+              "key": "hooky-tidy",
               "kind": "mcp_server",
               "name": "tidy",
+              "path": "~/.cursor/mcp.json",
               "reason": "name_taken"
             },
             {
@@ -168,11 +173,13 @@
             {
               "kind": "hook",
               "name": "Notification",
+              "note": "Gemini's hook file for extensions is not documented yet",
               "reason": "not_yet"
             },
             {
               "kind": "hook",
               "name": "PreToolUse",
+              "note": "Gemini's hook file for extensions is not documented yet",
               "reason": "not_yet"
             },
             {

@@ -127,6 +127,7 @@
             {
               "kind": "agent",
               "name": "reviewer",
+              "path": "~/.cursor/agents/reviewer.md",
               "reason": "name_taken"
             }
           ]
