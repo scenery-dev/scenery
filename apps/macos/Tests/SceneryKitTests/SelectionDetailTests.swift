@@ -193,6 +193,14 @@ struct DetailAndHiddenTests {
         #expect(!m.canGoBack)
     }
 
+    @Test func detail_of_an_mcp_server_shows_the_file_only() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder)
+        m.showDetail(github)
+        let d = try #require(m.detail)
+        #expect(d.installedIn.map(\.path) == ["~/.claude.json"])
+    }
+
     @Test func detail_of_a_flagged_skill() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)

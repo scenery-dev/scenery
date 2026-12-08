@@ -89,7 +89,7 @@ public enum DetailPresenter {
         })
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
         let installed = plugin != nil ? [] : items.map {
-            InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: $0.path,
+            InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: displayPath($0),
                           note: unmanageable.contains($0.id) ? Copy.text(.detailNotManagedClient) : nil)
         }
         let groups = findingGroups(items)
@@ -173,6 +173,12 @@ public enum DetailPresenter {
     }
 
     /// Per client copy only when the copies' findings differ.
+    /// The file an item lives in. The runner names an MCP server as `file#entry`; the page shows the file only.
+    static func displayPath(_ item: InventoryItem) -> String {
+        guard item.kind == .mcp, let hash = item.path.lastIndex(of: "#") else { return item.path }
+        return String(item.path[..<hash])
+    }
+
     private static func findingGroups(_ items: [InventoryItem]) -> [DetailFindingGroup] {
         let perCopy = items.map { ($0, detailFindings($0.check)) }
         let withFindings = perCopy.filter { !$0.1.isEmpty }
