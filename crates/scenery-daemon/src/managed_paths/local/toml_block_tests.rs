@@ -447,7 +447,7 @@ fn toml_set_aside_once_on_retry_and_never_on_verify_failure() {
     fs::write(&f, &edited).unwrap();
     let n = Cell::new(0);
     let hook = |path: &Path| {
-        if n.get() == 1 {
+        if n.get() == 0 {
             let mut s = fs::read_to_string(path).unwrap();
             s.push_str("z = 1\n");
             fs::write(path, s).unwrap();
@@ -488,6 +488,19 @@ fn toml_verify_failed_message_names_the_table_and_file() {
         TomlError::VerifyFailed("mcp_servers.supermemory".into()).message("~/.codex/config.toml");
     assert!(
         m.contains("~/.codex/config.toml") && m.contains("[mcp_servers.supermemory]"),
+        "{m}"
+    );
+}
+
+#[test]
+fn toml_written_unverified_message_is_accurate() {
+    let m = TomlError::WrittenUnverified("mcp_servers.x".into()).message("~/.codex/config.toml");
+    assert!(
+        m.contains("was changed") && !m.contains("left it as it is"),
+        "{m}"
+    );
+    assert!(
+        m.contains("~/.codex/config.toml") && m.contains("[mcp_servers.x]"),
         "{m}"
     );
 }

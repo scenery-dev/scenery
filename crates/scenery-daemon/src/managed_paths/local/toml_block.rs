@@ -56,6 +56,9 @@ pub(crate) enum TomlError {
     KeepsChanging,
     /// The edit did not hold; names the table(s) to take out by hand.
     VerifyFailed(String),
+    /// The file was written but does not read back as expected; names the
+    /// table(s) to check by hand.
+    WrittenUnverified(String),
     Io(String),
 }
 
@@ -78,6 +81,9 @@ impl TomlError {
             }
             TomlError::VerifyFailed(t) => format!(
                 "{label} did not hold the edit as expected, so Scenery left it as it is; take the `[{t}]` table out of it by hand."
+            ),
+            TomlError::WrittenUnverified(t) => format!(
+                "{label} was changed but does not read back as expected; check the `[{t}]` table in it by hand."
             ),
             TomlError::Io(e) => format!("Could not use {label}: {e}."),
         }
@@ -432,7 +438,7 @@ pub(super) fn append_with(
             Some(b) if b == new_text.as_bytes() => {}
             _ => {
                 let first = tables.first().map(|t| dotted(t)).unwrap_or_default();
-                return Err(TomlError::VerifyFailed(first));
+                return Err(TomlError::WrittenUnverified(first));
             }
         }
         return Ok(Appended {
@@ -657,16 +663,17 @@ pub(super) fn remove_with(
         };
         let old_tree = tree(&cur)?;
         let all: Vec<&[String]> = tables.iter().map(|(p, _)| p.as_slice()).collect();
-        let by_hand = || {
-            tables
+        // The tables being cut, for a message that names them.
+        let names = |paths: &[&[String]]| {
+            paths
                 .iter()
-                .map(|(p, _)| dotted(p))
+                .map(|p| dotted(p))
                 .collect::<Vec<_>>()
                 .join("`, `")
         };
-
         let mut exact = false;
         let mut new_text = None;
+        let mut cut_names = names(&all);
         // Copies to save, made only for the attempt that is written.
         let mut pending: Vec<(String, String)> = Vec::new();
         // (1) The recorded text, once.
@@ -703,8 +710,9 @@ pub(super) fn remove_with(
             if !cut_paths.is_empty() {
                 // (3) The tree is the old one minus the cut tables.
                 if !tree(&work).is_ok_and(|t| same_minus(&old_tree, &t, &cut_paths)) {
-                    return Err(TomlError::VerifyFailed(by_hand()));
+                    return Err(TomlError::VerifyFailed(names(&cut_paths)));
                 }
+                cut_names = names(&cut_paths);
                 new_text = Some(work);
             }
         }
@@ -727,14 +735,15 @@ pub(super) fn remove_with(
             continue;
         }
         // Saved just before the atomic write, so only the attempt that is
-        // written saves anything.
+        // written saves anything. If the write then fails the copy stays and a
+        // later retry saves another numbered copy; that is accepted.
         for (t, body) in &pending {
             set_aside(t, body).map_err(|e| TomlError::Io(e.to_string()))?;
         }
         write_atomic(path, new_text.as_bytes(), None).map_err(io_err)?;
         match read_raw(path)? {
             Some(b) if b == new_text.as_bytes() => {}
-            _ => return Err(TomlError::VerifyFailed(by_hand())),
+            _ => return Err(TomlError::WrittenUnverified(cut_names)),
         }
         return Ok(Removed {
             exact,
