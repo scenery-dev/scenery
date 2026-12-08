@@ -837,6 +837,7 @@ fn plan_of_an_installed_plugin_still_discloses_hooks_and_mcp() {
             installed: inputs.installed.as_ref(),
             source: None,
             store_root: None,
+            other_config: &[],
         },
     );
     let claude = &plan.clients[0];
@@ -1823,6 +1824,7 @@ fn plan_losses_equal_written_losses() {
             installed: None,
             source: Some(&source),
             store_root: None,
+            other_config: &[],
         },
     );
     let planned: Vec<PartPlan> = plan
@@ -2268,6 +2270,7 @@ fn finish_install_is_not_offered_when_nothing_new_would_be_delivered() {
                     .as_ref(),
                 source: Some(&source),
                 store_root: None,
+                other_config: &[],
             },
         ))
     };

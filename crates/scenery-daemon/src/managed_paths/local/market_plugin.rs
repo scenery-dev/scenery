@@ -1401,6 +1401,7 @@ fn install_locked_plugin(
         installed: existing.as_ref().map(|e| &e.rec),
         source: Some(&staging.0),
         store_root: None,
+        other_config: &[],
     };
     let plan: PluginPlan = plan_plugin(desc, &hash, check, &plan_ctx);
     let mut slots: Vec<Slot> = plan
@@ -2720,6 +2721,7 @@ fn update_locked_plugin(
             installed: Some(&rec),
             source: Some(&staging.0),
             store_root: None,
+            other_config: &[],
         },
     );
     let mut results: Vec<ClientResult> = Vec::new();

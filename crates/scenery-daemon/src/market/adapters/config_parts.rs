@@ -408,6 +408,8 @@ fn own_targets(rec: Option<&ClientRecord>) -> Own {
 
 enum Clash {
     Taken,
+    /// Another market plugin's record owns the name.
+    TakenByOther,
     Unusable(String),
 }
 
@@ -423,8 +425,29 @@ fn strs(p: &[String]) -> Vec<&str> {
     p.iter().map(String::as_str).collect()
 }
 
-fn check_out(home: &Path, out: &ConfigOut, own: &Own) -> Result<(), Clash> {
+/// The `(file, entry name)` an out writes, when it is a named entry.
+fn out_name(out: &ConfigOut) -> Option<(&Path, &str)> {
+    match out {
+        ConfigOut::Member { file, path, .. } if !(path.len() == 1 && path[0] == "version") => {
+            path.last().map(|k| (file.as_path(), k.as_str()))
+        }
+        ConfigOut::Table { file, table, .. } => table.last().map(|k| (file.as_path(), k.as_str())),
+        _ => None,
+    }
+}
+
+fn check_out(
+    home: &Path,
+    out: &ConfigOut,
+    own: &Own,
+    other: &[(PathBuf, String)],
+) -> Result<(), Clash> {
     let lbl = mask(home, out_file(out));
+    if let Some((f, k)) = out_name(out) {
+        if other.iter().any(|(of, ok)| of == f && ok == k) {
+            return Err(Clash::TakenByOther);
+        }
+    }
     let unusable = |m: String| Clash::Unusable(m);
     match out {
         ConfigOut::Member { file, path, .. } => {
@@ -491,6 +514,7 @@ fn judge(
     t: ConfigTranslation,
     unusable: &Option<String>,
     own: &Own,
+    other: &[(PathBuf, String)],
     claimed: &mut BTreeMap<String, String>,
 ) -> (PartPlan, bool) {
     let (outs, key, losses) = match t {
@@ -510,9 +534,15 @@ fn judge(
         return skip(SkipReason::ConfigUnusable, Some(m.clone()));
     }
     for o in &outs {
-        match check_out(home, o, own) {
+        match check_out(home, o, own, other) {
             Err(Clash::Unusable(m)) => return skip(SkipReason::ConfigUnusable, Some(m)),
             Err(Clash::Taken) => return skip(SkipReason::NameTaken, None),
+            Err(Clash::TakenByOther) => {
+                return skip(
+                    SkipReason::NameTaken,
+                    Some("another plugin installed by Scenery uses this name".into()),
+                )
+            }
             Ok(()) => {}
         }
     }
@@ -547,6 +577,7 @@ pub(super) fn plan_config(
     desc: &PluginDescription,
     root: &str,
     rec: Option<&ClientRecord>,
+    other: &[(PathBuf, String)],
 ) -> ConfigPlan {
     let own = own_targets(rec);
     let unusable = unusable_note(spec, home);
@@ -564,6 +595,7 @@ pub(super) fn plan_config(
             t,
             &unusable,
             &own,
+            other,
             &mut claimed,
         );
         if write {
@@ -588,6 +620,7 @@ pub(super) fn plan_config(
             t,
             &unusable,
             &own,
+            other,
             &mut claimed,
         );
         if write {
@@ -641,6 +674,9 @@ pub fn translate_config(
 
 pub struct ConfigCtx<'a> {
     pub home: &'a Path,
+    /// The plugin's record key (`name@marketplace`): the label of its TOML
+    /// block markers, so two plugins of one name never share marker lines.
+    pub key: &'a str,
     pub hooks: &'a ConfigHooks,
 }
 
@@ -1188,7 +1224,6 @@ pub fn apply_config(
     let r = apply_groups(
         ctx,
         &home,
-        &plugin,
         &parts,
         groups_of(&items),
         rec,
@@ -1241,7 +1276,6 @@ pub fn apply_config(
 fn apply_groups(
     ctx: &ConfigCtx,
     home: &Path,
-    plugin: &str,
     parts: &BTreeMap<String, PartPlan>,
     groups: Vec<Group>,
     rec: &mut ClientRecord,
@@ -1275,10 +1309,11 @@ fn apply_groups(
                 if g.tables.is_empty() {
                     let gone = rec.edits.remove(pos);
                     unprepare(&gone, ledger);
+                    save(rec, ledger).map_err(|e| failed(save_err(e)))?;
                     continue;
                 }
                 let paths: Vec<Vec<String>> = g.tables.iter().map(|(p, _)| p.clone()).collect();
-                block = Some((toml_block::render(plugin, &g.tables), paths));
+                block = Some((toml_block::render(ctx.key, &g.tables), paths));
             }
             match put_edit(home, rec, pos, block, ledger, save) {
                 Ok(()) => {}
@@ -1371,21 +1406,6 @@ fn strings_in(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn commands_in(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::Array(a) => a.iter().for_each(|x| commands_in(x, out)),
-        Value::Object(m) => {
-            for (k, x) in m {
-                match x {
-                    Value::String(c) if k == "command" => out.push(c.clone()),
-                    _ => commands_in(x, out),
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 /// `/market/plugins/<marketplace>/<name>` as it appears in the commands of a
 /// recorded value (Scenery's own copy of the plugin).
 fn store_needles(v: &Value) -> BTreeSet<String> {
@@ -1421,25 +1441,12 @@ fn mentions(v: &Value, needle: &str) -> bool {
 }
 
 /// The elements of `arr` that are Scenery's though they differ from `value`:
-/// they name Scenery's copy of the plugin (or, with no such path in the
-/// recorded value, share a command with it).
+/// they name Scenery's copy of the plugin. A recorded value with no such path
+/// has no fallback (a user's element with the same command is the user's).
 fn candidates(arr: &[Value], value: &Value) -> Vec<Value> {
     let needles = store_needles(value);
-    if !needles.is_empty() {
-        return arr
-            .iter()
-            .filter(|e| needles.iter().any(|n| mentions(e, n)))
-            .cloned()
-            .collect();
-    }
-    let mut mine = Vec::new();
-    commands_in(value, &mut mine);
     arr.iter()
-        .filter(|e| {
-            let mut c = Vec::new();
-            commands_in(e, &mut c);
-            c.iter().any(|x| mine.contains(x))
-        })
+        .filter(|e| needles.iter().any(|n| mentions(e, n)))
         .cloned()
         .collect()
 }
@@ -1464,11 +1471,35 @@ fn aside_json(
     file_name: &str,
     v: &Value,
     set_aside: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let body = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
     let kept = set_aside_bytes(home, slug, file_name, &body).map_err(|e| format!("{e:#}"))?;
     set_aside.push(s(&kept));
-    Ok(())
+    Ok(s(&kept))
+}
+
+/// What the user had in place of Scenery's entry, saved to `kept` before the
+/// entry was taken out (so a rollback can put it back).
+struct UserCopy {
+    kept: String,
+    what: CopyOf,
+}
+
+enum CopyOf {
+    Member(Value),
+    Element(Value),
+    /// A TOML table: its path and its text.
+    Table(Vec<String>, String),
+}
+
+/// The table at `path` of a text that holds just that table.
+fn table_from_body(body: &str, path: &[String]) -> Option<toml_edit::Table> {
+    let doc: toml_edit::DocumentMut = body.parse().ok()?;
+    let mut cur = doc.as_table();
+    for k in path {
+        cur = cur.get(k)?.as_table()?;
+    }
+    Some(cur.clone())
 }
 
 /// Take one recorded edit out of its file (an entry equal to the recorded or
@@ -1483,7 +1514,7 @@ fn remove_edit(
     ed: &ConfigEdit,
     ledger: &mut CreatedLedger,
     set_aside: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<Vec<UserCopy>, String> {
     if !allowed.iter().any(|a| a == Path::new(&ed.file)) {
         return Err(
             "A Scenery record names a file Scenery does not edit, so it was left alone.".into(),
@@ -1493,6 +1524,8 @@ fn remove_edit(
     let lbl = mask(home, file);
     let (kind, name) = part_of_edit(ed);
     let slug = aside_slug(plugin, client, kind, &name);
+    let mut copies: Vec<UserCopy> = Vec::new();
+    let settled = |r: Result<(), String>, copies: Vec<UserCopy>| r.map(|()| copies);
     match &ed.op {
         EditOp::InsertMember { path, value, .. } => {
             let p = strs(path);
@@ -1509,17 +1542,24 @@ fn remove_edit(
                     remove_member(file, &p).map_err(|e| e.message(&lbl))?;
                 } else if ed.written {
                     let key = path.last().cloned().unwrap_or_default();
-                    aside_json(
+                    let kept = aside_json(
                         home,
                         &slug,
                         &format!("{key}.json"),
-                        &json!({ key.clone(): v }),
+                        &json!({ key.clone(): v.clone() }),
                         set_aside,
                     )?;
+                    copies.push(UserCopy {
+                        kept,
+                        what: CopyOf::Member(v),
+                    });
                     remove_member(file, &p).map_err(|e| e.message(&lbl))?;
                 }
             }
-            settle_after_remove(&ed.file, path, ledger, "hooks", &lbl)
+            settled(
+                settle_after_remove(&ed.file, path, ledger, "hooks", &lbl),
+                copies,
+            )
         }
         EditOp::AppendElement { path, value } => {
             let p = strs(path);
@@ -1540,7 +1580,17 @@ fn remove_edit(
                     match c.len() {
                         0 => None,
                         1 => {
-                            aside_json(home, &slug, &format!("hook-{name}.json"), &c[0], set_aside)?;
+                            let kept = aside_json(
+                                home,
+                                &slug,
+                                &format!("hook-{name}.json"),
+                                &c[0],
+                                set_aside,
+                            )?;
+                            copies.push(UserCopy {
+                                kept,
+                                what: CopyOf::Element(c[0].clone()),
+                            });
                             Some(c[0].clone())
                         }
                         _ => {
@@ -1568,11 +1618,14 @@ fn remove_edit(
             // The array itself counts as a parent Scenery may have made.
             let mut full = path.clone();
             full.push(String::new());
-            settle_after_remove(&ed.file, &full, ledger, "hooks", &lbl)
+            settled(
+                settle_after_remove(&ed.file, &full, ledger, "hooks", &lbl),
+                copies,
+            )
         }
         EditOp::TomlBlock { text, tables } => {
             let TomlState::Text(cur) = toml_block::read(file).map_err(|e| e.message(&lbl))? else {
-                return tidy_toml(file, ledger, &lbl);
+                return settled(tidy_toml(file, ledger, &lbl), copies);
             };
             let next_tables: &[(Vec<String>, Value)] = match &ed.next {
                 Some(EditOp::TomlBlock { tables, .. }) => tables,
@@ -1594,7 +1647,7 @@ fn remove_edit(
                 }
             }
             if list.is_empty() {
-                return tidy_toml(file, ledger, &lbl);
+                return settled(tidy_toml(file, ledger, &lbl), copies);
             }
             let mut aside_err: Option<String> = None;
             let r = {
@@ -1604,6 +1657,12 @@ fn remove_edit(
                     match set_aside_bytes(home, &slug, &format!("{key}.toml"), body.as_bytes()) {
                         Ok(kept) => {
                             set_aside.push(s(&kept));
+                            if let Some((p, _)) = list.iter().find(|(p, _)| p.join(".") == table) {
+                                copies.push(UserCopy {
+                                    kept: s(&kept),
+                                    what: CopyOf::Table(p.clone(), body.to_string()),
+                                });
+                            }
                             Ok(())
                         }
                         Err(e) => {
@@ -1625,7 +1684,7 @@ fn remove_edit(
                     names.join("`, `")
                 ));
             }
-            tidy_toml(file, ledger, &lbl)
+            settled(tidy_toml(file, ledger, &lbl), copies)
         }
     }
 }
@@ -1643,8 +1702,7 @@ fn tidy_toml(file: &Path, ledger: &mut CreatedLedger, lbl: &str) -> Result<(), S
 }
 
 /// Every edit in reverse; the ones taken out leave the list, the ones that
-/// could not be taken out stay (their error is pushed). An `off` edit is
-/// already out of the file and is only dropped.
+/// could not be taken out stay (their error is pushed).
 fn remove_edits(
     home: &Path,
     spec: &dyn PartsClient,
@@ -1657,15 +1715,22 @@ fn remove_edits(
     let allowed = spec.config_files(home);
     let mut kept: Vec<ConfigEdit> = Vec::new();
     for ed in std::mem::take(edits).into_iter().rev() {
-        if ed.off {
-            continue;
-        }
+        // An `off` edit is out of the file; one that equals what was recorded
+        // is still taken out (never set aside: a differing entry is not ours).
+        let probe = if ed.off {
+            ConfigEdit {
+                written: false,
+                ..ed.clone()
+            }
+        } else {
+            ed.clone()
+        };
         if let Err(m) = remove_edit(
             home,
             &allowed,
             spec.client(),
             plugin,
-            &ed,
+            &probe,
             ledger,
             set_aside,
         ) {
@@ -1713,32 +1778,64 @@ pub fn config_stuck_off(rec: &ClientRecord) -> bool {
 
 // -- turn off and on -----------------------------------------------------------------
 
+/// The block of an edit that is being put back: its recorded text, or, with
+/// no text (an entry that has been off since its name was taken), a block
+/// rendered from the recorded values.
+fn block_of(
+    key: &str,
+    text: &str,
+    tables: &[(Vec<String>, Value)],
+) -> Result<(Block, Vec<Vec<String>>), String> {
+    let paths: Vec<Vec<String>> = tables.iter().map(|t| t.0.clone()).collect();
+    if !text.is_empty() {
+        if let Some(b) = block_from_text(text) {
+            return Ok((b, paths));
+        }
+    }
+    let mut tbls = Vec::new();
+    for (p, v) in tables {
+        let t = json_to_table(v)
+            .ok_or_else(|| "A recorded table cannot be written again.".to_string())?;
+        tbls.push((p.clone(), t));
+    }
+    Ok((toml_block::render(key, &tbls), paths))
+}
+
 /// Put an edit back that was taken out (its recorded value, no clash check).
+/// The edit is recorded as present-but-unconfirmed from the first save on.
 fn put_back(
     home: &Path,
+    key: &str,
     rec: &mut ClientRecord,
     idx: usize,
     ledger: &mut CreatedLedger,
     save: Save,
 ) -> Result<(), Wr> {
     let block = match &rec.edits[idx].op {
-        EditOp::TomlBlock { text, tables } => {
-            let b =
-                block_from_text(text).ok_or_else(|| other("a recorded block cannot be read"))?;
-            Some((b, tables.iter().map(|t| t.0.clone()).collect()))
-        }
+        EditOp::TomlBlock { text, tables } => Some(block_of(key, text, tables).map_err(Wr::Other)?),
         _ => None,
     };
+    rec.edits[idx].off = false;
     rec.edits[idx].written = false;
     put_edit(home, rec, idx, block, ledger, save)
 }
 
+/// A name another market plugin's record owns in this file.
+fn owned_by_other(other: &[(PathBuf, String)], file: &Path, key: &str) -> bool {
+    other.iter().any(|(f, k)| f == file && k == key)
+}
+
 /// Turn the config entries off (taken out of the files, the record keeps
-/// them) or on (put back; a name the user took meanwhile stays off and is
-/// returned). `set_aside` lists what an edited entry was saved to.
+/// them) or on (put back; a name the user or another plugin took meanwhile
+/// stays off and is returned). `set_aside` lists what an edited entry was
+/// saved to. `key` is the plugin's record key (marker label), `other` the
+/// `(file, name)` pairs other plugins' records own.
+#[allow(clippy::too_many_arguments)]
 pub fn set_config_enabled(
     home: &Path,
     spec: &dyn PartsClient,
+    key: &str,
+    other: &[(PathBuf, String)],
     rec: &mut ClientRecord,
     ledger: &mut CreatedLedger,
     save: Save,
@@ -1764,19 +1861,27 @@ pub fn set_config_enabled(
                 ledger,
                 set_aside,
             ) {
-                Ok(()) => {
+                Ok(_) => {
                     rec.edits[i].off = true;
                     done.push(i);
+                    save(rec, ledger).map_err(|e| {
+                        format!(
+                            "An entry was taken out but Scenery could not save its record: {e:#}"
+                        )
+                    })?;
                 }
                 Err(m) => {
+                    // Put back what already went out; each is recorded as in
+                    // the file again before it is written.
                     let mut stuck = Vec::new();
                     for j in done.iter().rev() {
-                        if put_back(&home, rec, *j, ledger, &mut *save).is_err() {
+                        if put_back(&home, key, rec, *j, ledger, &mut *save).is_err() {
+                            rec.edits[*j].off = true;
+                            rec.edits[*j].written = true;
                             stuck.push(mask(&home, Path::new(&rec.edits[*j].file)));
-                        } else {
-                            rec.edits[*j].off = false;
                         }
                     }
+                    let _ = save(rec, ledger);
                     return Err(if stuck.is_empty() {
                         m
                     } else {
@@ -1805,10 +1910,15 @@ pub fn set_config_enabled(
         let lbl = mask(&home, file);
         match &ed.op {
             EditOp::InsertMember { path, .. } => {
+                let name = path.last().cloned().unwrap_or_default();
+                if owned_by_other(other, file, &name) {
+                    left_off.push(name);
+                    continue;
+                }
                 match read_member(file, &strs(path)) {
                     Err(e) => return Err(e.message(&lbl)),
                     Ok(Some(_)) => {
-                        left_off.push(path.last().cloned().unwrap_or_default());
+                        left_off.push(name);
                         continue;
                     }
                     Ok(None) => {}
@@ -1819,7 +1929,9 @@ pub fn set_config_enabled(
             EditOp::TomlBlock { tables, .. } => {
                 let st = toml_block::read(file).map_err(|e| e.message(&lbl))?;
                 let (keep, taken): (Vec<_>, Vec<_>) = tables.iter().cloned().partition(|(p, _)| {
-                    !matches!(&st, TomlState::Text(t) if toml_block::taken(t, p).unwrap_or(true))
+                    let name = p.last().map(String::as_str).unwrap_or_default();
+                    !owned_by_other(other, file, name)
+                        && !matches!(&st, TomlState::Text(t) if toml_block::taken(t, p).unwrap_or(true))
                 });
                 for (p, _) in &taken {
                     left_off.push(p.last().cloned().unwrap_or_default());
@@ -1841,14 +1953,7 @@ pub fn set_config_enabled(
                 }
                 if keep.len() != tables.len() {
                     // Some names are taken: the rest is rendered again.
-                    let mut tbls = Vec::new();
-                    for (p, v) in &keep {
-                        let t = json_to_table(v).ok_or_else(|| {
-                            "A recorded table cannot be written again.".to_string()
-                        })?;
-                        tbls.push((p.clone(), t));
-                    }
-                    let blk = toml_block::render(&plugin, &tbls);
+                    let (blk, _) = block_of(key, "", &keep)?;
                     rec.edits[i].op = EditOp::TomlBlock {
                         text: toml_block::preview(&st, &blk),
                         tables: keep,
@@ -1859,51 +1964,43 @@ pub fn set_config_enabled(
         }
     }
     // Edits whose every table was taken have nothing left to put back.
-    let emptied: Vec<usize> = (0..rec.edits.len())
-        .filter(|i| {
-            rec.edits[*i].off
-                && matches!(&rec.edits[*i].op, EditOp::TomlBlock { tables, .. } if tables.is_empty())
-        })
-        .collect();
-    for i in &going {
-        rec.edits[*i].off = false;
-        rec.edits[*i].written = false;
-    }
-    let mut keep_idx: Vec<usize> = Vec::new();
-    for i in 0..rec.edits.len() {
-        if !emptied.contains(&i) {
-            keep_idx.push(i);
+    let is_empty_block = |e: &ConfigEdit| {
+        e.off && matches!(&e.op, EditOp::TomlBlock { tables, .. } if tables.is_empty())
+    };
+    let mut remap = BTreeMap::new();
+    let mut new_edits = Vec::new();
+    for (i, e) in rec.edits.iter().enumerate() {
+        if !is_empty_block(e) {
+            remap.insert(i, new_edits.len());
+            new_edits.push(e.clone());
         }
     }
-    let going_orig = going.clone();
-    // Drop the emptied ones and shift the indexes.
-    let mut new_edits = Vec::new();
-    let mut remap = BTreeMap::new();
-    for (n, i) in keep_idx.iter().enumerate() {
-        remap.insert(*i, n);
-        new_edits.push(rec.edits[*i].clone());
-    }
+    let going: Vec<usize> = going.iter().filter_map(|i| remap.get(i).copied()).collect();
     rec.edits = new_edits;
     rec.edits.extend(extra);
-    let going: Vec<usize> = going_orig
-        .iter()
-        .filter_map(|i| remap.get(i).copied())
-        .collect();
     save(rec, ledger).map_err(save_err)?;
     let mut put: Vec<usize> = Vec::new();
     for i in going {
-        match put_back(&home, rec, i, ledger, &mut *save) {
+        match put_back(&home, key, rec, i, ledger, &mut *save) {
             Ok(()) => put.push(i),
             Err(Wr::Taken) => {
                 rec.edits[i].off = true;
                 rec.edits[i].written = true;
                 left_off.push(part_of_edit(&rec.edits[i]).1);
+                let _ = save(rec, ledger);
             }
             Err(Wr::Other(m)) => {
-                // Put everything that went back out again.
-                for j in put.iter().rev() {
-                    let ed = rec.edits[*j].clone();
-                    let _ = remove_edit(
+                // Take everything that went back out again; an entry that
+                // cannot be taken out stays recorded as in the file.
+                let mut stuck = Vec::new();
+                let mut redo = put.clone();
+                redo.push(i);
+                for j in redo.iter().rev() {
+                    let ed = ConfigEdit {
+                        written: false,
+                        ..rec.edits[*j].clone()
+                    };
+                    match remove_edit(
                         &home,
                         &allowed,
                         spec.client(),
@@ -1911,13 +2008,23 @@ pub fn set_config_enabled(
                         &ed,
                         ledger,
                         &mut Vec::new(),
-                    );
-                    rec.edits[*j].off = true;
+                    ) {
+                        Ok(_) => {
+                            rec.edits[*j].off = true;
+                            rec.edits[*j].written = true;
+                        }
+                        Err(e) => stuck.push(format!("{} ({e})", part_of_edit(&rec.edits[*j]).1)),
+                    }
                 }
-                rec.edits[i].off = true;
-                rec.edits[i].written = true;
                 let _ = save(rec, ledger);
-                return Err(m);
+                return Err(if stuck.is_empty() {
+                    m
+                } else {
+                    format!(
+                        "{m} These entries could not be taken out again and stay recorded as in the file: {}.",
+                        stuck.join("; ")
+                    )
+                });
             }
         }
     }
@@ -1942,7 +2049,9 @@ enum Step {
         absent: bool,
     },
     Added(usize),
-    Removed(usize),
+    /// A dropped entry, with what the user had in its place (saved to a
+    /// kept copy before it was taken out).
+    Removed(usize, Vec<UserCopy>),
 }
 
 /// What an update that is not final yet can still do: put every entry back
@@ -1951,6 +2060,7 @@ enum Step {
 pub struct ConfigUndo {
     home: PathBuf,
     plugin: String,
+    key: String,
     client: ClientId,
     allowed: Vec<PathBuf>,
     steps: Vec<Step>,
@@ -1980,11 +2090,78 @@ impl ConfigUndo {
                         stuck.push(m);
                     }
                 }
-                Step::Removed(i) => {
+                Step::Removed(i, copies) => {
+                    let ed = self.before[*i].clone();
                     let mut tmp = rec.clone();
-                    tmp.edits = vec![self.before[*i].clone()];
-                    if put_back(&self.home, &mut tmp, 0, ledger, &mut save).is_err() {
-                        stuck.push(mask(&self.home, Path::new(&self.before[*i].file)));
+                    tmp.edits = vec![ed.clone()];
+                    // The user's own entry goes back, not Scenery's old one.
+                    let r = match &ed.op {
+                        EditOp::TomlBlock { tables, .. } if !copies.is_empty() => {
+                            let mut tbls = Vec::new();
+                            let mut vals = Vec::new();
+                            for (p, v) in tables {
+                                let mine = copies.iter().find_map(|c| match &c.what {
+                                    CopyOf::Table(cp, body) if cp == p => table_from_body(body, p),
+                                    _ => None,
+                                });
+                                match mine.or_else(|| json_to_table(v)) {
+                                    Some(t) => {
+                                        vals.push((p.clone(), toml_block::table_json(&t)));
+                                        tbls.push((p.clone(), t));
+                                    }
+                                    None => {
+                                        stuck.push(mask(&self.home, Path::new(&ed.file)));
+                                        break;
+                                    }
+                                }
+                            }
+                            let paths: Vec<Vec<String>> =
+                                tbls.iter().map(|t| t.0.clone()).collect();
+                            tmp.edits[0].op = EditOp::TomlBlock {
+                                text: String::new(),
+                                tables: vals,
+                            };
+                            tmp.edits[0].off = false;
+                            tmp.edits[0].written = false;
+                            let blk = toml_block::render(&self.key, &tbls);
+                            put_edit(
+                                &self.home,
+                                &mut tmp,
+                                0,
+                                Some((blk, paths)),
+                                ledger,
+                                &mut save,
+                            )
+                        }
+                        op => {
+                            match (op, copies.first().map(|c| &c.what)) {
+                                (EditOp::InsertMember { path, .. }, Some(CopyOf::Member(v))) => {
+                                    tmp.edits[0].op = EditOp::InsertMember {
+                                        path: path.clone(),
+                                        value: v.clone(),
+                                        created_parents: 0,
+                                    };
+                                }
+                                (EditOp::AppendElement { path, .. }, Some(CopyOf::Element(v))) => {
+                                    tmp.edits[0].op = EditOp::AppendElement {
+                                        path: path.clone(),
+                                        value: v.clone(),
+                                    };
+                                }
+                                _ => {}
+                            }
+                            put_back(&self.home, &self.key, &mut tmp, 0, ledger, &mut save)
+                        }
+                    };
+                    if r.is_err() {
+                        stuck.push(mask(&self.home, Path::new(&ed.file)));
+                    } else {
+                        for c in copies {
+                            let _ = fs::remove_file(&c.kept);
+                            if let Some(d) = Path::new(&c.kept).parent() {
+                                let _ = fs::remove_dir(d);
+                            }
+                        }
                     }
                 }
                 Step::Replaced {
@@ -2002,7 +2179,16 @@ impl ConfigUndo {
                     let want = user_prev.clone().unwrap_or_else(|| old.clone());
                     let p = strs(path);
                     let r = if *absent {
-                        remove_member(file, &p)
+                        remove_member(file, &p).and_then(|()| {
+                            settle_after_remove(
+                                &ed.file,
+                                path,
+                                ledger,
+                                "hooks",
+                                &mask(&self.home, file),
+                            )
+                            .map_err(EditError::Io)
+                        })
                     } else {
                         edit_file(
                             file,
@@ -2041,7 +2227,7 @@ impl ConfigUndo {
             .steps
             .iter()
             .filter_map(|s| match s {
-                Step::Removed(i) => Some(*i),
+                Step::Removed(i, _) => Some(*i),
                 _ => None,
             })
             .collect();
@@ -2170,6 +2356,7 @@ pub fn update_config_deferred(
     let mut undo = ConfigUndo {
         home: home.clone(),
         plugin: plugin.clone(),
+        key: ctx.key.to_string(),
         client: spec.client(),
         allowed: allowed.clone(),
         steps: Vec::new(),
@@ -2188,8 +2375,9 @@ pub fn update_config_deferred(
     for (count, a) in acts.iter().enumerate() {
         let r: Result<(), String> = (|| match a {
             Act::Drop(i) => {
+                save(rec, ledger).map_err(save_err)?;
                 let ed = rec.edits[*i].clone();
-                remove_edit(
+                let copies = remove_edit(
                     &home,
                     &allowed,
                     spec.client(),
@@ -2198,10 +2386,11 @@ pub fn update_config_deferred(
                     ledger,
                     &mut undo.aside,
                 )?;
-                undo.steps.push(Step::Removed(*i));
+                undo.steps.push(Step::Removed(*i, copies));
                 Ok(())
             }
             Act::Replace(i) => {
+                save(rec, ledger).map_err(save_err)?;
                 let ed = rec.edits[*i].clone();
                 let (
                     EditOp::InsertMember { path, value, .. },
@@ -2227,6 +2416,8 @@ pub fn update_config_deferred(
                             Wr::Taken => "an entry appeared meanwhile".to_string(),
                             Wr::Other(m) => m,
                         })?;
+                        // What the new entry creates is noted before it is written.
+                        save(rec, ledger).map_err(save_err)?;
                         do_json(&home, &mut tmp, ledger).map_err(|w| match w {
                             Wr::Taken => "an entry appeared meanwhile".to_string(),
                             Wr::Other(m) => m,
@@ -2288,7 +2479,7 @@ pub fn update_config_deferred(
                             .map(|(_, t)| t.clone())
                             .unwrap_or_default();
                         let paths = tbls.iter().map(|(p, _)| p.clone()).collect();
-                        Some((toml_block::render(&plugin, &tbls), paths))
+                        Some((toml_block::render(ctx.key, &tbls), paths))
                     }
                     _ => None,
                 };

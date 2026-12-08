@@ -448,6 +448,7 @@ impl ClientPlanner for PartsPlanner {
             &plugin_root,
             ctx.installed
                 .and_then(|r| r.clients.iter().find(|c| c.client == client)),
+            ctx.other_config,
         );
         parts.extend(cfg.parts);
         parts.extend(desc.lsp_servers.iter().map(|m| {

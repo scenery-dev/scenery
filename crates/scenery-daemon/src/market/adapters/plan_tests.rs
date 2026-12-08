@@ -62,6 +62,7 @@ fn plan_with(home: &Path, d: &PluginDescription, taken: &[&str]) -> PluginPlan {
             installed: None,
             source: None,
             store_root: None,
+            other_config: &[],
         },
     )
 }
@@ -433,6 +434,7 @@ fn owned_marketplace_does_not_block_second_plugin() {
             installed: None,
             source: None,
             store_root: None,
+            other_config: &[],
         },
     );
     let c = client(&p, ClientId::ClaudeCode);

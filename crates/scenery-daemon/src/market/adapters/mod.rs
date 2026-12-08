@@ -237,6 +237,9 @@ pub struct PlanCtx<'a> {
     /// points at in config entries). `None`: `/plugin-store/...`, for callers
     /// that do not care.
     pub store_root: Option<&'a Path>,
+    /// `(config file, entry name)` that records of OTHER market plugins own
+    /// (turned-off entries included): a name taken by another Scenery plugin.
+    pub other_config: &'a [(PathBuf, String)],
 }
 
 /// Pure: reads files, writes nothing.

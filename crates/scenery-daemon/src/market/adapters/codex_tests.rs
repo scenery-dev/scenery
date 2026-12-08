@@ -526,6 +526,7 @@ mod through_the_engine {
                 installed: None,
                 source: Some(e.tree.path()),
                 store_root: None,
+                other_config: &[],
             },
         )
     }

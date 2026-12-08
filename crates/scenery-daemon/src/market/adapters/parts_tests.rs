@@ -158,6 +158,7 @@ fn plan_of(e: &Env, d: &PluginDescription, installed: Option<&MarketPluginRecord
             installed,
             source: Some(e.tree.path()),
             store_root: None,
+            other_config: &[],
         },
     )
 }
@@ -279,6 +280,7 @@ fn plan_lists_translated_parts_with_paths_and_losses() {
             installed: None,
             source: None,
             store_root: None,
+            other_config: &[],
         },
     );
     let edit = p.parts.iter().find(|x| x.name == "edit").unwrap();
@@ -1233,6 +1235,7 @@ fn name_taken_sees_the_same_output_at_plan_and_write_time() {
             installed: None,
             source: Some(e.tree.path()),
             store_root: None,
+            other_config: &[],
         },
     );
     let ledger = CreatedLedger::default();
