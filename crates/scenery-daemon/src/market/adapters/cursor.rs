@@ -151,6 +151,11 @@ fn cursor_vars(s: &str, root: &str) -> String {
         let name = &after[..end];
         if name == "CLAUDE_PLUGIN_ROOT" || name == "CURSOR_PLUGIN_ROOT" {
             out.push_str(root);
+        } else if name.starts_with("env:") {
+            // Already Cursor's own form.
+            out.push_str("${");
+            out.push_str(name);
+            out.push('}');
         } else {
             out.push_str("${env:");
             out.push_str(name);
@@ -219,7 +224,12 @@ pub fn cursor_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> Config
         return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
     }
     let mut odd: Vec<String> = v.defaults.clone();
-    odd.extend(v.env.iter().filter(|n| n.contains(':')).cloned());
+    odd.extend(
+        v.env
+            .iter()
+            .filter(|n| n.contains(':') && !n.starts_with("env:"))
+            .cloned(),
+    );
     if !odd.is_empty() {
         odd.sort();
         odd.dedup();
@@ -280,67 +290,121 @@ pub fn cursor_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> Config
 
 // -- hooks in `~/.cursor/hooks.json` -----------------------------------------------
 
-fn word_end(s: &str) -> usize {
-    s.find(char::is_whitespace).unwrap_or(s.len())
+/// One word of a shell-style split: its byte span in the command and its text
+/// with the quotes taken off.
+struct Word {
+    start: usize,
+    end: usize,
+    text: String,
 }
 
-/// A relative path in a command that Cursor would run from `~/.cursor/`.
-fn relative_word(command: &str) -> Option<String> {
-    let mut words = command.split_whitespace();
-    let first = words.next()?;
-    let plain = !first.starts_with(['/', '~', '$', '"', '\'', '-', '.']);
-    if first.contains('/') && plain && !first.contains("://") {
-        return Some(first.to_string());
+/// Split on whitespace outside quotes. `None` when the split is ambiguous: a
+/// quote that is never closed, or a backslash before a quote.
+fn split_words(c: &str) -> Option<Vec<Word>> {
+    let mut words = Vec::new();
+    let mut cur: Option<Word> = None;
+    let mut q: Option<char> = None;
+    let mut prev_backslash = false;
+    for (i, ch) in c.char_indices() {
+        let n = ch.len_utf8();
+        if matches!(ch, '"' | '\'') && prev_backslash {
+            return None;
+        }
+        prev_backslash = ch == '\\';
+        match q {
+            Some(open) => {
+                let w = cur.as_mut()?;
+                w.end = i + n;
+                if ch == open {
+                    q = None;
+                } else {
+                    w.text.push(ch);
+                }
+            }
+            None if ch.is_whitespace() => {
+                if let Some(w) = cur.take() {
+                    words.push(w);
+                }
+            }
+            None => {
+                let w = cur.get_or_insert(Word {
+                    start: i,
+                    end: i,
+                    text: String::new(),
+                });
+                w.end = i + n;
+                if matches!(ch, '"' | '\'') {
+                    q = Some(ch);
+                } else {
+                    w.text.push(ch);
+                }
+            }
+        }
     }
-    if first.starts_with("../") {
-        return Some(first.to_string());
+    if q.is_some() {
+        return None;
     }
-    words
-        .find(|w| w.starts_with("./") || w.starts_with("../"))
-        .map(str::to_string)
+    words.extend(cur);
+    Some(words)
+}
+
+/// A word that names a file Cursor would look for relative to `~/.cursor/`.
+fn is_relative(w: &str) -> bool {
+    w.contains('/') && !w.contains("://") && !w.starts_with(['/', '~', '$', '-', '@'])
 }
 
 /// The command with the plugin root variables and a leading `./` word made
-/// absolute against `root`.
+/// absolute against `root`; any other relative path is refused.
 fn cursor_command(command: &str, root: &str) -> Result<String, (SkipReason, String)> {
     let mut c = command.to_string();
     for var in [CURSOR_ROOT, CLAUDE_ROOT] {
         c = shell_root(&c, var, root).map_err(|e| (SkipReason::Variables, e))?;
     }
-    if c.starts_with("./") {
-        let end = word_end(&c);
-        let word = &c[2..end];
-        let bad = |ch: char| {
-            matches!(
-                ch,
-                '"' | '\'' | '\\' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
-            )
-        };
-        if word.contains(bad) || root.contains(['\n', '\0']) {
-            return Err((
-                SkipReason::RelativePath,
-                format!("{} cannot be made absolute safely", &c[..end]),
-            ));
-        }
-        let escaped: String = root
-            .chars()
-            .flat_map(|ch| {
-                if matches!(ch, '"' | '$' | '`' | '\\') {
-                    vec!['\\', ch]
-                } else {
-                    vec![ch]
-                }
-            })
-            .collect();
-        c = format!("\"{escaped}/{word}\"{}", &c[end..]);
-    }
-    if let Some(w) = relative_word(&c) {
+    let c = c.trim_start().to_string();
+    let Some(words) = split_words(&c) else {
         return Err((
             SkipReason::RelativePath,
-            format!("{w} is relative and Cursor runs user hooks from ~/.cursor"),
+            "its quotes could not be read, so its paths could not be checked".into(),
         ));
+    };
+    let mut out = c.clone();
+    for (i, w) in words.iter().enumerate().rev() {
+        if i == 0 && w.text.starts_with("./") {
+            let rest = &w.text[2..];
+            let bad = |ch: char| {
+                matches!(
+                    ch,
+                    '"' | '\'' | '\\' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
+                )
+            };
+            if rest.contains(bad) || root.contains(['\n', '\0']) {
+                return Err((
+                    SkipReason::RelativePath,
+                    format!("{} cannot be made absolute safely", w.text),
+                ));
+            }
+            let escaped: String = root
+                .chars()
+                .flat_map(|ch| {
+                    if matches!(ch, '"' | '$' | '`' | '\\') {
+                        vec!['\\', ch]
+                    } else {
+                        vec![ch]
+                    }
+                })
+                .collect();
+            out.replace_range(w.start..w.end, &format!("\"{escaped}/{rest}\""));
+        } else if is_relative(&w.text) {
+            return Err((
+                SkipReason::RelativePath,
+                format!(
+                    "{} is relative and Cursor runs user hooks from ~/.cursor",
+                    w.text
+                ),
+            ));
+        }
     }
-    Ok(c)
+    Ok(out)
 }
 
 fn cursor_event(
@@ -388,17 +452,26 @@ fn cursor_event(
         if let Some(t) = d.get("type") {
             one.insert("type".into(), t.clone());
         }
-        if let Some(m) = d.get("matcher").filter(|m| m.is_string()) {
+        // A matcher that is not text cannot be dropped: the hook would then
+        // run for every tool.
+        if let Some(m) = d.get("matcher") {
+            if !m.is_string() {
+                return skip(SkipReason::Unreadable, "a hook matcher is not text");
+            }
             one.insert("matcher".into(), m.clone());
         }
-        if let Some(t) = d.get("timeout").filter(|t| t.is_number()) {
-            one.insert("timeout".into(), t.clone());
-        }
-        if let Some(l) = d.get("loop_limit").filter(|l| l.is_number() || l.is_null()) {
-            one.insert("loop_limit".into(), l.clone());
-        }
-        if let Some(f) = d.get("failClosed").filter(|f| f.is_boolean()) {
-            one.insert("failClosed".into(), f.clone());
+        for k in ["timeout", "loop_limit", "failClosed"] {
+            let Some(v) = d.get(k) else { continue };
+            let ok = match k {
+                "timeout" => v.is_number(),
+                "loop_limit" => v.is_number() || v.is_null(),
+                _ => v.is_boolean(),
+            };
+            if ok {
+                one.insert(k.into(), v.clone());
+            } else if !not_carried.iter().any(|n| n == k) {
+                not_carried.push(k.into());
+            }
         }
         for k in d.keys() {
             if !matches!(

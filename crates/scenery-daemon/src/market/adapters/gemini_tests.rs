@@ -1029,17 +1029,17 @@ mod config_parts_gemini {
     }
 
     #[test]
-    fn dollar_in_arg_is_a_gemini_syntax_loss() {
+    fn dollar_name_in_arg_is_a_gemini_syntax_loss() {
         let h = home();
         let (outs, _, losses) = written(mcp(
             &h,
             "s",
-            json!({"command": "x", "args": ["cost: $5", "${OK}", "$HOME/y"]}),
+            json!({"command": "x", "args": ["$HOME/y", "${OK}"]}),
         ));
         let ConfigOut::Member { value, .. } = &outs[0] else {
             panic!()
         };
-        assert_eq!(value["args"], json!(["cost: $5", "${OK}", "$HOME/y"]));
+        assert_eq!(value["args"], json!(["$HOME/y", "${OK}"]));
         assert_eq!(
             losses,
             vec![Loss {
@@ -1047,13 +1047,13 @@ mod config_parts_gemini {
                 detail: Some("a $ is read as a variable".into())
             }]
         );
-        // Variables alone are kept without a loss; the blocked ones skip.
+        // `${NAME}`, a price, `$$` and a trailing `$` are no loss.
         let (_, _, losses) = written(mcp(
             &h,
             "s",
-            json!({"command": "x", "args": ["${A}", "${B:-d}"]}),
+            json!({"command": "x", "args": ["${A}", "${B:-d}", "cost $5", "a$$", "end$"]}),
         ));
-        assert!(losses.is_empty());
+        assert!(losses.is_empty(), "{losses:?}");
         let (r, _) = skipped(mcp(
             &h,
             "s",
@@ -1080,6 +1080,8 @@ mod config_parts_gemini {
         let (_, r, note) = run("{\"mcp\": {\"excluded\": [\"w-s\"]}}");
         assert_eq!(r, Some(SkipReason::ClientSettings));
         assert!(note.unwrap().contains("mcp.excluded"));
+        // The page does not say what an empty list means: treated as no filter.
+        assert_eq!(run("{\"mcp\": {\"allowed\": []}}").0, PartDelivery::Config);
         // Listed in allowed, or lists that do not name it, are fine.
         assert_eq!(
             run("{\"mcp\": {\"allowed\": [\"w-s\"]}}").0,

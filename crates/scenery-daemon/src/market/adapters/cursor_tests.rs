@@ -735,6 +735,41 @@ mod config_parts_cursor {
     }
 
     #[test]
+    fn cursor_own_env_form_is_kept() {
+        let h = home();
+        let (outs, _, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${env:A}"], "env": {"K": "${env:B}"}}),
+        ));
+        assert!(losses.is_empty());
+        let ConfigOut::Member { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(value["args"], json!(["${env:A}"]));
+        assert_eq!(value["env"], json!({"K": "${env:B}"}));
+        let (outs, _, _) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${env:A}/${OTHER}/${CLAUDE_PLUGIN_ROOT}/z"]}),
+        ));
+        let ConfigOut::Member { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            value["args"],
+            json!([format!("${{env:A}}/${{env:OTHER}}/{STORE}/z")])
+        );
+        // A default on it is still not Cursor syntax.
+        let (r, _) = skipped(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${env:A:-d}"]}),
+        ));
+        assert_eq!(r, SkipReason::Variables);
+    }
+
+    #[test]
     fn cursor_mcp_name_taken_by_user_server() {
         let h = home();
         fs::create_dir_all(h.path().join(".cursor")).unwrap();
@@ -824,30 +859,110 @@ mod config_parts_cursor {
         );
     }
 
+    fn hook_cmd(h: &tempfile::TempDir, cmd: &str) -> ConfigTranslation {
+        let d = desc(
+            Vec::new(),
+            cursor_src(json!({"stop": [{"command": cmd}]})),
+            &[],
+        );
+        cursor_hooks(h.path(), &d, STORE).remove(0).1
+    }
+
+    fn command_of(t: ConfigTranslation) -> String {
+        let (outs, _, _) = written(t);
+        let ConfigOut::Element { value, .. } = &outs[0] else {
+            panic!()
+        };
+        value["command"].as_str().unwrap().to_string()
+    }
+
     #[test]
     fn relative_path_in_hook_is_skipped() {
         let h = home();
-        for cmd in ["bash ./x.sh", "hooks/run.sh", "../x", "node ../a.js"] {
-            let d = desc(
-                Vec::new(),
-                cursor_src(json!({"stop": [{"command": cmd}]})),
-                &[],
-            );
-            let (_, t, _) = cursor_hooks(h.path(), &d, STORE).remove(0);
-            let (r, note) = skipped(t);
-            assert_eq!(r, SkipReason::RelativePath, "{cmd}");
-            assert!(note.contains("relative"), "{note}");
+        for cmd in [
+            "bash ./x.sh",
+            "hooks/run.sh",
+            "../x",
+            "node ../a.js",
+            "node scripts/a.js",
+            "bash hooks/x.sh",
+            "'hooks/run.sh'",
+            "\"hooks/run.sh\" a",
+            ".hidden/x",
+            "./run.sh ./arg",
+            "echo a/b",
+            "node 'unclosed",
+            "echo \\\"x",
+        ] {
+            let (r, note) = skipped(hook_cmd(&h, cmd));
+            assert_eq!(r, SkipReason::RelativePath, "{cmd}: {note}");
         }
-        // Absolute, bare and variable-led commands are fine.
-        for cmd in ["/usr/bin/true", "node", "echo hi", "~/x.sh", "$HOME/x.sh"] {
-            let d = desc(
-                Vec::new(),
-                cursor_src(json!({"stop": [{"command": cmd}]})),
-                &[],
-            );
-            let (_, t, _) = cursor_hooks(h.path(), &d, STORE).remove(0);
-            written(t);
+        // Absolute, bare, option, scope, URL and variable-led words are fine.
+        for cmd in [
+            "/usr/bin/true",
+            "node",
+            "echo hi",
+            "~/x.sh",
+            "$HOME/x.sh",
+            "npx -y @scope/pkg",
+            "curl https://x.y/z",
+            "/usr/bin/env node ~/x.js",
+            "node --flag=a",
+        ] {
+            written(hook_cmd(&h, cmd));
         }
+    }
+
+    #[test]
+    fn leading_dot_slash_word_becomes_one_quoted_absolute_word() {
+        let h = home();
+        assert_eq!(command_of(hook_cmd(&h, " ./a")), format!("\"{STORE}/a\""));
+        assert_eq!(
+            command_of(hook_cmd(&h, "./hooks/run-hook.cmd session-start")),
+            format!("\"{STORE}/hooks/run-hook.cmd\" session-start")
+        );
+        // A quoted word holding a space stays one word.
+        assert_eq!(
+            command_of(hook_cmd(&h, "\"./a b\" x")),
+            format!("\"{STORE}/a b\" x")
+        );
+        assert_eq!(
+            command_of(hook_cmd(&h, "'./a b' x")),
+            format!("\"{STORE}/a b\" x")
+        );
+        // A root variable is handled first and is then absolute.
+        assert_eq!(
+            command_of(hook_cmd(&h, "${CLAUDE_PLUGIN_ROOT}/x.sh a")),
+            format!("\"{STORE}\"/x.sh a")
+        );
+        // A path that cannot be quoted safely is skipped.
+        let (r, _) = skipped(hook_cmd(&h, "./a;b"));
+        assert_eq!(r, SkipReason::RelativePath);
+    }
+
+    #[test]
+    fn wrong_typed_hook_settings_are_not_dropped_silently() {
+        let h = home();
+        let one = |def: Value| {
+            let d = desc(Vec::new(), cursor_src(json!({"stop": [def]})), &[]);
+            cursor_hooks(h.path(), &d, STORE).remove(0).1
+        };
+        let (r, _) = skipped(one(json!({"command": "echo", "matcher": 5})));
+        assert_eq!(r, SkipReason::Unreadable);
+        let (outs, _, losses) = written(one(json!({
+            "command": "echo", "timeout": "5", "failClosed": "yes", "loop_limit": "x"
+        })));
+        let ConfigOut::Element { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(*value, json!({"command": "echo"}));
+        assert_eq!(
+            losses,
+            vec![Loss {
+                code: "other_settings".into(),
+                detail: Some("failClosed, loop_limit, timeout".into())
+            }]
+        );
     }
 
     #[test]

@@ -140,17 +140,12 @@ fn skip(reason: SkipReason, note: impl Into<String>) -> ConfigTranslation {
     }
 }
 
-/// Does `s`, once the plugin root and every `${...}` are taken out, still hold
-/// a `$`? Gemini reads such a `$` as the start of a variable.
+/// Does `s` hold `$NAME` (a `$` and a letter or `_`)? Gemini reads that as a
+/// variable. `${NAME}` is the documented form and is not a loss.
 fn has_lone_dollar(s: &str) -> bool {
-    let mut rest = s.to_string();
-    while let Some(i) = rest.find("${") {
-        match rest[i..].find('}') {
-            Some(e) => rest.replace_range(i..i + e + 1, ""),
-            None => break,
-        }
-    }
-    rest.contains('$')
+    let b = s.as_bytes();
+    b.windows(2)
+        .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_'))
 }
 
 fn any_lone_dollar(v: &Value) -> bool {
@@ -186,7 +181,10 @@ fn settings_block(home: &Path, key: &str) -> Option<String> {
                 .collect()
         })
     };
-    if let Some(allowed) = list("allowed") {
+    // The configuration page says only "A list of MCP servers to allow." and
+    // "A list of MCP servers to exclude."; it does not say what an empty list
+    // means, so an empty `allowed` is treated like an absent one (no filter).
+    if let Some(allowed) = list("allowed").filter(|a| !a.is_empty()) {
         if !allowed.iter().any(|a| a == key) {
             return Some(format!(
                 "`mcp.allowed` in ~/.gemini/settings.json leaves out {key}"
