@@ -442,3 +442,498 @@ fn continuation_and_intervening_lines_skip_a_cursor_agent() {
         }
     }
 }
+
+/// MCP servers and hooks, as translations and through the config engine.
+mod config_parts_cursor {
+    use super::*;
+    use crate::market::adapters::config_parts::{
+        apply_config, remove_config, translate_config, ConfigCtx, ConfigHooks, ConfigTranslation,
+    };
+    use crate::market::adapters::parts::PartsPlanner;
+    use crate::market::adapters::{
+        ClientId, ClientPlan, ClientPlanner, ClientRecord, CreatedLedger, PartDelivery, PlanCtx,
+    };
+    use crate::market::plugin::{HookOrigin, HookPart, HookSource, McpDef, McpPart};
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+
+    const STORE: &str = "/D/market/plugins/scn-o-r/w";
+    const KEY: &str = "w@scn-o-r";
+
+    fn def(name: &str, config: Value) -> McpDef {
+        McpDef {
+            name: name.into(),
+            config: config.as_object().unwrap().clone(),
+        }
+    }
+
+    fn mcp(h: &tempfile::TempDir, name: &str, config: Value) -> ConfigTranslation {
+        cursor_mcp(h.path(), "w", &def(name, config), STORE)
+    }
+
+    fn written(t: ConfigTranslation) -> (Vec<ConfigOut>, Option<String>, Vec<Loss>) {
+        match t {
+            ConfigTranslation::Write { outs, key, losses } => (outs, key, losses),
+            ConfigTranslation::Skip { reason, note } => panic!("skipped: {reason:?} {note:?}"),
+        }
+    }
+
+    fn skipped(t: ConfigTranslation) -> (SkipReason, String) {
+        match t {
+            ConfigTranslation::Skip { reason, note } => (reason, note.unwrap_or_default()),
+            ConfigTranslation::Write { .. } => panic!("expected a skip"),
+        }
+    }
+
+    fn desc(
+        servers: Vec<McpDef>,
+        sources: Vec<HookSource>,
+        claude_events: &[&str],
+    ) -> PluginDescription {
+        let mut events: Vec<String> = sources
+            .iter()
+            .filter_map(|s| s.value.as_object())
+            .flat_map(|m| m.keys().cloned())
+            .collect();
+        events.extend(claude_events.iter().map(|e| e.to_string()));
+        PluginDescription {
+            item_id: "market:o/r:plugin:w".into(),
+            name: "w".into(),
+            description: None,
+            version: "1.0.0".into(),
+            repo: "o/r".into(),
+            commit: "c".into(),
+            folder: "".into(),
+            skills: Vec::new(),
+            commands: Vec::new(),
+            agents: Vec::new(),
+            command_files: Vec::new(),
+            agent_files: Vec::new(),
+            command_dupes: Vec::new(),
+            agent_dupes: Vec::new(),
+            hooks: events
+                .into_iter()
+                .map(|event| HookPart {
+                    event,
+                    commands: Vec::new(),
+                })
+                .collect(),
+            mcp_servers: servers
+                .iter()
+                .map(|d| McpPart {
+                    name: d.name.clone(),
+                    command: "cmd".into(),
+                })
+                .collect(),
+            lsp_servers: Vec::new(),
+            also_runs: Vec::new(),
+            manifests: vec!["claude".into()],
+            entry: Default::default(),
+            mcp_defs: servers,
+            hook_sources: sources,
+            files: Vec::new(),
+        }
+    }
+
+    fn src(origin: HookOrigin, value: Value) -> HookSource {
+        HookSource {
+            origin,
+            value,
+            file: None,
+        }
+    }
+
+    fn plan(h: &tempfile::TempDir, d: &PluginDescription) -> ClientPlan {
+        fs::create_dir_all(h.path().join(".cursor")).unwrap();
+        PartsPlanner(&CURSOR).plan(
+            d,
+            &PlanCtx {
+                home: h.path(),
+                shared_taken: &BTreeSet::new(),
+                owned_marketplaces: &BTreeSet::new(),
+                installed: None,
+                source: None,
+                store_root: Some(Path::new(STORE)),
+                other_config: &[],
+            },
+        )
+    }
+
+    fn record() -> ClientRecord {
+        ClientRecord {
+            client: ClientId::Cursor,
+            delivery: crate::market::adapters::Delivery::Parts,
+            status: "installed".into(),
+            enabled: true,
+            files: Vec::new(),
+            edits: Vec::new(),
+            skipped: Vec::new(),
+            delivered: Vec::new(),
+            plugin: Some("w".into()),
+            parked: Vec::new(),
+            native: None,
+        }
+    }
+
+    /// Plan and write the config parts; returns the plan, the record and the ledger.
+    fn install(
+        h: &tempfile::TempDir,
+        d: &PluginDescription,
+    ) -> (ClientPlan, ClientRecord, CreatedLedger) {
+        let p = plan(h, d);
+        let outs = translate_config(&CURSOR, h.path(), d, &p, STORE);
+        let mut rec = record();
+        let mut ledger = CreatedLedger::default();
+        apply_config(
+            &ConfigCtx {
+                home: h.path(),
+                key: KEY,
+                hooks: &ConfigHooks::real(),
+            },
+            &CURSOR,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        (p, rec, ledger)
+    }
+
+    fn remove(h: &tempfile::TempDir, rec: &mut ClientRecord, ledger: &mut CreatedLedger) {
+        let mut aside = Vec::new();
+        remove_config(h.path(), &CURSOR, "w", rec, ledger, &mut aside).unwrap();
+        assert!(aside.is_empty(), "{aside:?}");
+    }
+
+    fn read(h: &tempfile::TempDir, rel: &str) -> String {
+        fs::read_to_string(h.path().join(rel)).unwrap()
+    }
+
+    fn part<'a>(
+        p: &'a ClientPlan,
+        kind: PartKind,
+        name: &str,
+    ) -> &'a crate::market::adapters::PartPlan {
+        p.parts
+            .iter()
+            .find(|x| x.kind == kind && x.name == name)
+            .unwrap()
+    }
+
+    fn cursor_src(value: Value) -> Vec<HookSource> {
+        vec![src(HookOrigin::Cursor, value)]
+    }
+
+    #[test]
+    fn cursor_contract_mcp_member() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".cursor")).unwrap();
+        let user = "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"x\"},\n    \"b\": {\"url\": \"https://b\"}\n  }\n}\n";
+        fs::write(h.path().join(".cursor/mcp.json"), user).unwrap();
+        let d = desc(
+            vec![def(
+                "supermemory",
+                json!({
+                    "command": "node",
+                    "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/mcp-proxy.js", "--quiet"],
+                    "env": {"API_KEY": "${API_KEY}", "MODE": "plugin"},
+                    "cwd": "/somewhere"
+                }),
+            )],
+            Vec::new(),
+            &[],
+        );
+        let (p, mut rec, mut ledger) = install(&h, &d);
+        let m = part(&p, PartKind::McpServer, "supermemory");
+        assert_eq!(
+            m.delivery,
+            PartDelivery::Config,
+            "{:?} {:?}",
+            m.reason,
+            m.note
+        );
+        assert_eq!(m.key.as_deref(), Some("w-supermemory"));
+        assert!(m
+            .losses
+            .iter()
+            .any(|l| l.code == "other_settings" && l.detail.as_deref() == Some("cwd")));
+        let text = read(&h, ".cursor/mcp.json");
+        // serde_json writes object keys alphabetically; the editor puts a new member first.
+        assert_eq!(
+            text,
+            "{\n  \"mcpServers\": {\n    \"w-supermemory\": {\"args\":[\"/D/market/plugins/scn-o-r/w/hooks/mcp-proxy.js\",\"--quiet\"],\"command\":\"node\",\"env\":{\"API_KEY\":\"${env:API_KEY}\",\"MODE\":\"plugin\"},\"type\":\"stdio\"},\n    \"a\": {\"command\": \"x\"},\n    \"b\": {\"url\": \"https://b\"}\n  }\n}\n"
+        );
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["mcpServers"]["w-supermemory"]["type"], "stdio");
+        remove(&h, &mut rec, &mut ledger);
+        assert_eq!(read(&h, ".cursor/mcp.json"), user);
+    }
+
+    #[test]
+    fn created_mcp_file_is_two_space_with_final_newline_and_owner_only() {
+        let h = home();
+        let d = desc(
+            vec![def(
+                "s",
+                json!({"type": "http", "url": "https://x/mcp", "headers": {"X-A": "${TOKEN}"}}),
+            )],
+            Vec::new(),
+            &[],
+        );
+        let (_, mut rec, mut ledger) = install(&h, &d);
+        let text = read(&h, ".cursor/mcp.json");
+        assert!(text.starts_with("{\n  \"mcpServers\": "), "{text}");
+        assert!(text.ends_with("}\n"));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["mcpServers"]["w-s"],
+            json!({"url": "https://x/mcp", "headers": {"X-A": "${env:TOKEN}"}})
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(h.path().join(".cursor/mcp.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        remove(&h, &mut rec, &mut ledger);
+        assert!(!h.path().join(".cursor/mcp.json").exists());
+    }
+
+    #[test]
+    fn env_variables_become_env_form() {
+        let h = home();
+        let (outs, key, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${A}", "${CLAUDE_PLUGIN_ROOT}/y"], "env": {"K": "pre-${B}-post"}}),
+        ));
+        assert_eq!(key.as_deref(), Some("w-s"));
+        assert!(losses.is_empty());
+        let ConfigOut::Member { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            *value,
+            json!({"type": "stdio", "command": "x",
+                   "args": ["${env:A}", format!("{STORE}/y")],
+                   "env": {"K": "pre-${env:B}-post"}})
+        );
+        for cfg in [
+            json!({"command": "x", "args": ["${A:-d}"]}),
+            json!({"command": "x", "args": ["${CLAUDE_PLUGIN_DATA}"]}),
+            json!({"url": "https://x", "headers": {"A": "${user_config.K}"}}),
+        ] {
+            let (r, note) = skipped(mcp(&h, "s", cfg));
+            assert_eq!(r, SkipReason::Variables);
+            assert!(note.contains("${"), "{note}");
+        }
+    }
+
+    #[test]
+    fn cursor_mcp_name_taken_by_user_server() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".cursor")).unwrap();
+        let user = "{\"mcpServers\": {\"w-s\": null}}";
+        fs::write(h.path().join(".cursor/mcp.json"), user).unwrap();
+        let d = desc(vec![def("s", json!({"command": "x"}))], Vec::new(), &[]);
+        let p = plan(&h, &d);
+        let m = part(&p, PartKind::McpServer, "s");
+        assert_eq!(m.reason, Some(SkipReason::NameTaken));
+        assert_eq!(m.key.as_deref(), Some("w-s"));
+        assert_eq!(read(&h, ".cursor/mcp.json"), user);
+    }
+
+    #[test]
+    fn cursor_contract_hooks_from_cursor_manifest() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            cursor_src(json!({
+                "sessionStart": [{"command": "./hooks/run-hook.cmd session-start", "timeout": 10}],
+                "preToolUse": [{"command": "node ${CURSOR_PLUGIN_ROOT}/guard.js", "matcher": "Shell",
+                                "type": "command", "failClosed": true, "loop_limit": null, "color": "red"}]
+            })),
+            &[],
+        );
+        let (p, mut rec, mut ledger) = install(&h, &d);
+        let s = part(&p, PartKind::Hook, "sessionStart");
+        assert_eq!(
+            s.delivery,
+            PartDelivery::Config,
+            "{:?} {:?}",
+            s.reason,
+            s.note
+        );
+        let text = read(&h, ".cursor/hooks.json");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            json!({"version": 1, "hooks": {
+                "sessionStart": [{"command": "\"/D/market/plugins/scn-o-r/w/hooks/run-hook.cmd\" session-start", "timeout": 10}],
+                "preToolUse": [{"command": "node \"/D/market/plugins/scn-o-r/w\"/guard.js", "matcher": "Shell",
+                                "type": "command", "failClosed": true, "loop_limit": null}]
+            }})
+        );
+        let pre = part(&p, PartKind::Hook, "preToolUse");
+        assert!(pre
+            .losses
+            .iter()
+            .any(|l| l.code == "other_settings" && l.detail.as_deref() == Some("color")));
+        // serde_json writes object keys alphabetically; the engine writes a created file whole.
+        assert_eq!(
+            text,
+            "{\n  \"version\": 1,\n  \"hooks\": {\"sessionStart\":[{\"command\":\"\\\"/D/market/plugins/scn-o-r/w/hooks/run-hook.cmd\\\" session-start\",\"timeout\":10}],\"preToolUse\":[{\"command\":\"node \\\"/D/market/plugins/scn-o-r/w\\\"/guard.js\",\"failClosed\":true,\"loop_limit\":null,\"matcher\":\"Shell\",\"type\":\"command\"}]}\n}\n"
+        );
+        remove(&h, &mut rec, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        assert!(ledger.seeded_version.is_empty());
+    }
+
+    #[test]
+    fn claude_only_hook_file_gives_no_hook_file() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            vec![src(
+                HookOrigin::Claude,
+                json!({"SessionStart": [{"hooks": [{"type": "command", "command": "echo"}]}]}),
+            )],
+            &[],
+        );
+        let d = PluginDescription {
+            hooks: vec![HookPart {
+                event: "SessionStart".into(),
+                commands: vec!["echo".into()],
+            }],
+            ..d
+        };
+        let hooks = cursor_hooks(h.path(), &d, STORE);
+        assert_eq!(hooks.len(), 1);
+        let (r, _) = skipped(hooks[0].1.clone());
+        assert_eq!(r, SkipReason::NoHookFile);
+        assert_eq!(hooks[0].2, vec!["echo".to_string()]);
+        let p = plan(&h, &d);
+        assert_eq!(
+            part(&p, PartKind::Hook, "SessionStart").reason,
+            Some(SkipReason::NoHookFile)
+        );
+    }
+
+    #[test]
+    fn relative_path_in_hook_is_skipped() {
+        let h = home();
+        for cmd in ["bash ./x.sh", "hooks/run.sh", "../x", "node ../a.js"] {
+            let d = desc(
+                Vec::new(),
+                cursor_src(json!({"stop": [{"command": cmd}]})),
+                &[],
+            );
+            let (_, t, _) = cursor_hooks(h.path(), &d, STORE).remove(0);
+            let (r, note) = skipped(t);
+            assert_eq!(r, SkipReason::RelativePath, "{cmd}");
+            assert!(note.contains("relative"), "{note}");
+        }
+        // Absolute, bare and variable-led commands are fine.
+        for cmd in ["/usr/bin/true", "node", "echo hi", "~/x.sh", "$HOME/x.sh"] {
+            let d = desc(
+                Vec::new(),
+                cursor_src(json!({"stop": [{"command": cmd}]})),
+                &[],
+            );
+            let (_, t, _) = cursor_hooks(h.path(), &d, STORE).remove(0);
+            written(t);
+        }
+    }
+
+    #[test]
+    fn prompt_hooks_unknown_events_and_unsafe_commands_are_skipped() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            cursor_src(json!({
+                "stop": [{"type": "prompt", "command": "Is it done?"}],
+                "nope": [{"command": "echo"}],
+                "sessionEnd": [{"command": "echo $(date) ${CURSOR_PLUGIN_ROOT}"}],
+                "workspaceOpen": [{"command": "echo ${CLAUDE_PLUGIN_DATA}"}]
+            })),
+            &[],
+        );
+        let hs = cursor_hooks(h.path(), &d, STORE);
+        let get = |e: &str| skipped(hs.iter().find(|(n, _, _)| n == e).unwrap().1.clone());
+        assert_eq!(get("stop").0, SkipReason::NoClientSupport);
+        assert_eq!(get("nope").0, SkipReason::NoClientSupport);
+        assert_eq!(get("sessionEnd").0, SkipReason::Variables);
+        assert_eq!(get("workspaceOpen").0, SkipReason::Variables);
+    }
+
+    #[test]
+    fn unreadable_cursor_hook_file_is_skipped() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            vec![HookSource {
+                origin: HookOrigin::Cursor,
+                value: Value::Null,
+                file: Some("hooks/hooks.json".into()),
+            }],
+            &[],
+        );
+        let hs = cursor_hooks(h.path(), &d, STORE);
+        assert_eq!(skipped(hs[0].1.clone()).0, SkipReason::Unreadable);
+    }
+
+    #[test]
+    fn created_hooks_file_has_version_and_goes_with_the_plugin() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            cursor_src(
+                json!({"stop": [{"command": "echo a"}], "sessionEnd": [{"command": "echo b"}]}),
+            ),
+            &[],
+        );
+        let (_, mut rec, mut ledger) = install(&h, &d);
+        let v: Value = serde_json::from_str(&read(&h, ".cursor/hooks.json")).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(ledger.seeded_version.len(), 1);
+        remove(&h, &mut rec, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        assert!(ledger.seeded_version.is_empty());
+    }
+
+    #[test]
+    fn existing_hooks_file_without_version_gets_none_and_is_restored() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".cursor")).unwrap();
+        let user = "{\n  \"hooks\": {}\n}\n";
+        fs::write(h.path().join(".cursor/hooks.json"), user).unwrap();
+        let d = desc(
+            Vec::new(),
+            cursor_src(json!({"stop": [{"command": "echo a"}]})),
+            &[],
+        );
+        let (_, mut rec, mut ledger) = install(&h, &d);
+        let v: Value = serde_json::from_str(&read(&h, ".cursor/hooks.json")).unwrap();
+        assert!(v.get("version").is_none());
+        assert_eq!(v["hooks"]["stop"][0]["command"], "echo a");
+        remove(&h, &mut rec, &mut ledger);
+        assert_eq!(read(&h, ".cursor/hooks.json"), user);
+    }
+
+    #[test]
+    fn config_files_are_mcp_json_and_hooks_json() {
+        let h = home();
+        assert_eq!(
+            CURSOR.config_files(h.path()),
+            vec![
+                h.path().join(".cursor/mcp.json"),
+                h.path().join(".cursor/hooks.json")
+            ]
+        );
+    }
+}

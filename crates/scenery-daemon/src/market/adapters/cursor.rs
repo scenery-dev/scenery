@@ -10,12 +10,28 @@
 //! - <https://docs.grok.com/build/agents-window/customize-cursor>
 //!   (`~/.cursor/commands/` is read; the file format is not documented
 //!   beyond markdown, so the command body is written as plain markdown)
+//! - <https://docs.grok.com/build/agents-window/mcp> (checked 2026-12-07:
+//!   `~/.cursor/mcp.json`, top level `mcpServers`; stdio `type: "stdio"`,
+//!   `command`, `args`, `env`; remote `url`, `headers`; `${env:NAME}`
+//!   interpolation in `command`, `args`, `env`, `url`, `headers`)
+//! - <https://docs.grok.com/build/agents-window/hooks> (checked 2026-12-07:
+//!   `~/.cursor/hooks.json` with `version: 1` and `hooks`, event name to a
+//!   list of `{command, type, timeout, loop_limit, failClosed, matcher}`;
+//!   user hooks run from `~/.cursor/`; the event list is
+//!   [`CURSOR_HOOK_EVENTS`], unchanged from the plan)
+//! - <https://docs.grok.com/build/agents-window/reference/plugins.md>
+//!   (checked 2026-12-07: a plugin's `hooks` is a path or inline config;
+//!   `${CURSOR_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` expand in it)
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::{json, Map, Value};
 
+use super::config_parts::{
+    config_key, shell_root, vars_in, ConfigOut, ConfigTranslation, CURSOR_HOOK_EVENTS,
+};
 use super::parts::PartsClient;
 use super::translate::{
     self, front_str, has_argument_vars, has_file_ref, has_shell_line, is_plain_list, names_a_model,
@@ -23,6 +39,7 @@ use super::translate::{
 };
 use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::valid_name;
+use crate::market::plugin::{HookOrigin, McpDef, PluginDescription};
 
 pub const CURSOR_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -73,6 +90,433 @@ impl PartsClient for CursorParts {
             _ => fs::symlink_metadata(out.path()).is_ok(),
         }
     }
+
+    fn config_files(&self, home: &Path) -> Vec<PathBuf> {
+        vec![mcp_json(home), hooks_json(home)]
+    }
+
+    fn mcp(&self, home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+        cursor_mcp(home, plugin, def, root)
+    }
+
+    fn hooks(
+        &self,
+        home: &Path,
+        desc: &PluginDescription,
+        root: &str,
+    ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+        cursor_hooks(home, desc, root)
+    }
+}
+
+fn mcp_json(home: &Path) -> PathBuf {
+    home.join(".cursor").join("mcp.json")
+}
+
+fn hooks_json(home: &Path) -> PathBuf {
+    home.join(".cursor").join("hooks.json")
+}
+
+fn skip(reason: SkipReason, note: impl Into<String>) -> ConfigTranslation {
+    ConfigTranslation::Skip {
+        reason,
+        note: Some(note.into()),
+    }
+}
+
+fn names(list: &[String]) -> String {
+    list.iter()
+        .map(|n| format!("${{{n}}}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// -- MCP servers as members of `mcpServers` ----------------------------------------
+
+const CLAUDE_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
+const CURSOR_ROOT: &str = "${CURSOR_PLUGIN_ROOT}";
+
+/// `${CLAUDE_PLUGIN_ROOT}` (and `${CURSOR_PLUGIN_ROOT}`) become the store
+/// path; any other `${NAME}` becomes Cursor's `${env:NAME}`.
+fn cursor_vars(s: &str, root: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[i..]);
+            return out;
+        };
+        let name = &after[..end];
+        if name == "CLAUDE_PLUGIN_ROOT" || name == "CURSOR_PLUGIN_ROOT" {
+            out.push_str(root);
+        } else {
+            out.push_str("${env:");
+            out.push_str(name);
+            out.push('}');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn map_strings(v: &Value, root: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(cursor_vars(s, root)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| map_strings(x, root)).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), map_strings(x, root)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// One MCP server as a member of `~/.cursor/mcp.json` `mcpServers`.
+pub fn cursor_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+    let Some(key) = config_key(plugin, &def.name) else {
+        return ConfigTranslation::Skip {
+            reason: SkipReason::InvalidName,
+            note: None,
+        };
+    };
+    let cfg = &def.config;
+    let remote = match cfg.get("type").and_then(Value::as_str) {
+        Some("stdio") | None if cfg.contains_key("command") => false,
+        Some("http") | Some("sse") => true,
+        None if cfg.contains_key("url") => true,
+        _ => {
+            return skip(
+                SkipReason::Unreadable,
+                "the server has no command and no url Cursor can use",
+            )
+        }
+    };
+    let known: &[&str] = if remote {
+        &["type", "url", "headers"]
+    } else {
+        &["type", "command", "args", "env"]
+    };
+    let mut extra: Vec<&str> = cfg
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known.contains(k))
+        .collect();
+    extra.sort_unstable();
+
+    let mut carried = Map::new();
+    for k in known.iter().filter(|k| **k != "type") {
+        if let Some(v) = cfg.get(*k) {
+            carried.insert((*k).to_string(), v.clone());
+        }
+    }
+    let carried = Value::Object(carried);
+    let v = vars_in(&carried);
+    if !v.blocked.is_empty() {
+        return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
+    }
+    let mut odd: Vec<String> = v.defaults.clone();
+    odd.extend(v.env.iter().filter(|n| n.contains(':')).cloned());
+    if !odd.is_empty() {
+        odd.sort();
+        odd.dedup();
+        return skip(
+            SkipReason::Variables,
+            format!("Cursor cannot read {}", names(&odd)),
+        );
+    }
+    // Shape checks, so a malformed server is a skip and never a half entry.
+    let text_ok = |k: &str| cfg.get(k).map_or(true, Value::is_string);
+    let list_ok = |k: &str| {
+        cfg.get(k).map_or(true, |v| {
+            v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+        })
+    };
+    let map_ok = |k: &str| {
+        cfg.get(k).map_or(true, |v| {
+            v.as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+        })
+    };
+    let shaped = if remote {
+        text_ok("url") && cfg.contains_key("url") && map_ok("headers")
+    } else {
+        text_ok("command") && list_ok("args") && map_ok("env")
+    };
+    if !shaped {
+        return skip(SkipReason::Unreadable, "its settings are not text");
+    }
+
+    let Value::Object(carried) = map_strings(&carried, root) else {
+        return skip(SkipReason::Unreadable, "its settings could not be read");
+    };
+    let mut entry = Map::new();
+    if !remote {
+        entry.insert("type".into(), json!("stdio"));
+    }
+    for (k, v) in carried {
+        entry.insert(k, v);
+    }
+    let mut losses = Vec::new();
+    if !extra.is_empty() {
+        losses.push(Loss {
+            code: "other_settings".into(),
+            detail: Some(extra.join(", ")),
+        });
+    }
+    ConfigTranslation::Write {
+        outs: vec![ConfigOut::Member {
+            file: mcp_json(home),
+            path: vec!["mcpServers".into(), key.clone()],
+            value: Value::Object(entry),
+        }],
+        key: Some(key),
+        losses,
+    }
+}
+
+// -- hooks in `~/.cursor/hooks.json` -----------------------------------------------
+
+fn word_end(s: &str) -> usize {
+    s.find(char::is_whitespace).unwrap_or(s.len())
+}
+
+/// A relative path in a command that Cursor would run from `~/.cursor/`.
+fn relative_word(command: &str) -> Option<String> {
+    let mut words = command.split_whitespace();
+    let first = words.next()?;
+    let plain = !first.starts_with(['/', '~', '$', '"', '\'', '-', '.']);
+    if first.contains('/') && plain && !first.contains("://") {
+        return Some(first.to_string());
+    }
+    if first.starts_with("../") {
+        return Some(first.to_string());
+    }
+    words
+        .find(|w| w.starts_with("./") || w.starts_with("../"))
+        .map(str::to_string)
+}
+
+/// The command with the plugin root variables and a leading `./` word made
+/// absolute against `root`.
+fn cursor_command(command: &str, root: &str) -> Result<String, (SkipReason, String)> {
+    let mut c = command.to_string();
+    for var in [CURSOR_ROOT, CLAUDE_ROOT] {
+        c = shell_root(&c, var, root).map_err(|e| (SkipReason::Variables, e))?;
+    }
+    if c.starts_with("./") {
+        let end = word_end(&c);
+        let word = &c[2..end];
+        let bad = |ch: char| {
+            matches!(
+                ch,
+                '"' | '\'' | '\\' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
+            )
+        };
+        if word.contains(bad) || root.contains(['\n', '\0']) {
+            return Err((
+                SkipReason::RelativePath,
+                format!("{} cannot be made absolute safely", &c[..end]),
+            ));
+        }
+        let escaped: String = root
+            .chars()
+            .flat_map(|ch| {
+                if matches!(ch, '"' | '$' | '`' | '\\') {
+                    vec!['\\', ch]
+                } else {
+                    vec![ch]
+                }
+            })
+            .collect();
+        c = format!("\"{escaped}/{word}\"{}", &c[end..]);
+    }
+    if let Some(w) = relative_word(&c) {
+        return Err((
+            SkipReason::RelativePath,
+            format!("{w} is relative and Cursor runs user hooks from ~/.cursor"),
+        ));
+    }
+    Ok(c)
+}
+
+fn cursor_event(
+    home: &Path,
+    event: &str,
+    defs: &[&Value],
+    root: &str,
+    seed: bool,
+) -> ConfigTranslation {
+    if !CURSOR_HOOK_EVENTS.contains(&event) {
+        return skip(
+            SkipReason::NoClientSupport,
+            format!("Cursor has no {event} event"),
+        );
+    }
+    let all = Value::Array(defs.iter().map(|d| (*d).clone()).collect());
+    let v = vars_in(&all);
+    if !v.blocked.is_empty() {
+        return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
+    }
+    let mut outs = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
+    let mut not_carried: Vec<String> = Vec::new();
+    for d in defs {
+        let Some(d) = d.as_object() else {
+            return skip(SkipReason::Unreadable, "a hook is not an object");
+        };
+        let kind = d.get("type").and_then(Value::as_str).unwrap_or("command");
+        if kind != "command" {
+            let word = format!("{kind} hooks (not carried)");
+            if !dropped.contains(&word) {
+                dropped.push(word);
+            }
+            continue;
+        }
+        let Some(command) = d.get("command").and_then(Value::as_str) else {
+            return skip(SkipReason::Unreadable, "a command hook has no command");
+        };
+        let command = match cursor_command(command, root) {
+            Ok(c) => c,
+            Err((r, note)) => return skip(r, note),
+        };
+        let mut one = Map::new();
+        one.insert("command".into(), json!(command));
+        if let Some(t) = d.get("type") {
+            one.insert("type".into(), t.clone());
+        }
+        if let Some(m) = d.get("matcher").filter(|m| m.is_string()) {
+            one.insert("matcher".into(), m.clone());
+        }
+        if let Some(t) = d.get("timeout").filter(|t| t.is_number()) {
+            one.insert("timeout".into(), t.clone());
+        }
+        if let Some(l) = d.get("loop_limit").filter(|l| l.is_number() || l.is_null()) {
+            one.insert("loop_limit".into(), l.clone());
+        }
+        if let Some(f) = d.get("failClosed").filter(|f| f.is_boolean()) {
+            one.insert("failClosed".into(), f.clone());
+        }
+        for k in d.keys() {
+            if !matches!(
+                k.as_str(),
+                "command" | "type" | "matcher" | "timeout" | "loop_limit" | "failClosed"
+            ) && !not_carried.contains(k)
+            {
+                not_carried.push(k.clone());
+            }
+        }
+        outs.push(ConfigOut::Element {
+            file: hooks_json(home),
+            path: vec!["hooks".into(), event.to_string()],
+            value: Value::Object(one),
+        });
+    }
+    if outs.is_empty() {
+        return skip(
+            SkipReason::NoClientSupport,
+            format!(
+                "Cursor runs command hooks here; {} not carried",
+                dropped.join(", ")
+            ),
+        );
+    }
+    if seed {
+        outs.push(ConfigOut::Member {
+            file: hooks_json(home),
+            path: vec!["version".into()],
+            value: json!(1),
+        });
+    }
+    let mut other = not_carried;
+    other.sort();
+    other.extend(dropped);
+    let mut losses = Vec::new();
+    if !other.is_empty() {
+        losses.push(Loss {
+            code: "other_settings".into(),
+            detail: Some(other.join(", ")),
+        });
+    }
+    ConfigTranslation::Write {
+        outs,
+        key: None,
+        losses,
+    }
+}
+
+fn commands_of(defs: &[&Value]) -> Vec<String> {
+    defs.iter()
+        .filter_map(|d| d.get("command").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `(event, what it becomes, the commands as written)`. Hooks come only from a
+/// Cursor hook file the plugin ships; without one every hook is `no_hook_file`.
+pub fn cursor_hooks(
+    home: &Path,
+    desc: &PluginDescription,
+    root: &str,
+) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+    let sources: Vec<_> = desc
+        .hook_sources
+        .iter()
+        .filter(|s| s.origin == HookOrigin::Cursor)
+        .collect();
+    if sources.is_empty() {
+        return desc
+            .hooks
+            .iter()
+            .map(|h| {
+                (
+                    h.event.clone(),
+                    skip(
+                        SkipReason::NoHookFile,
+                        "the plugin ships no Cursor hook file",
+                    ),
+                    h.commands.clone(),
+                )
+            })
+            .collect();
+    }
+    // `version: 1` seeds a file Scenery creates; a file the user has is theirs.
+    let seed = fs::symlink_metadata(hooks_json(home)).is_err();
+    let mut events: Vec<(String, Vec<&Value>)> = Vec::new();
+    let mut out = Vec::new();
+    for s in sources {
+        let Some(map) = s.value.as_object() else {
+            let name = s.file.clone().unwrap_or_else(|| "hooks".into());
+            out.push((
+                name,
+                skip(SkipReason::Unreadable, "its hook file could not be read"),
+                Vec::new(),
+            ));
+            continue;
+        };
+        for (k, v) in map {
+            if k == "version" {
+                continue;
+            }
+            let defs: Vec<&Value> = match v {
+                Value::Array(a) => a.iter().collect(),
+                other => vec![other],
+            };
+            match events.iter_mut().find(|(e, _)| e == k) {
+                Some((_, g)) => g.extend(defs),
+                None => events.push((k.clone(), defs)),
+            }
+        }
+    }
+    for (event, defs) in events {
+        let commands = commands_of(&defs);
+        let t = cursor_event(home, &event, &defs, root, seed);
+        out.push((event, t, commands));
+    }
+    out
 }
 
 // -- commands ------------------------------------------------------------------

@@ -14,17 +14,30 @@
 //!   `model`)
 //! - <https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/reference/tools.md>
 //!   (the built-in tool names in [`GEMINI_TOOL_MAP`])
+//! - <https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/tools/mcp-server.md>
+//!   (checked 2026-12-07: `~/.gemini/settings.json` `mcpServers`; `command`,
+//!   `url` (SSE), `httpUrl` (streamable HTTP), `args`, `env`, `cwd`,
+//!   `headers`, `trust` (default false); `$VAR` and `${VAR}` in strings;
+//!   no underscores in server names; `mcp.allowed` / `mcp.excluded`)
+//! - <https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/reference/configuration.md>
+//!   (checked 2026-12-07: settings file location and `mcp.*`; `${VAR:-DEFAULT}`)
+//! - <https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/extensions/reference.md>
+//!   (checked 2026-12-07: extension hooks live in `hooks/hooks.json`, format
+//!   not documented, so hooks ship `not_yet`)
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use super::config_parts::{config_key, vars_in, ConfigOut, ConfigTranslation};
 use super::parts::PartsClient;
 use super::translate::{self, front_str, has_file_ref, names_a_model, Output, Source, Translation};
 use super::{ClientId, Loss, PartKind, SkipReason};
+use crate::managed_paths::local::json_edit::read_member;
 use crate::managed_paths::local::valid_name;
+use crate::market::plugin::{McpDef, PluginDescription};
 
 pub const GEMINI_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -82,6 +95,211 @@ impl PartsClient for GeminiParts {
             PartKind::Agent => agent_name_taken(home, out, name),
             _ => fs::symlink_metadata(out.path()).is_ok(),
         }
+    }
+
+    fn config_files(&self, home: &Path) -> Vec<PathBuf> {
+        vec![settings_json(home)]
+    }
+
+    fn mcp(&self, home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+        gemini_mcp(home, plugin, def, root)
+    }
+
+    fn hooks(
+        &self,
+        _home: &Path,
+        desc: &PluginDescription,
+        _root: &str,
+    ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+        desc.hooks
+            .iter()
+            .map(|h| {
+                (
+                    h.event.clone(),
+                    ConfigTranslation::Skip {
+                        reason: SkipReason::NotYet,
+                        note: Some(
+                            "Gemini's hook file for extensions is not documented yet".into(),
+                        ),
+                    },
+                    h.commands.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn settings_json(home: &Path) -> PathBuf {
+    home.join(".gemini").join("settings.json")
+}
+
+fn skip(reason: SkipReason, note: impl Into<String>) -> ConfigTranslation {
+    ConfigTranslation::Skip {
+        reason,
+        note: Some(note.into()),
+    }
+}
+
+/// Does `s`, once the plugin root and every `${...}` are taken out, still hold
+/// a `$`? Gemini reads such a `$` as the start of a variable.
+fn has_lone_dollar(s: &str) -> bool {
+    let mut rest = s.to_string();
+    while let Some(i) = rest.find("${") {
+        match rest[i..].find('}') {
+            Some(e) => rest.replace_range(i..i + e + 1, ""),
+            None => break,
+        }
+    }
+    rest.contains('$')
+}
+
+fn any_lone_dollar(v: &Value) -> bool {
+    match v {
+        Value::String(s) => has_lone_dollar(s),
+        Value::Array(a) => a.iter().any(any_lone_dollar),
+        Value::Object(m) => m.values().any(any_lone_dollar),
+        _ => false,
+    }
+}
+
+fn root_in(v: &Value, root: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(s.replace(ROOT_VAR, root)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| root_in(x, root)).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), root_in(x, root)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `mcp.allowed` / `mcp.excluded` of the user's settings, when they keep the
+/// entry from running. An unreadable file is the planner's to report.
+fn settings_block(home: &Path, key: &str) -> Option<String> {
+    let mcp = read_member(&settings_json(home), &["mcp"]).ok()??;
+    let list = |name: &str| -> Option<Vec<String>> {
+        mcp.get(name)?.as_array().map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+    };
+    if let Some(allowed) = list("allowed") {
+        if !allowed.iter().any(|a| a == key) {
+            return Some(format!(
+                "`mcp.allowed` in ~/.gemini/settings.json leaves out {key}"
+            ));
+        }
+    }
+    if list("excluded").is_some_and(|e| e.iter().any(|a| a == key)) {
+        return Some(format!(
+            "`mcp.excluded` in ~/.gemini/settings.json names {key}"
+        ));
+    }
+    None
+}
+
+/// One MCP server as a member of `~/.gemini/settings.json` `mcpServers`.
+pub fn gemini_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+    let Some(key) = config_key(plugin, &def.name) else {
+        return ConfigTranslation::Skip {
+            reason: SkipReason::InvalidName,
+            note: None,
+        };
+    };
+    let cfg = &def.config;
+    // (Gemini field the url goes to, when remote.)
+    let (remote_field, remote) = match cfg.get("type").and_then(Value::as_str) {
+        Some("stdio") | None if cfg.contains_key("command") => ("", false),
+        Some("http") => ("httpUrl", true),
+        None if cfg.contains_key("url") => ("httpUrl", true),
+        Some("sse") => ("url", true),
+        _ => {
+            return skip(
+                SkipReason::Unreadable,
+                "the server has no command and no url Gemini can use",
+            )
+        }
+    };
+    let known: &[&str] = if remote {
+        &["type", "url", "headers"]
+    } else {
+        &["type", "command", "args", "env", "cwd"]
+    };
+    let mut extra: Vec<&str> = cfg
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known.contains(k))
+        .collect();
+    extra.sort_unstable();
+    let mut carried = Map::new();
+    for k in known.iter().filter(|k| **k != "type") {
+        if let Some(v) = cfg.get(*k) {
+            carried.insert((*k).to_string(), v.clone());
+        }
+    }
+    let carried = Value::Object(carried);
+    let v = vars_in(&carried);
+    if !v.blocked.is_empty() {
+        let n: Vec<String> = v.blocked.iter().map(|n| format!("${{{n}}}")).collect();
+        return skip(SkipReason::Variables, format!("uses {}", n.join(", ")));
+    }
+    let text_ok = |k: &str| cfg.get(k).map_or(true, Value::is_string);
+    let list_ok = |k: &str| {
+        cfg.get(k).map_or(true, |v| {
+            v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+        })
+    };
+    let map_ok = |k: &str| {
+        cfg.get(k).map_or(true, |v| {
+            v.as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+        })
+    };
+    let shaped = if remote {
+        text_ok("url") && cfg.contains_key("url") && map_ok("headers")
+    } else {
+        text_ok("command") && list_ok("args") && map_ok("env") && text_ok("cwd")
+    };
+    if !shaped {
+        return skip(SkipReason::Unreadable, "its settings are not text");
+    }
+    if let Some(why) = settings_block(home, &key) {
+        return skip(SkipReason::ClientSettings, why);
+    }
+    let lone = any_lone_dollar(&carried);
+    let Value::Object(carried) = root_in(&carried, root) else {
+        return skip(SkipReason::Unreadable, "its settings could not be read");
+    };
+    let mut entry = Map::new();
+    for (k, v) in carried {
+        let name = if k == "url" {
+            remote_field.to_string()
+        } else {
+            k
+        };
+        entry.insert(name, v);
+    }
+    let mut losses = Vec::new();
+    if lone {
+        losses.push(loss(
+            "gemini_syntax",
+            Some("a $ is read as a variable".into()),
+        ));
+    }
+    if !extra.is_empty() {
+        losses.push(loss("other_settings", Some(extra.join(", "))));
+    }
+    ConfigTranslation::Write {
+        outs: vec![ConfigOut::Member {
+            file: settings_json(home),
+            path: vec!["mcpServers".into(), key.clone()],
+            value: Value::Object(entry),
+        }],
+        key: Some(key),
+        losses,
     }
 }
 

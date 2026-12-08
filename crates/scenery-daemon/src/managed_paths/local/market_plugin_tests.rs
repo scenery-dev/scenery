@@ -2974,7 +2974,7 @@ fn an_install_result_that_is_partial_says_parts_were_not_added() {
     assert_eq!(codex.result, "partial");
     assert_ne!(codex.message, "Installed in Cursor.");
     assert!(codex.message.contains("not added"), "{}", codex.message);
-    assert!(codex.message.contains("2 parts were"), "{}", codex.message);
+    assert!(codex.message.contains("1 part was"), "{}", codex.message);
 }
 
 #[test]

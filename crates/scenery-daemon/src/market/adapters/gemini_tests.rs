@@ -760,3 +760,405 @@ fn continuation_and_intervening_lines_skip_a_gemini_agent() {
         );
     }
 }
+
+/// MCP servers and hooks, as translations and through the config engine.
+mod config_parts_gemini {
+    use super::*;
+    use crate::market::adapters::config_parts::{
+        apply_config, remove_config, translate_config, ConfigCtx, ConfigHooks, ConfigTranslation,
+    };
+    use crate::market::adapters::parts::PartsPlanner;
+    use crate::market::adapters::{
+        ClientId, ClientPlan, ClientPlanner, ClientRecord, CreatedLedger, PartDelivery, PlanCtx,
+    };
+    use crate::market::plugin::{HookOrigin, HookPart, HookSource, McpDef, McpPart};
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+
+    const STORE: &str = "/D/market/plugins/scn-o-r/w";
+    const KEY: &str = "w@scn-o-r";
+
+    fn def(name: &str, config: Value) -> McpDef {
+        McpDef {
+            name: name.into(),
+            config: config.as_object().unwrap().clone(),
+        }
+    }
+
+    fn mcp(h: &tempfile::TempDir, name: &str, config: Value) -> ConfigTranslation {
+        gemini_mcp(h.path(), "w", &def(name, config), STORE)
+    }
+
+    fn written(t: ConfigTranslation) -> (Vec<ConfigOut>, Option<String>, Vec<Loss>) {
+        match t {
+            ConfigTranslation::Write { outs, key, losses } => (outs, key, losses),
+            ConfigTranslation::Skip { reason, note } => panic!("skipped: {reason:?} {note:?}"),
+        }
+    }
+
+    fn skipped(t: ConfigTranslation) -> (SkipReason, String) {
+        match t {
+            ConfigTranslation::Skip { reason, note } => (reason, note.unwrap_or_default()),
+            ConfigTranslation::Write { .. } => panic!("expected a skip"),
+        }
+    }
+
+    fn desc(
+        servers: Vec<McpDef>,
+        sources: Vec<HookSource>,
+        claude_events: &[&str],
+    ) -> PluginDescription {
+        let mut events: Vec<String> = sources
+            .iter()
+            .filter_map(|s| s.value.as_object())
+            .flat_map(|m| m.keys().cloned())
+            .collect();
+        events.extend(claude_events.iter().map(|e| e.to_string()));
+        PluginDescription {
+            item_id: "market:o/r:plugin:w".into(),
+            name: "w".into(),
+            description: None,
+            version: "1.0.0".into(),
+            repo: "o/r".into(),
+            commit: "c".into(),
+            folder: "".into(),
+            skills: Vec::new(),
+            commands: Vec::new(),
+            agents: Vec::new(),
+            command_files: Vec::new(),
+            agent_files: Vec::new(),
+            command_dupes: Vec::new(),
+            agent_dupes: Vec::new(),
+            hooks: events
+                .into_iter()
+                .map(|event| HookPart {
+                    event,
+                    commands: Vec::new(),
+                })
+                .collect(),
+            mcp_servers: servers
+                .iter()
+                .map(|d| McpPart {
+                    name: d.name.clone(),
+                    command: "cmd".into(),
+                })
+                .collect(),
+            lsp_servers: Vec::new(),
+            also_runs: Vec::new(),
+            manifests: vec!["claude".into()],
+            entry: Default::default(),
+            mcp_defs: servers,
+            hook_sources: sources,
+            files: Vec::new(),
+        }
+    }
+
+    fn src(origin: HookOrigin, value: Value) -> HookSource {
+        HookSource {
+            origin,
+            value,
+            file: None,
+        }
+    }
+
+    fn plan(h: &tempfile::TempDir, d: &PluginDescription) -> ClientPlan {
+        fs::create_dir_all(h.path().join(".gemini")).unwrap();
+        PartsPlanner(&GEMINI).plan(
+            d,
+            &PlanCtx {
+                home: h.path(),
+                shared_taken: &BTreeSet::new(),
+                owned_marketplaces: &BTreeSet::new(),
+                installed: None,
+                source: None,
+                store_root: Some(Path::new(STORE)),
+                other_config: &[],
+            },
+        )
+    }
+
+    fn record() -> ClientRecord {
+        ClientRecord {
+            client: ClientId::GeminiCli,
+            delivery: crate::market::adapters::Delivery::Parts,
+            status: "installed".into(),
+            enabled: true,
+            files: Vec::new(),
+            edits: Vec::new(),
+            skipped: Vec::new(),
+            delivered: Vec::new(),
+            plugin: Some("w".into()),
+            parked: Vec::new(),
+            native: None,
+        }
+    }
+
+    /// Plan and write the config parts; returns the plan, the record and the ledger.
+    fn install(
+        h: &tempfile::TempDir,
+        d: &PluginDescription,
+    ) -> (ClientPlan, ClientRecord, CreatedLedger) {
+        let p = plan(h, d);
+        let outs = translate_config(&GEMINI, h.path(), d, &p, STORE);
+        let mut rec = record();
+        let mut ledger = CreatedLedger::default();
+        apply_config(
+            &ConfigCtx {
+                home: h.path(),
+                key: KEY,
+                hooks: &ConfigHooks::real(),
+            },
+            &GEMINI,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        (p, rec, ledger)
+    }
+
+    fn remove(h: &tempfile::TempDir, rec: &mut ClientRecord, ledger: &mut CreatedLedger) {
+        let mut aside = Vec::new();
+        remove_config(h.path(), &GEMINI, "w", rec, ledger, &mut aside).unwrap();
+        assert!(aside.is_empty(), "{aside:?}");
+    }
+
+    fn read(h: &tempfile::TempDir, rel: &str) -> String {
+        fs::read_to_string(h.path().join(rel)).unwrap()
+    }
+
+    fn part<'a>(
+        p: &'a ClientPlan,
+        kind: PartKind,
+        name: &str,
+    ) -> &'a crate::market::adapters::PartPlan {
+        p.parts
+            .iter()
+            .find(|x| x.kind == kind && x.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn gemini_contract_mcp_member() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".gemini")).unwrap();
+        let user = "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"a\": {\"command\": \"x\"}\n  }\n}\n";
+        fs::write(h.path().join(".gemini/settings.json"), user).unwrap();
+        let d = desc(
+            vec![def(
+                "supermemory",
+                json!({
+                    "command": "node",
+                    "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/mcp-proxy.js", "--home=${HOME}"],
+                    "env": {"API_KEY": "${API_KEY}", "MODE": "${MODE:-plugin}"},
+                    "cwd": "${CLAUDE_PLUGIN_ROOT}",
+                    "disabled": false
+                }),
+            )],
+            Vec::new(),
+            &[],
+        );
+        let (p, mut rec, mut ledger) = install(&h, &d);
+        let m = part(&p, PartKind::McpServer, "supermemory");
+        assert_eq!(
+            m.delivery,
+            PartDelivery::Config,
+            "{:?} {:?}",
+            m.reason,
+            m.note
+        );
+        assert_eq!(m.key.as_deref(), Some("w-supermemory"));
+        assert!(m
+            .losses
+            .iter()
+            .any(|l| l.code == "other_settings" && l.detail.as_deref() == Some("disabled")));
+        let text = read(&h, ".gemini/settings.json");
+        // serde_json writes object keys alphabetically; the editor puts a new member first.
+        assert_eq!(
+            text,
+            "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"w-supermemory\": {\"args\":[\"/D/market/plugins/scn-o-r/w/hooks/mcp-proxy.js\",\"--home=${HOME}\"],\"command\":\"node\",\"cwd\":\"/D/market/plugins/scn-o-r/w\",\"env\":{\"API_KEY\":\"${API_KEY}\",\"MODE\":\"${MODE:-plugin}\"}},\n    \"a\": {\"command\": \"x\"}\n  }\n}\n"
+        );
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert!(v["mcpServers"]["w-supermemory"].get("trust").is_none());
+        remove(&h, &mut rec, &mut ledger);
+        assert_eq!(read(&h, ".gemini/settings.json"), user);
+    }
+
+    #[test]
+    fn http_and_sse_map_to_httpurl_and_url() {
+        let h = home();
+        let get = |cfg: Value| {
+            let (outs, _, _) = written(mcp(&h, "s", cfg));
+            let ConfigOut::Member { value, .. } = &outs[0] else {
+                panic!()
+            };
+            value.clone()
+        };
+        assert_eq!(
+            get(json!({"type": "http", "url": "https://x/mcp", "headers": {"A": "b"}})),
+            json!({"httpUrl": "https://x/mcp", "headers": {"A": "b"}})
+        );
+        assert_eq!(
+            get(json!({"type": "sse", "url": "https://x/sse"})),
+            json!({"url": "https://x/sse"})
+        );
+        assert_eq!(
+            get(json!({"url": "https://x/mcp"})),
+            json!({"httpUrl": "https://x/mcp"})
+        );
+    }
+
+    #[test]
+    fn trust_is_never_written() {
+        let h = home();
+        for cfg in [
+            json!({"command": "x", "trust": true}),
+            json!({"type": "http", "url": "https://x", "trust": true}),
+        ] {
+            let (outs, _, losses) = written(mcp(&h, "s", cfg));
+            let ConfigOut::Member { value, .. } = &outs[0] else {
+                panic!()
+            };
+            assert!(value.get("trust").is_none());
+            assert!(losses
+                .iter()
+                .any(|l| l.code == "other_settings" && l.detail.as_deref() == Some("trust")));
+        }
+    }
+
+    #[test]
+    fn dollar_in_arg_is_a_gemini_syntax_loss() {
+        let h = home();
+        let (outs, _, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["cost: $5", "${OK}", "$HOME/y"]}),
+        ));
+        let ConfigOut::Member { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(value["args"], json!(["cost: $5", "${OK}", "$HOME/y"]));
+        assert_eq!(
+            losses,
+            vec![Loss {
+                code: "gemini_syntax".into(),
+                detail: Some("a $ is read as a variable".into())
+            }]
+        );
+        // Variables alone are kept without a loss; the blocked ones skip.
+        let (_, _, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${A}", "${B:-d}"]}),
+        ));
+        assert!(losses.is_empty());
+        let (r, _) = skipped(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "args": ["${CLAUDE_PLUGIN_DATA}"]}),
+        ));
+        assert_eq!(r, SkipReason::Variables);
+    }
+
+    #[test]
+    fn allowed_list_without_key_skips_client_settings() {
+        let d = desc(vec![def("s", json!({"command": "x"}))], Vec::new(), &[]);
+        let run = |settings: &str| {
+            let h = home();
+            fs::create_dir_all(h.path().join(".gemini")).unwrap();
+            fs::write(h.path().join(".gemini/settings.json"), settings).unwrap();
+            let p = plan(&h, &d);
+            let m = part(&p, PartKind::McpServer, "s");
+            (m.delivery, m.reason, m.note.clone())
+        };
+        let (dl, r, note) = run("{\"mcp\": {\"allowed\": [\"other\"]}}");
+        assert_eq!(dl, PartDelivery::Skipped);
+        assert_eq!(r, Some(SkipReason::ClientSettings));
+        assert!(note.unwrap().contains("mcp.allowed"));
+        let (_, r, note) = run("{\"mcp\": {\"excluded\": [\"w-s\"]}}");
+        assert_eq!(r, Some(SkipReason::ClientSettings));
+        assert!(note.unwrap().contains("mcp.excluded"));
+        // Listed in allowed, or lists that do not name it, are fine.
+        assert_eq!(
+            run("{\"mcp\": {\"allowed\": [\"w-s\"]}}").0,
+            PartDelivery::Config
+        );
+        assert_eq!(
+            run("{\"mcp\": {\"excluded\": [\"other\"]}}").0,
+            PartDelivery::Config
+        );
+    }
+
+    #[test]
+    fn gemini_mcp_name_taken_by_user_server() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".gemini")).unwrap();
+        let user = "{\"mcpServers\": {\"w-s\": {}}}";
+        fs::write(h.path().join(".gemini/settings.json"), user).unwrap();
+        let d = desc(vec![def("s", json!({"command": "x"}))], Vec::new(), &[]);
+        let p = plan(&h, &d);
+        assert_eq!(
+            part(&p, PartKind::McpServer, "s").reason,
+            Some(SkipReason::NameTaken)
+        );
+        assert_eq!(read(&h, ".gemini/settings.json"), user);
+    }
+
+    #[test]
+    fn gemini_hooks_are_not_supported_yet() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            vec![src(
+                HookOrigin::Claude,
+                json!({"Stop": [{"hooks": [{"type": "command", "command": "echo"}]}]}),
+            )],
+            &[],
+        );
+        let hs = gemini_hooks_of(&h, &d);
+        assert_eq!(hs.len(), 1);
+        let (r, note) = skipped(hs[0].1.clone());
+        assert_eq!(r, SkipReason::NotYet);
+        assert_eq!(
+            note,
+            "Gemini's hook file for extensions is not documented yet"
+        );
+        let p = plan(&h, &d);
+        assert_eq!(
+            part(&p, PartKind::Hook, "Stop").reason,
+            Some(SkipReason::NotYet)
+        );
+    }
+
+    fn gemini_hooks_of(
+        h: &tempfile::TempDir,
+        d: &PluginDescription,
+    ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+        GEMINI.hooks(h.path(), d, STORE)
+    }
+
+    #[test]
+    fn commented_settings_skip_config_unusable() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".gemini")).unwrap();
+        let user = "{\n  // my settings\n  \"theme\": \"dark\"\n}\n";
+        fs::write(h.path().join(".gemini/settings.json"), user).unwrap();
+        let d = desc(vec![def("s", json!({"command": "x"}))], Vec::new(), &[]);
+        let p = plan(&h, &d);
+        let m = part(&p, PartKind::McpServer, "s");
+        assert_eq!(m.reason, Some(SkipReason::ConfigUnusable));
+        assert!(m.note.as_deref().unwrap().contains("settings.json"));
+        assert_eq!(read(&h, ".gemini/settings.json"), user);
+    }
+
+    #[test]
+    fn config_files_are_settings_json() {
+        let h = home();
+        assert_eq!(
+            GEMINI.config_files(h.path()),
+            vec![h.path().join(".gemini/settings.json")]
+        );
+    }
+}
