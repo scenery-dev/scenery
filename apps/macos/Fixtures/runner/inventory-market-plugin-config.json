@@ -1,0 +1,222 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "codex",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:codex:tidy-user",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "tidy-user",
+      "paid_only": true,
+      "path": "~/.codex/config.toml#tidy-user",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "cursor",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:cursor:hooky-tidy",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "hooky-tidy",
+      "paid_only": true,
+      "path": "~/.cursor/mcp.json#hooky-tidy",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 11,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "clients": [
+        {
+          "client": "claude-code",
+          "enabled": true,
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/hooky",
+          "result": "installed",
+          "skipped": []
+        },
+        {
+          "client": "codex",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "tidy",
+              "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "kind": "hook",
+              "name": "PreToolUse",
+              "note": null,
+              "path": "~/.codex/hooks.json",
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "hooky-tidy",
+              "kind": "mcp_server",
+              "name": "tidy",
+              "note": null,
+              "path": "~/.codex/config.toml",
+              "reason": null
+            }
+          ],
+          "enabled": true,
+          "path": "~/.codex",
+          "result": "partial",
+          "skipped": [
+            {
+              "kind": "hook",
+              "name": "Notification",
+              "reason": "no_client_support"
+            },
+            {
+              "kind": "lsp_server",
+              "name": "gopls",
+              "reason": "no_client_support"
+            }
+          ]
+        },
+        {
+          "client": "cursor",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "tidy",
+              "note": null,
+              "reason": null
+            }
+          ],
+          "enabled": true,
+          "path": "~/.cursor",
+          "result": "partial",
+          "skipped": [
+            {
+              "kind": "hook",
+              "name": "Notification",
+              "reason": "no_hook_file"
+            },
+            {
+              "kind": "hook",
+              "name": "PreToolUse",
+              "reason": "no_hook_file"
+            },
+            {
+              "kind": "mcp_server",
+              "name": "tidy",
+              "reason": "name_taken"
+            },
+            {
+              "kind": "lsp_server",
+              "name": "gopls",
+              "reason": "no_client_support"
+            }
+          ]
+        },
+        {
+          "client": "gemini-cli",
+          "delivered": [
+            {
+              "delivery": "shared_folder",
+              "kind": "skill",
+              "name": "tidy",
+              "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "hooky-tidy",
+              "kind": "mcp_server",
+              "name": "tidy",
+              "note": null,
+              "path": "~/.gemini/settings.json",
+              "reason": null
+            }
+          ],
+          "enabled": true,
+          "path": "~/.gemini",
+          "result": "partial",
+          "skipped": [
+            {
+              "kind": "hook",
+              "name": "Notification",
+              "reason": "not_yet"
+            },
+            {
+              "kind": "hook",
+              "name": "PreToolUse",
+              "reason": "not_yet"
+            },
+            {
+              "kind": "lsp_server",
+              "name": "gopls",
+              "reason": "no_client_support"
+            }
+          ]
+        }
+      ],
+      "content_hash": "ad2113f0f53f6ec7397e3768b999f769af7f27c658fc7d490bc152f85c3d63cd",
+      "enabled": true,
+      "id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo",
+      "kind": "plugin",
+      "marketplace": "scn-scenery-fixtures-market-demo",
+      "name": "hooky",
+      "paid_only": false,
+      "parts": {
+        "agents": [],
+        "commands": [],
+        "hooks": 2,
+        "lsp_servers": [
+          "gopls"
+        ],
+        "mcp_servers": [
+          "tidy"
+        ],
+        "skills": [
+          "tidy"
+        ]
+      },
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/hooky",
+      "protected": false,
+      "source": {
+        "accepted_findings": false,
+        "commit": "76543210fedcba9876543210fedcba9876543210",
+        "item_id": "market:scenery-fixtures/market-demo:plugin:hooky",
+        "origin": "local_market",
+        "repo": "scenery-fixtures/market-demo"
+      },
+      "state": "managed"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

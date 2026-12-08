@@ -562,6 +562,35 @@ fn config_owned(conn: &Connection, except: &str) -> Vec<(PathBuf, String)> {
     out
 }
 
+/// `(config file, MCP key)` of every MCP edit in any market_plugin record,
+/// `pending`, `adding` and turned-off ones included: the entries a plugin owns,
+/// which are never MCP rows of their own and never reach paid discoveries.
+/// Hook elements are not MCP keys and are not listed. Read-only.
+pub fn market_owned_config_entries(conn: &Connection) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for p in plugin_rows(conn) {
+        for e in p.rec.clients.iter().flat_map(|c| c.edits.iter()) {
+            let file = PathBuf::from(&e.file);
+            match &e.op {
+                EditOp::InsertMember { path, .. } => {
+                    if let Some(k) = path.last() {
+                        out.push((file, k.clone()));
+                    }
+                }
+                EditOp::TomlBlock { tables, .. } => {
+                    for (t, _) in tables {
+                        if let Some(k) = t.last() {
+                            out.push((file.clone(), k.clone()));
+                        }
+                    }
+                }
+                EditOp::AppendElement { .. } => {}
+            }
+        }
+    }
+    out
+}
+
 /// The final path of Scenery's copy of a plugin: what `${CLAUDE_PLUGIN_ROOT}`
 /// points at in the config entries a plan describes.
 pub fn plan_store_root(data_root: &Path, desc: &PluginDescription) -> PathBuf {
@@ -787,6 +816,8 @@ pub struct LiveTrees {
     /// Scenery's own copy of the plugin (`${CLAUDE_PLUGIN_ROOT}` for the
     /// translated parts), when a parts client holds one.
     pub store: Option<PathBuf>,
+    /// Every MCP entry and hook element a parts client holds, as it is now.
+    pub config: Vec<LiveConfig>,
     /// `None` when the plugin has no tree at all.
     pub hash: Option<String>,
 }
@@ -799,6 +830,188 @@ pub struct LivePart {
     pub is_dir: bool,
     /// What the path is on disk, looked at without following a link.
     pub state: PartState,
+}
+
+/// One MCP entry or hook element of a parts client, as it is now.
+pub struct LiveConfig {
+    /// `mcp <client> <key>` or `hook <client> <event>`.
+    pub label: String,
+    pub is_hook: bool,
+    /// The entry's JSON when `state` is `Readable`.
+    pub value: Option<serde_json::Value>,
+    pub state: PartState,
+}
+
+/// Sorted-key text of `v`: the same entry always hashes the same.
+fn canonical_json(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(k).unwrap_or_default(),
+                        canonical_json(&m[k])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(canonical_json).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+const CONFIG_FILE_CAP: u64 = 16 * 1024 * 1024;
+
+/// A config file's text, judged with `symlink_metadata` only: a link, a
+/// special file, an oversize or non-UTF-8 file or a path outside the home is
+/// `Unsafe`, a missing one `Missing`.
+fn read_config_text(path: &Path, home: &Path) -> Result<String, PartState> {
+    if !plain_under(path, home) {
+        return Err(PartState::Unsafe);
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(PartState::Missing),
+        Err(_) => Err(PartState::Unsafe),
+        Ok(m) if m.is_file() && m.len() <= CONFIG_FILE_CAP => {
+            fs::read_to_string(path).map_err(|_| PartState::Unsafe)
+        }
+        Ok(_) => Err(PartState::Unsafe),
+    }
+}
+
+fn json_at<'a>(v: &'a serde_json::Value, path: &[String]) -> Option<&'a serde_json::Value> {
+    path.iter().try_fold(v, |cur, k| cur.get(k))
+}
+
+fn toml_table_at(text: &str, path: &[String]) -> Option<serde_json::Value> {
+    let doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let mut cur: &dyn toml_edit::TableLike = doc.as_table();
+    for (i, k) in path.iter().enumerate() {
+        let item = cur.get(k)?;
+        if i + 1 == path.len() {
+            return Some(super::toml_block::item_json(item));
+        }
+        cur = item.as_table_like()?;
+    }
+    None
+}
+
+fn strings_of(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(x) => out.push(x.clone()),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| strings_of(x, out)),
+        _ => {}
+    }
+}
+
+/// Every MCP entry and hook element the records of `rec` say a parts client
+/// holds, read from the file now (a turned-off entry, or one not written yet,
+/// from the recorded value, so the hash is the same on and off). Nothing is
+/// followed through a link; an entry that is gone is `Missing`.
+pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
+    let mut out = Vec::new();
+    for c in rec.clients.iter().filter(|c| c.delivery == Delivery::Parts) {
+        let word = serde_json::to_value(c.client)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        for e in &c.edits {
+            let file = PathBuf::from(&e.file);
+            let recorded = e.off || !e.written;
+            let mut push =
+                |is_hook: bool, name: String, got: Result<serde_json::Value, PartState>| {
+                    let (value, state) = match got {
+                        Ok(v) => (Some(v), PartState::Readable),
+                        Err(st) => (None, st),
+                    };
+                    out.push(LiveConfig {
+                        label: format!("{} {word} {name}", if is_hook { "hook" } else { "mcp" }),
+                        is_hook,
+                        value,
+                        state,
+                    });
+                };
+            match &e.op {
+                EditOp::InsertMember { path, value, .. } => {
+                    let name = path.last().cloned().unwrap_or_default();
+                    let got = if recorded {
+                        Ok(value.clone())
+                    } else {
+                        read_config_text(&file, home).and_then(|t| {
+                            let v: serde_json::Value =
+                                serde_json::from_str(&t).map_err(|_| PartState::Unsafe)?;
+                            json_at(&v, path).cloned().ok_or(PartState::Missing)
+                        })
+                    };
+                    push(false, name, got);
+                }
+                EditOp::AppendElement { path, value } => {
+                    let event = e
+                        .part
+                        .as_deref()
+                        .and_then(|p| p.strip_prefix("hook:"))
+                        .map(str::to_string)
+                        .or_else(|| path.last().cloned())
+                        .unwrap_or_default();
+                    let got = if recorded {
+                        Ok(value.clone())
+                    } else {
+                        let store = rec.store.as_ref().map(|s| s.path.clone());
+                        read_config_text(&file, home).and_then(|t| {
+                            let v: serde_json::Value =
+                                serde_json::from_str(&t).map_err(|_| PartState::Unsafe)?;
+                            let arr = json_at(&v, path)
+                                .and_then(|a| a.as_array())
+                                .ok_or(PartState::Missing)?;
+                            // As written, else the element that names
+                            // Scenery's copy of the plugin (an edited one).
+                            arr.iter()
+                                .find(|x| *x == value)
+                                .or_else(|| {
+                                    let st = store.as_deref()?;
+                                    arr.iter().find(|x| {
+                                        let mut all = Vec::new();
+                                        strings_of(x, &mut all);
+                                        all.iter().any(|t| t.contains(st))
+                                    })
+                                })
+                                .cloned()
+                                .ok_or(PartState::Missing)
+                        })
+                    };
+                    push(true, event, got);
+                }
+                EditOp::TomlBlock { tables, .. } => {
+                    let text = if recorded {
+                        None
+                    } else {
+                        Some(read_config_text(&file, home))
+                    };
+                    for (t, value) in tables {
+                        let name = t.last().cloned().unwrap_or_default();
+                        let got = match &text {
+                            None => Ok(value.clone()),
+                            Some(Err(st)) => Err(*st),
+                            Some(Ok(txt)) => toml_table_at(txt, t).ok_or(PartState::Missing),
+                        };
+                        push(false, name, got);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    out
 }
 
 /// What a recorded path is, judged with `symlink_metadata` only.
@@ -944,60 +1157,71 @@ pub fn live_trees(
         }
     }
     parts.sort_by(|a, b| a.label.cmp(&b.label));
+    let config = live_config(home, rec);
     let store = rec
         .store
         .as_ref()
-        .filter(|_| !parts.is_empty())
+        .filter(|_| !parts.is_empty() || !config.is_empty())
         .map(|s| PathBuf::from(&s.path));
-    let hash = (cache.is_some() || !skills.is_empty() || !parts.is_empty()).then(|| {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        if let Some(c) = &cache {
-            let fp = if c.is_dir() {
-                tree_fingerprint_clean(c).unwrap_or_else(|_| "unreadable".into())
-            } else {
-                "missing".into()
-            };
-            h.update(format!("cache:{fp}\n"));
-        }
-        for (slug, p) in &skills {
-            let fp = if p.is_dir() {
-                survey_full(p)
-                    .map(|s| s.tree_hash)
-                    .unwrap_or_else(|_| "unreadable".into())
-            } else {
-                "missing".into()
-            };
-            h.update(format!("skill:{slug}:{fp}\n"));
-        }
-        for p in &parts {
-            let fp = match (p.state, p.is_dir) {
-                (PartState::Readable, true) => survey_full(&p.path)
-                    .map(|s| s.tree_hash)
-                    .unwrap_or_else(|_| "unreadable".into()),
-                (PartState::Readable, false) => hash_file(&p.path),
-                (PartState::Missing, _) => "missing".into(),
-                (PartState::Unsafe, _) => "unreadable".into(),
-            };
-            h.update(format!("part:{}:{fp}\n", p.label));
-        }
-        if let Some(st) = &store {
-            let fp = match part_state(st, true, home, root) {
-                PartState::Readable => {
-                    tree_fingerprint_clean(st).unwrap_or_else(|_| "unreadable".into())
-                }
-                PartState::Missing => "missing".into(),
-                PartState::Unsafe => "unreadable".into(),
-            };
-            h.update(format!("store:{fp}\n"));
-        }
-        hex::encode(h.finalize())
-    });
+    let hash = (cache.is_some() || !skills.is_empty() || !parts.is_empty() || !config.is_empty())
+        .then(|| {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            if let Some(c) = &cache {
+                let fp = if c.is_dir() {
+                    tree_fingerprint_clean(c).unwrap_or_else(|_| "unreadable".into())
+                } else {
+                    "missing".into()
+                };
+                h.update(format!("cache:{fp}\n"));
+            }
+            for (slug, p) in &skills {
+                let fp = if p.is_dir() {
+                    survey_full(p)
+                        .map(|s| s.tree_hash)
+                        .unwrap_or_else(|_| "unreadable".into())
+                } else {
+                    "missing".into()
+                };
+                h.update(format!("skill:{slug}:{fp}\n"));
+            }
+            for p in &parts {
+                let fp = match (p.state, p.is_dir) {
+                    (PartState::Readable, true) => survey_full(&p.path)
+                        .map(|s| s.tree_hash)
+                        .unwrap_or_else(|_| "unreadable".into()),
+                    (PartState::Readable, false) => hash_file(&p.path),
+                    (PartState::Missing, _) => "missing".into(),
+                    (PartState::Unsafe, _) => "unreadable".into(),
+                };
+                h.update(format!("part:{}:{fp}\n", p.label));
+            }
+            for c in &config {
+                let fp = match (&c.value, c.state) {
+                    (Some(v), PartState::Readable) => canonical_json(v),
+                    (_, PartState::Missing) => "missing".into(),
+                    _ => "unreadable".into(),
+                };
+                h.update(format!("config:{}:{fp}\n", c.label));
+            }
+            if let Some(st) = &store {
+                let fp = match part_state(st, true, home, root) {
+                    PartState::Readable => {
+                        tree_fingerprint_clean(st).unwrap_or_else(|_| "unreadable".into())
+                    }
+                    PartState::Missing => "missing".into(),
+                    PartState::Unsafe => "unreadable".into(),
+                };
+                h.update(format!("store:{fp}\n"));
+            }
+            hex::encode(h.finalize())
+        });
     LiveTrees {
         cache,
         skills,
         parts,
         store,
+        config,
         hash,
     }
 }

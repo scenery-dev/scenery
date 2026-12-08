@@ -665,7 +665,14 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     // Codex's only skill is installed alone, but its command and the plugin's
     // copy are delivered: a partial result with a record.
     assert_eq!(by_client("codex")["result"], "partial", "{v}");
-    assert_eq!(by_client("codex")["delivered"][0]["kind"], "command", "{v}");
+    let delivered = by_client("codex")["delivered"].as_array().unwrap();
+    assert!(delivered.iter().any(|p| p["kind"] == "command"), "{v}");
+    assert!(
+        delivered
+            .iter()
+            .any(|p| p["kind"] == "mcp_server" && p["key"] == "writing-lint"),
+        "{v}"
+    );
     assert_eq!(
         by_client("codex")["skipped"][0]["reason"],
         "installed_alone"
@@ -843,12 +850,15 @@ fn plugins_tarball(sha: &str, proofread_body: &str) -> Vec<u8> {
             "plugins/hooky/hooks/hooks.json",
             json!({"hooks": {"PreToolUse": [
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo checking"}]}
+            ], "Notification": [
+                {"hooks": [{"type": "command", "command": "echo notified"}]}
             ]}})
             .to_string(),
         ),
         (
             "plugins/hooky/.mcp.json",
-            json!({"mcpServers": {"tidy": {"command": "npx", "args": ["-y", "tidy-mcp"]}}})
+            json!({"mcpServers": {"tidy": {"command": "npx", "args": ["-y", "tidy-mcp"],
+                "env": {"TIDY_TOKEN": "${TIDY_TOKEN}"}}}})
                 .to_string(),
         ),
         (
@@ -956,7 +966,8 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     let clients = v["results"][0]["clients"].as_array().unwrap();
     let of = |c: &str| clients.iter().find(|x| x["client"] == c).unwrap().clone();
     assert_eq!(of("claude-code")["result"], "up_to_date", "{v}");
-    assert_eq!(of("codex")["result"], "partial", "{v}");
+    // Everything the plugin has now reaches Codex, its MCP server too.
+    assert_eq!(of("codex")["result"], "installed", "{v}");
 
     // A plan for a plugin with a hook and an MCP server, with Cursor present
     // (its skills are delivered).
@@ -968,7 +979,14 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         0,
     );
     let claude = &v["plan"]["clients"][0];
-    assert_eq!(claude["runs_hooks"][0]["event"], "PreToolUse", "{v}");
+    let events: Vec<&str> = claude["runs_hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["event"].as_str().unwrap())
+        .collect();
+    assert!(events.contains(&"PreToolUse"), "{v}");
+    assert!(events.contains(&"Notification"), "{v}");
     // A language server and the other things the plugin runs are disclosed
     // (with no environment), only for Claude Code.
     assert_eq!(claude["starts_lsp"][0]["name"], "gopls", "{v}");
@@ -1165,6 +1183,7 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(claude["starts_lsp"], json!([]), "{v}");
     assert_eq!(claude["also_runs"], json!([]), "{v}");
     parts_scenario(rec, tmp_path, &mut server);
+    config_scenario(rec, tmp_path);
     rec.market_origin = None;
 }
 
@@ -1292,6 +1311,124 @@ fn parts_scenario(rec: &mut Recorder, tmp_path: &Path, _server: &mut mockito::Se
         fs::read_to_string(home.join(".cursor/agents/reviewer.md")).unwrap(),
         mine
     );
+}
+
+/// MCP servers and hooks written into Codex, Cursor and Gemini CLI config
+/// files: a plan, an install with a clash (the user's own Cursor entry), the
+/// inventory, and a restore that leaves every config file as it was.
+fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
+    let hooky = format!("market:{MARKET_REPO}:plugin:hooky");
+    let home = new_home(tmp_path, "plugin-config");
+    for c in [".claude", ".codex", ".cursor", ".gemini"] {
+        fs::create_dir_all(home.join(c)).unwrap();
+    }
+    let config_files = [
+        (
+            ".codex/config.toml",
+            "model = \"x\"\n\n[mcp_servers.tidy-user]\ncommand = \"mine\"\n",
+        ),
+        (
+            ".cursor/mcp.json",
+            "{\n  \"mcpServers\": {\n    \"hooky-tidy\": {\"command\": \"mine\"}\n  }\n}\n",
+        ),
+        (".gemini/settings.json", "{\n  \"theme\": \"dark\"\n}\n"),
+    ];
+    for (rel, text) in config_files {
+        write(&home.join(rel), text);
+    }
+    let (code, out, err) = rec.run(&home, &["market", "add", MARKET_REPO, "--json"]);
+    assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
+
+    let v = rec.capture(
+        &home,
+        "market-plan-config.json",
+        &["market", "plan", &hooky, "--json"],
+        0,
+    );
+    let client = |v: &Value, c: &str| -> Value {
+        v["plan"]["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["client"] == c)
+            .unwrap_or_else(|| panic!("no client {c}: {v}"))
+            .clone()
+    };
+    let part = |c: &Value, kind: &str, name: &str| -> Value {
+        c["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["name"] == name)
+            .unwrap_or_else(|| panic!("no part {kind} {name}: {c}"))
+            .clone()
+    };
+    let codex = client(&v, "codex");
+    assert_eq!(codex["starts_mcp"][0]["name"], "hooky-tidy", "{codex}");
+    let hook = part(&codex, "hook", "Notification");
+    assert_eq!(hook["delivery"], "skipped", "{hook}");
+    assert_eq!(hook["reason"], "no_client_support", "{hook}");
+    let cursor = client(&v, "cursor");
+    let mcp = part(&cursor, "mcp_server", "tidy");
+    assert_eq!(mcp["delivery"], "skipped", "{mcp}");
+    assert_eq!(mcp["reason"], "name_taken", "{mcp}");
+    assert_eq!(mcp["key"], "hooky-tidy", "{mcp}");
+    let hook = part(&cursor, "hook", "PreToolUse");
+    assert_eq!(hook["delivery"], "skipped", "{hook}");
+    assert_eq!(hook["reason"], "no_hook_file", "{hook}");
+    let gemini = client(&v, "gemini-cli");
+    let hook = part(&gemini, "hook", "PreToolUse");
+    assert_eq!(hook["delivery"], "skipped", "{hook}");
+    assert_eq!(hook["reason"], "not_yet", "{hook}");
+
+    let v = rec.capture(
+        &home,
+        "market-install-plugin-config.json",
+        &["market", "install", &hooky, "--json", "--accept-findings"],
+        0,
+    );
+    let clients = v["results"][0]["clients"].as_array().unwrap();
+    let of = |c: &str| clients.iter().find(|x| x["client"] == c).unwrap().clone();
+    assert_eq!(of("codex")["result"], "partial", "{v}");
+    let toml = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(toml.contains("hooky-tidy"), "{toml}");
+
+    let v = rec.capture(
+        &home,
+        "inventory-market-plugin-config.json",
+        &["inventory", "--json"],
+        0,
+    );
+    let items = v["items"].as_array().unwrap();
+    assert!(
+        items.iter().all(|i| !(i["kind"] == "mcp"
+            && i["id"] != "mcp:cursor:hooky-tidy"
+            && i["name"] == "hooky-tidy")),
+        "{v}"
+    );
+    // The user's own Cursor entry (the clash) and Codex entry are still listed.
+    assert!(
+        items.iter().any(|i| i["id"] == "mcp:cursor:hooky-tidy"),
+        "{v}"
+    );
+    assert!(
+        items.iter().any(|i| i["id"] == "mcp:codex:tidy-user"),
+        "{v}"
+    );
+    assert!(
+        items
+            .iter()
+            .filter(|i| i["kind"] == "mcp")
+            .all(|i| i["paid_only"] == true),
+        "{v}"
+    );
+
+    // Restore puts every config file back byte for byte.
+    let (code, out, err) = rec.run(&home, &["local", "restore", "--json"]);
+    assert_eq!(code, 0, "{}{err}", String::from_utf8_lossy(&out));
+    for (rel, text) in config_files {
+        assert_eq!(fs::read_to_string(home.join(rel)).unwrap(), text, "{rel}");
+    }
 }
 
 fn row_plugin_key(name: &str) -> String {

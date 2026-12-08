@@ -495,6 +495,35 @@
   },
   {
     "argv": [
+      "market",
+      "plan",
+      "market:scenery-fixtures/market-demo:plugin:hooky",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "market-plan-config.json"
+  },
+  {
+    "argv": [
+      "market",
+      "install",
+      "market:scenery-fixtures/market-demo:plugin:hooky",
+      "--json",
+      "--accept-findings"
+    ],
+    "exit": 0,
+    "file": "market-install-plugin-config.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-market-plugin-config.json"
+  },
+  {
+    "argv": [
       "local",
       "manage",
       "--from",

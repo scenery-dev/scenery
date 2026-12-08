@@ -2,7 +2,7 @@
   "items": [
     {
       "check": {
-        "files_checked": 12,
+        "files_checked": 15,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",
@@ -26,6 +26,15 @@
               "kind": "skill",
               "name": "proofread",
               "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "writing-lint",
+              "kind": "mcp_server",
+              "name": "lint",
+              "note": null,
+              "path": "~/.codex/config.toml",
               "reason": null
             },
             {
@@ -66,14 +75,8 @@
           ],
           "enabled": true,
           "path": "~/.codex",
-          "result": "partial",
-          "skipped": [
-            {
-              "kind": "mcp_server",
-              "name": "lint",
-              "reason": "not_yet"
-            }
-          ]
+          "result": "installed",
+          "skipped": []
         },
         {
           "client": "cursor",
@@ -83,6 +86,15 @@
               "kind": "skill",
               "name": "proofread",
               "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "writing-lint",
+              "kind": "mcp_server",
+              "name": "lint",
+              "note": null,
+              "path": "~/.cursor/mcp.json",
               "reason": null
             },
             {
@@ -116,11 +128,6 @@
               "kind": "agent",
               "name": "reviewer",
               "reason": "name_taken"
-            },
-            {
-              "kind": "mcp_server",
-              "name": "lint",
-              "reason": "not_yet"
             }
           ]
         },
@@ -132,6 +139,15 @@
               "kind": "skill",
               "name": "proofread",
               "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "writing-lint",
+              "kind": "mcp_server",
+              "name": "lint",
+              "note": null,
+              "path": "~/.gemini/settings.json",
               "reason": null
             },
             {
@@ -159,17 +175,11 @@
           ],
           "enabled": true,
           "path": "~/.gemini",
-          "result": "partial",
-          "skipped": [
-            {
-              "kind": "mcp_server",
-              "name": "lint",
-              "reason": "not_yet"
-            }
-          ]
+          "result": "installed",
+          "skipped": []
         }
       ],
-      "content_hash": "74883f4364ac9b1610854d3d0745f4db258f14cff5eef16f8c0e8d5ed1a3caa5",
+      "content_hash": "d6936fe05ef6f8f6bba9b74c626eec5a99108fa9b8eae66c979c2a15880584c2",
       "enabled": true,
       "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
       "kind": "plugin",

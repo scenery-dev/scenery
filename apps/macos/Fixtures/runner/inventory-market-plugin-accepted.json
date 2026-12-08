@@ -96,7 +96,7 @@
     },
     {
       "check": {
-        "files_checked": 9,
+        "files_checked": 10,
         "files_skipped": 0,
         "findings": [],
         "ruleset_version": "1",
@@ -120,6 +120,15 @@
               "kind": "skill",
               "name": "proofread",
               "note": null,
+              "reason": null
+            },
+            {
+              "delivery": "config",
+              "key": "writing-lint",
+              "kind": "mcp_server",
+              "name": "lint",
+              "note": null,
+              "path": "~/.codex/config.toml",
               "reason": null
             },
             {
@@ -160,17 +169,11 @@
           ],
           "enabled": true,
           "path": "~/.codex",
-          "result": "partial",
-          "skipped": [
-            {
-              "kind": "mcp_server",
-              "name": "lint",
-              "reason": "not_yet"
-            }
-          ]
+          "result": "installed",
+          "skipped": []
         }
       ],
-      "content_hash": "42239237ed8b7b4223bc4a4515524fb03f01bd4fe5d06c22f42285327262c00f",
+      "content_hash": "58e3e82dbb8280b3c116c6ce810d0b4c227d6e12a480a01ae85143151d5cfb78",
       "enabled": true,
       "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
       "kind": "plugin",

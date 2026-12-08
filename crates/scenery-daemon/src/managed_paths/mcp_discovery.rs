@@ -212,7 +212,7 @@ impl std::fmt::Debug for RawCheckInput {
 }
 
 /// The command (or URL, for a remote server) and args of an entry, as written.
-fn raw_check_input(value: &serde_json::Value) -> Option<RawCheckInput> {
+pub(super) fn raw_check_input(value: &serde_json::Value) -> Option<RawCheckInput> {
     let args = value
         .get("args")
         .and_then(|v| v.as_array())
@@ -300,6 +300,12 @@ fn collect_mcp_entries(
     keep_all: bool,
 ) -> Vec<McpDiscoveryItem> {
     let mut items = Vec::new();
+    // Entries a market plugin wrote belong to the plugin: they are never an
+    // MCP row of their own and never reach a paid backend.
+    let owned: std::collections::HashSet<(std::path::PathBuf, String)> =
+        super::local::market_owned_config_entries(conn)
+            .into_iter()
+            .collect();
 
     for client in clients {
         if !client.config_path.exists() {
@@ -307,6 +313,9 @@ fn collect_mcp_entries(
         }
 
         for entry in read_all_mcp_entries(client) {
+            if owned.contains(&(client.config_path.clone(), entry.key.clone())) {
+                continue;
+            }
             let scenery_entry =
                 is_scenery_mcp_key(&entry.key) || is_governed_entry(&entry.value, registry_url);
             if scenery_entry && !keep_all {

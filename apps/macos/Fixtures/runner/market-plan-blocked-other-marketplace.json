@@ -2,7 +2,7 @@
   "command": "plan",
   "plan": {
     "check": {
-      "files_checked": 11,
+      "files_checked": 12,
       "files_skipped": 0,
       "findings": [],
       "ruleset_version": "1",
@@ -24,6 +24,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "blocked"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "blocked"
           },
@@ -72,6 +79,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -108,6 +122,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "client_absent"
           },
@@ -156,6 +177,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -192,6 +220,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "client_absent"
           },
@@ -240,6 +275,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -276,6 +318,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "client_absent"
           },
@@ -324,6 +373,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -351,7 +407,7 @@
       }
     ],
     "commit": "76543210fedcba9876543210fedcba9876543210",
-    "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+    "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
     "item_id": "market:scenery-fixtures/market-demo:plugin:hooky",
     "name": "hooky",
     "repo": "scenery-fixtures/market-demo",
@@ -360,7 +416,7 @@
   "presence": "none",
   "results": [
     {
-      "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+      "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:hooky",
       "inventory_id": null,
@@ -506,18 +562,18 @@
         },
         {
           "check": {
-            "files_checked": 11,
+            "files_checked": 12,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+          "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
           "contents": {
             "agents": 0,
             "commands": 0,
-            "hooks": 1,
+            "hooks": 2,
             "lsp_servers": 1,
             "mcp_servers": 1,
             "skills": 1

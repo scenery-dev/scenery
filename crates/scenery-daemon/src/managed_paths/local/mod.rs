@@ -100,11 +100,11 @@ pub use market_install::{
     uninstall_market_skill, update_market_skill, valid_name, MarketInstall, MarketInstallRequest,
 };
 pub use market_plugin::{
-    install_market_plugin, live_trees, market_marketplaces, market_owned_paths,
-    market_plugin_installs, market_plugin_row_ids, missing_clients, missing_clients_with,
-    plan_inputs, plan_store_root, set_market_plugin_enabled, uninstall_market_plugin,
-    update_market_plugin, LivePart, LiveTrees, MarketPluginInstall, PartState, PlanInputs,
-    PluginRequest,
+    install_market_plugin, live_config, live_trees, market_marketplaces,
+    market_owned_config_entries, market_owned_paths, market_plugin_installs, market_plugin_row_ids,
+    missing_clients, missing_clients_with, plan_inputs, plan_store_root, set_market_plugin_enabled,
+    uninstall_market_plugin, update_market_plugin, LiveConfig, LivePart, LiveTrees,
+    MarketPluginInstall, PartState, PlanInputs, PluginRequest,
 };
 use paths::mask;
 pub use record::MarketProvenance;

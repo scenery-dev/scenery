@@ -15,6 +15,15 @@
           "client": "codex",
           "delivered": [
             {
+              "delivery": "config",
+              "key": "writing-lint",
+              "kind": "mcp_server",
+              "name": "lint",
+              "note": null,
+              "path": "~/.codex/config.toml",
+              "reason": null
+            },
+            {
               "delivery": "translated",
               "kind": "command",
               "losses": [
@@ -32,7 +41,7 @@
               "reason": null
             }
           ],
-          "message": "Installed in Codex; 2 parts were not added.",
+          "message": "Installed in Codex; 1 part was not added.",
           "reason": null,
           "result": "partial",
           "skipped": [
@@ -42,13 +51,6 @@
               "name": "proofread",
               "note": null,
               "reason": "installed_alone"
-            },
-            {
-              "delivery": "skipped",
-              "kind": "mcp_server",
-              "name": "lint",
-              "note": null,
-              "reason": "not_yet"
             }
           ]
         },

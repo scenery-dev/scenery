@@ -82,17 +82,24 @@
             "reason": null
           },
           {
-            "delivery": "skipped",
+            "delivery": "config",
+            "key": "writing-lint",
             "kind": "mcp_server",
             "name": "lint",
             "note": null,
-            "reason": "not_yet"
+            "path": "~/.codex/config.toml",
+            "reason": null
           }
         ],
         "present": true,
         "runs_hooks": [],
         "starts_lsp": [],
-        "starts_mcp": [],
+        "starts_mcp": [
+          {
+            "command": "npx -y lint-mcp",
+            "name": "writing-lint"
+          }
+        ],
         "summary": "some_parts"
       },
       {

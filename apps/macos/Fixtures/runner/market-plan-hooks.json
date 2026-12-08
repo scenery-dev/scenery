@@ -2,7 +2,7 @@
   "command": "plan",
   "plan": {
     "check": {
-      "files_checked": 11,
+      "files_checked": 12,
       "files_skipped": 0,
       "findings": [],
       "ruleset_version": "1",
@@ -36,6 +36,13 @@
           {
             "delivery": "native",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": null
+          },
+          {
+            "delivery": "native",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": null
@@ -57,6 +64,12 @@
         ],
         "present": true,
         "runs_hooks": [
+          {
+            "commands": [
+              "echo notified"
+            ],
+            "event": "Notification"
+          },
           {
             "commands": [
               "echo checking"
@@ -95,16 +108,26 @@
           {
             "delivery": "skipped",
             "kind": "hook",
-            "name": "PreToolUse",
-            "note": null,
-            "reason": "not_yet"
+            "name": "Notification",
+            "note": "Codex has no Notification event",
+            "reason": "no_client_support"
           },
           {
-            "delivery": "skipped",
+            "delivery": "config",
+            "kind": "hook",
+            "name": "PreToolUse",
+            "note": null,
+            "path": "~/.codex/hooks.json",
+            "reason": null
+          },
+          {
+            "delivery": "config",
+            "key": "hooky-tidy",
             "kind": "mcp_server",
             "name": "tidy",
             "note": null,
-            "reason": "not_yet"
+            "path": "~/.codex/config.toml",
+            "reason": null
           },
           {
             "delivery": "skipped",
@@ -115,9 +138,21 @@
           }
         ],
         "present": true,
-        "runs_hooks": [],
+        "runs_hooks": [
+          {
+            "commands": [
+              "echo checking"
+            ],
+            "event": "PreToolUse"
+          }
+        ],
         "starts_lsp": [],
-        "starts_mcp": [],
+        "starts_mcp": [
+          {
+            "command": "npx -y tidy-mcp",
+            "name": "hooky-tidy"
+          }
+        ],
         "summary": "some_parts"
       },
       {
@@ -137,16 +172,25 @@
           {
             "delivery": "skipped",
             "kind": "hook",
-            "name": "PreToolUse",
-            "note": null,
-            "reason": "not_yet"
+            "name": "Notification",
+            "note": "the plugin ships no Cursor hook file",
+            "reason": "no_hook_file"
           },
           {
             "delivery": "skipped",
+            "kind": "hook",
+            "name": "PreToolUse",
+            "note": "the plugin ships no Cursor hook file",
+            "reason": "no_hook_file"
+          },
+          {
+            "delivery": "config",
+            "key": "hooky-tidy",
             "kind": "mcp_server",
             "name": "tidy",
             "note": null,
-            "reason": "not_yet"
+            "path": "~/.cursor/mcp.json",
+            "reason": null
           },
           {
             "delivery": "skipped",
@@ -159,7 +203,12 @@
         "present": true,
         "runs_hooks": [],
         "starts_lsp": [],
-        "starts_mcp": [],
+        "starts_mcp": [
+          {
+            "command": "npx -y tidy-mcp",
+            "name": "hooky-tidy"
+          }
+        ],
         "summary": "some_parts"
       },
       {
@@ -173,6 +222,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "client_absent"
           },
@@ -221,6 +277,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -257,6 +320,13 @@
             "delivery": "skipped",
             "kind": "skill",
             "name": "tidy",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
+            "name": "Notification",
             "note": null,
             "reason": "client_absent"
           },
@@ -305,6 +375,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -347,6 +424,13 @@
           {
             "delivery": "skipped",
             "kind": "hook",
+            "name": "Notification",
+            "note": null,
+            "reason": "client_absent"
+          },
+          {
+            "delivery": "skipped",
+            "kind": "hook",
             "name": "PreToolUse",
             "note": null,
             "reason": "client_absent"
@@ -374,7 +458,7 @@
       }
     ],
     "commit": "fedcba9876543210fedcba9876543210fedcba98",
-    "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+    "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
     "item_id": "market:scenery-fixtures/market-demo:plugin:hooky",
     "name": "hooky",
     "repo": "scenery-fixtures/market-demo",
@@ -383,7 +467,7 @@
   "presence": "free_mode",
   "results": [
     {
-      "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+      "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:hooky",
       "inventory_id": null,
@@ -545,18 +629,18 @@
         },
         {
           "check": {
-            "files_checked": 11,
+            "files_checked": 12,
             "files_skipped": 0,
             "findings": [],
             "ruleset_version": "1",
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "54b8a166efc07c756109f57011f7a96384e0694e3a1badb8ba4ce2f2ffaf95ea",
+          "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
           "contents": {
             "agents": 0,
             "commands": 0,
-            "hooks": 1,
+            "hooks": 2,
             "lsp_servers": 1,
             "mcp_servers": 1,
             "skills": 1
