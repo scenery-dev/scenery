@@ -468,7 +468,7 @@ struct PluginPlanTests {
                 [ClientResult(client: .codex, result: "partial", reason: nil, message: "", skipped: [part])])[0].detail
         }
         #expect(detail("mcp_server", "s", "config_unusable", key: "p-s", path: "~/.codex/config.toml")
-                == ["MCP server p-s: Scenery cannot edit ~/.codex/config.toml without risking its contents, so it is not added"])
+                == ["MCP server p-s: Scenery cannot change ~/.codex/config.toml without rewriting it, so it is not added"])
         #expect(detail("mcp_server", "s", "client_settings", key: "p-s")
                 == ["MCP server p-s: your settings for this client keep it from running, so it is not added"])
         #expect(detail("hook", "Stop", "variables", note: "uses ${CLAUDE_PLUGIN_DATA}")
@@ -495,8 +495,7 @@ struct PluginPlanTests {
         let gemini = try #require(lines.first { $0.id == .geminiCli })
         #expect(flat(gemini.delivered) == ["MCP server hooky-tidy: ~/.gemini/settings.json"])
         let cursor = try #require(lines.first { $0.id == .cursor })
-        // The inventory lists a skipped part without its key, so the server's own name is used.
-        #expect(cursor.detail.contains("tidy: you already have one with this name; Scenery leaves it as it is"))
+        #expect(cursor.detail.contains("hooky-tidy: you already have one with this name; Scenery leaves it as it is"))
         #expect(cursor.detail.contains("Hooks: the plugin has no hook file for this client"))
     }
 
@@ -506,5 +505,46 @@ struct PluginPlanTests {
             PartPlan.self, from: Data(#"{"kind":"mcp_server","name":"x","delivery":"config","reason":null,"note":null,"path":"~/a"}"#.utf8))
         #expect(part.key == nil)
         #expect(flat(PluginCardPresenter.deliveredLines([part])) == ["MCP server x: ~/a"])
+    }
+}
+
+extension PluginPlanTests {
+    @Test func not_for_this_client_and_no_hook_file_read_differently_and_once_each() {
+        let parts = [
+            PartPlan(kind: "hook", name: "A", delivery: "skipped", reason: "no_hook_file", note: nil),
+            PartPlan(kind: "hook", name: "B", delivery: "skipped", reason: "no_hook_file", note: nil),
+            PartPlan(kind: "hook", name: "C", delivery: "skipped", reason: "not_for_this_client", note: nil),
+            PartPlan(kind: "hook", name: "D", delivery: "skipped", reason: "not_for_this_client", note: nil),
+        ]
+        let line = PluginCardPresenter.resultLines(
+            [ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: parts)])[0]
+        #expect(line.detail == ["Hooks: the plugin has no hook file for this client",
+                                "Hooks: the plugin leaves it out for this client"])
+    }
+
+    @Test func a_config_part_without_a_path_shows_no_internal_word() {
+        let part = PartPlan(kind: "mcp_server", name: "s", delivery: "config", reason: nil, note: nil, key: "p-s")
+        let d = PluginCardPresenter.deliveredLines([part])
+        #expect(d.count == 1 && d[0].note == nil && d[0].text == "MCP server p-s")
+        #expect(!d[0].headline.contains("config"))
+    }
+
+    @Test func installed_page_skip_lines_match_the_card_and_keep_the_notes() throws {
+        let inv = try Fixtures.inventory("inventory-market-plugin-config.json")
+        let clients = try #require(inv.items.first { $0.kind == .plugin }?.clients)
+        let lines = PluginCardPresenter.installedLines(clients)
+        let cursor = try #require(lines.first { $0.id == .cursor })
+        #expect(cursor.detail.contains("hooky-tidy: you already have one with this name; Scenery leaves it as it is"))
+        let codex = try #require(lines.first { $0.id == .codex })
+        #expect(codex.detail.contains("Hooks: this client has no such feature (Codex has no Notification event)"))
+        let gemini = try #require(lines.first { $0.id == .geminiCli })
+        #expect(gemini.detail.contains("Hooks: not yet in this client (Gemini's hook file for extensions is not documented yet)"))
+        // The card and the installed page say the same for the same client.
+        let plan = PluginCardPresenter.planLines(try #require(try Fixtures.market("market-plan-config.json").report.plan))
+        for id in [ClientID.codex, .cursor, .geminiCli] {
+            let onCard = try #require(plan.first { $0.id == id }).detail
+            let installed = try #require(lines.first { $0.id == id }).detail
+            #expect(Set(installed) == Set(onCard), "\(id)")
+        }
     }
 }

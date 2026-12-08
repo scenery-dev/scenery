@@ -297,7 +297,7 @@ public enum PluginCardPresenter {
             case "config":
                 let path = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty
                 let key: CopyKey? = p.kind == "mcp_server" ? .partConfigMcp : p.kind == "hook" ? .partConfigHook : nil
-                out.append(DeliveredPart(kind: kind, name: p.key ?? p.name, path: path, note: path == nil ? p.delivery : nil,
+                out.append(DeliveredPart(kind: kind, name: p.key ?? p.name, path: path, note: nil,
                                          losses: p.losses.flatMap(lossTexts), configKey: key))
             case "translated":
                 let path = p.path?.trimmingCharacters(in: .whitespaces).nilIfEmpty

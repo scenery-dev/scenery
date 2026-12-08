@@ -58,7 +58,7 @@ struct CopyTests {
             (.lossShellRuns, "Its shell lines run in this client after it asks, whatever tool limits it had"),
             (.toolListBuiltInOnly, "it can use only this client's built-in tools"),
             (.partConfigMcp, "MCP server %@: %@"), (.partConfigHook, "Hook %@: %@"),
-            (.partConfigUnusable, "%@: Scenery cannot edit %@ without risking its contents, so it is not added"),
+            (.partConfigUnusable, "%@: Scenery cannot change %@ without rewriting it, so it is not added"),
             (.partClientSettings, "%@: your settings for this client keep it from running, so it is not added"),
             (.partVariables, "%@: it uses settings this client cannot fill in, so it is not added"),
             (.partNoHookFile, "Hooks: the plugin has no hook file for this client"),

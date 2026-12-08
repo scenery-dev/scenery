@@ -518,7 +518,7 @@ public enum Copy {
         case .partGeminiSyntax: return "%@: it contains text Gemini CLI would run or read as a file, so it is not added"
         case .partConfigMcp: return "MCP server %@: %@"
         case .partConfigHook: return "Hook %@: %@"
-        case .partConfigUnusable: return "%@: Scenery cannot edit %@ without risking its contents, so it is not added"
+        case .partConfigUnusable: return "%@: Scenery cannot change %@ without rewriting it, so it is not added"
         case .partClientSettings: return "%@: your settings for this client keep it from running, so it is not added"
         case .partVariables: return "%@: it uses settings this client cannot fill in, so it is not added"
         case .partNoHookFile: return "Hooks: the plugin has no hook file for this client"

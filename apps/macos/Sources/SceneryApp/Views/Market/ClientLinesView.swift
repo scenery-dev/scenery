@@ -41,15 +41,16 @@ private struct ClientLineRow: View {
                     .font(Theme.Font.small)
                     .foregroundColor(line.muted ? Theme.textMuted : Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                // Warnings first (what would run), then what was written, then what was left out.
+                ForEach(Array(line.disclosures.enumerated()), id: \.offset) { _, disclosure in
+                    DisclosureView(disclosure: disclosure)
+                }
                 deliveredBlock
                 ForEach(Array(line.detail.enumerated()), id: \.offset) { _, text in
                     Text(text)
                         .font(Theme.Font.meta)
                         .foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(Array(line.disclosures.enumerated()), id: \.offset) { _, disclosure in
-                    DisclosureView(disclosure: disclosure)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,6 +95,9 @@ extension ClientLineRow {
                                 .padding(.leading, 12)
                         }
                     }
+                    // One spoken item: kind and name, the file, then each loss.
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(([part.text] + part.losses).joined(separator: ". "))
                 }
                 if parts.count > Self.visibleParts {
                     Button { showAll.toggle() } label: {
@@ -140,5 +144,8 @@ private struct DisclosureView: View {
                     .padding(.leading, 18)
             }
         }
+        // One spoken item: the headline, then every command or server line under it.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(([disclosure.headline] + disclosure.lines).joined(separator: ". "))
     }
 }
