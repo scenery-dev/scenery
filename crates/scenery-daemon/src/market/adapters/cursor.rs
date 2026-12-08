@@ -95,6 +95,12 @@ impl PartsClient for CursorParts {
         vec![mcp_json(home), hooks_json(home)]
     }
 
+    /// Cursor requires `version: 1` in a hooks file (checked 2026-12-07 on
+    /// the hooks page); a file Scenery creates gets it, one that exists never.
+    fn created_file_seed(&self, home: &Path, file: &Path) -> Option<(&'static str, Value)> {
+        (file == hooks_json(home)).then(|| ("version", json!(1)))
+    }
+
     fn mcp(&self, home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
         cursor_mcp(home, plugin, def, root)
     }
@@ -407,13 +413,7 @@ fn cursor_command(command: &str, root: &str) -> Result<String, (SkipReason, Stri
     Ok(out)
 }
 
-fn cursor_event(
-    home: &Path,
-    event: &str,
-    defs: &[&Value],
-    root: &str,
-    seed: bool,
-) -> ConfigTranslation {
+fn cursor_event(home: &Path, event: &str, defs: &[&Value], root: &str) -> ConfigTranslation {
     if !CURSOR_HOOK_EVENTS.contains(&event) {
         return skip(
             SkipReason::NoClientSupport,
@@ -497,13 +497,6 @@ fn cursor_event(
             ),
         );
     }
-    if seed {
-        outs.push(ConfigOut::Member {
-            file: hooks_json(home),
-            path: vec!["version".into()],
-            value: json!(1),
-        });
-    }
     let mut other = not_carried;
     other.sort();
     other.extend(dropped);
@@ -556,8 +549,6 @@ pub fn cursor_hooks(
             })
             .collect();
     }
-    // `version: 1` seeds a file Scenery creates; a file the user has is theirs.
-    let seed = fs::symlink_metadata(hooks_json(home)).is_err();
     let mut events: Vec<(String, Vec<&Value>)> = Vec::new();
     let mut out = Vec::new();
     for s in sources {
@@ -586,7 +577,7 @@ pub fn cursor_hooks(
     }
     for (event, defs) in events {
         let commands = commands_of(&defs);
-        let t = cursor_event(home, &event, &defs, root, seed);
+        let t = cursor_event(home, &event, &defs, root);
         out.push((event, t, commands));
     }
     out

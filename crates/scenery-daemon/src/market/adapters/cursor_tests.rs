@@ -1052,7 +1052,110 @@ mod config_parts_cursor {
         assert_eq!(read(&h, ".cursor/hooks.json"), installed);
         remove(&h, &mut rec, &mut ledger);
         assert!(!h.path().join(".cursor/hooks.json").exists());
-        assert!(ledger.seeded_version.is_empty() && ledger.seeds.is_empty());
+        assert!(ledger.seeded_version.is_empty());
+    }
+
+    /// Install one more plugin into the same ledger (one ledger per client).
+    fn install_more(
+        h: &tempfile::TempDir,
+        d: &PluginDescription,
+        ledger: &mut CreatedLedger,
+    ) -> ClientRecord {
+        let p = plan(h, d);
+        let outs = translate_config(&CURSOR, h.path(), d, &p, STORE);
+        let mut rec = record();
+        apply_config(
+            &ConfigCtx {
+                home: h.path(),
+                key: KEY,
+                hooks: &ConfigHooks::real(),
+            },
+            &CURSOR,
+            &p,
+            &outs,
+            &mut rec,
+            ledger,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        rec
+    }
+
+    fn toggle(h: &tempfile::TempDir, rec: &mut ClientRecord, ledger: &mut CreatedLedger, on: bool) {
+        crate::market::adapters::config_parts::set_config_enabled(
+            h.path(),
+            &CURSOR,
+            KEY,
+            &[],
+            rec,
+            ledger,
+            &mut |_, _| Ok(()),
+            &mut Vec::new(),
+            on,
+        )
+        .unwrap();
+    }
+
+    fn two_plugins() -> (PluginDescription, PluginDescription) {
+        let mk = |c: &str| {
+            desc(
+                Vec::new(),
+                cursor_src(json!({"stop": [{"command": c}]})),
+                &[],
+            )
+        };
+        (mk("echo a"), mk("echo b"))
+    }
+
+    #[test]
+    fn creator_leaves_while_the_other_plugin_is_off_and_turn_on_still_seeds_the_version() {
+        let h = home();
+        let (da, db) = two_plugins();
+        let (_, mut a, mut ledger) = install(&h, &da);
+        let mut b = install_more(&h, &db, &mut ledger);
+        toggle(&h, &mut b, &mut ledger, false);
+        remove(&h, &mut a, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        toggle(&h, &mut b, &mut ledger, true);
+        let v: Value = serde_json::from_str(&read(&h, ".cursor/hooks.json")).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["hooks"]["stop"][0]["command"], "echo b");
+        remove(&h, &mut b, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        assert_eq!(ledger, CreatedLedger::default());
+    }
+
+    #[test]
+    fn creator_leaves_while_the_other_plugin_is_on_and_the_last_one_removes_file_and_seed() {
+        let h = home();
+        let (da, db) = two_plugins();
+        let (_, mut a, mut ledger) = install(&h, &da);
+        let mut b = install_more(&h, &db, &mut ledger);
+        remove(&h, &mut a, &mut ledger);
+        let v: Value = serde_json::from_str(&read(&h, ".cursor/hooks.json")).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["hooks"]["stop"], json!([{"command": "echo b"}]));
+        // The ledger belongs to the client, not to the creating plugin, so the
+        // last plugin out still finds the file and the seed recorded.
+        remove(&h, &mut b, &mut ledger);
+        assert!(!h.path().join(".cursor/hooks.json").exists());
+        assert_eq!(ledger, CreatedLedger::default());
+    }
+
+    #[test]
+    fn a_users_hooks_file_never_gets_a_version_and_is_never_deleted() {
+        let h = home();
+        fs::create_dir_all(h.path().join(".cursor")).unwrap();
+        let user = "{\n  \"hooks\": {}\n}\n";
+        fs::write(h.path().join(".cursor/hooks.json"), user).unwrap();
+        let (da, _) = two_plugins();
+        let (_, mut a, mut ledger) = install(&h, &da);
+        toggle(&h, &mut a, &mut ledger, false);
+        toggle(&h, &mut a, &mut ledger, true);
+        assert!(!read(&h, ".cursor/hooks.json").contains("version"));
+        remove(&h, &mut a, &mut ledger);
+        assert_eq!(read(&h, ".cursor/hooks.json"), user);
+        assert_eq!(ledger, CreatedLedger::default());
     }
 
     #[test]

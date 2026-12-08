@@ -428,9 +428,7 @@ fn strs(p: &[String]) -> Vec<&str> {
 /// The `(file, entry name)` an out writes, when it is a named entry.
 fn out_name(out: &ConfigOut) -> Option<(&Path, &str)> {
     match out {
-        ConfigOut::Member { file, path, .. } if !(path.len() == 1 && path[0] == "version") => {
-            path.last().map(|k| (file.as_path(), k.as_str()))
-        }
+        ConfigOut::Member { file, path, .. } => path.last().map(|k| (file.as_path(), k.as_str())),
         ConfigOut::Table { file, table, .. } => table.last().map(|k| (file.as_path(), k.as_str())),
         _ => None,
     }
@@ -450,17 +448,11 @@ fn check_out(
     }
     let unusable = |m: String| Clash::Unusable(m);
     match out {
-        ConfigOut::Member { file, path, .. } => {
-            // A registry `version` seed is not a name to take.
-            if path.len() == 1 && path[0] == "version" {
-                return Ok(());
-            }
-            match read_member(file, &strs(path)) {
-                Err(e) => Err(unusable(e.message(&lbl))),
-                Ok(Some(_)) if !own.contains(&(s(file), path.clone())) => Err(Clash::Taken),
-                Ok(_) => Ok(()),
-            }
-        }
+        ConfigOut::Member { file, path, .. } => match read_member(file, &strs(path)) {
+            Err(e) => Err(unusable(e.message(&lbl))),
+            Ok(Some(_)) if !own.contains(&(s(file), path.clone())) => Err(Clash::Taken),
+            Ok(_) => Ok(()),
+        },
         ConfigOut::Element { file, path, .. } => elements_at(file, &strs(path))
             .map(|_| ())
             .map_err(|e| unusable(e.message(&lbl))),
@@ -757,8 +749,6 @@ struct Group {
     edits: Vec<ConfigEdit>,
     /// The tables of this file's one TOML block (same order as in its edit).
     tables: Vec<(Vec<String>, toml_edit::Table)>,
-    /// A registry `version` to seed once the first edit is in.
-    seed: Option<Value>,
 }
 
 fn new_edit(file: &Path, part: Option<String>, op: EditOp) -> ConfigEdit {
@@ -783,7 +773,6 @@ fn groups_of(items: &[Item]) -> Vec<Group> {
                     file: it.file.clone(),
                     edits: Vec::new(),
                     tables: Vec::new(),
-                    seed: None,
                 });
                 gs.len() - 1
             }
@@ -791,19 +780,15 @@ fn groups_of(items: &[Item]) -> Vec<Group> {
         let g = &mut gs[gi];
         match &it.out {
             ConfigOut::Member { path, value, .. } => {
-                if path.len() == 1 && path[0] == "version" {
-                    g.seed = Some(value.clone());
-                } else {
-                    g.edits.push(new_edit(
-                        &it.file,
-                        Some(it.tag.clone()),
-                        EditOp::InsertMember {
-                            path: path.clone(),
-                            value: value.clone(),
-                            created_parents: 0,
-                        },
-                    ));
-                }
+                g.edits.push(new_edit(
+                    &it.file,
+                    Some(it.tag.clone()),
+                    EditOp::InsertMember {
+                        path: path.clone(),
+                        value: value.clone(),
+                        created_parents: 0,
+                    },
+                ));
             }
             ConfigOut::Element { path, value, .. } => g.edits.push(new_edit(
                 &it.file,
@@ -1167,9 +1152,49 @@ fn put_edit(
         prepare_json(home, &mut rec.edits[idx], ledger)?;
         save(rec, ledger).map_err(to_wr)?;
         do_json(home, &mut rec.edits[idx], ledger)?;
+        seed_created_file(home, rec, idx, ledger, save);
     }
     rec.edits[idx].written = true;
     save(rec, ledger).map_err(to_wr)
+}
+
+/// A JSON file this edit just created gets the member its client requires
+/// (Cursor: `version: 1`), recorded in the ledger first so it goes with the
+/// file; a file that already existed never gets one. Best effort: the edit
+/// itself is already in.
+fn seed_created_file(
+    home: &Path,
+    rec: &mut ClientRecord,
+    idx: usize,
+    ledger: &mut CreatedLedger,
+    save: Save,
+) {
+    let ed = &rec.edits[idx];
+    if !ed.created_file {
+        return;
+    }
+    let file = PathBuf::from(&ed.file);
+    let Some((name, value)) =
+        super::parts_client(rec.client).and_then(|c| c.created_file_seed(home, &file))
+    else {
+        return;
+    };
+    if !matches!(read_member(&file, &[name]), Ok(None)) {
+        return;
+    }
+    ledger.seeded_version.insert(s(&file));
+    if save(rec, ledger).is_err() {
+        return;
+    }
+    let _ = edit_file(
+        &file,
+        &MemberEdit::Insert {
+            path: &[name],
+            value: &value,
+        },
+        false,
+        &|_| {},
+    );
 }
 
 fn mark_taken(rec: &mut ClientRecord, parts: &BTreeMap<String, PartPlan>, tag: &str) {
@@ -1335,22 +1360,6 @@ fn apply_groups(
                 StepHook::Go => {}
                 StepHook::Fail => return Err(failed(format!("Injected failure after edit {i}."))),
                 StepHook::Crash => return Err(ApplyError::Crash),
-            }
-        }
-        if let Some(v) = &g.seed {
-            if pos > base && matches!(read_member(&g.file, &["version"]), Ok(None)) {
-                ledger.seeded_version.insert(s(&g.file));
-                ledger.seeds.insert(s(&g.file), v.clone());
-                save(rec, ledger).map_err(|e| failed(save_err(e)))?;
-                let _ = edit_file(
-                    &g.file,
-                    &MemberEdit::Insert {
-                        path: &["version"],
-                        value: v,
-                    },
-                    false,
-                    &|_| {},
-                );
             }
         }
     }
@@ -1807,9 +1816,6 @@ pub fn remove_config(
         set_aside,
         &mut errors,
     );
-    // A seed is only for a file some edit of the record still names.
-    let files: BTreeSet<&String> = rec.edits.iter().map(|e| &e.file).collect();
-    ledger.seeds.retain(|f, _| files.contains(f));
     if errors.is_empty() {
         Ok(())
     } else {
@@ -2076,31 +2082,6 @@ pub fn set_config_enabled(
                 });
             }
         }
-    }
-    // A file Scenery created again gets the `"version"` it got at install.
-    let mut seeded: BTreeSet<String> = BTreeSet::new();
-    for i in &put {
-        let e = &rec.edits[*i];
-        let Some(v) = ledger.seeds.get(&e.file).cloned() else {
-            continue;
-        };
-        if !e.created_file
-            || !seeded.insert(e.file.clone())
-            || !matches!(read_member(Path::new(&e.file), &["version"]), Ok(None))
-        {
-            continue;
-        }
-        ledger.seeded_version.insert(e.file.clone());
-        save(rec, ledger).map_err(save_err)?;
-        let _ = edit_file(
-            Path::new(&rec.edits[*i].file),
-            &MemberEdit::Insert {
-                path: &["version"],
-                value: &v,
-            },
-            false,
-            &|_| {},
-        );
     }
     save(rec, ledger).map_err(|e| {
         format!("The plugin was turned on but Scenery could not save its record: {e:#}")

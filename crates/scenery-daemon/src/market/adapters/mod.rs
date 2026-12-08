@@ -579,10 +579,6 @@ pub struct CreatedLedger {
     pub members: BTreeSet<(String, Vec<String>)>,
     /// Registry files where Scenery added `"version"`.
     pub seeded_version: BTreeSet<String>,
-    /// The `"version"` Scenery seeds when it creates one of those files; kept
-    /// while the plugin is off so Turn on recreates the file as install did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub seeds: BTreeMap<String, serde_json::Value>,
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use scenery_core::safe_copy::{copy_tree, tree_fingerprint_clean, unique_token};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -44,6 +45,11 @@ pub trait PartsClient: Sync {
     /// other file). Default: none.
     fn config_files(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
+    }
+    /// A top-level member the client requires in a config file Scenery
+    /// creates (never added to a file that exists). Default: none.
+    fn created_file_seed(&self, _home: &Path, _file: &Path) -> Option<(&'static str, Value)> {
+        None
     }
     /// One MCP server; `root` is the absolute store path. Default: not yet.
     fn mcp(&self, _home: &Path, _plugin: &str, _def: &McpDef, _root: &str) -> ConfigTranslation {
