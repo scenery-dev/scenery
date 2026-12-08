@@ -4356,7 +4356,15 @@ fn an_update_that_cannot_take_out_what_it_added_keeps_it_in_the_record() {
     });
     let r = f.update_hooked("scn-proof", &hooks);
     assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
-    assert!(r.message.contains("next Scenery command"), "{}", r.message);
+    assert!(r.message.contains("next plugin command"), "{}", r.message);
+    assert_eq!(
+        r.message
+            .matches("takes the plugin out of these clients")
+            .count(),
+        1,
+        "{}",
+        r.message
+    );
     // The new entry is in the file, and the saved record names it.
     assert!(fs::read_to_string(&real_copy)
         .unwrap()
@@ -4519,4 +4527,66 @@ fn a_half_uninstalled_client_is_not_offered_finish_install() {
     assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
     assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), USER_TOML);
     assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+}
+
+#[test]
+fn restore_drops_a_client_taken_out_between_two_failing_ones() {
+    use std::os::unix::fs::symlink;
+    // Loop order is the reverse of the record: gemini fails, cursor comes
+    // out, codex fails part-way (its settings come out, hooks.json cannot).
+    let f = Fx::new(&[".codex", ".cursor", ".gemini"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let home = &f.env.home;
+    let link = |rel: &str| {
+        let p = home.join(rel);
+        let moved = home.join(format!("{rel}.real"));
+        fs::rename(&p, &moved).unwrap();
+        symlink(&moved, &p).unwrap();
+    };
+    assert!(home.join(".gemini/settings.json").exists());
+    link(".gemini/settings.json");
+    assert!(home.join(".codex/hooks.json").exists());
+    link(".codex/hooks.json");
+    let report = restore_all(&f.env.state, home);
+    assert!(
+        report
+            .results
+            .iter()
+            .any(|r| r.result == LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(installs.len(), 1);
+    let clients: Vec<ClientId> = installs[0]
+        .record
+        .clients
+        .iter()
+        .map(|c| c.client)
+        .collect();
+    assert!(
+        !clients.contains(&ClientId::Cursor),
+        "cursor was taken out and must not come back: {clients:?}"
+    );
+    assert!(clients.contains(&ClientId::GeminiCli), "{clients:?}");
+    assert!(!fs::read_to_string(home.join(".cursor/mcp.json"))
+        .unwrap_or_default()
+        .contains("scn-proof-proof-mcp"));
+}
+
+#[test]
+fn the_clean_up_sentence_is_said_once() {
+    use super::market_plugin::with_cleanup;
+    let engine = "Some entries could not be put back: x. The next plugin command takes the plugin out of these clients.";
+    let tail = "Some files of the old version could not be put back, so the next Scenery command takes the plugin out of these clients; install it again afterwards.";
+    let msg = with_cleanup(engine, tail);
+    assert_eq!(
+        msg.matches("takes the plugin out of these clients").count(),
+        1,
+        "{msg}"
+    );
+    assert!(msg.ends_with(" Install it again afterwards."), "{msg}");
+    // A plain failure still gets the whole sentence.
+    let msg = with_cleanup("Injected failure.", tail);
+    assert!(msg.starts_with("Injected failure. Some files"), "{msg}");
 }

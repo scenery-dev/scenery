@@ -2644,9 +2644,14 @@ impl PluginRestore {
                     }
                     let _ = save_plugin(ctx.conn, &item.state, &reduced);
                 }
-                if let Err(e) = r {
-                    parts_failed = true;
-                    errs.push(e);
+                match r {
+                    // Taken out: it is no longer in the record a later
+                    // failing client saves.
+                    Ok(()) => reduced.clients.retain(|x| x.client != c.client),
+                    Err(e) => {
+                        parts_failed = true;
+                        errs.push(e);
+                    }
                 }
             }
             if !parts_failed {
@@ -3366,6 +3371,26 @@ fn update_locked_plugin(
     r
 }
 
+/// `why` and the orchestrator's `tail`, with the "next command" clean-up
+/// sentence said once: when the engine's message already says it, only the
+/// part of `tail` after the first `;` (what to do afterwards) is added.
+pub(super) fn with_cleanup(why: &str, tail: &str) -> String {
+    const SAYS: [&str; 2] = ["next plugin command", "next Scenery command"];
+    if SAYS.iter().any(|s| why.contains(s)) {
+        match tail.split_once(';') {
+            Some((_, rest)) => {
+                let rest = rest.trim();
+                let mut cs = rest.chars();
+                let first = cs.next().map(|c| c.to_uppercase().to_string());
+                format!("{why} {}{}", first.unwrap_or_default(), cs.as_str())
+            }
+            None => why.to_string(),
+        }
+    } else {
+        format!("{why} {tail}")
+    }
+}
+
 enum PartsUpdateStop {
     #[cfg_attr(not(test), allow(dead_code))]
     Crash,
@@ -3682,8 +3707,9 @@ fn update_parts_clients(
             // Some old files could not go back: the record keeps `adding`, so
             // the next command takes these clients out whole and Finish
             // install adds them back.
-            let msg = format!(
-                "{why} Some files of the old version could not be put back, so the next Scenery command takes the plugin out of these clients; install it again afterwards."
+            let msg = with_cleanup(
+                &why,
+                "Some files of the old version could not be put back, so the next Scenery command takes the plugin out of these clients; install it again afterwards.",
             );
             for (client, old) in rolled {
                 let left = unplaced.iter().find(|(c, _)| *c == client);
@@ -3737,8 +3763,9 @@ fn update_parts_clients(
                 // The old copy could not go back: leave the record naming
                 // the clients, so the next command takes them and the new
                 // copy out whole. `old_keep` stays.
-                let msg = format!(
-                    "{why} The old copy of the plugin could not be put back ({e}), so the next Scenery command removes it from these clients; install it again afterwards."
+                let msg = with_cleanup(
+                    &why,
+                    &format!("The old copy of the plugin could not be put back ({e}), so the next Scenery command removes it from these clients; install it again afterwards."),
                 );
                 for (client, old) in rolled {
                     results.push(client_result(
