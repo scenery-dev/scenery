@@ -104,7 +104,7 @@ fn toml_append_then_remove_is_byte_exact() {
             assert!(a.text.contains("\r\n") && !a.text.replace("\r\n", "").contains('\n'));
         }
         let r = remove(&f, &a.text, &rec, true, &mut no_aside).unwrap();
-        assert_eq!(r, Removed::Exact);
+        assert!(r.exact && r.kept.is_empty() && r.set_aside == 0);
         assert_eq!(fs::read_to_string(&f).unwrap(), src, "pair on {src:?}");
     }
 }
@@ -225,15 +225,16 @@ fn toml_markers_dropped_removes_only_our_table() {
     )
     .unwrap();
     let r = remove(&f, &a.text, &rec, true, &mut no_aside).unwrap();
-    assert_eq!(r, Removed::ByTable { set_aside: 0 });
+    assert!(!r.exact && r.set_aside == 0 && r.kept.is_empty());
     assert_eq!(
         fs::read_to_string(&f).unwrap(),
         "model = \"x\"\n\n[mcp_servers.mine]\ncommand = \"m\"\n"
     );
     // Absent table: nothing.
+    // Deleted by the user: removed, so not kept.
     assert_eq!(
         remove(&f, &a.text, &rec, true, &mut no_aside).unwrap(),
-        Removed::Nothing
+        Removed::default()
     );
 }
 
@@ -252,7 +253,10 @@ fn toml_user_table_added_after_block_survives() {
     // The exact block is still there: one range cut.
     assert_eq!(
         remove(&f, &a.text, &rec, true, &mut no_aside).unwrap(),
-        Removed::Exact
+        Removed {
+            exact: true,
+            ..Default::default()
+        }
     );
     assert_eq!(
         fs::read_to_string(&f).unwrap(),
@@ -270,7 +274,7 @@ fn toml_user_table_added_after_block_survives() {
     fs::write(&f2, edited).unwrap();
     // A comment is not a value: nothing to set aside.
     let r = remove(&f2, &a.text, &rec, true, &mut no_aside).unwrap();
-    assert_eq!(r, Removed::ByTable { set_aside: 0 });
+    assert!(!r.exact && r.set_aside == 0 && r.kept.is_empty());
     let left = fs::read_to_string(&f2).unwrap();
     assert!(left.contains("# mine\n[mcp_servers.mine]") && !left.contains("supermemory"));
     assert!(left.starts_with("model = \"x\"\n"));
@@ -288,10 +292,9 @@ fn toml_edited_value_is_set_aside_when_confirmed_and_kept_when_not() {
         .replace("\"node\"", "\"bun\"");
     fs::write(&f, &edited).unwrap();
     // Not confirmed: left alone.
-    assert_eq!(
-        remove(&f, &a.text, &rec, false, &mut no_aside).unwrap(),
-        Removed::Nothing
-    );
+    let r = remove(&f, &a.text, &rec, false, &mut no_aside).unwrap();
+    assert_eq!(r.kept, vec![p(&["mcp_servers", "supermemory"])]);
+    assert!(!r.exact && r.set_aside == 0);
     assert_eq!(fs::read_to_string(&f).unwrap(), edited);
     // Confirmed: saved whole, then removed.
     let mut got = Vec::new();
@@ -300,7 +303,7 @@ fn toml_edited_value_is_set_aside_when_confirmed_and_kept_when_not() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(r, Removed::ByTable { set_aside: 1 });
+    assert!(!r.exact && r.set_aside == 1 && r.kept.is_empty());
     assert_eq!(got[0].0, "mcp_servers.supermemory");
     assert!(got[0].1.starts_with("[mcp_servers.supermemory]") && got[0].1.contains("\"bun\""));
     assert!(!got[0].1.contains("scenery plugin"));
@@ -382,9 +385,109 @@ fn toml_two_tables_and_pinned_rendering_round_trip() {
     let now = fs::read_to_string(&f).unwrap();
     let moved = now.replace("# >>>", "#").replace("# <<<", "#");
     fs::write(&f, moved).unwrap();
-    assert!(matches!(
-        remove(&f, &a.text, &rec, true, &mut no_aside).unwrap(),
-        Removed::ByTable { set_aside: 0 }
-    ));
+    let r = remove(&f, &a.text, &rec, true, &mut no_aside).unwrap();
+    assert!(!r.exact && r.set_aside == 0 && r.kept.is_empty());
     assert!(!fs::read_to_string(&f).unwrap().contains("mcp_servers"));
+}
+
+#[test]
+fn toml_inline_member_form_is_kept_not_nothing() {
+    let d = tmp();
+    let f = d.path().join("config.toml");
+    fs::write(&f, "a = 1\n").unwrap();
+    let (b, tables, rec) = blk("supermemory", server("node", &[], &[]));
+    let a = append(&f, &b, &tables, false).unwrap();
+    let rewritten = "a = 1\n\n[mcp_servers]\nsupermemory = { command = \"node\", args = [] }\n";
+    fs::write(&f, rewritten).unwrap();
+    let r = remove(&f, &a.text, &rec, true, &mut no_aside).unwrap();
+    assert_eq!(r.kept, tables);
+    assert_eq!(fs::read_to_string(&f).unwrap(), rewritten);
+}
+
+#[test]
+fn toml_multi_table_one_kept_one_removed() {
+    let d = tmp();
+    let f = d.path().join("config.toml");
+    fs::write(&f, "a = 1\n").unwrap();
+    let t1 = p(&["mcp_servers", "one"]);
+    let t2 = p(&["mcp_servers", "two"]);
+    let b = render(
+        KEY,
+        &[
+            (t1.clone(), server("n", &["1"], &[])),
+            (t2.clone(), server("m", &["2"], &[])),
+        ],
+    );
+    let a = append(&f, &b, &[t1.clone(), t2.clone()], false).unwrap();
+    let rec = vec![
+        (t1.clone(), table_json(&server("n", &["1"], &[]))),
+        (t2.clone(), table_json(&server("m", &["2"], &[]))),
+    ];
+    let edited = fs::read_to_string(&f)
+        .unwrap()
+        .replace("\"m\"", "\"edited\"");
+    fs::write(&f, edited).unwrap();
+    let r = remove(&f, &a.text, &rec, false, &mut no_aside).unwrap();
+    assert_eq!(r.kept, vec![t2]);
+    let left = fs::read_to_string(&f).unwrap();
+    assert!(left.contains("[mcp_servers.two]") && !left.contains("[mcp_servers.one]"));
+}
+
+#[test]
+fn toml_set_aside_once_on_retry_and_never_on_verify_failure() {
+    let d = tmp();
+    let (b, tables, rec) = blk("supermemory", server("node", &["x"], &[]));
+    // Edited value, file changes once between read and write.
+    let f = d.path().join("config.toml");
+    fs::write(&f, "a = 1\n").unwrap();
+    let a = append(&f, &b, &tables, false).unwrap();
+    let edited = fs::read_to_string(&f)
+        .unwrap()
+        .replace("\"node\"", "\"bun\"");
+    fs::write(&f, &edited).unwrap();
+    let n = Cell::new(0);
+    let hook = |path: &Path| {
+        if n.get() == 1 {
+            let mut s = fs::read_to_string(path).unwrap();
+            s.push_str("z = 1\n");
+            fs::write(path, s).unwrap();
+        }
+        n.set(n.get() + 1);
+    };
+    let calls = Cell::new(0);
+    let r = remove_with(
+        &f,
+        &a.text,
+        &rec,
+        true,
+        &mut |_, _| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        },
+        &hook,
+    )
+    .unwrap();
+    assert_eq!(r.set_aside, 1);
+    assert_eq!(
+        calls.get(),
+        1,
+        "saved once, for the attempt that was written"
+    );
+    // Verify failure: a sub-table header before its parent is not cut.
+    let g = d.path().join("g.toml");
+    let src = "[mcp_servers.supermemory.env]\nK = \"v\"\n\n[mcp_servers.supermemory]\ncommand = \"node\"\nargs = [\"x\"]\n";
+    fs::write(&g, src).unwrap();
+    let e = remove(&g, "", &rec, true, &mut |_, _| panic!("never")).unwrap_err();
+    assert_eq!(e, TomlError::VerifyFailed("mcp_servers.supermemory".into()));
+    assert_eq!(fs::read_to_string(&g).unwrap(), src);
+}
+
+#[test]
+fn toml_verify_failed_message_names_the_table_and_file() {
+    let m =
+        TomlError::VerifyFailed("mcp_servers.supermemory".into()).message("~/.codex/config.toml");
+    assert!(
+        m.contains("~/.codex/config.toml") && m.contains("[mcp_servers.supermemory]"),
+        "{m}"
+    );
 }

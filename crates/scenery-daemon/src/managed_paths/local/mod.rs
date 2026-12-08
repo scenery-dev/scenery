@@ -84,6 +84,7 @@ mod remove;
 mod restore;
 mod synced;
 mod toggle;
+// Used by the config engine (Task 3 of part 3); until then only its tests call it.
 #[allow(dead_code)]
 pub(crate) mod toml_block;
 

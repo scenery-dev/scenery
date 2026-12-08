@@ -54,7 +54,8 @@ pub(crate) enum TomlError {
     NotToml,
     NotAPlainTable(String),
     KeepsChanging,
-    VerifyFailed,
+    /// The edit did not hold; names the table(s) to take out by hand.
+    VerifyFailed(String),
     Io(String),
 }
 
@@ -75,8 +76,8 @@ impl TomlError {
             TomlError::KeepsChanging => {
                 format!("{label} kept changing while it was being edited.")
             }
-            TomlError::VerifyFailed => format!(
-                "{label} did not hold the edit as expected, so nothing was written; take Scenery's entries out of it by hand."
+            TomlError::VerifyFailed(t) => format!(
+                "{label} did not hold the edit as expected, so Scenery left it as it is; take the `[{t}]` table out of it by hand."
             ),
             TomlError::Io(e) => format!("Could not use {label}: {e}."),
         }
@@ -94,16 +95,19 @@ pub(crate) struct Appended {
     pub created_file: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Removed {
-    /// The recorded text was found once and cut.
-    Exact,
-    /// Each table was cut by its own span; `set_aside` of them were edited
-    /// and saved whole first.
-    ByTable {
-        set_aside: usize,
-    },
-    Nothing,
+/// What `remove` did, per recorded table: a table is removed (cut), absent
+/// (the user already deleted it; not listed anywhere) or kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Removed {
+    /// The recorded text was found once and cut as one range.
+    pub exact: bool,
+    /// Edited tables that were saved whole (through the callback) before they
+    /// were cut.
+    pub set_aside: usize,
+    /// Tables still in the file after the call: edited and not `confirmed`, or
+    /// held in a form that cannot be cut by header (an inline member, dotted
+    /// keys). The caller keeps its record for them.
+    pub kept: Vec<Vec<String>>,
 }
 
 // ── Rendering ─────────────────────────────────────────────────────────────────
@@ -426,7 +430,10 @@ pub(super) fn append_with(
         write_atomic(path, new_text.as_bytes(), mode).map_err(io_err)?;
         match read_raw(path)? {
             Some(b) if b == new_text.as_bytes() => {}
-            _ => return Err(TomlError::VerifyFailed),
+            _ => {
+                let first = tables.first().map(|t| dotted(t)).unwrap_or_default();
+                return Err(TomlError::VerifyFailed(first));
+            }
         }
         return Ok(Appended {
             text: added,
@@ -641,32 +648,40 @@ pub(super) fn remove_with(
     for _ in 0..ATTEMPTS {
         let raw = read_raw(path)?;
         let current = match raw.clone() {
-            None => return Ok(Removed::Nothing),
+            None => return Ok(Removed::default()),
             Some(b) => classify(b)?,
         };
         hook(path);
         let TomlState::Text(cur) = current else {
-            return Ok(Removed::Nothing);
+            return Ok(Removed::default());
         };
         let old_tree = tree(&cur)?;
         let all: Vec<&[String]> = tables.iter().map(|(p, _)| p.as_slice()).collect();
+        let by_hand = || {
+            tables
+                .iter()
+                .map(|(p, _)| dotted(p))
+                .collect::<Vec<_>>()
+                .join("`, `")
+        };
 
-        let mut outcome = Removed::Nothing;
+        let mut exact = false;
         let mut new_text = None;
+        // Copies to save, made only for the attempt that is written.
+        let mut pending: Vec<(String, String)> = Vec::new();
         // (1) The recorded text, once.
         if !text.is_empty() && cur.matches(text).count() == 1 {
             let at = cur.find(text).unwrap_or(0);
             let cand = format!("{}{}", &cur[..at], &cur[at + text.len()..]);
             if tree(&cand).is_ok_and(|t| same_minus(&old_tree, &t, &all)) {
                 new_text = Some(cand);
-                outcome = Removed::Exact;
+                exact = true;
             }
         }
         // (2) Each table by its own span.
         if new_text.is_none() {
             let mut work = cur.clone();
             let mut cut_paths: Vec<&[String]> = Vec::new();
-            let mut aside = 0;
             for (p, recorded) in tables {
                 let Some(c) = find_cut(&work, p, &markers)? else {
                     continue;
@@ -680,36 +695,52 @@ pub(super) fn remove_with(
                     if !confirmed {
                         continue;
                     }
-                    set_aside(&dotted(p), &work[c.own.clone()])
-                        .map_err(|e| TomlError::Io(e.to_string()))?;
-                    aside += 1;
+                    pending.push((dotted(p), work[c.own.clone()].to_string()));
                 }
                 work.replace_range(c.cut, "");
                 cut_paths.push(p.as_slice());
             }
-            if cut_paths.is_empty() {
-                return Ok(Removed::Nothing);
+            if !cut_paths.is_empty() {
+                // (3) The tree is the old one minus the cut tables.
+                if !tree(&work).is_ok_and(|t| same_minus(&old_tree, &t, &cut_paths)) {
+                    return Err(TomlError::VerifyFailed(by_hand()));
+                }
+                new_text = Some(work);
             }
-            // (3) The tree is the old one minus the cut tables.
-            if !tree(&work).is_ok_and(|t| same_minus(&old_tree, &t, &cut_paths)) {
-                return Err(TomlError::VerifyFailed);
+        }
+        let final_text = new_text.clone().unwrap_or_else(|| cur.clone());
+        let mut kept = Vec::new();
+        for (p, _) in tables {
+            if taken(&final_text, p)? {
+                kept.push(p.clone());
             }
-            new_text = Some(work);
-            outcome = Removed::ByTable { set_aside: aside };
         }
         let Some(new_text) = new_text else {
-            return Ok(Removed::Nothing);
+            return Ok(Removed {
+                exact: false,
+                set_aside: 0,
+                kept,
+            });
         };
         // Changed since the read? Start over.
         if read_raw(path)? != raw {
             continue;
         }
+        // Saved just before the atomic write, so only the attempt that is
+        // written saves anything.
+        for (t, body) in &pending {
+            set_aside(t, body).map_err(|e| TomlError::Io(e.to_string()))?;
+        }
         write_atomic(path, new_text.as_bytes(), None).map_err(io_err)?;
         match read_raw(path)? {
             Some(b) if b == new_text.as_bytes() => {}
-            _ => return Err(TomlError::VerifyFailed),
+            _ => return Err(TomlError::VerifyFailed(by_hand())),
         }
-        return Ok(outcome);
+        return Ok(Removed {
+            exact,
+            set_aside: pending.len(),
+            kept,
+        });
     }
     Err(TomlError::KeepsChanging)
 }

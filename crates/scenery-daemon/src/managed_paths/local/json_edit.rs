@@ -163,9 +163,6 @@ pub(super) fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, u
 
 // ── Editor ────────────────────────────────────────────────────────────────────
 
-// `Append`, `RemoveElement` and `elements_at` are used by the config engine
-// (Task 3 of part 3); until then only the tests build them.
-#[allow(dead_code)]
 pub(crate) enum MemberEdit<'a> {
     /// Creates missing parent objects; `Err(Exists)` when the leaf exists.
     Insert {
@@ -183,11 +180,15 @@ pub(crate) enum MemberEdit<'a> {
         path: &'a [&'a str],
         drop_empty_parents: usize,
     },
+    // Used by the config engine (Task 3 of part 3); until then only tests build it.
+    #[allow(dead_code)]
     /// The array at `path` must exist. Appends `value` as its last element.
     Append {
         path: &'a [&'a str],
         value: &'a Value,
     },
+    // As `Append`.
+    #[allow(dead_code)]
     /// Removes the LAST element of the array at `path` equal to `value`
     /// (parsed compare); `Ok(changed: false)` when none is equal or the
     /// array is absent.
