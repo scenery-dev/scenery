@@ -1470,8 +1470,9 @@ fn with_stuck(m: String, stuck: &[String]) -> String {
         m
     } else {
         format!(
-            "{m} Some files {KEPT_MARK}: {}. The next plugin command takes the plugin out of these clients, and Finish install adds it back.",
-            stuck.join("; ")
+            "{m} Some files {KEPT_MARK}: {}. {}, and Finish install adds it back.",
+            stuck.join("; "),
+            super::CLEAN_UP
         )
     }
 }

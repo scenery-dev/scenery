@@ -4577,9 +4577,12 @@ fn restore_drops_a_client_taken_out_between_two_failing_ones() {
 #[test]
 fn the_clean_up_sentence_is_said_once() {
     use super::market_plugin::with_cleanup;
-    let engine = "Some entries could not be put back: x. The next plugin command takes the plugin out of these clients.";
+    let engine = format!(
+        "Some entries could not be put back: x. {}.",
+        crate::market::adapters::CLEAN_UP
+    );
     let tail = "Some files of the old version could not be put back, so the next Scenery command takes the plugin out of these clients; install it again afterwards.";
-    let msg = with_cleanup(engine, tail);
+    let msg = with_cleanup(&engine, tail);
     assert_eq!(
         msg.matches("takes the plugin out of these clients").count(),
         1,
@@ -4589,4 +4592,119 @@ fn the_clean_up_sentence_is_said_once() {
     // A plain failure still gets the whole sentence.
     let msg = with_cleanup("Injected failure.", tail);
     assert!(msg.starts_with("Injected failure. Some files"), "{msg}");
+}
+
+fn store_rec(f: &Fx, item: &local_state::LocalItem, rec: &MarketPluginRecord) {
+    let mut it = item.clone();
+    it.prev_value = Some(serde_json::to_string(rec).unwrap());
+    local_state::upsert(&f.conn(), &it).unwrap();
+}
+
+fn live_states(f: &Fx) -> Vec<(String, PartState)> {
+    let rec = market_plugin_installs(&f.conn())[0].record.clone();
+    live_config(&f.env.home, &rec)
+        .into_iter()
+        .map(|c| (c.label, c.state))
+        .collect()
+}
+
+#[test]
+fn an_unwritten_edit_does_not_hide_a_users_differing_entry() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let id = row_id("scn-proof");
+    let (item, mut rec) = {
+        let it = local_state::get(&f.conn(), &id).unwrap().unwrap();
+        let r = market_plugin_installs(&f.conn())[0].record.clone();
+        (it, r)
+    };
+    let mcp = f.env.home.join(".cursor/mcp.json");
+    let key = "scn-proof-proof-mcp";
+    let owned_value = |f: &Fx| {
+        market_owned_config_entries(&f.conn())
+            .into_iter()
+            .find(|o| o.key == key && o.file == mcp)
+            .unwrap()
+    };
+    let as_written: serde_json::Value = serde_json::from_str(&fs::read_to_string(&mcp).unwrap())
+        .map(|v: serde_json::Value| v["mcpServers"][key].clone())
+        .unwrap();
+    let owns = |f: &Fx, v: &serde_json::Value| {
+        plugin_owns(&market_owned_config_entries(&f.conn()), &mcp, key, v, None)
+    };
+    assert!(owns(&f, &as_written), "its own value is the plugin's");
+    assert!(!owns(&f, &serde_json::json!({"command": "mine"})));
+    // An interrupted install: the record names the edit but it is not
+    // confirmed written, and the user's own entry differs.
+    for c in &mut rec.clients {
+        for e in &mut c.edits {
+            e.written = false;
+        }
+    }
+    store_rec(&f, &item, &rec);
+    assert!(!owns(&f, &serde_json::json!({"command": "mine"})));
+    assert_eq!(owned_value(&f).values.len(), 1);
+    // An update in flight: the value it is changing the entry to is the
+    // plugin's too.
+    for c in &mut rec.clients {
+        for e in &mut c.edits {
+            if e.file == mcp.to_string_lossy() {
+                if let crate::market::adapters::EditOp::InsertMember { path, .. } = &e.op {
+                    e.next = Some(crate::market::adapters::EditOp::InsertMember {
+                        path: path.clone(),
+                        value: serde_json::json!({"command": "next"}),
+                        created_parents: 0,
+                    });
+                }
+            }
+        }
+    }
+    store_rec(&f, &item, &rec);
+    assert!(owns(&f, &serde_json::json!({"command": "next"})));
+    assert!(owns(&f, &as_written));
+}
+
+#[test]
+fn a_fifo_or_a_link_at_a_config_path_is_unreadable_and_never_waited_on() {
+    use std::os::unix::fs::symlink;
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    let mcp = f.env.home.join(".cursor/mcp.json");
+    // A link to a real file is not followed.
+    let real = f.env.home.join("elsewhere.json");
+    fs::rename(&mcp, &real).unwrap();
+    symlink(&real, &mcp).unwrap();
+    let got = live_states(&f);
+    let mine = got
+        .iter()
+        .find(|(l, _)| l == "mcp cursor scn-proof-proof-mcp");
+    assert_eq!(mine.unwrap().1, PartState::Unsafe, "{got:?}");
+    // A FIFO returns at once.
+    fs::remove_file(&mcp).unwrap();
+    let c = std::ffi::CString::new(mcp.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let start = std::time::Instant::now();
+    let got = live_states(&f);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    let mine = got
+        .iter()
+        .find(|(l, _)| l == "mcp cursor scn-proof-proof-mcp");
+    assert_eq!(mine.unwrap().1, PartState::Unsafe, "{got:?}");
+}
+
+#[test]
+fn a_config_file_that_cannot_be_parsed_is_unreadable_for_every_entry() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    assert_eq!(f.install("scn-proof").result, MarketOutcome::Installed);
+    // JSON with a comment and TOML that is not valid.
+    let mcp = f.env.home.join(".cursor/mcp.json");
+    let text = fs::read_to_string(&mcp).unwrap();
+    fs::write(&mcp, format!("// mine\n{text}")).unwrap();
+    let toml = f.env.home.join(".codex/config.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(&toml, format!("{text}\n[broken\n")).unwrap();
+    let got = live_states(&f);
+    let of = |label: &str| got.iter().find(|(l, _)| l == label).unwrap().1;
+    assert_eq!(of("mcp cursor scn-proof-proof-mcp"), PartState::Unsafe);
+    assert_eq!(of("mcp codex scn-proof-proof-mcp"), PartState::Unsafe);
 }

@@ -562,33 +562,100 @@ fn config_owned(conn: &Connection, except: &str) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// `(config file, MCP key)` of every MCP edit in any market_plugin record,
-/// `pending`, `adding` and turned-off ones included: the entries a plugin owns,
-/// which are never MCP rows of their own and never reach paid discoveries.
-/// Hook elements are not MCP keys and are not listed. Read-only.
-pub fn market_owned_config_entries(conn: &Connection) -> Vec<(PathBuf, String)> {
+/// An MCP entry a market_plugin record wrote into a client config file.
+pub struct OwnedEntry {
+    pub file: PathBuf,
+    /// Where the entry sits in the file (`["mcpServers", key]`, `["mcp_servers", key]`).
+    pub path: Vec<String>,
+    pub key: String,
+    /// A TOML table (else a JSON member).
+    pub toml: bool,
+    /// What the record wrote: the recorded value, and the value an update in
+    /// flight is changing it to.
+    pub values: Vec<serde_json::Value>,
+}
+
+/// Every MCP edit in any market_plugin record, `pending`, `adding` and
+/// turned-off ones included, with the value(s) it wrote. An entry in a file is
+/// the plugin's only while its current value equals one of them
+/// ([`plugin_owns`]); anything else at that key is the user's. Hook elements
+/// are not MCP entries and are not listed. Read-only.
+pub fn market_owned_config_entries(conn: &Connection) -> Vec<OwnedEntry> {
+    fn add(out: &mut Vec<OwnedEntry>, file: &Path, op: &EditOp) {
+        match op {
+            EditOp::InsertMember { path, value, .. } => {
+                if let Some(k) = path.last() {
+                    out.push(OwnedEntry {
+                        file: file.to_path_buf(),
+                        path: path.clone(),
+                        key: k.clone(),
+                        toml: false,
+                        values: vec![value.clone()],
+                    });
+                }
+            }
+            EditOp::TomlBlock { tables, .. } => {
+                for (t, v) in tables {
+                    if let Some(k) = t.last() {
+                        out.push(OwnedEntry {
+                            file: file.to_path_buf(),
+                            path: t.clone(),
+                            key: k.clone(),
+                            toml: true,
+                            values: vec![v.clone()],
+                        });
+                    }
+                }
+            }
+            EditOp::AppendElement { .. } => {}
+        }
+    }
     let mut out = Vec::new();
     for p in plugin_rows(conn) {
         for e in p.rec.clients.iter().flat_map(|c| c.edits.iter()) {
             let file = PathBuf::from(&e.file);
-            match &e.op {
-                EditOp::InsertMember { path, .. } => {
-                    if let Some(k) = path.last() {
-                        out.push((file, k.clone()));
+            let at = out.len();
+            add(&mut out, &file, &e.op);
+            if let Some(next) = &e.next {
+                let mut more = Vec::new();
+                add(&mut more, &file, next);
+                for m in more {
+                    match out[at..]
+                        .iter_mut()
+                        .find(|o| o.path == m.path && o.toml == m.toml)
+                    {
+                        Some(o) => o.values.extend(m.values),
+                        None => out.push(m),
                     }
                 }
-                EditOp::TomlBlock { tables, .. } => {
-                    for (t, _) in tables {
-                        if let Some(k) = t.last() {
-                            out.push((file.clone(), k.clone()));
-                        }
-                    }
-                }
-                EditOp::AppendElement { .. } => {}
             }
         }
     }
     out
+}
+
+/// Is the entry `key` of `file`, whose JSON value is `value`, one a plugin
+/// wrote? True only when its current value equals a recorded one. `toml` is
+/// the parsed `file` when it is TOML: the comparison then reads the table with
+/// the same conversion the engine recorded it with.
+pub fn plugin_owns(
+    owned: &[OwnedEntry],
+    file: &Path,
+    key: &str,
+    value: &serde_json::Value,
+    toml: Option<&toml_edit::DocumentMut>,
+) -> bool {
+    owned
+        .iter()
+        .filter(|o| o.file == file && o.key == key)
+        .any(|o| {
+            let current = if o.toml {
+                toml.and_then(|d| toml_doc_table(d, &o.path))
+            } else {
+                Some(value.clone())
+            };
+            current.is_some_and(|c| o.values.contains(&c))
+        })
 }
 
 /// The final path of Scenery's copy of a plugin: what `${CLAUDE_PLUGIN_ROOT}`
@@ -871,29 +938,48 @@ fn canonical_json(v: &serde_json::Value) -> String {
 
 const CONFIG_FILE_CAP: u64 = 16 * 1024 * 1024;
 
-/// A config file's text, judged with `symlink_metadata` only: a link, a
-/// special file, an oversize or non-UTF-8 file or a path outside the home is
-/// `Unsafe`, a missing one `Missing`.
+/// A config file's text. The file is opened without following a link and
+/// without blocking, and judged on the opened handle (a link or FIFO swapped
+/// in after a check is never followed or waited on); the read is bounded. A
+/// link, a special file, an oversize or non-UTF-8 file or a path outside the
+/// home is `Unsafe`, a missing one `Missing`.
 fn read_config_text(path: &Path, home: &Path) -> Result<String, PartState> {
+    use std::io::Read;
     if !plain_under(path, home) {
         return Err(PartState::Unsafe);
     }
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(PartState::Missing),
-        Err(_) => Err(PartState::Unsafe),
-        Ok(m) if m.is_file() && m.len() <= CONFIG_FILE_CAP => {
-            fs::read_to_string(path).map_err(|_| PartState::Unsafe)
-        }
-        Ok(_) => Err(PartState::Unsafe),
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    let mut f = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(PartState::Missing),
+        Err(_) => return Err(PartState::Unsafe),
+    };
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(PartState::Unsafe);
+    }
+    let mut bytes = Vec::new();
+    if (&mut f)
+        .take(CONFIG_FILE_CAP + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > CONFIG_FILE_CAP
+    {
+        return Err(PartState::Unsafe);
+    }
+    String::from_utf8(bytes).map_err(|_| PartState::Unsafe)
 }
 
 fn json_at<'a>(v: &'a serde_json::Value, path: &[String]) -> Option<&'a serde_json::Value> {
     path.iter().try_fold(v, |cur, k| cur.get(k))
 }
 
-fn toml_table_at(text: &str, path: &[String]) -> Option<serde_json::Value> {
-    let doc: toml_edit::DocumentMut = text.parse().ok()?;
+fn toml_doc_table(doc: &toml_edit::DocumentMut, path: &[String]) -> Option<serde_json::Value> {
     let mut cur: &dyn toml_edit::TableLike = doc.as_table();
     for (i, k) in path.iter().enumerate() {
         let item = cur.get(k)?;
@@ -903,6 +989,43 @@ fn toml_table_at(text: &str, path: &[String]) -> Option<serde_json::Value> {
         cur = item.as_table_like()?;
     }
     None
+}
+
+/// One config file, read and parsed once for every entry in it. A file that
+/// cannot be read or parsed (comments in JSON, invalid TOML, a link) is
+/// `Err(Unsafe)` for all of its entries alike.
+enum ParsedConfig {
+    Json(serde_json::Value),
+    Toml(toml_edit::DocumentMut),
+}
+
+type ParsedFiles = std::collections::HashMap<(PathBuf, bool), Result<ParsedConfig, PartState>>;
+
+fn cached<'a>(
+    files: &'a mut ParsedFiles,
+    path: &Path,
+    toml: bool,
+    home: &Path,
+) -> Result<&'a ParsedConfig, PartState> {
+    files
+        .entry((path.to_path_buf(), toml))
+        .or_insert_with(|| parse_config(path, home, toml))
+        .as_ref()
+        .map_err(|st| *st)
+}
+
+fn parse_config(path: &Path, home: &Path, toml: bool) -> Result<ParsedConfig, PartState> {
+    let text = read_config_text(path, home)?;
+    if toml {
+        // A blank file holds no table: entries are missing, not unreadable.
+        text.parse::<toml_edit::DocumentMut>()
+            .map(ParsedConfig::Toml)
+            .map_err(|_| PartState::Unsafe)
+    } else {
+        serde_json::from_str(&text)
+            .map(ParsedConfig::Json)
+            .map_err(|_| PartState::Unsafe)
+    }
 }
 
 fn strings_of(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -920,6 +1043,8 @@ fn strings_of(v: &serde_json::Value, out: &mut Vec<String>) {
 /// followed through a link; an entry that is gone is `Missing`.
 pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
     let mut out = Vec::new();
+    // Each file is read and parsed once, whatever the number of entries.
+    let mut files = ParsedFiles::new();
     for c in rec.clients.iter().filter(|c| c.delivery == Delivery::Parts) {
         let word = serde_json::to_value(c.client)
             .ok()
@@ -928,6 +1053,7 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
         for e in &c.edits {
             let file = PathBuf::from(&e.file);
             let recorded = e.off || !e.written;
+            let is_toml = matches!(e.op, EditOp::TomlBlock { .. });
             let mut push =
                 |is_hook: bool, name: String, got: Result<serde_json::Value, PartState>| {
                     let (value, state) = match got {
@@ -947,10 +1073,11 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
                     let got = if recorded {
                         Ok(value.clone())
                     } else {
-                        read_config_text(&file, home).and_then(|t| {
-                            let v: serde_json::Value =
-                                serde_json::from_str(&t).map_err(|_| PartState::Unsafe)?;
-                            json_at(&v, path).cloned().ok_or(PartState::Missing)
+                        cached(&mut files, &file, is_toml, home).and_then(|p| match p {
+                            ParsedConfig::Json(v) => {
+                                json_at(v, path).cloned().ok_or(PartState::Missing)
+                            }
+                            ParsedConfig::Toml(_) => Err(PartState::Unsafe),
                         })
                     };
                     push(false, name, got);
@@ -967,10 +1094,11 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
                         Ok(value.clone())
                     } else {
                         let store = rec.store.as_ref().map(|s| s.path.clone());
-                        read_config_text(&file, home).and_then(|t| {
-                            let v: serde_json::Value =
-                                serde_json::from_str(&t).map_err(|_| PartState::Unsafe)?;
-                            let arr = json_at(&v, path)
+                        cached(&mut files, &file, is_toml, home).and_then(|p| {
+                            let ParsedConfig::Json(v) = p else {
+                                return Err(PartState::Unsafe);
+                            };
+                            let arr = json_at(v, path)
                                 .and_then(|a| a.as_array())
                                 .ok_or(PartState::Missing)?;
                             // As written, else the element that names
@@ -992,17 +1120,17 @@ pub fn live_config(home: &Path, rec: &MarketPluginRecord) -> Vec<LiveConfig> {
                     push(true, event, got);
                 }
                 EditOp::TomlBlock { tables, .. } => {
-                    let text = if recorded {
-                        None
-                    } else {
-                        Some(read_config_text(&file, home))
-                    };
                     for (t, value) in tables {
                         let name = t.last().cloned().unwrap_or_default();
-                        let got = match &text {
-                            None => Ok(value.clone()),
-                            Some(Err(st)) => Err(*st),
-                            Some(Ok(txt)) => toml_table_at(txt, t).ok_or(PartState::Missing),
+                        let got = if recorded {
+                            Ok(value.clone())
+                        } else {
+                            cached(&mut files, &file, is_toml, home).and_then(|p| match p {
+                                ParsedConfig::Toml(d) => {
+                                    toml_doc_table(d, t).ok_or(PartState::Missing)
+                                }
+                                ParsedConfig::Json(_) => Err(PartState::Unsafe),
+                            })
                         };
                         push(false, name, got);
                     }
@@ -3596,11 +3724,11 @@ fn update_locked_plugin(
 }
 
 /// `why` and the orchestrator's `tail`, with the "next command" clean-up
-/// sentence said once: when the engine's message already says it, only the
-/// part of `tail` after the first `;` (what to do afterwards) is added.
+/// sentence said once: when the engine's message already carries
+/// [`crate::market::adapters::CLEAN_UP`], only the part of `tail` after the
+/// first `;` (what to do afterwards) is added.
 pub(super) fn with_cleanup(why: &str, tail: &str) -> String {
-    const SAYS: [&str; 2] = ["next plugin command", "next Scenery command"];
-    if SAYS.iter().any(|s| why.contains(s)) {
+    if why.contains(crate::market::adapters::CLEAN_UP) {
         match tail.split_once(';') {
             Some((_, rest)) => {
                 let rest = rest.trim();

@@ -301,19 +301,29 @@ fn collect_mcp_entries(
 ) -> Vec<McpDiscoveryItem> {
     let mut items = Vec::new();
     // Entries a market plugin wrote belong to the plugin: they are never an
-    // MCP row of their own and never reach a paid backend.
-    let owned: std::collections::HashSet<(std::path::PathBuf, String)> =
-        super::local::market_owned_config_entries(conn)
-            .into_iter()
-            .collect();
+    // MCP row of their own and never reach a paid backend, but only while
+    // their value is still the one the record wrote. Anything else at that
+    // key is the user's.
+    let owned = super::local::market_owned_config_entries(conn);
 
     for client in clients {
         if !client.config_path.exists() {
             continue;
         }
+        let toml_doc = (!owned.is_empty()
+            && client.format == scenery_mcp::setup::ConfigFormat::Toml)
+            .then(|| std::fs::read_to_string(&client.config_path).ok())
+            .flatten()
+            .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
 
         for entry in read_all_mcp_entries(client) {
-            if owned.contains(&(client.config_path.clone(), entry.key.clone())) {
+            if super::local::plugin_owns(
+                &owned,
+                &client.config_path,
+                &entry.key,
+                &entry.value,
+                toml_doc.as_ref(),
+            ) {
                 continue;
             }
             let scenery_entry =

@@ -223,17 +223,20 @@ fn fold_market_plugins(
     }
 }
 
-/// The command line of an MCP entry (command and args, or its URL) or of a
-/// hook element (every `command` in it). `None` when there is none to check.
-fn config_command_text(value: &serde_json::Value, is_hook: bool) -> Option<(String, Vec<String>)> {
+/// The command lines of an MCP entry (command and args, or its URL: one) or
+/// of a hook element (each `command` in it, checked on its own).
+fn config_command_text(value: &serde_json::Value, is_hook: bool) -> Vec<(String, Vec<String>)> {
     if !is_hook {
-        return mcp_discovery::raw_check_input(value).map(|r| (r.command, r.args));
+        return mcp_discovery::raw_check_input(value)
+            .map(|r| (r.command, r.args))
+            .into_iter()
+            .collect();
     }
-    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+    fn walk(v: &serde_json::Value, out: &mut Vec<(String, Vec<String>)>) {
         match v {
             serde_json::Value::Object(m) => {
                 if let Some(c) = m.get("command").and_then(|c| c.as_str()) {
-                    out.push(c.to_string());
+                    out.push((c.to_string(), Vec::new()));
                 }
                 m.values().for_each(|x| walk(x, out));
             }
@@ -243,7 +246,7 @@ fn config_command_text(value: &serde_json::Value, is_hook: bool) -> Option<(Stri
     }
     let mut cmds = Vec::new();
     walk(value, &mut cmds);
-    (!cmds.is_empty()).then(|| (cmds.join("\n"), Vec::new()))
+    cmds
 }
 
 fn plugin_item(
@@ -303,14 +306,13 @@ fn plugin_item(
     // rules `check_command` runs on any MCP row, on the entry as it is now.
     // One that is gone or cannot be read safely is not checked.
     for c in &live.config {
-        let text = match (&c.value, c.state) {
-            (Some(v), super::local::PartState::Readable) => Some(config_command_text(v, c.is_hook)),
-            _ => None,
-        };
-        match text {
-            Some(Some((command, args))) => checks.push(check_command(&c.label, &command, &args)),
-            Some(None) => {}
-            None => checks.push(not_checked()),
+        match (&c.value, c.state) {
+            (Some(v), super::local::PartState::Readable) => {
+                for (command, args) in config_command_text(v, c.is_hook) {
+                    checks.push(check_command(&c.label, &command, &args));
+                }
+            }
+            _ => checks.push(not_checked()),
         }
     }
     if !part_files.is_empty() {

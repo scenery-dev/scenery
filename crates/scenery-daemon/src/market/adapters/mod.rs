@@ -412,6 +412,10 @@ pub enum EditOp {
     },
 }
 
+/// The sentence the engines end a stuck-state message with; the orchestrator
+/// adds its own only when this one is not already in the message.
+pub const CLEAN_UP: &str = "The next plugin command takes the plugin out of these clients";
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ConfigEdit {
     /// Absolute.

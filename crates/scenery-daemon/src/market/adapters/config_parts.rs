@@ -2628,8 +2628,9 @@ pub fn update_config_typed(
         } else {
             ConfigUpdateFailure {
                 message: format!(
-                    "{m} Some entries could not be put back: {}. The next plugin command takes the plugin out of these clients.",
-                    stuck.join("; ")
+                    "{m} Some entries could not be put back: {}. {}.",
+                    stuck.join("; "),
+                    super::CLEAN_UP
                 ),
                 stuck,
             }
