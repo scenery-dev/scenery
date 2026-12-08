@@ -1341,6 +1341,97 @@ mod plugins {
         assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
     }
 
+    /// The four config files, with the user's own entries in them.
+    fn config_files(w: &World) -> Vec<(PathBuf, &'static str)> {
+        vec![
+            (
+                w.env.home.join(".codex/config.toml"),
+                "model = \"gpt\"\n\n[mcp_servers.mine]\ncommand = \"x\"\n",
+            ),
+            (
+                w.env.home.join(".codex/hooks.json"),
+                "{\n  \"hooks\": {\"Stop\": []}\n}\n",
+            ),
+            (
+                w.env.home.join(".cursor/mcp.json"),
+                "{\n  \"mcpServers\": {\n    \"mine\": {\"command\": \"x\"}\n  }\n}\n",
+            ),
+            (
+                w.env.home.join(".gemini/settings.json"),
+                "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\"mine\": {\"command\": \"x\"}}\n}\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn restore_reverses_every_config_edit_and_sets_aside_edited() {
+        let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);
+        for (p, body) in config_files(&w) {
+            put(&p, body);
+        }
+        let before = snapshot(&w.env.home);
+        w.install("scn-proof");
+        let cursor = w.env.home.join(".cursor/mcp.json");
+        assert!(fs::read_to_string(&cursor).unwrap().contains("scn-proof"));
+        // The user edits the entry Scenery wrote in Cursor.
+        let edited = fs::read_to_string(&cursor)
+            .unwrap()
+            .replace("\"node\"", "\"bun\"");
+        fs::write(&cursor, edited).unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        // Every config file is as the user had it; their version of the edited
+        // entry is kept, named, and `~`-masked.
+        assert_eq!(
+            without_restored(snapshot(&w.env.home)),
+            without_restored(before)
+        );
+        let kept = texts(&w.env.home.join("Scenery-restored"));
+        assert!(kept.contains("bun"), "{kept}");
+        assert!(!rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+        let report = serde_json::to_string(&rep).unwrap();
+        assert!(!report.contains(w.env.home.to_str().unwrap()), "{report}");
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+    }
+
+    #[test]
+    fn restore_of_disabled_plugin_drops_off_edits_without_touching_files() {
+        let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);
+        for (p, body) in config_files(&w) {
+            put(&p, body);
+        }
+        w.install("scn-proof");
+        let off = set_market_plugin_enabled(&w.env.state, &w.env.home, &pid("scn-proof", M), false);
+        assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
+        // While the plugin is off the user changes the files themselves, and
+        // even takes the name Scenery's entry had.
+        let mut now: Vec<(PathBuf, String)> = Vec::new();
+        for (p, body) in config_files(&w) {
+            let mut text = body.to_string();
+            if p.ends_with("config.toml") {
+                text.push_str("\n[mcp_servers.scn-proof-proof-mcp]\ncommand = \"mine\"\n");
+            }
+            fs::write(&p, &text).unwrap();
+            now.push((p, text));
+        }
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        for (p, text) in now {
+            assert_eq!(fs::read_to_string(&p).unwrap(), text, "{}", p.display());
+        }
+        assert!(!w.env.home.join("Scenery-restored").exists());
+        assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
+        assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
+    }
+
     #[test]
     fn acceptance_restore_returns_a_busy_home_byte_for_byte() {
         let w = World::new(&[]);

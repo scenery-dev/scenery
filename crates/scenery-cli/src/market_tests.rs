@@ -628,6 +628,92 @@ fn plan_json_shows_codex_parts_with_losses() {
     assert!(!e.home.join(".agents").exists());
 }
 
+/// A plugin `proof` with one MCP server and two hook events (one with a
+/// matcher naming a Claude tool Codex does not have).
+fn config_plugin_fake() -> Fake {
+    Fake::with(&[
+        (
+            ".claude-plugin/marketplace.json",
+            r#"{"plugins":[{"name":"proof","source":"./plugins/proof"}]}"#,
+        ),
+        (
+            "plugins/proof/.claude-plugin/plugin.json",
+            r#"{"name":"proof","version":"1.0.0"}"#,
+        ),
+        (
+            "plugins/proof/skills/s/SKILL.md",
+            "---\nname: s\ndescription: d\n---\nbody\n",
+        ),
+        (
+            "plugins/proof/.mcp.json",
+            r#"{"mcpServers": {"mcp": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/srv.js"], "env": {"TOKEN": "${TOKEN}"}}}}"#,
+        ),
+        (
+            "plugins/proof/hooks/hooks.json",
+            r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/start.sh\""}]}], "PreToolUse": [{"matcher": "Read|Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check.sh\""}]}]}}"#,
+        ),
+    ])
+}
+
+#[test]
+fn plan_json_shows_mcp_and_hooks_per_client() {
+    let t = tempfile::tempdir().unwrap();
+    let e = env(RunnerPresence::None, t.path());
+    let f = config_plugin_fake();
+    run(add_args("o/r"), &e, &f);
+    for d in [".codex", ".cursor", ".gemini"] {
+        std::fs::create_dir_all(e.home.join(d)).unwrap();
+    }
+    let (code, v) = run(plan_args("market:o/r:plugin:proof"), &e, &f);
+    assert_eq!(code, 0, "{v}");
+    let clients = v["plan"]["clients"].as_array().unwrap();
+    let client = |name: &str| clients.iter().find(|c| c["client"] == name).unwrap();
+    let part = |c: &serde_json::Value, kind: &str, name: &str| {
+        c["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == kind && p["name"] == name)
+            .unwrap_or_else(|| panic!("no {kind} {name}: {c}"))
+            .clone()
+    };
+    // Codex: the server as a config entry, the hooks with their losses.
+    let codex = client("codex");
+    let mcp = part(codex, "mcp_server", "mcp");
+    assert_eq!(mcp["delivery"], "config", "{mcp}");
+    assert_eq!(mcp["key"], "proof-mcp", "{mcp}");
+    assert_eq!(mcp["path"], "~/.codex/config.toml", "{mcp}");
+    assert_eq!(
+        codex["starts_mcp"][0]["command"],
+        "node ${CLAUDE_PLUGIN_ROOT}/srv.js"
+    );
+    let pre = part(codex, "hook", "PreToolUse");
+    assert_eq!(pre["delivery"], "config", "{pre}");
+    assert_eq!(pre["losses"][0]["code"], "hook_matcher", "{pre}");
+    assert_eq!(pre["losses"][0]["detail"], "Read", "{pre}");
+    assert_eq!(codex["runs_hooks"].as_array().unwrap().len(), 2, "{codex}");
+    // Cursor and Gemini get the server; neither takes the hooks (yet).
+    assert_eq!(
+        part(client("cursor"), "mcp_server", "mcp")["path"],
+        "~/.cursor/mcp.json"
+    );
+    assert_eq!(
+        part(client("gemini-cli"), "mcp_server", "mcp")["path"],
+        "~/.gemini/settings.json"
+    );
+    assert_eq!(
+        part(client("cursor"), "hook", "PreToolUse")["reason"],
+        "no_hook_file"
+    );
+    assert_eq!(
+        part(client("gemini-cli"), "hook", "PreToolUse")["reason"],
+        "not_yet"
+    );
+    // Nothing was written.
+    assert!(!e.home.join(".codex/config.toml").exists());
+    assert!(!e.home.join(".cursor/mcp.json").exists());
+}
+
 #[test]
 fn plan_of_skill_id_is_not_supported() {
     let t = tempfile::tempdir().unwrap();

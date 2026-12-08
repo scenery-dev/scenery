@@ -745,7 +745,7 @@ mod market_plugins {
             it["parts"],
             serde_json::json!({
                 "skills": ["proof-skill"], "commands": ["proof-cmd"], "agents": ["proof-agent"],
-                "hooks": 1, "mcp_servers": ["proof-mcp"]
+                "hooks": 2, "mcp_servers": ["proof-mcp"]
             })
         );
         assert!(!v.to_string().contains(w.fx.home.to_str().unwrap()), "{v}");

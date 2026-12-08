@@ -47,15 +47,19 @@ use crate::market::adapters::claude::{
     apply_native, release_marketplace, remove_native, set_native_enabled, update_native, ApplyCtx,
     ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
 };
+use crate::market::adapters::config_parts::{
+    apply_config, remove_config, set_config_enabled, translate_config, update_config_deferred,
+    ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH,
+};
 use crate::market::adapters::parts::{
     apply_parts, plugin_store, remove_parts as remove_client_parts, remove_store,
-    remove_store_checked, set_parts_enabled, update_parts_deferred, write_store, PartsCtx,
-    PartsHooks, UpdateUndo, UPDATE_TURNED_OFF,
+    remove_store_checked, set_parts_enabled, update_parts_deferred, write_store, PartsClient,
+    PartsCtx, PartsHooks, UpdateUndo, UPDATE_TURNED_OFF,
 };
 use crate::market::adapters::{
     parts_client, plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
-    MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx, PluginParts,
-    PluginPlan, WrittenPath,
+    EditOp, MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx,
+    PluginParts, PluginPlan, WrittenPath,
 };
 use crate::market::plugin::{
     marketplace_name, materialise, plugin_check, plugin_hash, PluginDescription, SkillPart,
@@ -118,6 +122,10 @@ pub(super) struct PluginHooks {
     /// the index of each file written (`Fail` undoes that client, `Crash`
     /// pretends the process died).
     pub(super) parts: std::rc::Rc<dyn Fn(ClientId, usize) -> StepHook>,
+    /// The config engine's step hook for a client: called with the client and
+    /// the index of each config edit written (`Fail` undoes that client,
+    /// `Crash` pretends the process died).
+    pub(super) config: std::rc::Rc<dyn Fn(ClientId, usize) -> StepHook>,
     /// An update's store swap: `true` after step 0 (the record names the
     /// clients), 1 (old copy kept) or 2 (new copy in place) pretends the
     /// process died.
@@ -133,6 +141,7 @@ impl PluginHooks {
             after_claude: Box::new(|| false),
             skill_gate: Box::new(|_| StepHook::Go),
             parts: std::rc::Rc::new(|_, _| StepHook::Go),
+            config: std::rc::Rc::new(|_, _| StepHook::Go),
             store_step: Box::new(|_| false),
             put_back_fails: Box::new(|| false),
         }
@@ -319,6 +328,59 @@ fn drop_store(
     Ok(())
 }
 
+/// Take one parts client out: its config entries first (an edited one is set
+/// aside), then its translated files. Returns the record as it stands after
+/// (edits that could not be taken out stay in it) and the result. A client
+/// whose config could not be taken out keeps its files too, so a re-run
+/// finishes the job from a record that still tells the truth.
+fn take_client_out(
+    home: &Path,
+    root: &Path,
+    c: &ClientRecord,
+    ledger: &mut CreatedLedger,
+    set_aside: &mut Vec<String>,
+) -> (ClientRecord, Result<(), String>) {
+    let mut rec = c.clone();
+    if !rec.edits.is_empty() {
+        let Some(spec) = parts_client(c.client) else {
+            return (
+                rec,
+                Err(format!(
+                    "{} cannot take its entries out of the config files.",
+                    client_label(c.client)
+                )),
+            );
+        };
+        let plugin = c.plugin.clone().unwrap_or_else(|| "plugin".into());
+        if let Err(e) = remove_config(home, spec, &plugin, &mut rec, ledger, set_aside) {
+            return (rec, Err(e));
+        }
+    }
+    let r = remove_client_parts(home, root, &rec, ledger, set_aside);
+    (rec, r)
+}
+
+/// Only the config entries of a client out (its files stay).
+fn take_config_out(
+    home: &Path,
+    spec: &dyn PartsClient,
+    mut rec: ClientRecord,
+    ledger: &mut CreatedLedger,
+    set_aside: &mut Vec<String>,
+) -> (ClientRecord, Result<(), String>) {
+    let plugin = rec.plugin.clone().unwrap_or_else(|| "plugin".into());
+    let r = remove_config(home, spec, &plugin, &mut rec, ledger, set_aside);
+    (rec, r)
+}
+
+/// The config engine's step hook for one client.
+fn config_hooks_for(hooks: &PluginHooks, client: ClientId) -> ConfigHooks {
+    let h = hooks.config.clone();
+    ConfigHooks {
+        after_edit: Box::new(move |i| h(client, i)),
+    }
+}
+
 fn data_root(state: &AppState) -> &Path {
     state.root_dir.as_std_path()
 }
@@ -468,6 +530,44 @@ pub fn market_owned_paths(conn: &Connection, home: &Path) -> Vec<(PathBuf, Strin
     out
 }
 
+/// `(config file, entry name)` of every config edit the records of plugins
+/// OTHER than `except` (a row id) hold, turned-off, `pending` and `adding`
+/// ones included: names those plugins own, never a clash with the user's.
+/// Read-only.
+fn config_owned(conn: &Connection, except: &str) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for p in plugin_rows(conn) {
+        if p.item.id == except {
+            continue;
+        }
+        for e in p.rec.clients.iter().flat_map(|c| c.edits.iter()) {
+            let file = PathBuf::from(&e.file);
+            match &e.op {
+                EditOp::InsertMember { path, .. } => {
+                    if let Some(k) = path.last() {
+                        out.push((file, k.clone()));
+                    }
+                }
+                EditOp::TomlBlock { tables, .. } => {
+                    for (t, _) in tables {
+                        if let Some(k) = t.last() {
+                            out.push((file.clone(), k.clone()));
+                        }
+                    }
+                }
+                EditOp::AppendElement { .. } => {}
+            }
+        }
+    }
+    out
+}
+
+/// The final path of Scenery's copy of a plugin: what `${CLAUDE_PLUGIN_ROOT}`
+/// points at in the config entries a plan describes.
+pub fn plan_store_root(data_root: &Path, desc: &PluginDescription) -> PathBuf {
+    plugin_store(data_root, &marketplace_name(&desc.repo), &desc.name)
+}
+
 /// `(row id, marketplace)` of EVERY plugin record, a `pending` one too.
 /// Read-only.
 pub fn market_plugin_row_ids(conn: &Connection) -> Vec<(String, String)> {
@@ -487,6 +587,8 @@ pub struct PlanInputs {
     pub shared_taken: BTreeSet<String>,
     pub owned_marketplaces: BTreeSet<String>,
     pub installed: Option<MarketPluginRecord>,
+    /// `(config file, entry name)` that records of OTHER plugins own.
+    pub other_config: Vec<(PathBuf, String)>,
 }
 
 /// Skill names installed alone (a folder in `~/.agents/skills`, a link
@@ -557,6 +659,7 @@ fn inputs_for(home: &Path, conn: Option<&Connection>, name: &str, repo: &str) ->
         shared_taken: taken,
         owned_marketplaces: owned,
         installed,
+        other_config: conn.map(|c| config_owned(c, &row_id)).unwrap_or_default(),
     }
 }
 
@@ -592,6 +695,12 @@ pub fn missing_clients_with(
         .parts
         .as_ref()
         .is_some_and(|x| !x.commands.is_empty() || !x.agents.is_empty());
+    // Hooks or MCP servers a parts client could be given.
+    let has_config = p
+        .record
+        .parts
+        .as_ref()
+        .is_some_and(|x| x.hooks > 0 || !x.mcp_servers.is_empty());
     let skill_free = skills
         .as_ref()
         .is_some_and(|l| l.iter().any(|n| !inputs.shared_taken.contains(n)));
@@ -608,7 +717,7 @@ pub fn missing_clients_with(
             // A skills-only record of a client that now takes parts
             // (Decision 7): finishing the install adds them.
             Some(r) => {
-                r.delivery == Delivery::SkillsOnly
+                (r.delivery == Delivery::SkillsOnly
                     && parts_client(*c).is_some()
                     && has_translatable
                     && r.enabled
@@ -625,7 +734,23 @@ pub fn missing_clients_with(
                                             .any(|d| d.kind == x.kind && d.name == x.name)
                                 })
                         }),
-                    }
+                    })
+                    // A parts record that holds no config entry while a fresh
+                    // plan now delivers a config part (the same rule, no
+                    // migration code).
+                    || (r.delivery == Delivery::Parts
+                        && parts_client(*c).is_some()
+                        && has_config
+                        && r.enabled
+                        && r.edits.is_empty()
+                        && match plan_cell.get_or_init(fresh_plan) {
+                            None => true,
+                            Some(plan) => plan.clients.iter().any(|cp| {
+                                cp.client == *c
+                                    && cp.delivery == Delivery::Parts
+                                    && cp.parts.iter().any(|x| x.delivery == PartDelivery::Config)
+                            }),
+                        })
             }
         })
         .collect()
@@ -1092,6 +1217,10 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow, kept: &mut Vec<String>) -> Resu
     // Parts clients: their files come out from the saved record, and their
     // ledgers are settled once the row no longer names them.
     let mut parts_ledgers: Vec<(ClientId, CreatedLedger)> = Vec::new();
+    // The record as it stands while clients come out: a client whose config
+    // entries could not all be taken out keeps only those, so a retry never
+    // meets an entry that was already taken out.
+    let mut reduced = row.rec.clone();
     for c in row.rec.clients.iter().rev().filter(|c| in_flight(c)) {
         if c.native.is_some() {
             if let Err(e) = remove_native(ctx.home, c, &mut ledger, &mut set_aside) {
@@ -1099,14 +1228,20 @@ fn undo_in_flight(ctx: &Locked, row: &PluginRow, kept: &mut Vec<String>) -> Resu
             }
         } else if c.delivery == Delivery::Parts {
             let mut l = load_client_ledger(ctx.conn, c.client);
-            if let Err(e) =
-                remove_client_parts(ctx.home, data_root(ctx.state), c, &mut l, &mut set_aside)
-            {
+            let (left, res) =
+                take_client_out(ctx.home, data_root(ctx.state), c, &mut l, &mut set_aside);
+            if let Err(e) = res {
                 errs.push(e);
+                if let Some(slot) = reduced.clients.iter_mut().find(|x| x.client == c.client) {
+                    *slot = left;
+                }
             }
             let _ = save_client_ledger(ctx.conn, c.client, &l);
             parts_ledgers.push((c.client, l));
         }
+    }
+    if !errs.is_empty() && reduced.clients != row.rec.clients {
+        let _ = save_plugin(ctx.conn, &row.item.state, &reduced);
     }
     let _ = save_ledger(ctx.conn, &ledger);
     errs.extend(remove_parts(ctx, &row.item.id, &skills).0);
@@ -1394,14 +1529,15 @@ fn install_locked_plugin(
 
     // What each client would get.
     let inputs = plan_inputs(home, Some(conn), desc);
+    let store_path = plan_store_root(data_root(state), desc);
     let plan_ctx = PlanCtx {
         home,
         shared_taken: &inputs.shared_taken,
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: existing.as_ref().map(|e| &e.rec),
         source: Some(&staging.0),
-        store_root: None,
-        other_config: &[],
+        store_root: Some(&store_path),
+        other_config: &inputs.other_config,
     };
     let plan: PluginPlan = plan_plugin(desc, &hash, check, &plan_ctx);
     let mut slots: Vec<Slot> = plan
@@ -1413,6 +1549,9 @@ fn install_locked_plugin(
     let mut do_claude = false;
     let mut place: Vec<ClientId> = Vec::new();
     let mut parts_todo: Vec<ClientId> = Vec::new();
+    // Parts clients that already hold their files but no config entry while
+    // a fresh plan now delivers one (Finish install adds just those).
+    let mut config_only: Vec<ClientId> = Vec::new();
     for s in &mut slots {
         let c = &s.plan;
         // A skills-only record of a client that now takes parts is finished.
@@ -1423,7 +1562,17 @@ fn install_locked_plugin(
                     .iter()
                     .any(|r| r.client == c.client && r.delivery == Delivery::SkillsOnly)
             });
-        if c.installed && !upgrade {
+        let finish_config = c.delivery == Delivery::Parts
+            && c.parts.iter().any(|p| p.delivery == PartDelivery::Config)
+            && existing.as_ref().is_some_and(|e| {
+                e.rec.clients.iter().any(|r| {
+                    r.client == c.client
+                        && r.delivery == Delivery::Parts
+                        && r.enabled
+                        && r.edits.is_empty()
+                })
+            });
+        if c.installed && !upgrade && !finish_config {
             s.result = Some(client_result(
                 c.client,
                 "up_to_date",
@@ -1456,6 +1605,9 @@ fn install_locked_plugin(
         } else if c.delivery == Delivery::Parts && parts_client(c.client).is_some() {
             place.push(c.client);
             parts_todo.push(c.client);
+            if finish_config {
+                config_only.push(c.client);
+            }
         } else {
             s.result = Some(client_result(
                 c.client,
@@ -1775,6 +1927,10 @@ fn install_locked_plugin(
                 after_file: Box::new(move |i| h(client, i)),
             }
         };
+        let store_str = plan_store_root(data_root(state), desc)
+            .to_string_lossy()
+            .into_owned();
+        let plugin_key = format!("{}@{}", desc.name, marketplace);
         for client in &parts_todo {
             let client = *client;
             let Some(slot_ix) = slots.iter().position(|s| s.plan.client == client) else {
@@ -1805,23 +1961,54 @@ fn install_locked_plugin(
                 ledger: &old_ledger,
                 hooks: &phooks,
             };
+            let chooks = config_hooks_for(hooks, client);
+            let cctx = ConfigCtx {
+                home,
+                key: &plugin_key,
+                hooks: &chooks,
+            };
             let base = rec.clone();
+            // Finish install of config parts only: the client already holds
+            // its files, so nothing but its config entries is written (and,
+            // on a failure, taken out again).
+            let held: Option<ClientRecord> = config_only
+                .contains(&client)
+                .then(|| rec.clients.iter().find(|c| c.client == client).cloned())
+                .flatten();
             let last_saved: std::cell::RefCell<Option<(ClientRecord, CreatedLedger)>> =
                 std::cell::RefCell::new(None);
-            let applied = apply_parts(
-                &pctx,
-                spec,
-                desc,
-                &slots[slot_ix].plan,
-                &mut |r: &ClientRecord, l: &CreatedLedger| {
-                    let tx = conn.unchecked_transaction()?;
-                    save_plugin(&tx, state_name, &with_client(&base, r))?;
-                    save_client_ledger(&tx, client, l)?;
-                    tx.commit()?;
-                    *last_saved.borrow_mut() = Some((r.clone(), l.clone()));
-                    Ok(())
-                },
-            );
+            let mut save = |r: &ClientRecord, l: &CreatedLedger| {
+                let tx = conn.unchecked_transaction()?;
+                save_plugin(&tx, state_name, &with_client(&base, r))?;
+                save_client_ledger(&tx, client, l)?;
+                tx.commit()?;
+                *last_saved.borrow_mut() = Some((r.clone(), l.clone()));
+                Ok(())
+            };
+            let applied = match &held {
+                Some(h) => Ok((h.clone(), old_ledger.clone())),
+                None => apply_parts(&pctx, spec, desc, &slots[slot_ix].plan, &mut save),
+            };
+            // The config entries go in right after the files, under the same
+            // `adding` window; a failure here undoes this client's files too.
+            let applied = match applied {
+                Ok((mut crec, mut l)) => {
+                    let outs = translate_config(spec, home, desc, &slots[slot_ix].plan, &store_str);
+                    match apply_config(
+                        &cctx,
+                        spec,
+                        &slots[slot_ix].plan,
+                        &outs,
+                        &mut crec,
+                        &mut l,
+                        &mut save,
+                    ) {
+                        Ok(()) => Ok((crec, l)),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
             if applied.is_ok() {
                 if let Some(a) = rec.adding.as_mut() {
                     a.clients.retain(|c| *c != client);
@@ -1841,21 +2028,32 @@ fn install_locked_plugin(
                     // errors. Run the removal again on the last SAVED record:
                     // the record is dropped only when that succeeds; otherwise
                     // it stays, with `adding`, for the next command to retry.
+                    // A client that only gained config entries keeps its files.
                     let mut left_over: Option<String> = None;
                     let mut moved_aside: Vec<String> = Vec::new();
                     if let Some((srec, mut sl)) = last_saved.into_inner() {
-                        if let Err(why) = remove_client_parts(
-                            home,
-                            data_root(state),
-                            &srec,
-                            &mut sl,
-                            &mut moved_aside,
-                        ) {
+                        let (left, res) = if held.is_some() {
+                            take_config_out(home, spec, srec, &mut sl, &mut moved_aside)
+                        } else {
+                            take_client_out(
+                                home,
+                                data_root(state),
+                                &srec,
+                                &mut sl,
+                                &mut moved_aside,
+                            )
+                        };
+                        if let Err(why) = res {
                             left_over = Some(why);
                             let _ = save_client_ledger(conn, client, &sl);
                             rec.clients.retain(|c| c.client != client);
-                            rec.clients.push(srec);
+                            rec.clients.push(left);
                             stuck.push(client);
+                        } else if let Some(h) = &held {
+                            // Back to the record it had.
+                            let _ = save_client_ledger(conn, client, &old_ledger);
+                            rec.clients.retain(|c| c.client != client);
+                            rec.clients.push(h.clone());
                         }
                     }
                     if left_over.is_none() {
@@ -1863,7 +2061,9 @@ fn install_locked_plugin(
                             a.clients.retain(|c| *c != client);
                         }
                         let _ = save_plugin(conn, state_name, &rec);
-                        settle_client_ledger(conn, client, &old_ledger);
+                        if held.is_none() {
+                            settle_client_ledger(conn, client, &old_ledger);
+                        }
                     } else {
                         let _ = save_plugin(conn, state_name, &with_stuck(&rec, &stuck));
                     }
@@ -1874,7 +2074,7 @@ fn install_locked_plugin(
                     };
                     if let Some(why) = left_over {
                         msg = format!(
-                            "{msg} Some of its files could not be removed ({why}). Fix access to them; the next Scenery command then removes them."
+                            "{msg} Some of its files or entries could not be removed ({why}). Fix access to them; the next Scenery command then removes them."
                         );
                     }
                     msg.push_str(&kept_note(home, &moved_aside));
@@ -2040,16 +2240,21 @@ fn place_store(
 fn partly_turned_off(rec: &MarketPluginRecord) -> bool {
     rec.clients
         .iter()
-        .any(|c| !c.enabled || !c.parked.is_empty())
+        .any(|c| !c.enabled || !c.parked.is_empty() || c.edits.iter().any(|e| e.off))
 }
 
 /// Why update or Finish install is refused: a client is off, or a file of
 /// the plugin is still set aside because something of the user's holds its
 /// place (see Turn on).
 fn partly_off_message(rec: &MarketPluginRecord, then: &str) -> String {
-    if rec.clients.iter().all(|c| c.enabled) && rec.clients.iter().any(|c| !c.parked.is_empty()) {
+    let all_on = rec.clients.iter().all(|c| c.enabled);
+    if all_on && rec.clients.iter().any(|c| !c.parked.is_empty()) {
         format!(
             "Some translated files are still set aside because something of yours is in their place. Move it, turn the plugin off and on again, then {then}."
+        )
+    } else if all_on && rec.clients.iter().any(|c| c.edits.iter().any(|e| e.off)) {
+        format!(
+            "Some servers or hooks are still left out of a client's config because a name of yours is taken. Free the name, turn the plugin off and on again, then {then}."
         )
     } else {
         format!("Some of its clients are turned off. Turn it on first, then {then}.")
@@ -2169,11 +2374,19 @@ fn uninstall_locked_plugin(
             // Translated files first, hash-checked; an edited one is set aside.
             let mut l = load_client_ledger(ctx.conn, c.client);
             let mut mine: Vec<String> = Vec::new();
-            let res = remove_client_parts(home, data_root(state), c, &mut l, &mut mine);
+            let (left, res) = take_client_out(home, data_root(state), c, &mut l, &mut mine);
             let _ = save_client_ledger(ctx.conn, c.client, &l);
             parts_ledgers.push((c.client, l.clone()));
             let note = kept_note(home, &mine);
             set_aside.extend(mine);
+            if res.is_err() && left.edits != c.edits {
+                // Entries already taken out stay out of the record, so a retry
+                // never meets one the user made again in the meantime.
+                if let Some(slot) = remaining.clients.iter_mut().find(|x| x.client == c.client) {
+                    *slot = left;
+                }
+                let _ = save_plugin(ctx.conn, &row.item.state, &remaining);
+            }
             match res {
                 Ok(()) => {
                     progress(c.client, &mut remaining);
@@ -2399,9 +2612,17 @@ impl PluginRestore {
                     .parts_ledgers
                     .entry(client_word(c.client))
                     .or_insert_with(|| (c.client, load_client_ledger(ctx.conn, c.client)));
-                let r =
-                    remove_client_parts(ctx.home, data_root(ctx.state), c, &mut entry.1, &mut mine);
+                let (left, r) =
+                    take_client_out(ctx.home, data_root(ctx.state), c, &mut entry.1, &mut mine);
                 let _ = save_client_ledger(ctx.conn, c.client, &entry.1);
+                if r.is_err() && left.edits != c.edits {
+                    // What was taken out stays out of the record.
+                    let mut reduced = rec.clone();
+                    if let Some(slot) = reduced.clients.iter_mut().find(|x| x.client == c.client) {
+                        *slot = left;
+                    }
+                    let _ = save_plugin(ctx.conn, &item.state, &reduced);
+                }
                 if let Err(e) = r {
                     parts_failed = true;
                     errs.push(e);
@@ -2710,6 +2931,7 @@ fn update_locked_plugin(
     };
     let now = scenery_core::timefmt::now_rfc3339();
     let inputs = plan_inputs(home, Some(conn), desc);
+    let store_path = plan_store_root(data_root(state), desc);
     let plan = plan_plugin(
         desc,
         &hash,
@@ -2720,8 +2942,8 @@ fn update_locked_plugin(
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: Some(&rec),
             source: Some(&staging.0),
-            store_root: None,
-            other_config: &[],
+            store_root: Some(&store_path),
+            other_config: &inputs.other_config,
         },
     );
     let mut results: Vec<ClientResult> = Vec::new();
@@ -3272,9 +3494,17 @@ fn update_parts_clients(
         old_ledger: CreatedLedger,
         new_ledger: CreatedLedger,
         undo: UpdateUndo,
+        /// The config entries' undo, when the client has any.
+        cundo: Option<ConfigUndo>,
     }
     let mut done: Vec<Done> = Vec::new();
     let mut problem: Option<String> = None;
+    // The client whose config entries failed (its files are in `done`).
+    let mut failing_client: Option<ClientId> = None;
+    let store_str = plan_store_root(data_root(state), desc)
+        .to_string_lossy()
+        .into_owned();
+    let plugin_key = format!("{}@{}", desc.name, marketplace);
     for client in &active {
         let client = *client;
         let (Some(spec), Some(ix)) = (
@@ -3300,23 +3530,36 @@ fn update_parts_clients(
             hooks: &phooks,
         };
         let base = rec.clone();
-        let r = update_parts_deferred(
-            &pctx,
-            spec,
-            desc,
-            cplan,
-            &old,
-            &scratch,
-            &mut |r: &ClientRecord, l: &CreatedLedger| {
-                let tx = conn.unchecked_transaction()?;
-                save_plugin(&tx, "managed", &with_client(&base, r))?;
-                save_client_ledger(&tx, client, l)?;
-                tx.commit()?;
-                Ok(())
-            },
-        );
+        let chooks = config_hooks_for(hooks, client);
+        let cctx = ConfigCtx {
+            home,
+            key: &plugin_key,
+            hooks: &chooks,
+        };
+        let mut save = |r: &ClientRecord, l: &CreatedLedger| {
+            let tx = conn.unchecked_transaction()?;
+            save_plugin(&tx, "managed", &with_client(&base, r))?;
+            save_client_ledger(&tx, client, l)?;
+            tx.commit()?;
+            Ok(())
+        };
+        let r = update_parts_deferred(&pctx, spec, desc, cplan, &old, &scratch, &mut save);
+        // The config entries follow the files, inside the same all-or-nothing
+        // group; a failure here puts this client's files back with the group.
+        let r = r.map(|(mut nrec, mut new_ledger, undo)| {
+            // The file engine's new record holds no edits: the old ones carry
+            // over for the config engine to bring up to date.
+            nrec.edits = old.edits.clone();
+            let outs = translate_config(spec, home, desc, cplan, &store_str);
+            if outs.is_empty() && nrec.edits.is_empty() {
+                return (nrec, new_ledger, undo, Ok(None));
+            }
+            let c =
+                update_config_deferred(&cctx, spec, &outs, &mut nrec, &mut new_ledger, &mut save);
+            (nrec, new_ledger, undo, c.map(Some))
+        });
         match r {
-            Ok((nrec, new_ledger, undo)) => {
+            Ok((nrec, new_ledger, undo, Ok(cundo))) => {
                 rec.clients[ix] = nrec;
                 done.push(Done {
                     client,
@@ -3325,7 +3568,26 @@ fn update_parts_clients(
                     old_ledger,
                     new_ledger,
                     undo,
+                    cundo,
                 });
+            }
+            Ok((_, _, _, Err(e))) if e == INJECTED_CRASH => return Err(PartsUpdateStop::Crash),
+            Ok((nrec, new_ledger, undo, Err(e))) => {
+                // The config engine put its entries back; the files it just
+                // updated go back with the rest of the group.
+                rec.clients[ix] = nrec;
+                done.push(Done {
+                    client,
+                    ix,
+                    old,
+                    old_ledger,
+                    new_ledger,
+                    undo,
+                    cundo: None,
+                });
+                failing_client = Some(client);
+                problem = Some(e);
+                break;
             }
             #[cfg(test)]
             Err(e) if e == ENGINE_CRASH => return Err(PartsUpdateStop::Crash),
@@ -3352,19 +3614,36 @@ fn update_parts_clients(
     if let Some(why) = problem {
         // All or nothing: the clients already updated go back too, then the
         // old copy of the plugin.
-        let failing = results
-            .last()
-            .map_or("a client", |r| client_label(r.client));
+        let failing = failing_client
+            .map(client_label)
+            .or_else(|| results.last().map(|r| client_label(r.client)))
+            .unwrap_or("a client");
         let mut rolled: Vec<(ClientId, ClientRecord)> = Vec::new();
         let mut unplaced: Vec<(ClientId, Vec<String>)> = Vec::new();
         for d in done.into_iter().rev() {
-            let stuck_files = d.undo.rollback();
+            // The config entries came last, so they go back first.
+            let mut stuck_files = Vec::new();
+            let mut ledger_after = d.old_ledger.clone();
+            let mut old = d.old.clone();
+            if let Some(cu) = d.cundo {
+                let mut now = rec.clients[d.ix].clone();
+                let mut l = d.new_ledger.clone();
+                let stuck_cfg = cu.rollback(&mut now, &mut l);
+                if !stuck_cfg.is_empty() {
+                    // Entries that did not come out are named by the record
+                    // as the update left it, so the next command finds them.
+                    old.edits = rec.clients[d.ix].edits.clone();
+                    ledger_after = l;
+                    stuck_files.extend(stuck_cfg);
+                }
+            }
+            stuck_files.extend(d.undo.rollback());
             if !stuck_files.is_empty() {
                 unplaced.push((d.client, stuck_files));
             }
-            rec.clients[d.ix] = d.old.clone();
-            let _ = save_client_ledger(conn, d.client, &d.old_ledger);
-            rolled.push((d.client, d.old));
+            rec.clients[d.ix] = old.clone();
+            let _ = save_client_ledger(conn, d.client, &ledger_after);
+            rolled.push((d.client, old));
         }
         if !unplaced.is_empty() {
             // Some old files could not go back: the record keeps `adding`, so
@@ -3450,6 +3729,9 @@ fn update_parts_clients(
     for d in done {
         let mut ledger = d.new_ledger;
         d.undo.commit(&mut ledger, &mut set_aside);
+        if let Some(cu) = d.cundo {
+            cu.commit(&mut rec.clients[d.ix], &mut set_aside);
+        }
         let _ = save_client_ledger(conn, d.client, &ledger);
         results.push(parts_result(&rec.clients[d.ix], "Updated"));
     }
@@ -3580,6 +3862,8 @@ fn set_enabled_locked(
     let plugin_key = format!("{}@{}", rec.name, rec.marketplace);
     let current = row.item.state.clone();
     let mut left_notes: Vec<String> = Vec::new();
+    let other = config_owned(ctx.conn, &row.item.id);
+    let mut aside: Vec<String> = Vec::new();
     for ix in 0..rec.clients.len() {
         if rec.clients[ix].delivery != Delivery::Parts {
             continue;
@@ -3629,7 +3913,46 @@ fn set_enabled_locked(
                     ));
                 }
                 crec.parked.extend(left_out);
+                // The config entries follow the files: out of the config
+                // files on Turn off, back in on Turn on (a name taken
+                // meanwhile stays out and is named).
+                let mut cfg_err: Option<String> = None;
+                if let (false, Some(spec)) = (crec.edits.is_empty(), parts_client(client)) {
+                    let mut save = |r: &ClientRecord, l: &CreatedLedger| {
+                        let tx = ctx.conn.unchecked_transaction()?;
+                        save_plugin(&tx, &current, &with_client(&base, r))?;
+                        save_client_ledger(&tx, client, l)?;
+                        tx.commit()?;
+                        Ok(())
+                    };
+                    match set_config_enabled(
+                        home,
+                        spec,
+                        &plugin_key,
+                        &other,
+                        &mut crec,
+                        &mut ledger,
+                        &mut save,
+                        &mut aside,
+                        on,
+                    ) {
+                        Ok(names) => {
+                            for n in names {
+                                left_notes.push(format!(
+                                    "{} left out {n}: a name of yours is already taken",
+                                    client_label(client)
+                                ));
+                            }
+                        }
+                        Err(e) => cfg_err = Some(e),
+                    }
+                } else if !crec.edits.is_empty() {
+                    cfg_err = Some("its config entries cannot be changed".into());
+                }
                 rec.clients[ix] = crec;
+                if let Some(e) = cfg_err {
+                    errs.push(format!("{}: {e}", client_label(client)));
+                }
             }
             Err(e) => {
                 // What the engine left is saved; the record stays as it was.
@@ -3677,14 +4000,16 @@ fn set_enabled_locked(
                 left_notes.join("; ")
             );
         }
+        msg.push_str(&kept_note(home, &aside));
         LocalResult::new(row_id, LocalOutcome::On, msg)
     } else {
         LocalResult::new(
             row_id,
             LocalOutcome::Off,
             format!(
-                "Turned {} off. Nothing was deleted; turn it on to bring it back.",
-                rec.name
+                "Turned {} off. Nothing was deleted; turn it on to bring it back.{}",
+                rec.name,
+                kept_note(home, &aside)
             ),
         )
     }

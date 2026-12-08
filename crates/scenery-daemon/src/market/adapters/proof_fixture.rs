@@ -54,12 +54,12 @@ pub fn write(snapshot: &Path) {
     put(
         snapshot,
         &format!("{p}/hooks/hooks.json"),
-        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo scn-proof-hook"}]}]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/start.sh\""}]}],"PreToolUse":[{"matcher":"Read|Bash","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/check.sh\""}]}]}}"#,
     );
     put(
         snapshot,
         &format!("{p}/.mcp.json"),
-        r#"{"mcpServers":{"proof-mcp":{"command":"/usr/bin/true"}}}"#,
+        r#"{"mcpServers":{"proof-mcp":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/srv.js"],"env":{"TOKEN":"${TOKEN}"}}}}"#,
     );
     put(
         snapshot,

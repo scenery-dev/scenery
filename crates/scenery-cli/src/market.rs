@@ -17,8 +17,9 @@ use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     install_market_plugin, install_market_skill, market_installs, market_plugin_installs,
-    missing_clients_with, plan_inputs, uninstall_market_plugin, uninstall_market_skill,
-    update_market_plugin, update_market_skill, MarketInstallRequest, PluginRequest,
+    missing_clients_with, plan_inputs, plan_store_root, uninstall_market_plugin,
+    uninstall_market_skill, update_market_plugin, update_market_skill, MarketInstallRequest,
+    PluginRequest,
 };
 use scenery_daemon::market::adapters::{plan_plugin, PlanCtx, PluginPlan};
 use scenery_daemon::market::catalog::{CatalogItem, InstalledInfo};
@@ -925,14 +926,15 @@ fn plan_core(
     // The plugin's own folder in the snapshot: the same files an install
     // stages, so a translation loses here exactly what it loses when written.
     let source = snapshot.join(&desc.folder);
+    let store_root = plan_store_root(env.root.as_std_path(), &desc);
     let ctx = PlanCtx {
         home: &env.home,
         shared_taken: &inputs.shared_taken,
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: inputs.installed.as_ref(),
         source: Some(&source),
-        store_root: None,
-        other_config: &[],
+        store_root: Some(&store_root),
+        other_config: &inputs.other_config,
     };
     let plan = plan_plugin(&desc, &hash, check, &ctx);
     let mut r = MarketResult::new(

@@ -3,8 +3,8 @@
 //! Claude Code writer as the plugin source.
 #![allow(clippy::unwrap_used)]
 
-use super::market_plugin::missing_clients_with;
 use super::market_plugin::{install_with, update_with, PluginHooks};
+use super::market_plugin::{missing_clients_with, plan_store_root};
 use super::tests::{snapshot, Env};
 use super::*;
 use crate::market::adapters::claude::{ApplyHooks, StepHook};
@@ -193,6 +193,7 @@ fn install_claude_native_and_windsurf_skills_only() {
         [
             PartKind::Command,
             PartKind::Agent,
+            PartKind::Hook,
             PartKind::Hook,
             PartKind::McpServer
         ]
@@ -842,7 +843,7 @@ fn plan_of_an_installed_plugin_still_discloses_hooks_and_mcp() {
     );
     let claude = &plan.clients[0];
     assert!(claude.installed);
-    assert_eq!(claude.runs_hooks.len(), 1);
+    assert_eq!(claude.runs_hooks.len(), 2);
     assert_eq!(claude.starts_mcp.len(), 1);
     assert!(claude.blocked.is_none());
     assert!(plan.clients[1].installed);
@@ -930,6 +931,10 @@ fn comparable(home: &Path) -> BTreeMap<String, String> {
                 "known_marketplaces.json",
                 "installed_plugins.json",
                 ".scenery-managed.json",
+                // Config entries name Scenery's copy of the plugin, whose
+                // path holds the temporary folder of each run.
+                ".codex/config.toml",
+                ".codex/hooks.json",
             ]
             .iter()
             .any(|n| k.ends_with(n));
@@ -2091,6 +2096,10 @@ fn skills_only_record_is_missing_and_finish_install_adds_parts() {
     fs::remove_file(agent_toml(&f)).unwrap();
     fs::remove_dir(f.env.home.join(".codex/agents")).unwrap();
     fs::remove_dir_all(store_dir(&f)).unwrap();
+    // The hand-made "old record" holds no config edits either, so the entries
+    // those edits wrote go too.
+    fs::remove_file(f.env.home.join(".codex/config.toml")).unwrap();
+    fs::remove_file(f.env.home.join(".codex/hooks.json")).unwrap();
     {
         let conn = f.conn();
         let mut item = local_state::get(&conn, &row_id("scn-proof"))
@@ -2105,6 +2114,7 @@ fn skills_only_record_is_missing_and_finish_install_adds_parts() {
         {
             c.delivery = Delivery::SkillsOnly;
             c.files.clear();
+            c.edits.clear();
             c.delivered.clear();
             c.plugin = None;
         }
@@ -2974,7 +2984,8 @@ fn an_install_result_that_is_partial_says_parts_were_not_added() {
     assert_eq!(codex.result, "partial");
     assert_ne!(codex.message, "Installed in Cursor.");
     assert!(codex.message.contains("not added"), "{}", codex.message);
-    assert!(codex.message.contains("1 part was"), "{}", codex.message);
+    // Cursor takes no hooks from a Claude plugin (two events): both are named.
+    assert!(codex.message.contains("2 parts were"), "{}", codex.message);
 }
 
 #[test]
@@ -3661,4 +3672,642 @@ fn install_and_update_name_what_recovery_set_aside_when_it_then_fails() {
             r.message
         );
     }
+}
+
+// ── Part 3: MCP servers and hooks in the config files of Codex, Cursor, Gemini ──
+
+const KEY: &str = "scn-proof-proof-mcp";
+const USER_TOML: &str = "model = \"gpt\"\n\n[mcp_servers.mine]\ncommand = \"x\"\n";
+const USER_HOOKS: &str =
+    "{\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}]}\n}\n";
+const USER_MCP: &str = "{\n  \"mcpServers\": {\n    \"mine\": {\"command\": \"x\"}\n  }\n}\n";
+const USER_GEMINI: &str =
+    "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\"mine\": {\"command\": \"x\"}}\n}\n";
+
+fn codex_toml(f: &Fx) -> PathBuf {
+    home_file(f, ".codex/config.toml")
+}
+fn codex_hooks(f: &Fx) -> PathBuf {
+    home_file(f, ".codex/hooks.json")
+}
+fn cursor_mcp(f: &Fx) -> PathBuf {
+    home_file(f, ".cursor/mcp.json")
+}
+fn gemini_settings(f: &Fx) -> PathBuf {
+    home_file(f, ".gemini/settings.json")
+}
+
+/// The four config files with the user's own entries in them.
+fn user_configs(f: &Fx) {
+    write(&codex_toml(f), USER_TOML);
+    write(&codex_hooks(f), USER_HOOKS);
+    write(&cursor_mcp(f), USER_MCP);
+    write(&gemini_settings(f), USER_GEMINI);
+}
+
+fn config_bytes(f: &Fx) -> Vec<Option<Vec<u8>>> {
+    [
+        codex_toml(f),
+        codex_hooks(f),
+        cursor_mcp(f),
+        gemini_settings(f),
+    ]
+    .iter()
+    .map(|p| fs::read(p).ok())
+    .collect()
+}
+
+fn client_rec(f: &Fx, c: ClientId) -> ClientRecord {
+    market_plugin_installs(&f.conn())[0]
+        .record
+        .clients
+        .iter()
+        .find(|x| x.client == c)
+        .unwrap()
+        .clone()
+}
+
+fn config_failing(client: ClientId, at: usize, step: StepHook) -> PluginHooks {
+    let mut h = PluginHooks::real();
+    h.config = std::rc::Rc::new(move |c, i| {
+        if c == client && i == at {
+            match step {
+                StepHook::Fail => StepHook::Fail,
+                StepHook::Crash => StepHook::Crash,
+                StepHook::Go => StepHook::Go,
+            }
+        } else {
+            StepHook::Go
+        }
+    });
+    h
+}
+
+fn change_mcp_args(f: &Fx, script: &str) {
+    write(
+        &f.snap.join("plugins/scn-proof/.mcp.json"),
+        &format!(
+            r#"{{"mcpServers":{{"proof-mcp":{{"command":"node","args":["${{CLAUDE_PLUGIN_ROOT}}/{script}"],"env":{{"TOKEN":"${{TOKEN}}"}}}}}}}}"#
+        ),
+    );
+}
+
+fn only_parts(t: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    parts_view(t)
+}
+
+#[test]
+fn install_writes_mcp_entries_and_codex_hooks() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let store = Path::new(
+        &market_plugin_installs(&f.conn())[0]
+            .record
+            .store
+            .clone()
+            .unwrap()
+            .path,
+    )
+    .to_path_buf();
+    // Codex: a marked block in config.toml, the hooks in hooks.json.
+    let toml = fs::read_to_string(codex_toml(&f)).unwrap();
+    assert!(toml.starts_with(USER_TOML), "{toml}");
+    assert!(toml.contains(&format!("[mcp_servers.{KEY}]")), "{toml}");
+    assert!(toml.contains("env_vars = [\"TOKEN\"]"), "{toml}");
+    let hooks = json(&codex_hooks(&f));
+    assert!(hooks["hooks"]["Stop"].is_array());
+    for ev in ["SessionStart", "PreToolUse"] {
+        let cmd = hooks["hooks"][ev][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(cmd.contains(store.to_str().unwrap()), "{cmd}");
+    }
+    assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Read|Bash");
+    // Cursor and Gemini: one member each, the user's server still there.
+    let cursor = json(&cursor_mcp(&f));
+    assert_eq!(cursor["mcpServers"]["mine"]["command"], "x");
+    assert_eq!(cursor["mcpServers"][KEY]["command"], "node");
+    assert_eq!(cursor["mcpServers"][KEY]["env"]["TOKEN"], "${env:TOKEN}");
+    let gemini = json(&gemini_settings(&f));
+    assert_eq!(gemini["theme"], "dark");
+    assert_eq!(gemini["mcpServers"]["mine"]["command"], "x");
+    assert_eq!(gemini["mcpServers"][KEY]["command"], "node");
+    // What was delivered and what was not, per client.
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "installed", "{}", codex.message);
+    assert_eq!(
+        codex
+            .delivered
+            .iter()
+            .filter(|p| p.delivery == PartDelivery::Config)
+            .count(),
+        3
+    );
+    let cursor_r = by(&r, ClientId::Cursor);
+    assert!(cursor_r
+        .delivered
+        .iter()
+        .any(|p| p.kind == PartKind::McpServer && p.delivery == PartDelivery::Config));
+    assert!(cursor_r
+        .skipped
+        .iter()
+        .any(|p| p.kind == PartKind::Hook && p.reason == Some(SkipReason::NoHookFile)));
+    let gemini_r = by(&r, ClientId::GeminiCli);
+    assert!(gemini_r
+        .skipped
+        .iter()
+        .any(|p| p.kind == PartKind::Hook && p.reason == Some(SkipReason::NotYet)));
+    // The record names every edit (two hook elements and the block).
+    let rec = client_rec(&f, ClientId::Codex);
+    assert_eq!(rec.edits.len(), 3);
+    assert!(rec.edits.iter().all(|e| e.written && !e.off));
+    assert_eq!(client_rec(&f, ClientId::Cursor).edits.len(), 1);
+    assert_eq!(client_rec(&f, ClientId::GeminiCli).edits.len(), 1);
+    // Installing again changes nothing.
+    let bytes = config_bytes(&f);
+    let again = f.install("scn-proof");
+    assert_eq!(by(&again, ClientId::Codex).result, "up_to_date");
+    assert_eq!(config_bytes(&f), bytes);
+}
+
+#[test]
+fn uninstall_leaves_every_config_byte_identical() {
+    // With the user's own entries in the files.
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    // The install did change them.
+    assert_ne!(
+        fs::read_to_string(codex_toml(&f)).unwrap(),
+        USER_TOML.to_string()
+    );
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    drop(f);
+    // With no config files: the ones Scenery made are gone again.
+    let g = Fx::new(&ALL_FOUR);
+    let before = snapshot(&g.env.home);
+    g.install("scn-proof");
+    for p in [
+        codex_toml(&g),
+        codex_hooks(&g),
+        cursor_mcp(&g),
+        gemini_settings(&g),
+    ] {
+        assert!(p.is_file(), "{}", p.display());
+    }
+    let r = g.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(snapshot(&g.env.home), before);
+}
+
+#[test]
+fn config_failure_fails_that_client_only() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let before_gemini = snapshot(&f.env.home.join(".gemini"));
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &config_failing(ClientId::GeminiCli, 0, StepHook::Fail),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
+    assert_eq!(by(&r, ClientId::Cursor).result, "partial");
+    assert_eq!(by(&r, ClientId::GeminiCli).result, "failed");
+    // Nothing of Gemini is left, files and entry alike.
+    assert_eq!(snapshot(&f.env.home.join(".gemini")), before_gemini);
+    assert!(!market_plugin_installs(&f.conn())[0]
+        .record
+        .clients
+        .iter()
+        .any(|c| c.client == ClientId::GeminiCli));
+    assert!(!f.market_rows().contains(&"ledger:gemini-cli".to_string()));
+    // The others are whole.
+    assert!(fs::read_to_string(codex_toml(&f)).unwrap().contains(KEY));
+    assert!(json(&cursor_mcp(&f))["mcpServers"][KEY].is_object());
+    assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
+}
+
+#[test]
+fn crash_between_codex_files_is_undone_by_next_command() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let before = snapshot(&f.env.home);
+    // Edit 0 is a hook element in hooks.json; the crash comes before the
+    // block in config.toml is written.
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &config_failing(ClientId::Codex, 0, StepHook::Crash),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_ne!(snapshot(&f.env.home), before);
+    f.recover();
+    assert_eq!(snapshot(&f.env.home), before);
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    assert!(!store_dir(&f).exists());
+    assert!(!f.env.home.join("Scenery-restored").exists());
+}
+
+#[test]
+fn crash_mid_update_restores_old_entries() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    change_mcp_args(&f, "srv2.js");
+    // The old block is cut out and the new one is not in yet.
+    let r = f.update_hooked(
+        "scn-proof",
+        &config_failing(ClientId::Codex, 0, StepHook::Crash),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    f.recover();
+    // Every parts client is out whole, config files as the user had them.
+    assert_eq!(only_parts(snapshot(&f.env.home)), only_parts(before));
+    assert!(!f.env.home.join("Scenery-restored").exists());
+    assert!(!store_dir(&f).exists());
+    // Claude Code and the shared skills go to the new version on their own;
+    // then Finish install adds the parts clients back, with the new server file.
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    let installs = market_plugin_installs(&f.conn());
+    let missing = missing_clients(&f.env.home, &f.conn(), &installs[0]);
+    assert!(missing.contains(&ClientId::Codex), "{missing:?}");
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    assert!(fs::read_to_string(codex_toml(&f))
+        .unwrap()
+        .contains("srv2.js"));
+}
+
+#[test]
+fn turn_off_removes_entries_and_turn_on_restores_them() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    let user = config_bytes(&f);
+    f.install("scn-proof");
+    let on_toml = fs::read_to_string(codex_toml(&f)).unwrap();
+    let on_hooks = json(&codex_hooks(&f));
+    let on_cursor = json(&cursor_mcp(&f));
+    let on_gemini = json(&gemini_settings(&f));
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    // Not a trace of the plugin in a config file while it is off.
+    assert_eq!(config_bytes(&f), user);
+    assert!(client_rec(&f, ClientId::Codex).edits.iter().all(|e| e.off));
+    // Turn off again changes nothing.
+    let again = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(again.result, LocalOutcome::Off, "{}", again.message);
+    assert_eq!(config_bytes(&f), user);
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(r.message.contains("every client"), "{}", r.message);
+    assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), on_toml);
+    assert_eq!(json(&codex_hooks(&f)), on_hooks);
+    assert_eq!(json(&cursor_mcp(&f)), on_cursor);
+    assert_eq!(json(&gemini_settings(&f)), on_gemini);
+    assert!(client_rec(&f, ClientId::Codex).edits.iter().all(|e| !e.off));
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert_eq!(config_bytes(&f), user);
+}
+
+#[test]
+fn turn_on_with_server_name_taken_meanwhile_keeps_it_off() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    f.install("scn-proof");
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    // The user takes the name while the plugin is off.
+    let mine = format!("{USER_TOML}\n[mcp_servers.{KEY}]\ncommand = \"mine\"\n");
+    write(&codex_toml(&f), &mine);
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(r.message.contains(KEY), "{}", r.message);
+    assert!(!r.message.contains("in every client"), "{}", r.message);
+    // Their table is untouched, ours stays out; the rest came back.
+    assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), mine);
+    assert!(json(&codex_hooks(&f))["hooks"]["PreToolUse"].is_array());
+    assert!(json(&cursor_mcp(&f))["mcpServers"][KEY].is_object());
+    let rec = client_rec(&f, ClientId::Codex);
+    assert!(rec.edits.iter().any(|e| e.off), "{:?}", rec.edits);
+    // Update is refused with a message that says why, until it is sorted out.
+    change_mcp_args(&f, "srv2.js");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::NotSupported, "{}", r.message);
+    assert!(r.message.contains("left out"), "{}", r.message);
+    // Uninstall never touches the user's table.
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), mine);
+    assert_eq!(fs::read_to_string(cursor_mcp(&f)).unwrap(), USER_MCP);
+}
+
+#[test]
+fn update_changes_server_args_and_keeps_edited_entry_aside() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    f.install("scn-proof");
+    // The user changes Cursor's entry by hand.
+    let edited = fs::read_to_string(cursor_mcp(&f))
+        .unwrap()
+        .replace("\"node\"", "\"bun\"");
+    fs::write(cursor_mcp(&f), &edited).unwrap();
+    change_mcp_args(&f, "srv2.js");
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+    assert!(
+        r.message.contains("Your changes were kept at"),
+        "{}",
+        r.message
+    );
+    // The new entries are in, the user's own entries are not touched.
+    assert!(fs::read_to_string(codex_toml(&f))
+        .unwrap()
+        .contains("srv2.js"));
+    let cursor = json(&cursor_mcp(&f));
+    assert_eq!(cursor["mcpServers"]["mine"]["command"], "x");
+    assert_eq!(cursor["mcpServers"][KEY]["command"], "node");
+    assert!(cursor["mcpServers"][KEY]["args"][0]
+        .as_str()
+        .unwrap()
+        .ends_with("srv2.js"));
+    assert!(json(&gemini_settings(&f))["mcpServers"][KEY]["args"][0]
+        .as_str()
+        .unwrap()
+        .ends_with("srv2.js"));
+    // Their version of Cursor's entry is kept whole.
+    fn texts(p: &Path, out: &mut String) {
+        for e in fs::read_dir(p).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                texts(&e.path(), out);
+            } else if let Ok(t) = fs::read_to_string(e.path()) {
+                out.push_str(&t);
+            }
+        }
+    }
+    let mut kept = String::new();
+    texts(&f.env.home.join("Scenery-restored"), &mut kept);
+    assert!(kept.contains("bun"), "{kept}");
+    // The record is final: nothing in flight, no `next` left.
+    let rec = client_rec(&f, ClientId::Cursor);
+    assert!(rec.edits.iter().all(|e| e.next.is_none()));
+    assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+}
+
+#[test]
+fn a_failing_config_update_puts_every_client_and_the_store_back() {
+    let f = Fx::new(&ALL_FOUR);
+    user_configs(&f);
+    f.install("scn-proof");
+    let before = only_parts(snapshot(&f.env.home));
+    let store_before = snapshot(&store_dir(&f));
+    change_mcp_args(&f, "srv2.js");
+    // Gemini's entry is the last to be written: Codex and Cursor go back.
+    let r = f.update_hooked(
+        "scn-proof",
+        &config_failing(ClientId::GeminiCli, 0, StepHook::Fail),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::GeminiCli).result, "failed");
+    assert_eq!(by(&r, ClientId::Codex).result, "failed");
+    // (Claude Code updates on its own; every parts client is as it was.)
+    assert_eq!(only_parts(snapshot(&f.env.home)), before);
+    assert_eq!(snapshot(&store_dir(&f)), store_before);
+    let rec = &market_plugin_installs(&f.conn())[0].record;
+    assert!(rec.adding.is_none());
+    assert!(rec
+        .clients
+        .iter()
+        .all(|c| c.edits.iter().all(|e| e.next.is_none())));
+    // The next update, with nothing failing, works.
+    let r = f.update("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
+}
+
+#[test]
+fn parts_record_without_config_is_missing_and_finish_install_adds_it() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let before = snapshot(&f.env.home);
+    f.install("scn-proof");
+    // A record made before config parts existed: no edits, and no entries.
+    fs::remove_file(codex_toml(&f)).unwrap();
+    fs::remove_file(codex_hooks(&f)).unwrap();
+    edit_record(&f, None, |r| {
+        for c in r.clients.iter_mut().filter(|c| c.client == ClientId::Codex) {
+            c.edits.clear();
+            c.delivered.retain(|p| p.delivery != PartDelivery::Config);
+        }
+    });
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(
+        missing_clients(&f.env.home, &f.conn(), &installs[0]),
+        [ClientId::Codex]
+    );
+    // With a fresh plan, the same answer; with a plan that has nothing new, none.
+    let (d, h) = f.desc("scn-proof");
+    let inputs = plan_inputs(&f.env.home, Some(&f.conn()), &d);
+    let source = f.snap.join(&d.folder);
+    let store = plan_store_root(&f.env.root(), &d);
+    let plan = plan_plugin(
+        &d,
+        &h,
+        plugin_check(&f.snap, &d),
+        &PlanCtx {
+            home: &f.env.home,
+            shared_taken: &inputs.shared_taken,
+            owned_marketplaces: &inputs.owned_marketplaces,
+            installed: inputs.installed.as_ref(),
+            source: Some(&source),
+            store_root: Some(&store),
+            other_config: &inputs.other_config,
+        },
+    );
+    assert_eq!(
+        missing_clients_with(&f.env.home, &f.conn(), &installs[0], &|| Some(plan.clone())),
+        [ClientId::Codex]
+    );
+    // Finish install adds the entries and nothing else.
+    let files_before = {
+        let rec = client_rec(&f, ClientId::Codex);
+        rec.files.clone()
+    };
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
+    assert_eq!(by(&r, ClientId::ClaudeCode).result, "up_to_date");
+    assert!(fs::read_to_string(codex_toml(&f)).unwrap().contains(KEY));
+    let rec = client_rec(&f, ClientId::Codex);
+    assert_eq!(rec.files, files_before);
+    assert_eq!(rec.edits.len(), 3);
+    assert!(rec
+        .delivered
+        .iter()
+        .any(|p| p.kind == PartKind::McpServer && p.delivery == PartDelivery::Config));
+    let installs = market_plugin_installs(&f.conn());
+    assert!(missing_clients(&f.env.home, &f.conn(), &installs[0]).is_empty());
+    assert!(installs[0].record.adding.is_none());
+    assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
+    assert_eq!(snapshot(&f.env.home), before);
+}
+
+#[test]
+fn a_failed_finish_install_of_config_leaves_the_client_as_it_was() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    fs::remove_file(codex_toml(&f)).unwrap();
+    fs::remove_file(codex_hooks(&f)).unwrap();
+    edit_record(&f, None, |r| {
+        for c in r.clients.iter_mut().filter(|c| c.client == ClientId::Codex) {
+            c.edits.clear();
+            c.delivered.retain(|p| p.delivery != PartDelivery::Config);
+        }
+    });
+    let before = snapshot(&f.env.home);
+    let files_before = client_rec(&f, ClientId::Codex).files;
+    let r = f.install_hooked(
+        "scn-proof",
+        false,
+        &config_failing(ClientId::Codex, 1, StepHook::Fail),
+    );
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert_eq!(by(&r, ClientId::Codex).result, "failed");
+    // Its files stay (they were there before), the entries it wrote went.
+    assert_eq!(snapshot(&f.env.home), before);
+    let rec = client_rec(&f, ClientId::Codex);
+    assert_eq!(rec.files, files_before);
+    assert!(rec.edits.is_empty());
+    assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
+}
+
+#[test]
+fn toml_removal_that_cannot_be_verified_keeps_the_record() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    f.install("scn-proof");
+    // Another tool rewrites config.toml: a sub-table header comes before its
+    // parent and the markers are gone, so the table cannot be cut safely.
+    let theirs = format!(
+        "[mcp_servers.{KEY}.env]\nK = \"v\"\n\n[mcp_servers.{KEY}]\ncommand = \"node\"\nargs = [\"x\"]\n"
+    );
+    fs::write(codex_toml(&f), &theirs).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    let codex = by(&r, ClientId::Codex);
+    assert_eq!(codex.result, "failed");
+    assert!(
+        codex.message.contains("~/.codex/config.toml"),
+        "{}",
+        codex.message
+    );
+    assert!(
+        codex.message.contains(&format!("[mcp_servers.{KEY}]")),
+        "{}",
+        codex.message
+    );
+    assert_eq!(fs::read_to_string(codex_toml(&f)).unwrap(), theirs);
+    // The record is kept, and holds only what is still in the file; the
+    // files of the client stay too, so a re-run finishes the job.
+    let installs = market_plugin_installs(&f.conn());
+    assert_eq!(installs.len(), 1);
+    let rec = client_rec(&f, ClientId::Codex);
+    assert_eq!(rec.edits.len(), 1, "{:?}", rec.edits);
+    assert!(matches!(
+        rec.edits[0].op,
+        crate::market::adapters::EditOp::TomlBlock { .. }
+    ));
+    assert!(!rec.files.is_empty());
+    assert!(rec.files.iter().all(|w| Path::new(&w.path).exists()));
+    assert!(
+        !codex_hooks(&f).exists()
+            || !fs::read_to_string(codex_hooks(&f))
+                .unwrap()
+                .contains("hooks/check.sh")
+    );
+    assert!(store_dir(&f).is_dir());
+    // The user sorts the file out; the same command now finishes.
+    fs::write(codex_toml(&f), "model = \"gpt\"\n").unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(
+        fs::read_to_string(codex_toml(&f)).unwrap(),
+        "model = \"gpt\"\n"
+    );
+    assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
+    assert!(!store_dir(&f).exists());
+}
+
+/// A second plugin in the proof repo whose server gets the same entry name as
+/// `scn-proof`'s (`scn` + `proof-proof-mcp`).
+fn add_clashing_plugin(f: &Fx) {
+    write(
+        &f.snap.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"proof-repo","owner":{"name":"Scenery proof"},"plugins":[
+  {"name":"scn-proof","source":"./plugins/scn-proof","description":"Proof plugin with every part"},
+  {"name":"scn","source":"./plugins/scn","description":"A plugin whose server name clashes"}]}"#,
+    );
+    write(
+        &f.snap.join("plugins/scn/.claude-plugin/plugin.json"),
+        r#"{"name":"scn","version":"1.0.0","description":"Clashing server name"}"#,
+    );
+    write(
+        &f.snap.join("plugins/scn/.mcp.json"),
+        r#"{"mcpServers":{"proof-proof-mcp":{"command":"node"}}}"#,
+    );
+}
+
+#[test]
+fn a_name_another_plugin_owns_stays_taken_while_that_plugin_is_off() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    add_clashing_plugin(&f);
+    f.install("scn-proof");
+    let id = row_id("scn-proof");
+    assert_eq!(
+        set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false).result,
+        LocalOutcome::Off
+    );
+    // The entry is out of the file, but still belongs to scn-proof's record.
+    assert!(!fs::read_to_string(codex_toml(&f))
+        .unwrap_or_default()
+        .contains(KEY));
+    let (d, _) = f.desc("scn");
+    let inputs = plan_inputs(&f.env.home, Some(&f.conn()), &d);
+    assert!(inputs
+        .other_config
+        .iter()
+        .any(|(file, k)| file == &codex_toml(&f) && k == KEY));
+    let r = f.install("scn");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let codex = by(&r, ClientId::Codex);
+    assert!(
+        codex.skipped.iter().any(|p| p.kind == PartKind::McpServer
+            && p.reason == Some(SkipReason::NameTaken)
+            && p.note
+                .as_deref()
+                .is_some_and(|n| n.contains("another plugin"))),
+        "{:?}",
+        codex.skipped
+    );
+    assert!(!fs::read_to_string(codex_toml(&f))
+        .unwrap_or_default()
+        .contains(KEY));
+    // scn-proof's own plan never counts its own entries as another plugin's.
+    let (d1, _) = f.desc("scn-proof");
+    let own = plan_inputs(&f.env.home, Some(&f.conn()), &d1);
+    assert!(!own.other_config.iter().any(|(_, k)| k == KEY));
+    // Turned on, its entry comes back (nothing took the name).
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, true);
+    assert_eq!(r.result, LocalOutcome::On, "{}", r.message);
+    assert!(fs::read_to_string(codex_toml(&f)).unwrap().contains(KEY));
 }
