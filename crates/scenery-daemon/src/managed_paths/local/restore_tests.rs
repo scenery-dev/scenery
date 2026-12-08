@@ -1398,6 +1398,51 @@ mod plugins {
         assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
     }
 
+    /// Two parts clients whose config cannot all be taken out: the record
+    /// keeps, for each, only what is still in its files.
+    #[test]
+    fn restore_failing_in_two_clients_keeps_each_ones_remaining_edits_only() {
+        let w = World::new(&[".claude", ".codex", ".cursor"]);
+        // Cursor takes hooks only from a Cursor hook file the plugin ships.
+        put(
+            &w.snap.join("plugins/scn-proof/.cursor-plugin/plugin.json"),
+            r#"{"name":"scn-proof","hooks":{"hooks":{"sessionStart":[{"command":"echo hi"}]}}}"#,
+        );
+        w.install("scn-proof");
+        let edits = |w: &World, c: crate::market::adapters::ClientId| {
+            super::super::market_plugin::market_plugin_installs(&w.env.conn())[0]
+                .record
+                .clients
+                .iter()
+                .find(|x| x.client == c)
+                .unwrap()
+                .edits
+                .len()
+        };
+        use crate::market::adapters::ClientId;
+        assert_eq!(edits(&w, ClientId::Cursor), 2, "a hook and a server");
+        assert_eq!(edits(&w, ClientId::Codex), 3);
+        // Cursor: mcp.json becomes a link (its server cannot be taken out);
+        // Codex: config.toml is rewritten so the table cannot be cut safely.
+        let mcp = w.env.home.join(".cursor/mcp.json");
+        let copy = w.env.home.join(".cursor/real-mcp.json");
+        fs::rename(&mcp, &copy).unwrap();
+        std::os::unix::fs::symlink(&copy, &mcp).unwrap();
+        fs::write(
+            w.env.home.join(".codex/config.toml"),
+            "[mcp_servers.scn-proof-proof-mcp.env]\nK = \"v\"\n\n[mcp_servers.scn-proof-proof-mcp]\ncommand = \"node\"\n",
+        )
+        .unwrap();
+        let rep = w.restore();
+        assert!(
+            rep.results.iter().any(|r| r.result == LocalOutcome::Failed),
+            "{:?}",
+            rep.results
+        );
+        assert_eq!(edits(&w, ClientId::Cursor), 1, "only the server is left");
+        assert_eq!(edits(&w, ClientId::Codex), 1, "only the table is left");
+    }
+
     #[test]
     fn restore_of_disabled_plugin_drops_off_edits_without_touching_files() {
         let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);

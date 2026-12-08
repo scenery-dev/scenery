@@ -48,7 +48,7 @@ use crate::market::adapters::claude::{
     ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
 };
 use crate::market::adapters::config_parts::{
-    apply_config, remove_config, set_config_enabled, translate_config, update_config_deferred,
+    apply_config, remove_config, set_config_enabled, translate_config, update_config_typed,
     ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH,
 };
 use crate::market::adapters::parts::{
@@ -713,6 +713,18 @@ pub fn missing_clients_with(
                 *c == ClientId::ClaudeCode
                     || skill_free
                     || (parts_client(*c).is_some() && has_translatable)
+                    // A client with no record that a fresh plan now gives
+                    // hooks or MCP servers (and nothing else).
+                    || (parts_client(*c).is_some()
+                        && has_config
+                        && match plan_cell.get_or_init(fresh_plan) {
+                            None => true,
+                            Some(plan) => plan.clients.iter().any(|cp| {
+                                cp.client == *c
+                                    && cp.delivery == Delivery::Parts
+                                    && cp.parts.iter().any(|x| x.delivery == PartDelivery::Config)
+                            }),
+                        })
             }
             // A skills-only record of a client that now takes parts
             // (Decision 7): finishing the install adds them.
@@ -743,6 +755,10 @@ pub fn missing_clients_with(
                         && has_config
                         && r.enabled
                         && r.edits.is_empty()
+                        // Config parts the record lists as delivered while no
+                        // edit is left: a client whose uninstall stopped half
+                        // way. The next uninstall finishes it.
+                        && !r.delivered.iter().any(|d| d.delivery == PartDelivery::Config)
                         && match plan_cell.get_or_init(fresh_plan) {
                             None => true,
                             Some(plan) => plan.clients.iter().any(|cp| {
@@ -1570,6 +1586,10 @@ fn install_locked_plugin(
                         && r.delivery == Delivery::Parts
                         && r.enabled
                         && r.edits.is_empty()
+                        && !r
+                            .delivered
+                            .iter()
+                            .any(|d| d.delivery == PartDelivery::Config)
                 })
             });
         if c.installed && !upgrade && !finish_config {
@@ -2602,6 +2622,7 @@ impl PluginRestore {
             // next run.
             let native_ok = errs.is_empty();
             let mut parts_failed = !native_ok;
+            let mut reduced = rec.clone();
             for c in rec
                 .clients
                 .iter()
@@ -2616,8 +2637,8 @@ impl PluginRestore {
                     take_client_out(ctx.home, data_root(ctx.state), c, &mut entry.1, &mut mine);
                 let _ = save_client_ledger(ctx.conn, c.client, &entry.1);
                 if r.is_err() && left.edits != c.edits {
-                    // What was taken out stays out of the record.
-                    let mut reduced = rec.clone();
+                    // What was taken out stays out of the record (for every
+                    // client of this plugin that failed, not just this one).
                     if let Some(slot) = reduced.clients.iter_mut().find(|x| x.client == c.client) {
                         *slot = left;
                     }
@@ -3496,6 +3517,9 @@ fn update_parts_clients(
         undo: UpdateUndo,
         /// The config entries' undo, when the client has any.
         cundo: Option<ConfigUndo>,
+        /// Entries a failed config update could not take out again: the
+        /// client's record (`rec.clients[ix]`) names them.
+        cstuck: Vec<String>,
     }
     let mut done: Vec<Done> = Vec::new();
     let mut problem: Option<String> = None;
@@ -3554,8 +3578,7 @@ fn update_parts_clients(
             if outs.is_empty() && nrec.edits.is_empty() {
                 return (nrec, new_ledger, undo, Ok(None));
             }
-            let c =
-                update_config_deferred(&cctx, spec, &outs, &mut nrec, &mut new_ledger, &mut save);
+            let c = update_config_typed(&cctx, spec, &outs, &mut nrec, &mut new_ledger, &mut save);
             (nrec, new_ledger, undo, c.map(Some))
         });
         match r {
@@ -3569,10 +3592,14 @@ fn update_parts_clients(
                     new_ledger,
                     undo,
                     cundo,
+                    cstuck: Vec::new(),
                 });
             }
-            Ok((_, _, _, Err(e))) if e == INJECTED_CRASH => return Err(PartsUpdateStop::Crash),
-            Ok((nrec, new_ledger, undo, Err(e))) => {
+            Ok((_, _, _, Err(f))) if f.message == INJECTED_CRASH => {
+                return Err(PartsUpdateStop::Crash)
+            }
+            Ok((nrec, new_ledger, undo, Err(f))) => {
+                let e = f.message;
                 // The config engine put its entries back; the files it just
                 // updated go back with the rest of the group.
                 rec.clients[ix] = nrec;
@@ -3584,6 +3611,7 @@ fn update_parts_clients(
                     new_ledger,
                     undo,
                     cundo: None,
+                    cstuck: f.stuck,
                 });
                 failing_client = Some(client);
                 problem = Some(e);
@@ -3625,6 +3653,11 @@ fn update_parts_clients(
             let mut stuck_files = Vec::new();
             let mut ledger_after = d.old_ledger.clone();
             let mut old = d.old.clone();
+            if !d.cstuck.is_empty() {
+                old.edits = rec.clients[d.ix].edits.clone();
+                ledger_after = d.new_ledger.clone();
+                stuck_files.extend(d.cstuck.clone());
+            }
             if let Some(cu) = d.cundo {
                 let mut now = rec.clients[d.ix].clone();
                 let mut l = d.new_ledger.clone();

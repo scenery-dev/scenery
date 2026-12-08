@@ -1868,6 +1868,84 @@ mod engine {
         assert!(has(&e, "mcp.json", "w-a"));
     }
 
+    /// An update whose own rollback cannot take out an entry it added: the
+    /// failure is typed, and the record still names the entry (with the `next`
+    /// of the replaced one), so a removal leaves nothing behind.
+    #[test]
+    fn update_failure_with_a_stuck_rollback_keeps_the_added_entry_in_the_record() {
+        let e = env();
+        let d1 = desc_with(&[("change", "1")], &[]);
+        let d2 = desc_with(&[("change", "2"), ("toml", "t")], &[]);
+        let before_install = snapshot(&e);
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        let old_edits = rec.edits.clone();
+        let toml = fake(&e, "config.toml");
+        let real_copy = fake(&e, "real.toml");
+        // After the new table is written, the file becomes a link, so taking
+        // the table out again is refused.
+        let (t2, r2) = (toml.clone(), real_copy.clone());
+        let hooks = ConfigHooks {
+            after_edit: Box::new(move |n| {
+                if n == 1 {
+                    let text = fs::read_to_string(&t2).unwrap();
+                    fs::remove_file(&t2).unwrap();
+                    fs::write(&r2, text).unwrap();
+                    std::os::unix::fs::symlink(&r2, &t2).unwrap();
+                    StepHook::Fail
+                } else {
+                    StepHook::Go
+                }
+            }),
+        };
+        let mp = mp_of(&rec);
+        let p = plan_for(&e, &d2, Some(&mp));
+        let outs = translate_config(&FAKE, e.home.path(), &d2, &p, STORE);
+        let f = update_config_typed(
+            &ConfigCtx {
+                home: e.home.path(),
+                key: KEY,
+                hooks: &hooks,
+            },
+            &FAKE,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |_, _| Ok(()),
+        )
+        .err()
+        .expect("the update fails");
+        assert!(!f.stuck.is_empty(), "{f:?}");
+        assert!(f.message.contains("could not be put back"), "{}", f.message);
+        // The replaced member went back; the new table is still in the file.
+        assert!(has(&e, "config.toml", "w-toml"));
+        assert!(has(&e, "mcp.json", "\"1\""));
+        // The record names the old edits, the added one and the `next` value.
+        assert!(rec.edits.len() > old_edits.len(), "{:?}", rec.edits);
+        assert!(
+            rec.edits.iter().any(|x| x.next.is_some()),
+            "{:?}",
+            rec.edits
+        );
+        assert!(rec.edits.iter().any(|x| matches!(
+            &x.op,
+            EditOp::TomlBlock { tables, .. } if tables.iter().any(|(p, _)| p.last().is_some_and(|k| k == "w-toml"))
+        )));
+        // The user fixes the link; removing from that record leaves nothing.
+        fs::remove_file(&toml).unwrap();
+        fs::rename(&real_copy, &toml).unwrap();
+        remove_config(
+            e.home.path(),
+            &FAKE,
+            "w",
+            &mut rec,
+            &mut ledger,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(rec.edits.is_empty());
+        assert_eq!(snapshot(&e), before_install);
+    }
+
     fn settled_copies(e: &Env) -> String {
         let mut all = String::new();
         if let Ok(rd) = fs::read_dir(e.home.path().join("Scenery-restored")) {

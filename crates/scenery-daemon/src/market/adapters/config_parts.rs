@@ -2326,17 +2326,47 @@ pub fn update_config_deferred(
     ledger: &mut CreatedLedger,
     save: Save,
 ) -> Result<ConfigUndo, String> {
+    update_config_typed(ctx, spec, outs, rec, ledger, save).map_err(|f| f.message)
+}
+
+/// Why [`update_config_typed`] failed. `stuck` names what its own rollback
+/// could not put back; then `rec.edits` is the union of the old edits and
+/// every edit the update made (some `next` ops still set), so the record
+/// still names everything that may be in the files, and a later removal
+/// (`remove_config`: an entry equal to the recorded or the next value is
+/// Scenery's, a differing one is set aside) takes it out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigUpdateFailure {
+    pub message: String,
+    pub stuck: Vec<String>,
+}
+
+/// [`update_config_deferred`] with a typed failure.
+pub fn update_config_typed(
+    ctx: &ConfigCtx,
+    spec: &dyn PartsClient,
+    outs: &[(PartPlan, ConfigTranslation)],
+    rec: &mut ClientRecord,
+    ledger: &mut CreatedLedger,
+    save: Save,
+) -> Result<ConfigUndo, ConfigUpdateFailure> {
+    let plain = |message: String| ConfigUpdateFailure {
+        message,
+        stuck: Vec::new(),
+    };
     let home = norm_home(ctx.home);
     if rec.edits.iter().any(|e| e.off) {
-        return Err("Turn it on first: an entry of this plugin is still turned off.".into());
+        return Err(plain(
+            "Turn it on first: an entry of this plugin is still turned off.".into(),
+        ));
     }
     let allowed = spec.config_files(&home);
     let items = items_of(outs);
     if let Some(it) = items.iter().find(|i| !allowed.contains(&i.file)) {
-        return Err(format!(
+        return Err(plain(format!(
             "{} is not a config file Scenery edits for this client.",
             mask(&home, &it.file)
-        ));
+        )));
     }
     let plugin = rec.plugin.clone().unwrap_or_else(|| "plugin".into());
     let before = rec.edits.clone();
@@ -2418,7 +2448,7 @@ pub fn update_config_deferred(
         acts.push(Act::Add(base + n));
     }
     rec.edits.extend(fresh);
-    save(rec, ledger).map_err(save_err)?;
+    save(rec, ledger).map_err(|e| plain(save_err(e)))?;
 
     let mut undo = ConfigUndo {
         home: home.clone(),
@@ -2582,18 +2612,27 @@ pub fn update_config_deferred(
         }
     }
     if crash {
-        return Err(INJECTED_CRASH.into());
+        return Err(plain(INJECTED_CRASH.into()));
     }
     if let Some(m) = failure {
+        // What the record says now names every edit this update made.
+        let union = rec.edits.clone();
         let stuck = undo.rollback(rec, ledger);
+        if !stuck.is_empty() {
+            // Entries that did not come out stay named by the record.
+            rec.edits = union;
+        }
         let _ = save(rec, ledger);
         return Err(if stuck.is_empty() {
-            m
+            plain(m)
         } else {
-            format!(
-                "{m} Some entries could not be put back: {}. The next plugin command takes the plugin out of these clients.",
-                stuck.join("; ")
-            )
+            ConfigUpdateFailure {
+                message: format!(
+                    "{m} Some entries could not be put back: {}. The next plugin command takes the plugin out of these clients.",
+                    stuck.join("; ")
+                ),
+                stuck,
+            }
         });
     }
     Ok(undo)
