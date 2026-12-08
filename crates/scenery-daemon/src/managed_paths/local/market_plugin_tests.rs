@@ -4849,3 +4849,193 @@ fn f9_restore_removes_the_folders_scenery_made() {
         assert!(!f.env.home.join(".agents").exists());
     }
 }
+
+/// Two hook groups on one event of a Codex install over the user's own
+/// hooks file; `edit` says which groups the user then changes (0 = a, 1 = b).
+fn two_groups_user_file(f: &Fx, edit: &[usize]) -> Vec<u8> {
+    write(&codex_hooks(f), USER_HOOKS);
+    let user = fs::read(codex_hooks(f)).unwrap();
+    write(
+        &f.snap.join("plugins/scn-proof/hooks/hooks.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/a.sh\""}]},{"matcher":"Edit","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/b.sh\""}]}]}}"#,
+    );
+    let r = f.install("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let mut text = fs::read_to_string(codex_hooks(f)).unwrap();
+    for i in edit {
+        let n = ["a.sh", "b.sh"][*i];
+        text = text.replace(&format!("{n}\\\""), &format!("{n}\\\" --mine"));
+    }
+    fs::write(codex_hooks(f), text).unwrap();
+    user
+}
+
+fn aside_files(f: &Fx) -> Vec<String> {
+    let root = f.env.home.join("Scenery-restored");
+    let mut out = Vec::new();
+    fn walk(p: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(p).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                walk(&e.path(), out);
+            } else {
+                out.push(e.path().to_string_lossy().to_string());
+            }
+        }
+    }
+    walk(&root, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn r1_both_hook_groups_edited_uninstall_finishes() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let user = two_groups_user_file(&f, &[0, 1]);
+    assert!(fs::read_to_string(codex_hooks(&f))
+        .unwrap()
+        .contains("--mine"));
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert_eq!(fs::read(codex_hooks(&f)).unwrap(), user);
+    assert_eq!(aside_files(&f).len(), 2, "{:?}", aside_files(&f));
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn r1_both_hook_groups_edited_turn_off_and_restore_finish() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let user = two_groups_user_file(&f, &[0, 1]);
+    let id = row_id("scn-proof");
+    let r = set_market_plugin_enabled(&f.env.state, &f.env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Off, "{}", r.message);
+    assert_eq!(fs::read(codex_hooks(&f)).unwrap(), user);
+    assert_eq!(aside_files(&f).len(), 2);
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert_eq!(fs::read(codex_hooks(&f)).unwrap(), user);
+    assert!(f.market_rows().is_empty());
+}
+
+#[test]
+fn r1_restore_with_both_groups_edited_finishes() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let user = two_groups_user_file(&f, &[0, 1]);
+    let report = restore_all(&f.env.state, &f.env.home);
+    assert!(
+        report
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        report.results
+    );
+    assert_eq!(fs::read(codex_hooks(&f)).unwrap(), user);
+    assert_eq!(aside_files(&f).len(), 2);
+}
+
+#[test]
+fn r1_one_group_deleted_one_edited_sets_the_edited_one_aside() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    let user = two_groups_user_file(&f, &[1]);
+    // The user deletes group a.
+    let mut doc = json(&codex_hooks(&f));
+    doc["hooks"]["PreToolUse"].as_array_mut().unwrap().remove(0);
+    fs::write(codex_hooks(&f), doc.to_string()).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    let kept = aside_files(&f);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("hook-PreToolUse"), "{kept:?}");
+    assert!(fs::read_to_string(&kept[0]).unwrap().contains("--mine"));
+    assert_eq!(
+        json(&codex_hooks(&f)),
+        serde_json::from_slice::<serde_json::Value>(&user).unwrap()
+    );
+}
+
+#[test]
+fn r1_more_candidates_than_edits_leaves_them_alone_and_finishes() {
+    let f = Fx::new(&[".claude", ".codex"]);
+    two_groups_user_file(&f, &[0, 1]);
+    // A third element naming Scenery's copy that Scenery has no record of.
+    let mut doc = json(&codex_hooks(&f));
+    let extra = doc["hooks"]["PreToolUse"][0].clone();
+    let mut extra = extra;
+    extra["matcher"] = serde_json::json!("Other");
+    doc["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra);
+    fs::write(codex_hooks(&f), doc.to_string()).unwrap();
+    let before = fs::read(codex_hooks(&f)).unwrap();
+    let r = f.uninstall("scn-proof");
+    assert_eq!(r.result, MarketOutcome::Uninstalled, "{}", r.message);
+    assert!(
+        r.message.contains("hooks.json") && r.message.contains("left alone"),
+        "{}",
+        r.message
+    );
+    assert_eq!(fs::read(codex_hooks(&f)).unwrap(), before);
+    assert!(aside_files(&f).is_empty());
+    assert!(f.market_rows().is_empty());
+}
+
+fn add_second_cursor_plugin(f: &Fx) {
+    cursor_hook_plugin(f);
+    let mk = f.snap.join(".claude-plugin/marketplace.json");
+    let mut doc = json(&mk);
+    doc["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(
+        {"name":"scn-second","source":"./plugins/scn-second","description":"Second"}));
+    fs::write(&mk, doc.to_string()).unwrap();
+    let second = f.snap.join("plugins/scn-second");
+    write(
+        &second.join(".claude-plugin/plugin.json"),
+        r#"{"name":"scn-second","version":"1.0.0"}"#,
+    );
+    write(&second.join("hooks/check.sh"), "#!/bin/sh\n");
+    write(
+        &second.join(".cursor-plugin/plugin.json"),
+        r#"{"name":"scn-second","hooks":{"stop":[{"command":"${CURSOR_PLUGIN_ROOT}/hooks/check.sh"}]}}"#,
+    );
+}
+
+#[test]
+fn r3_restore_with_two_plugins_sharing_the_cursor_hooks_file_removes_it() {
+    // Either plugin may be the creator; restore removes them in row order, so
+    // both orders cover "the creator is removed first".
+    for order in [["scn-proof", "scn-second"], ["scn-second", "scn-proof"]] {
+        let f = Fx::new(&[".claude", ".cursor"]);
+        let before = snapshot(&f.env.home);
+        add_second_cursor_plugin(&f);
+        for name in order {
+            let r = f.install(name);
+            assert_eq!(r.result, MarketOutcome::Installed, "{name}: {}", r.message);
+        }
+        let text = fs::read_to_string(cursor_hooks(&f)).unwrap();
+        assert!(
+            text.contains("version") && text.matches("check.sh").count() == 2,
+            "{text}"
+        );
+        let report = restore_all(&f.env.state, &f.env.home);
+        assert!(
+            report
+                .results
+                .iter()
+                .all(|r| r.result != LocalOutcome::Failed),
+            "{:?}",
+            report.results
+        );
+        assert!(!cursor_hooks(&f).exists());
+        assert_eq!(snapshot(&f.env.home), before, "{order:?}");
+    }
+}

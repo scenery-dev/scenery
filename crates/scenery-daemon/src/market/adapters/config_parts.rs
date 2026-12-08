@@ -406,6 +406,10 @@ fn own_targets(rec: Option<&ClientRecord>) -> Own {
     own
 }
 
+/// Marks an entry of the set-aside list that is a note for the result message,
+/// not a path.
+pub const NOTE_PREFIX: &str = "\u{1}note: ";
+
 enum Clash {
     Taken,
     /// Another market plugin's record owns the name.
@@ -1622,38 +1626,58 @@ fn remove_edit(
                     }) if np == path => Some(nv),
                     _ => None,
                 };
-                let target = if arr.contains(value) {
-                    Some(value.clone())
+                let mut targets: Vec<Value> = Vec::new();
+                if arr.contains(value) {
+                    targets.push(value.clone());
                 } else if let Some(n) = next.filter(|n| arr.contains(n)) {
-                    Some(n.clone())
+                    targets.push(n.clone());
                 } else if ed.written {
                     let c = candidates(&arr, value, &sibling_values(all, ed));
-                    match c.len() {
-                        0 => None,
-                        1 => {
-                            let kept = aside_json(
-                                home,
-                                &slug,
-                                &format!("hook-{name}.json"),
-                                &c[0],
-                                set_aside,
-                            )?;
+                    // How many of this record's written edits on this path
+                    // were not found unchanged: that many edited elements
+                    // can be Scenery's.
+                    let unaccounted = all
+                        .iter()
+                        .filter(|o| o.written && !o.off && o.file == ed.file)
+                        .filter(|o| {
+                            let vals = std::iter::once(&o.op).chain(o.next.iter()).filter_map(
+                                |op| match op {
+                                    EditOp::AppendElement {
+                                        path: op_path,
+                                        value,
+                                    } if op_path == path => Some(value),
+                                    _ => None,
+                                },
+                            );
+                            let mut vals = vals.peekable();
+                            vals.peek().is_some() && !vals.any(|v| arr.contains(v))
+                        })
+                        .count();
+                    if !c.is_empty() && c.len() <= unaccounted {
+                        for (n, el) in c.iter().enumerate() {
+                            let file_name = if c.len() == 1 {
+                                format!("hook-{name}.json")
+                            } else {
+                                format!("hook-{name}-{}.json", n + 1)
+                            };
+                            let kept = aside_json(home, &slug, &file_name, el, set_aside)?;
                             copies.push(UserCopy {
                                 kept,
-                                what: CopyOf::Element(c[0].clone()),
+                                what: CopyOf::Element(el.clone()),
                             });
-                            Some(c[0].clone())
+                            targets.push(el.clone());
                         }
-                        _ => {
-                            return Err(format!(
-                                "{lbl} holds more than one entry that looks like Scenery's {name} hook, so they were left alone."
-                            ))
+                    } else if !c.is_empty() {
+                        let note = format!(
+                            "{NOTE_PREFIX}{lbl} holds {} entries that look like Scenery's {name} hook but Scenery has no record of them, so they were left alone.",
+                            c.len()
+                        );
+                        if !set_aside.contains(&note) {
+                            set_aside.push(note);
                         }
                     }
-                } else {
-                    None
-                };
-                if let Some(t) = target {
+                }
+                for t in targets {
                     edit_file(
                         file,
                         &MemberEdit::RemoveElement {
@@ -1766,7 +1790,7 @@ fn remove_edits(
     let allowed = spec.config_files(home);
     let mut kept: Vec<ConfigEdit> = Vec::new();
     let all = edits.clone();
-    for ed in std::mem::take(edits).into_iter().rev() {
+    for (i, ed) in std::mem::take(edits).into_iter().enumerate().rev() {
         // An `off` edit is out of the file; one that equals what was recorded
         // is still taken out (never set aside: a differing entry is not ours).
         let probe = if ed.off {
@@ -1783,7 +1807,7 @@ fn remove_edits(
             spec.client(),
             plugin,
             &probe,
-            &all,
+            &all[..=i],
             ledger,
             set_aside,
         ) {
@@ -2178,8 +2202,12 @@ impl ConfigUndo {
         present: &Present,
         rec: &ClientRecord,
         ledger: &mut CreatedLedger,
+        save_ledger: &mut dyn FnMut(&CreatedLedger) -> anyhow::Result<()>,
     ) -> Result<(), ()> {
-        let mut save = |_: &ClientRecord, _: &CreatedLedger| -> anyhow::Result<()> { Ok(()) };
+        // A put-back that creates a file records it in the ledger first, like
+        // every other path.
+        let mut save =
+            |_: &ClientRecord, l: &CreatedLedger| -> anyhow::Result<()> { save_ledger(l) };
         let mut tmp = rec.clone();
         tmp.edits = vec![ed.clone()];
         match (&ed.op, present) {
@@ -2250,7 +2278,12 @@ impl ConfigUndo {
 
     /// Put the entries back as they were: new ones out, replaced ones back,
     /// dropped ones in again. Returns what could not be put back.
-    pub fn rollback(self, rec: &mut ClientRecord, ledger: &mut CreatedLedger) -> Vec<String> {
+    pub fn rollback(
+        self,
+        rec: &mut ClientRecord,
+        ledger: &mut CreatedLedger,
+        save_ledger: &mut dyn FnMut(&CreatedLedger) -> anyhow::Result<()>,
+    ) -> Vec<String> {
         let mut stuck = Vec::new();
         for st in self.steps.iter().rev() {
             match st {
@@ -2271,7 +2304,7 @@ impl ConfigUndo {
                 }
                 Step::Removed(i, copies, present) => {
                     let ed = self.before[*i].clone();
-                    match self.put_dropped(&ed, copies, present, rec, ledger) {
+                    match self.put_dropped(&ed, copies, present, rec, ledger, save_ledger) {
                         Ok(()) => {
                             for c in copies {
                                 let _ = fs::remove_file(&c.kept);
@@ -2675,7 +2708,8 @@ pub fn update_config_typed(
     if let Some(m) = failure {
         // What the record says now names every edit this update made.
         let union = rec.edits.clone();
-        let stuck = undo.rollback(rec, ledger);
+        let snapshot = rec.clone();
+        let stuck = undo.rollback(rec, ledger, &mut |l| save(&snapshot, l));
         if !stuck.is_empty() {
             // Entries that did not come out stay named by the record.
             rec.edits = union;

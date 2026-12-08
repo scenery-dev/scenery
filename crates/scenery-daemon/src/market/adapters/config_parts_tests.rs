@@ -1310,7 +1310,7 @@ mod engine {
         // A later failure elsewhere rolls back a finished update.
         let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
         assert_ne!(installed_state, snapshot(&e));
-        let stuck = undo.rollback(&mut rec, &mut ledger);
+        let stuck = undo.rollback(&mut rec, &mut ledger, &mut |_| Ok(()));
         assert!(stuck.is_empty());
         assert_eq!(installed_state, snapshot(&e));
         assert_eq!(rec.edits, rec_before.edits);
@@ -1725,7 +1725,7 @@ mod engine {
             .is_none_or(|v| v.as_array().unwrap().is_empty()));
         let restored = e.home.path().join("Scenery-restored");
         assert!(restored.exists());
-        let stuck = undo.rollback(&mut rec, &mut ledger);
+        let stuck = undo.rollback(&mut rec, &mut ledger, &mut |_| Ok(()));
         assert!(stuck.is_empty(), "{stuck:?}");
         assert_eq!(jread(&e, "mcp.json"), users.0);
         assert_eq!(jread(&e, "hooks.json"), users.1);
@@ -1767,7 +1767,7 @@ mod engine {
         let d2 = desc_with(&[("change", "2")], &[]);
         let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
         assert!(has(&e, "mcp.json", "w-change"));
-        let stuck = undo.rollback(&mut rec, &mut ledger);
+        let stuck = undo.rollback(&mut rec, &mut ledger, &mut |_| Ok(()));
         assert!(stuck.is_empty());
         // The file is one Scenery created and it is `{}` again: it is settled.
         assert!(read(&e, "mcp.json").is_none());
@@ -1927,7 +1927,9 @@ mod engine {
         let (mut rec, mut ledger, _) = installed(&e, &d1);
         let content = jread(&e, "mcp.json");
         let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
-        assert!(undo.rollback(&mut rec, &mut ledger).is_empty());
+        assert!(undo
+            .rollback(&mut rec, &mut ledger, &mut |_| Ok(()))
+            .is_empty());
         // Parsed content equals the original; the position of a member that
         // was dropped and put back may differ.
         assert_eq!(jread(&e, "mcp.json"), content);
@@ -2005,7 +2007,7 @@ mod engine {
             .map(|f| f.unwrap().path().to_string_lossy().into_owned())
             .collect();
         assert_eq!(kept.len(), 1);
-        let stuck = undo.rollback(&mut rec, &mut ledger);
+        let stuck = undo.rollback(&mut rec, &mut ledger, &mut |_| Ok(()));
         assert!(stuck.iter().any(|m| m.contains(&kept[0])), "{stuck:?}");
         assert!(Path::new(&kept[0]).exists());
         assert!(!has(&e, "config.toml", "w-toml"));
@@ -2023,7 +2025,7 @@ mod engine {
         put(&e, "mcp.json", &serde_json::to_string_pretty(&m).unwrap());
         put(&e, "config.toml", "[x]\ny = 1\n");
         let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
-        let stuck = undo.rollback(&mut rec, &mut ledger);
+        let stuck = undo.rollback(&mut rec, &mut ledger, &mut |_| Ok(()));
         assert!(stuck.is_empty(), "{stuck:?}");
         assert!(!has(&e, "mcp.json", "w-b"));
         assert!(!has(&e, "config.toml", "w-toml"));

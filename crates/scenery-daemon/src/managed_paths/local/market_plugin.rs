@@ -49,7 +49,7 @@ use crate::market::adapters::claude::{
 };
 use crate::market::adapters::config_parts::{
     apply_config, edited_element, remove_config, set_config_enabled, translate_config,
-    update_config_typed, ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH,
+    update_config_typed, ConfigCtx, ConfigHooks, ConfigUndo, INJECTED_CRASH, NOTE_PREFIX,
 };
 use crate::market::adapters::parts::{
     apply_parts, plugin_store, remove_parts as remove_client_parts, remove_store,
@@ -1454,15 +1454,18 @@ fn owns_part(conn: &Connection, slug: &str, row_id: &str) -> bool {
 }
 
 fn kept_note(home: &Path, set_aside: &[String]) -> String {
-    if set_aside.is_empty() {
-        String::new()
-    } else {
-        let list: Vec<String> = set_aside
-            .iter()
-            .map(|p| tilde(home, Path::new(p)))
-            .collect();
-        format!(" Your changes were kept at {}.", list.join(", "))
+    let (notes, paths): (Vec<&String>, Vec<&String>) =
+        set_aside.iter().partition(|p| p.starts_with(NOTE_PREFIX));
+    let mut out = String::new();
+    if !paths.is_empty() {
+        let list: Vec<String> = paths.iter().map(|p| tilde(home, Path::new(p))).collect();
+        out.push_str(&format!(" Your changes were kept at {}.", list.join(", ")));
     }
+    for n in notes {
+        out.push(' ');
+        out.push_str(&mask(home, n.trim_start_matches(NOTE_PREFIX)));
+    }
+    out
 }
 
 // ── Recovery ─────────────────────────────────────────────────────────────────
@@ -2993,7 +2996,11 @@ impl PluginRestore {
                     }
                 }
             }
-            let shown: Vec<String> = mine.iter().map(|p| tilde(ctx.home, Path::new(p))).collect();
+            let shown: Vec<String> = mine
+                .iter()
+                .filter(|p| !p.starts_with(NOTE_PREFIX))
+                .map(|p| tilde(ctx.home, Path::new(p)))
+                .collect();
             set_aside.extend(shown.iter().cloned());
             if !errs.is_empty() {
                 self.fail_plugin(&rec);
@@ -4018,7 +4025,9 @@ fn update_parts_clients(
             if let Some(cu) = d.cundo {
                 let mut now = rec.clients[d.ix].clone();
                 let mut l = d.new_ledger.clone();
-                let stuck_cfg = cu.rollback(&mut now, &mut l);
+                let stuck_cfg = cu.rollback(&mut now, &mut l, &mut |l| {
+                    save_client_ledger(conn, d.client, l)
+                });
                 if !stuck_cfg.is_empty() {
                     // Entries that did not come out are named by the record
                     // as the update left it, so the next command finds them.
