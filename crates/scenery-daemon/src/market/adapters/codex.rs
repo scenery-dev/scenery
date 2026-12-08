@@ -1,5 +1,7 @@
 //! Codex: a plugin's commands become skills and its agents become subagent
-//! TOML files. Scenery writes the files and runs nothing.
+//! TOML files; its MCP servers become `[mcp_servers.<key>]` tables in
+//! `~/.codex/config.toml` and its hooks entries in `~/.codex/hooks.json`.
+//! Scenery writes the files and runs nothing.
 //!
 //! Docs, checked 2026-12-07:
 //! - <https://learn.chatgpt.com/docs/agent-configuration/subagents.md>
@@ -9,20 +11,36 @@
 //! - <https://learn.chatgpt.com/docs/build-skills>
 //!   (`$HOME/.agents/skills`; `agents/openai.yaml` with
 //!   `policy.allow_implicit_invocation`)
+//! - <https://learn.chatgpt.com/docs/extend/mcp?surface=cli> (checked
+//!   2026-12-07: `[mcp_servers.<name>]`; stdio `command`, `args`, `env`,
+//!   `env_vars`, `cwd`; streamable HTTP `url`, `http_headers`; SSE is not
+//!   listed)
+//! - <https://learn.chatgpt.com/codex/hooks.md> (checked 2026-12-07:
+//!   `~/.codex/hooks.json`, `{"hooks": {"<Event>": [{"matcher", "hooks":
+//!   [{"type": "command", "command", "timeout"}]}]}}`; `[features] hooks =
+//!   false` turns hooks off; inline `[hooks]` in `config.toml` is the other
+//!   representation)
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use serde_json::Map;
+use serde_json::{json, Map, Value};
 
+use super::config_parts::{
+    argv_root, config_key, shell_root, vars_in, ConfigOut, ConfigTranslation, CODEX_HOOK_EVENTS,
+    CODEX_MISSING_TOOLS,
+};
 use super::parts::PartsClient;
 use super::translate::{
     self, front_str, has_argument_vars, has_file_ref, has_shell_line, names_a_model,
     valid_agent_name, Output, Source, Translation,
 };
 use super::{ClientId, Loss, PartKind, SkipReason};
+use crate::managed_paths::local::toml_block::{self, TomlState};
 use crate::managed_paths::local::valid_name;
+use crate::market::plugin::{HookOrigin, McpDef, PluginDescription};
 
 pub const CODEX_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -65,6 +83,494 @@ impl PartsClient for CodexParts {
             _ => fs::symlink_metadata(out.path()).is_ok(),
         }
     }
+
+    fn config_files(&self, home: &Path) -> Vec<PathBuf> {
+        vec![config_toml(home), hooks_json(home)]
+    }
+
+    fn mcp(&self, home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+        codex_mcp(home, plugin, def, root)
+    }
+
+    fn hooks(
+        &self,
+        home: &Path,
+        desc: &PluginDescription,
+        root: &str,
+    ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+        codex_hooks(home, desc, root)
+    }
+}
+
+fn config_toml(home: &Path) -> PathBuf {
+    home.join(".codex").join("config.toml")
+}
+
+fn hooks_json(home: &Path) -> PathBuf {
+    home.join(".codex").join("hooks.json")
+}
+
+// -- MCP servers as `[mcp_servers.<key>]` tables -------------------------------------
+
+const ROOT_VAR: &str = "${CLAUDE_PLUGIN_ROOT}";
+
+fn skip(reason: SkipReason, note: impl Into<String>) -> ConfigTranslation {
+    ConfigTranslation::Skip {
+        reason,
+        note: Some(note.into()),
+    }
+}
+
+fn names(list: &[String]) -> String {
+    list.iter()
+        .map(|n| format!("${{{n}}}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn str_list(v: &Value) -> Option<Vec<String>> {
+    v.as_array()?
+        .iter()
+        .map(|x| x.as_str().map(str::to_string))
+        .collect()
+}
+
+fn str_map(v: &Value) -> Option<Vec<(String, String)>> {
+    v.as_object()?
+        .iter()
+        .map(|(k, x)| x.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect()
+}
+
+fn inline_table(pairs: &[(String, String)]) -> toml_edit::Value {
+    let mut t = toml_edit::InlineTable::new();
+    for (k, v) in pairs {
+        t.insert(k, toml_edit::Value::from(v.as_str()));
+    }
+    toml_edit::Value::InlineTable(t)
+}
+
+/// One MCP server as a table of `~/.codex/config.toml`. `root` is the plugin
+/// store path.
+pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+    let Some(key) = config_key(plugin, &def.name) else {
+        return ConfigTranslation::Skip {
+            reason: SkipReason::InvalidName,
+            note: None,
+        };
+    };
+    let cfg = &def.config;
+    let kind = cfg.get("type").and_then(Value::as_str);
+    let remote = match kind {
+        Some("stdio") | None if cfg.contains_key("command") => false,
+        Some("http") => true,
+        None if cfg.contains_key("url") => true,
+        Some("sse") | Some("ws") | Some("websocket") => {
+            return skip(
+                SkipReason::NoClientSupport,
+                "Codex documents streamable HTTP only",
+            )
+        }
+        _ => {
+            return skip(
+                SkipReason::Unreadable,
+                "the server has no command and no url Codex can use",
+            )
+        }
+    };
+    let known: &[&str] = if remote {
+        &["type", "url", "headers"]
+    } else {
+        &["type", "command", "args", "cwd", "env"]
+    };
+    let mut extra: Vec<&str> = cfg
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known.contains(k))
+        .collect();
+    extra.sort_unstable();
+
+    // Variables: only what the table carries counts.
+    let mut carried = Map::new();
+    for k in known.iter().filter(|k| **k != "type") {
+        if let Some(v) = cfg.get(*k) {
+            carried.insert((*k).to_string(), v.clone());
+        }
+    }
+    let blocked = vars_in(&Value::Object(carried.clone()));
+    if !blocked.blocked.is_empty() {
+        return skip(
+            SkipReason::Variables,
+            format!("uses {}", names(&blocked.blocked)),
+        );
+    }
+    // `"N": "${N}"` in env is forwarded; every other `${NAME}` is not.
+    let mut forward: Vec<String> = Vec::new();
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    if !remote {
+        if let Some(env) = cfg.get("env") {
+            let Some(pairs) = str_map(env) else {
+                return skip(SkipReason::Unreadable, "its env is not a map of text");
+            };
+            for (k, v) in pairs {
+                if v == format!("${{{k}}}") {
+                    forward.push(k);
+                } else {
+                    env_pairs.push((k, v));
+                }
+            }
+        }
+        carried.remove("env");
+        carried.insert(
+            "env".into(),
+            Value::Object(
+                env_pairs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect(),
+            ),
+        );
+    }
+    let other = vars_in(&Value::Object(carried));
+    let mut used: Vec<String> = other.env.clone();
+    used.extend(other.defaults.clone());
+    used.sort();
+    used.dedup();
+    if !used.is_empty() {
+        return skip(
+            SkipReason::Variables,
+            format!("Codex has no variable syntax; uses {}", names(&used)),
+        );
+    }
+
+    let mut t = toml_edit::Table::new();
+    if remote {
+        let Some(url) = cfg.get("url").and_then(Value::as_str) else {
+            return skip(SkipReason::Unreadable, "its url is not text");
+        };
+        t["url"] = toml_edit::value(argv_root(url, ROOT_VAR, root));
+        if let Some(h) = cfg.get("headers") {
+            let Some(pairs) = str_map(h) else {
+                return skip(SkipReason::Unreadable, "its headers are not a map of text");
+            };
+            if !pairs.is_empty() {
+                let pairs: Vec<_> = pairs
+                    .into_iter()
+                    .map(|(k, v)| (k, argv_root(&v, ROOT_VAR, root)))
+                    .collect();
+                t["http_headers"] = toml_edit::Item::Value(inline_table(&pairs));
+            }
+        }
+    } else {
+        let Some(command) = cfg.get("command").and_then(Value::as_str) else {
+            return skip(SkipReason::Unreadable, "its command is not text");
+        };
+        t["command"] = toml_edit::value(argv_root(command, ROOT_VAR, root));
+        if let Some(a) = cfg.get("args") {
+            let Some(args) = str_list(a) else {
+                return skip(SkipReason::Unreadable, "its args are not a list of text");
+            };
+            let mut arr = toml_edit::Array::new();
+            for x in args {
+                arr.push(argv_root(&x, ROOT_VAR, root));
+            }
+            t["args"] = toml_edit::value(arr);
+        }
+        if let Some(c) = cfg.get("cwd") {
+            let Some(cwd) = c.as_str() else {
+                return skip(SkipReason::Unreadable, "its cwd is not text");
+            };
+            t["cwd"] = toml_edit::value(argv_root(cwd, ROOT_VAR, root));
+        }
+        if !env_pairs.is_empty() {
+            let pairs: Vec<_> = env_pairs
+                .into_iter()
+                .map(|(k, v)| (k, argv_root(&v, ROOT_VAR, root)))
+                .collect();
+            t["env"] = toml_edit::Item::Value(inline_table(&pairs));
+        }
+        if !forward.is_empty() {
+            let mut arr = toml_edit::Array::new();
+            for n in &forward {
+                arr.push(n.as_str());
+            }
+            t["env_vars"] = toml_edit::value(arr);
+        }
+    }
+    let mut losses = Vec::new();
+    if !extra.is_empty() {
+        losses.push(Loss {
+            code: "other_settings".into(),
+            detail: Some(extra.join(", ")),
+        });
+    }
+    ConfigTranslation::Write {
+        outs: vec![ConfigOut::Table {
+            file: config_toml(home),
+            table: vec!["mcp_servers".into(), key.clone()],
+            value: t,
+        }],
+        key: Some(key),
+        losses,
+    }
+}
+
+// -- hooks in `~/.codex/hooks.json` ---------------------------------------------------
+
+/// Why Codex will not run hooks from `hooks.json` ("`features.hooks = false`"
+/// or "an inline `[hooks]` table"), read from `config.toml`; `None` when
+/// nothing there says so (or the file cannot be read: the planner reports that).
+fn hooks_off(home: &Path) -> Option<String> {
+    let Ok(TomlState::Text(text)) = toml_block::read(&config_toml(home)) else {
+        return None;
+    };
+    let doc: toml_edit::DocumentMut = text.parse().ok()?;
+    if let Some(f) = doc.get("features").and_then(|f| f.as_table_like()) {
+        for k in ["hooks", "codex_hooks"] {
+            if f.get(k).and_then(|v| v.as_bool()) == Some(false) {
+                return Some(format!("`[features] {k} = false` in ~/.codex/config.toml"));
+            }
+        }
+    }
+    doc.get("hooks")
+        .is_some()
+        .then(|| "an inline `[hooks]` table in ~/.codex/config.toml".to_string())
+}
+
+/// The matcher's tokens that name a Claude tool Codex does not have, in order.
+fn missing_tools(matcher: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in matcher.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if CODEX_MISSING_TOOLS.contains(&tok) && !out.iter().any(|o| o == tok) {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+fn unreadable(note: &str) -> ConfigTranslation {
+    skip(SkipReason::Unreadable, note)
+}
+
+/// One event of a hook source: the entries it becomes, or why not.
+fn codex_event(
+    home: &Path,
+    event: &str,
+    groups: &[&Value],
+    origin: HookOrigin,
+    root: &str,
+    modules: bool,
+) -> ConfigTranslation {
+    if !CODEX_HOOK_EVENTS.contains(&event) {
+        return skip(
+            SkipReason::NoClientSupport,
+            format!("Codex has no {event} event"),
+        );
+    }
+    let all = Value::Array(groups.iter().map(|g| (*g).clone()).collect());
+    let v = vars_in(&all);
+    if !v.blocked.is_empty() {
+        return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
+    }
+    let mut outs = Vec::new();
+    let mut dropped: BTreeSet<String> = BTreeSet::new();
+    let mut not_carried: BTreeSet<String> = BTreeSet::new();
+    let mut matcher_tools: Vec<String> = Vec::new();
+    for g in groups {
+        let Some(g) = g.as_object() else {
+            return unreadable("a hook group is not an object");
+        };
+        let Some(handlers) = g.get("hooks").and_then(Value::as_array) else {
+            return unreadable("a hook group has no hooks list");
+        };
+        let matcher = g.get("matcher").and_then(Value::as_str);
+        if origin == HookOrigin::Claude {
+            for t in matcher.map(missing_tools).unwrap_or_default() {
+                if !matcher_tools.contains(&t) {
+                    matcher_tools.push(t);
+                }
+            }
+        }
+        let mut written = Vec::new();
+        for h in handlers {
+            let Some(h) = h.as_object() else {
+                return unreadable("a hook is not an object");
+            };
+            let kind = h.get("type").and_then(Value::as_str).unwrap_or("command");
+            if kind != "command" {
+                dropped.insert(format!("{kind} hooks"));
+                continue;
+            }
+            if h.contains_key("args") {
+                dropped.insert("exec-form (args) hooks".into());
+                continue;
+            }
+            let Some(command) = h.get("command").and_then(Value::as_str) else {
+                return unreadable("a command hook has no command");
+            };
+            let command = match shell_root(command, ROOT_VAR, root) {
+                Ok(c) => c,
+                Err(e) => return skip(SkipReason::Variables, e),
+            };
+            let mut one = Map::new();
+            one.insert("type".into(), json!("command"));
+            one.insert("command".into(), json!(command));
+            if let Some(t) = h.get("timeout").filter(|t| t.is_number()) {
+                one.insert("timeout".into(), t.clone());
+            }
+            for k in h.keys() {
+                if !matches!(k.as_str(), "type" | "command" | "timeout") {
+                    not_carried.insert(k.clone());
+                }
+            }
+            written.push(Value::Object(one));
+        }
+        if written.is_empty() {
+            continue;
+        }
+        let mut group = Map::new();
+        if let Some(m) = matcher {
+            group.insert("matcher".into(), json!(m));
+        }
+        group.insert("hooks".into(), Value::Array(written));
+        outs.push(ConfigOut::Element {
+            file: hooks_json(home),
+            path: vec!["hooks".into(), event.to_string()],
+            value: Value::Object(group),
+        });
+    }
+    if outs.is_empty() {
+        return if dropped.is_empty() {
+            unreadable("it has no command hook")
+        } else {
+            skip(
+                SkipReason::NoClientSupport,
+                format!(
+                    "Codex runs command hooks here; {} are not carried",
+                    dropped.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            )
+        };
+    }
+    let mut losses = Vec::new();
+    let mut other: Vec<String> = not_carried.into_iter().collect();
+    if modules {
+        other.push("modules".into());
+    }
+    other.extend(dropped.into_iter().map(|d| format!("{d} (not carried)")));
+    if !other.is_empty() {
+        losses.push(Loss {
+            code: "other_settings".into(),
+            detail: Some(other.join(", ")),
+        });
+    }
+    if !matcher_tools.is_empty() {
+        losses.push(Loss {
+            code: "hook_matcher".into(),
+            detail: Some(matcher_tools.join(", ")),
+        });
+    }
+    ConfigTranslation::Write {
+        outs,
+        key: None,
+        losses,
+    }
+}
+
+fn commands_of(groups: &[&Value]) -> Vec<String> {
+    groups
+        .iter()
+        .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|h| h.get("command").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `(event, what it becomes, the commands as written)` for the plugin's hooks.
+/// The source is the plugin's Codex hook file or inline value when it ships
+/// one (an empty one means no hooks for Codex), else its Claude hooks.
+pub fn codex_hooks(
+    home: &Path,
+    desc: &PluginDescription,
+    root: &str,
+) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+    let own = desc
+        .hook_sources
+        .iter()
+        .any(|s| s.origin == HookOrigin::Codex);
+    let origin = if own {
+        HookOrigin::Codex
+    } else {
+        HookOrigin::Claude
+    };
+    let mut events: Vec<(String, Vec<&Value>)> = Vec::new();
+    let mut modules = false;
+    let mut out = Vec::new();
+    for s in desc.hook_sources.iter().filter(|s| s.origin == origin) {
+        let Some(map) = s.value.as_object() else {
+            let name = s.file.clone().unwrap_or_else(|| "hooks".into());
+            out.push((
+                name,
+                unreadable("its hook file could not be read"),
+                Vec::new(),
+            ));
+            continue;
+        };
+        for (k, v) in map {
+            match k.as_str() {
+                "description" => {}
+                "modules" => modules = true,
+                _ => {
+                    let groups: Vec<&Value> = match v {
+                        Value::Array(a) => a.iter().collect(),
+                        other => vec![other],
+                    };
+                    match events.iter_mut().find(|(e, _)| e == k) {
+                        Some((_, g)) => g.extend(groups),
+                        None => events.push((k.clone(), groups)),
+                    }
+                }
+            }
+        }
+    }
+    if own && events.is_empty() && out.is_empty() {
+        // Codex's own file says "no hooks": the Claude ones are not for it.
+        for s in desc
+            .hook_sources
+            .iter()
+            .filter(|s| s.origin == HookOrigin::Claude)
+        {
+            for (k, v) in s.value.as_object().into_iter().flatten() {
+                let groups: Vec<&Value> =
+                    v.as_array().map(|a| a.iter().collect()).unwrap_or_default();
+                out.push((
+                    k.clone(),
+                    skip(
+                        SkipReason::NotForThisClient,
+                        "the plugin's Codex hook file declares no hooks",
+                    ),
+                    commands_of(&groups),
+                ));
+            }
+        }
+        return out;
+    }
+    let off = hooks_off(home);
+    for (event, groups) in events {
+        let commands = commands_of(&groups);
+        let t = match &off {
+            Some(why) => skip(SkipReason::ClientSettings, format!("hooks are off: {why}")),
+            None => codex_event(home, &event, &groups, origin, root, modules),
+        };
+        out.push((event, t, commands));
+    }
+    if let Some(why) = &off {
+        for (_, t, _) in out.iter_mut() {
+            *t = skip(SkipReason::ClientSettings, format!("hooks are off: {why}"));
+        }
+    }
+    out
 }
 
 // -- commands as skills ----------------------------------------------------------

@@ -817,3 +817,517 @@ fn continuation_and_intervening_lines_skip_a_codex_agent() {
     assert!(losses.iter().any(|l| l.code == "settings_unreadable"));
     assert!(losses.iter().any(|l| l.code == "tool_limits"));
 }
+
+/// MCP servers and hooks, as translations and through the config engine.
+mod config_parts_codex {
+    use super::*;
+    use crate::market::adapters::config_parts::{
+        apply_config, plan_config, translate_config, ConfigHooks, ConfigTranslation,
+    };
+    use crate::market::adapters::parts::PartsPlanner;
+    use crate::market::adapters::{
+        ClientId, ClientPlan, ClientPlanner, ClientRecord, CreatedLedger, PartDelivery, PlanCtx,
+    };
+    use crate::market::plugin::{HookOrigin, HookPart, HookSource, McpDef, McpPart};
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+
+    const STORE: &str = "/D/market/plugins/scn-o-r/w";
+    const KEY: &str = "w@scn-o-r";
+
+    fn def(name: &str, config: Value) -> McpDef {
+        McpDef {
+            name: name.into(),
+            config: config.as_object().unwrap().clone(),
+        }
+    }
+
+    fn mcp(h: &tempfile::TempDir, name: &str, config: Value) -> ConfigTranslation {
+        codex_mcp(h.path(), "w", &def(name, config), STORE)
+    }
+
+    fn written(t: ConfigTranslation) -> (Vec<ConfigOut>, Option<String>, Vec<Loss>) {
+        match t {
+            ConfigTranslation::Write { outs, key, losses } => (outs, key, losses),
+            ConfigTranslation::Skip { reason, note } => panic!("skipped: {reason:?} {note:?}"),
+        }
+    }
+
+    fn skipped(t: ConfigTranslation) -> (SkipReason, String) {
+        match t {
+            ConfigTranslation::Skip { reason, note } => (reason, note.unwrap_or_default()),
+            ConfigTranslation::Write { .. } => panic!("expected a skip"),
+        }
+    }
+
+    fn desc(servers: Vec<McpDef>, sources: Vec<HookSource>) -> PluginDescription {
+        let events: Vec<String> = sources
+            .iter()
+            .filter_map(|s| s.value.as_object())
+            .flat_map(|m| m.keys().cloned())
+            .collect();
+        PluginDescription {
+            item_id: "market:o/r:plugin:w".into(),
+            name: "w".into(),
+            description: None,
+            version: "1.0.0".into(),
+            repo: "o/r".into(),
+            commit: "c".into(),
+            folder: "".into(),
+            skills: Vec::new(),
+            commands: Vec::new(),
+            agents: Vec::new(),
+            command_files: Vec::new(),
+            agent_files: Vec::new(),
+            command_dupes: Vec::new(),
+            agent_dupes: Vec::new(),
+            hooks: events
+                .into_iter()
+                .map(|event| HookPart {
+                    event,
+                    commands: Vec::new(),
+                })
+                .collect(),
+            mcp_servers: servers
+                .iter()
+                .map(|d| McpPart {
+                    name: d.name.clone(),
+                    command: "cmd".into(),
+                })
+                .collect(),
+            lsp_servers: Vec::new(),
+            also_runs: Vec::new(),
+            manifests: vec!["claude".into()],
+            entry: Default::default(),
+            mcp_defs: servers,
+            hook_sources: sources,
+            files: Vec::new(),
+        }
+    }
+
+    fn src(origin: HookOrigin, value: Value) -> HookSource {
+        HookSource {
+            origin,
+            value,
+            file: None,
+        }
+    }
+
+    fn claude(value: Value) -> Vec<HookSource> {
+        vec![src(HookOrigin::Claude, value)]
+    }
+
+    fn plan(h: &tempfile::TempDir, d: &PluginDescription) -> ClientPlan {
+        // Codex is on this Mac when `~/.codex` exists.
+        fs::create_dir_all(h.path().join(".codex")).unwrap();
+        PartsPlanner(&CODEX).plan(
+            d,
+            &PlanCtx {
+                home: h.path(),
+                shared_taken: &BTreeSet::new(),
+                owned_marketplaces: &BTreeSet::new(),
+                installed: None,
+                source: None,
+                store_root: Some(Path::new(STORE)),
+                other_config: &[],
+            },
+        )
+    }
+
+    /// Plan and write the config parts; returns the plan.
+    fn install(h: &tempfile::TempDir, d: &PluginDescription) -> ClientPlan {
+        let p = plan(h, d);
+        let outs = translate_config(&CODEX, h.path(), d, &p, STORE);
+        let mut rec = ClientRecord {
+            client: ClientId::Codex,
+            delivery: crate::market::adapters::Delivery::Parts,
+            status: "installed".into(),
+            enabled: true,
+            files: Vec::new(),
+            edits: Vec::new(),
+            skipped: Vec::new(),
+            delivered: Vec::new(),
+            plugin: Some("w".into()),
+            parked: Vec::new(),
+            native: None,
+        };
+        let mut ledger = CreatedLedger::default();
+        apply_config(
+            &crate::market::adapters::config_parts::ConfigCtx {
+                home: h.path(),
+                key: KEY,
+                hooks: &ConfigHooks::real(),
+            },
+            &CODEX,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        p
+    }
+
+    fn read(h: &tempfile::TempDir, rel: &str) -> String {
+        fs::read_to_string(h.path().join(rel)).unwrap()
+    }
+
+    fn part<'a>(
+        p: &'a ClientPlan,
+        kind: PartKind,
+        name: &str,
+    ) -> &'a crate::market::adapters::PartPlan {
+        p.parts
+            .iter()
+            .find(|x| x.kind == kind && x.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn codex_contract_mcp_block() {
+        let h = home();
+        let d = desc(
+            vec![def(
+                "supermemory",
+                json!({
+                    "command": "node",
+                    "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/mcp-proxy.js", "--quiet"],
+                    "env": {"SUPERMEMORY_API_KEY": "${SUPERMEMORY_API_KEY}", "MODE": "plugin"}
+                }),
+            )],
+            Vec::new(),
+        );
+        let p = install(&h, &d);
+        let m = part(&p, PartKind::McpServer, "supermemory");
+        assert_eq!(
+            m.delivery,
+            PartDelivery::Config,
+            "{:?} {:?}",
+            m.reason,
+            m.note
+        );
+        let text = read(&h, ".codex/config.toml");
+        assert_eq!(
+            text,
+            "# >>> scenery plugin w@scn-o-r >>>\n# Added by Scenery with this plugin; Scenery removes it with the plugin.\n[mcp_servers.w-supermemory]\ncommand = \"node\"\nargs = [\"/D/market/plugins/scn-o-r/w/hooks/mcp-proxy.js\", \"--quiet\"]\nenv = { MODE = \"plugin\" }\nenv_vars = [\"SUPERMEMORY_API_KEY\"]\n# <<< scenery plugin w@scn-o-r <<<\n"
+        );
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let t = &doc["mcp_servers"]["w-supermemory"];
+        assert_eq!(t["command"].as_str(), Some("node"));
+        assert_eq!(
+            t["args"][0].as_str().unwrap(),
+            format!("{STORE}/hooks/mcp-proxy.js")
+        );
+    }
+
+    #[test]
+    fn env_reference_becomes_env_vars_and_others_skip() {
+        let h = home();
+        let (outs, key, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"command": "x", "env": {"A": "${A}", "B": "plain"}}),
+        ));
+        assert_eq!(key.as_deref(), Some("w-s"));
+        assert!(losses.is_empty());
+        let ConfigOut::Table { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(value["env_vars"][0].as_str(), Some("A"));
+        assert!(value["env"].to_string().contains("B"));
+        assert!(!value["env"].to_string().contains("A"));
+        // Any other use of a variable is a skip.
+        for cfg in [
+            json!({"command": "x", "env": {"A": "pre-${A}"}}),
+            json!({"command": "x", "env": {"A": "${B}"}}),
+            json!({"command": "x", "args": ["${HOME}/y"]}),
+            json!({"command": "x", "args": ["${HOME:-/tmp}"]}),
+            json!({"url": "https://x", "headers": {"Authorization": "Bearer ${TOKEN}"}}),
+        ] {
+            let (r, note) = skipped(mcp(&h, "s", cfg));
+            assert_eq!(r, SkipReason::Variables);
+            assert!(note.contains("${"), "{note}");
+        }
+    }
+
+    #[test]
+    fn plugin_data_variable_skips_the_server() {
+        let h = home();
+        for cfg in [
+            json!({"command": "x", "args": ["${CLAUDE_PLUGIN_DATA}/db"]}),
+            json!({"command": "x", "env": {"D": "${CLAUDE_PLUGIN_DATA}"}}),
+            json!({"command": "x", "args": ["${user_config.KEY}"]}),
+        ] {
+            let (r, note) = skipped(mcp(&h, "s", cfg));
+            assert_eq!(r, SkipReason::Variables);
+            assert!(note.contains("CLAUDE_PLUGIN_DATA") || note.contains("user_config"));
+        }
+    }
+
+    #[test]
+    fn sse_server_is_not_supported() {
+        let h = home();
+        for ty in ["sse", "ws"] {
+            let (r, note) = skipped(mcp(&h, "s", json!({"type": ty, "url": "https://x/sse"})));
+            assert_eq!(r, SkipReason::NoClientSupport);
+            assert!(note.contains("streamable HTTP only"));
+        }
+        // Streamable HTTP is written, headers become http_headers, other keys are a loss.
+        let (outs, _, losses) = written(mcp(
+            &h,
+            "s",
+            json!({"type": "http", "url": "https://x/mcp", "headers": {"X-A": "1"},
+                   "headersHelper": "h.sh", "oauth": {"clientId": "c"}}),
+        ));
+        let ConfigOut::Table { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert_eq!(value["url"].as_str(), Some("https://x/mcp"));
+        assert!(value["http_headers"].to_string().contains("X-A"));
+        assert_eq!(
+            losses,
+            vec![Loss {
+                code: "other_settings".into(),
+                detail: Some("headersHelper, oauth".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn codex_mcp_name_taken_by_header_or_dotted_key() {
+        let d = desc(vec![def("s", json!({"command": "x"}))], Vec::new());
+        for existing in [
+            "[mcp_servers.w-s]\ncommand = \"mine\"\n",
+            "[mcp_servers]\nw-s.command = \"mine\"\n",
+            "mcp_servers.w-s.command = \"mine\"\n",
+        ] {
+            let h = home();
+            fs::create_dir_all(h.path().join(".codex")).unwrap();
+            fs::write(h.path().join(".codex/config.toml"), existing).unwrap();
+            let p = plan(&h, &d);
+            let m = part(&p, PartKind::McpServer, "s");
+            assert_eq!(m.reason, Some(SkipReason::NameTaken), "{existing}");
+            assert_eq!(m.key.as_deref(), Some("w-s"));
+            assert_eq!(read(&h, ".codex/config.toml"), existing);
+        }
+        // `plan_config` is what the planner runs; it must agree.
+        let h = home();
+        let parts = plan_config(&CODEX, h.path(), &d, STORE, None, &[]).parts;
+        assert_eq!(parts[0].delivery, PartDelivery::Config);
+    }
+
+    #[test]
+    fn codex_contract_hooks_json() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(json!({
+                "SessionStart": [{"hooks": [{"type": "command", "command": "echo hi", "timeout": 5}]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+                    "command": "node ${CLAUDE_PLUGIN_ROOT}/guard.js"}]}]
+            })),
+        );
+        install(&h, &d);
+        let text = read(&h, ".codex/hooks.json");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            json!({"hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": "echo hi", "timeout": 5}]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+                    "command": "node \"/D/market/plugins/scn-o-r/w\"/guard.js"}]}]
+            }})
+        );
+        // The engine writes a created file whole; serde_json orders object keys
+        // alphabetically, which the JSON reader does not care about.
+        assert_eq!(
+            text,
+            "{\n  \"hooks\": {\"SessionStart\":[{\"hooks\":[{\"command\":\"echo hi\",\"timeout\":5,\"type\":\"command\"}]}],\"PreToolUse\":[{\"hooks\":[{\"command\":\"node \\\"/D/market/plugins/scn-o-r/w\\\"/guard.js\",\"type\":\"command\"}],\"matcher\":\"Bash\"}]}\n}\n"
+        );
+    }
+
+    #[test]
+    fn hook_command_root_is_quoted() {
+        let h = home();
+        let src =
+            |c: &str| claude(json!({"Stop": [{"hooks": [{"type": "command", "command": c}]}]}));
+        let cmd = |c: &str| -> String {
+            let d = desc(Vec::new(), src(c));
+            let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
+            let (outs, _, _) = written(t);
+            let ConfigOut::Element { value, .. } = &outs[0] else {
+                panic!()
+            };
+            value["hooks"][0]["command"].as_str().unwrap().to_string()
+        };
+        assert_eq!(
+            cmd("node \"${CLAUDE_PLUGIN_ROOT}/a.js\""),
+            format!("node \"{STORE}/a.js\"")
+        );
+        assert_eq!(
+            cmd("node ${CLAUDE_PLUGIN_ROOT}/a.js"),
+            format!("node \"{STORE}\"/a.js")
+        );
+        assert_eq!(cmd("echo plain"), "echo plain");
+    }
+
+    #[test]
+    fn unknown_event_prompt_type_and_exec_form_are_skipped() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(json!({
+                "Notification": [{"hooks": [{"type": "command", "command": "x"}]}],
+                "Stop": [{"hooks": [{"type": "prompt", "prompt": "is it done?"}]}],
+                "SessionEnd": [{"hooks": [{"type": "command", "args": ["a", "b"]}]}],
+                "PreCompact": [{"hooks": [{"type": "command", "command": "echo ${CLAUDE_PLUGIN_DATA}/x"}]}],
+                "PostCompact": [{"hooks": [{"type": "command", "command": "echo $(date) ${CLAUDE_PLUGIN_ROOT}"}]}]
+            })),
+        );
+        let r = codex_hooks(h.path(), &d, STORE);
+        let by = |e: &str| skipped(r.iter().find(|(n, _, _)| n == e).unwrap().1.clone());
+        assert_eq!(by("Notification").0, SkipReason::NoClientSupport);
+        assert_eq!(by("Stop").0, SkipReason::NoClientSupport);
+        assert_eq!(by("SessionEnd").0, SkipReason::NoClientSupport);
+        let (reason, note) = by("PreCompact");
+        assert_eq!(reason, SkipReason::Variables);
+        assert!(note.contains("CLAUDE_PLUGIN_DATA"));
+        assert_eq!(by("PostCompact").0, SkipReason::Variables);
+    }
+
+    #[test]
+    fn async_is_dropped_with_other_settings_loss() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(
+                json!({"Stop": [{"hooks": [{"type": "command", "command": "x",
+                "async": true, "statusMessage": "s"}]}]}),
+            ),
+        );
+        let (_, t, _) = codex_hooks(h.path(), &d, STORE).remove(0);
+        let (outs, _, losses) = written(t);
+        let ConfigOut::Element { value, .. } = &outs[0] else {
+            panic!()
+        };
+        assert!(value["hooks"][0].get("async").is_none());
+        assert_eq!(
+            losses,
+            vec![Loss {
+                code: "other_settings".into(),
+                detail: Some("async, statusMessage".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn matcher_naming_missing_tools_is_a_loss() {
+        let h = home();
+        let d = desc(
+            Vec::new(),
+            claude(json!({
+                "PreToolUse": [{"matcher": "Read|Grep", "hooks": [{"type": "command", "command": "x"}]}],
+                "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]
+            })),
+        );
+        let r = codex_hooks(h.path(), &d, STORE);
+        let losses = |e: &str| written(r.iter().find(|(n, _, _)| n == e).unwrap().1.clone()).2;
+        assert_eq!(
+            losses("PreToolUse"),
+            vec![Loss {
+                code: "hook_matcher".into(),
+                detail: Some("Read, Grep".into())
+            }]
+        );
+        assert!(losses("PostToolUse").is_empty());
+    }
+
+    #[test]
+    fn codex_manifest_hooks_win_and_empty_means_none() {
+        let h = home();
+        let claude_v = json!({"Stop": [{"hooks": [{"type": "command", "command": "claude-one"}]}]});
+        let codex_v = json!({"SessionStart": [{"matcher": "Read", "hooks": [{"type": "command", "command": "codex-one"}]}]});
+        let d = desc(
+            Vec::new(),
+            vec![
+                src(HookOrigin::Claude, claude_v.clone()),
+                src(HookOrigin::Codex, codex_v),
+            ],
+        );
+        let r = codex_hooks(h.path(), &d, STORE);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "SessionStart");
+        assert_eq!(r[0].2, vec!["codex-one".to_string()]);
+        // Codex's own matchers are native: no hook_matcher loss.
+        assert!(written(r[0].1.clone()).2.is_empty());
+        // An empty Codex source means no hooks for Codex.
+        let d = desc(
+            Vec::new(),
+            vec![
+                src(HookOrigin::Claude, claude_v),
+                src(HookOrigin::Codex, json!({})),
+            ],
+        );
+        let r = codex_hooks(h.path(), &d, STORE);
+        assert_eq!(r.len(), 1);
+        assert_eq!(skipped(r[0].1.clone()).0, SkipReason::NotForThisClient);
+        // An unreadable source is a skip, never a guess.
+        let d = desc(
+            Vec::new(),
+            vec![HookSource {
+                origin: HookOrigin::Codex,
+                value: Value::Null,
+                file: Some("h.json".into()),
+            }],
+        );
+        let r = codex_hooks(h.path(), &d, STORE);
+        assert_eq!(skipped(r[0].1.clone()).0, SkipReason::Unreadable);
+    }
+
+    #[test]
+    fn hooks_off_in_config_or_inline_hooks_skip_client_settings() {
+        let d = desc(
+            Vec::new(),
+            claude(json!({"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]})),
+        );
+        for (cfg, names) in [
+            ("[features]\nhooks = false\n", "features"),
+            (
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"y\"\n",
+                "[hooks]",
+            ),
+        ] {
+            let h = home();
+            fs::create_dir_all(h.path().join(".codex")).unwrap();
+            fs::write(h.path().join(".codex/config.toml"), cfg).unwrap();
+            let r = codex_hooks(h.path(), &d, STORE);
+            let (reason, note) = skipped(r[0].1.clone());
+            assert_eq!(reason, SkipReason::ClientSettings);
+            assert!(note.contains(names), "{note}");
+        }
+        // `hooks = true` and an absent file are fine.
+        let h = home();
+        fs::create_dir_all(h.path().join(".codex")).unwrap();
+        fs::write(
+            h.path().join(".codex/config.toml"),
+            "[features]\nhooks = true\n",
+        )
+        .unwrap();
+        written(codex_hooks(h.path(), &d, STORE)[0].1.clone());
+        let bare = home();
+        written(codex_hooks(bare.path(), &d, STORE)[0].1.clone());
+    }
+
+    #[test]
+    fn config_files_are_config_toml_and_hooks_json() {
+        let h = home();
+        assert_eq!(
+            CODEX.config_files(h.path()),
+            vec![
+                h.path().join(".codex/config.toml"),
+                h.path().join(".codex/hooks.json")
+            ]
+        );
+    }
+}

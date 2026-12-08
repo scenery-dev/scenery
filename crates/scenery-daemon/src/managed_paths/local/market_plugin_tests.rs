@@ -304,7 +304,7 @@ fn existing_enabled_key_not_ours_blocks_claude_only() {
         settings
     );
     assert!(!f.claude("plugins").exists());
-    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
     assert!(market_marketplaces(&f.conn()).is_empty());
 }
 
@@ -374,7 +374,7 @@ fn settings_rewritten_after_write_fails_claude_and_reverses() {
         c.message,
         "Claude Code changed its settings while Scenery was installing. Quit Claude Code and try again; nothing was changed."
     );
-    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
     assert_eq!(
         fs::read_to_string(f.claude("settings.json")).unwrap(),
         THEIRS
@@ -549,7 +549,7 @@ fn install_again_finishes_new_clients_only() {
     let r = f.install("scn-proof");
     assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
     assert_eq!(by(&r, ClientId::ClaudeCode).result, "up_to_date");
-    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
     let after: Vec<_> = files.iter().map(|p| stamp(p)).collect();
     assert_eq!(before, after);
     assert!(f.env.agents("proof-skill").join("SKILL.md").is_file());
@@ -1765,15 +1765,8 @@ fn install_gives_codex_command_skill_and_agent() {
     assert!(cmd_skill(&f).join("SKILL.md").is_file());
     assert!(agent_toml(&f).is_file());
     let codex = by(&r, ClientId::Codex);
-    assert_eq!(codex.result, "partial");
-    assert_eq!(
-        codex.skipped.iter().map(|p| p.kind).collect::<Vec<_>>(),
-        [PartKind::Hook, PartKind::McpServer]
-    );
-    assert!(codex
-        .skipped
-        .iter()
-        .all(|p| p.reason == Some(SkipReason::NotYet)));
+    assert_eq!(codex.result, "installed");
+    assert!(codex.skipped.is_empty(), "{:?}", codex.skipped);
     let cmd = codex
         .delivered
         .iter()
@@ -2034,7 +2027,7 @@ fn update_changes_parts_and_keeps_edited_copy_aside() {
     let r = f.update("scn-proof");
     assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
     assert!(r.message.contains("Scenery-restored"), "{}", r.message);
-    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
     assert!(fs::read_to_string(agent_toml(&f))
         .unwrap()
         .contains("NEW proof agent"));
@@ -2127,7 +2120,7 @@ fn skills_only_record_is_missing_and_finish_install_adds_parts() {
     );
     let r = f.install("scn-proof");
     assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
-    assert_eq!(by(&r, ClientId::Codex).result, "partial");
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
     assert!(agent_toml(&f).is_file());
     assert!(cmd_skill(&f).join("SKILL.md").is_file());
     assert_eq!(codex_record(&f).delivery, Delivery::Parts);
@@ -2403,7 +2396,7 @@ fn a_crash_at_each_step_of_the_store_swap_is_undone() {
         let r = f.install("scn-proof");
         assert_eq!(
             by(&r, ClientId::Codex).result,
-            "partial",
+            "installed",
             "step {step}: {}",
             r.message
         );
@@ -2640,7 +2633,8 @@ fn four_clients_install_update_turn_off_on_and_uninstall() {
     let before = snapshot(&f.env.home);
     let r = f.install("scn-proof");
     assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
-    for c in [ClientId::Codex, ClientId::Cursor, ClientId::GeminiCli] {
+    assert_eq!(by(&r, ClientId::Codex).result, "installed");
+    for c in [ClientId::Cursor, ClientId::GeminiCli] {
         assert_eq!(by(&r, c).result, "partial", "{c:?}: {}", by(&r, c).message);
     }
     for p in all_four_files(&f) {
@@ -2974,11 +2968,11 @@ fn a_users_own_row_on_a_name_a_plugin_holds_gets_the_name_in_use_message() {
 
 #[test]
 fn an_install_result_that_is_partial_says_parts_were_not_added() {
-    let f = Fx::new(&[".claude", ".codex"]);
+    let f = Fx::new(&[".claude", ".cursor"]);
     let r = f.install("scn-proof");
-    let codex = by(&r, ClientId::Codex);
+    let codex = by(&r, ClientId::Cursor);
     assert_eq!(codex.result, "partial");
-    assert_ne!(codex.message, "Installed in Codex.");
+    assert_ne!(codex.message, "Installed in Cursor.");
     assert!(codex.message.contains("not added"), "{}", codex.message);
     assert!(codex.message.contains("2 parts were"), "{}", codex.message);
 }

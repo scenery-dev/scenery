@@ -739,9 +739,8 @@ mod market_plugins {
             .starts_with("~/.claude/plugins/"));
         assert_eq!(clients[0]["skipped"], serde_json::json!([]));
         assert_eq!(clients[1]["client"], "codex");
-        assert_eq!(clients[1]["result"], "partial");
-        assert_eq!(clients[1]["skipped"][0]["kind"], "hook");
-        assert_eq!(clients[1]["skipped"][0]["reason"], "not_yet");
+        assert_eq!(clients[1]["result"], "installed");
+        assert_eq!(clients[1]["skipped"], serde_json::json!([]));
         assert_eq!(
             it["parts"],
             serde_json::json!({
@@ -1079,7 +1078,7 @@ mod market_plugins {
             .find(|c| c["client"] == "codex")
             .unwrap();
         assert_eq!(codex["path"], "~/.codex");
-        assert_eq!(codex["result"], "partial");
+        assert_eq!(codex["result"], "installed");
         // Off: the folder is parked, nothing of it is listed, the plugin item shows it off.
         let off = set_market_plugin_enabled(&w.state, &w.fx.home, ID, false);
         assert_eq!(off.result, LocalOutcome::Off, "{}", off.message);
