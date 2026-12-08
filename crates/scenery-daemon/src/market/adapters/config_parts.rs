@@ -170,10 +170,18 @@ pub fn shell_root(command: &str, var: &str, root: &str) -> Result<String, String
         }
         let n = c.len_utf8();
         match (q, c) {
-            // An unquoted `#` at the start of a word begins a comment.
-            (Q::None, '#') if out.chars().last().map_or(true, char::is_whitespace) => {
+            // An unquoted `#` begins a comment unless a word character, `$`
+            // or `{` comes right before it (`a#b`, `$#`, `${#X}`).
+            (Q::None, '#')
+                if !out
+                    .chars()
+                    .last()
+                    .is_some_and(|p| p.is_ascii_alphanumeric() || matches!(p, '$' | '{' | '_')) =>
+            {
                 return Err(UNMODELLED.into());
             }
+            // A here-document body is not quote-tracked by the shell.
+            (Q::None, '<') if rest.starts_with("<<") => return Err(UNMODELLED.into()),
             (Q::None, '\'') => q = Q::Single,
             (Q::None, '"') => q = Q::Double,
             (Q::Single, '\'') | (Q::Double, '"') => q = Q::None,

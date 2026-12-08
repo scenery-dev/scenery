@@ -115,6 +115,29 @@ fn shell_root_inside_double_and_single_quotes() {
 }
 
 #[test]
+fn shell_root_refuses_heredocs_and_comments_it_cannot_place() {
+    for c in [
+        "echo hi;# it's\nsh ${CLAUDE_PLUGIN_ROOT}/x",
+        "cat <<EOF\nit's ${CLAUDE_PLUGIN_ROOT}\nEOF",
+        "(# x'\n${CLAUDE_PLUGIN_ROOT}/a)",
+    ] {
+        assert!(shell_root(c, VAR, ROOT).is_err(), "{c}");
+    }
+    for c in [
+        "echo $# ${CLAUDE_PLUGIN_ROOT}/a",
+        "echo a#b ${CLAUDE_PLUGIN_ROOT}/a",
+        "echo \"x # y\" ${CLAUDE_PLUGIN_ROOT}/a",
+        "echo ${#X} ${CLAUDE_PLUGIN_ROOT}/a",
+    ] {
+        assert!(shell_root(c, VAR, ROOT).is_ok(), "{c}");
+    }
+    assert_eq!(
+        shell_root("cat <<EOF # it's", VAR, ROOT).unwrap(),
+        "cat <<EOF # it's"
+    );
+}
+
+#[test]
 fn shell_root_escapes_and_refuses() {
     let r = shell_root("\"${CLAUDE_PLUGIN_ROOT}/a\"", VAR, "/Users/o\"x$y`z\\w").unwrap();
     assert_eq!(r, "\"/Users/o\\\"x\\$y\\`z\\\\w/a\"");
