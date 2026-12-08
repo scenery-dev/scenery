@@ -61,6 +61,7 @@ fn plan_with(home: &Path, d: &PluginDescription, taken: &[&str]) -> PluginPlan {
             owned_marketplaces: &BTreeSet::new(),
             installed: None,
             source: None,
+            store_root: None,
         },
     )
 }
@@ -431,6 +432,7 @@ fn owned_marketplace_does_not_block_second_plugin() {
             owned_marketplaces: &owned,
             installed: None,
             source: None,
+            store_root: None,
         },
     );
     let c = client(&p, ClientId::ClaudeCode);

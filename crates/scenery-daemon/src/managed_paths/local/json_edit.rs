@@ -180,15 +180,11 @@ pub(crate) enum MemberEdit<'a> {
         path: &'a [&'a str],
         drop_empty_parents: usize,
     },
-    // Used by the config engine (Task 3 of part 3); until then only tests build it.
-    #[allow(dead_code)]
     /// The array at `path` must exist. Appends `value` as its last element.
     Append {
         path: &'a [&'a str],
         value: &'a Value,
     },
-    // As `Append`.
-    #[allow(dead_code)]
     /// Removes the LAST element of the array at `path` equal to `value`
     /// (parsed compare); `Ok(changed: false)` when none is equal or the
     /// array is absent.
@@ -743,7 +739,6 @@ pub(crate) fn read_member(path: &Path, member: &[&str]) -> Result<Option<Value>,
 
 /// The elements of the array at `member`; `Ok(None)` when the file or the
 /// array is absent. Refuses a symlink and a value that is not an array.
-#[allow(dead_code)]
 pub(crate) fn elements_at(path: &Path, member: &[&str]) -> Result<Option<Vec<Value>>, EditError> {
     match read_member(path, member)? {
         None => Ok(None),

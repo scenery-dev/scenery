@@ -303,3 +303,1007 @@ fn new_types_serialise_as_the_contract_says_and_old_json_is_unchanged() {
     let back: ConfigEdit = serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
     assert_eq!(back, new);
 }
+
+// -- the config engine, with a fake client ----------------------------------------------
+
+mod engine {
+    use super::*;
+    use crate::market::adapters::parts::PartsPlanner;
+    use crate::market::adapters::translate::{Output, Source, Translation};
+    use crate::market::adapters::{ClientPlanner, MarketPluginRecord, PlanCtx};
+    use crate::market::plugin::{FilePart, HookPart, McpDef, McpPart};
+    use std::cell::RefCell;
+
+    const STORE: &str = "/D/market/plugins/scn-o-r/w";
+
+    /// Writes MCP members to `~/.fake/mcp.json`, hook elements to
+    /// `~/.fake/hooks.json` and a server named `toml*` as a table in
+    /// `~/.fake/config.toml`.
+    struct FakeClient;
+
+    impl PartsClient for FakeClient {
+        fn client(&self) -> ClientId {
+            ClientId::Codex
+        }
+        fn target_dirs(&self, home: &Path, _plugin: &str) -> Vec<PathBuf> {
+            vec![home.join(".fake/cmds")]
+        }
+        fn command(&self, home: &Path, src: &Source) -> Translation {
+            Translation::Write {
+                out: Output::File {
+                    path: home.join(".fake/cmds").join(format!("{}.md", src.name)),
+                    bytes: src.text.as_bytes().to_vec(),
+                },
+                losses: Vec::new(),
+            }
+        }
+        fn agent(&self, _home: &Path, _src: &Source) -> Translation {
+            Translation::Skip {
+                reason: SkipReason::NotYet,
+                note: None,
+            }
+        }
+        fn name_taken(&self, _h: &Path, out: &Output, _k: PartKind, _n: &str) -> bool {
+            out.path().exists()
+        }
+        fn config_files(&self, home: &Path) -> Vec<PathBuf> {
+            ["mcp.json", "hooks.json", "config.toml"]
+                .iter()
+                .map(|f| home.join(".fake").join(f))
+                .collect()
+        }
+        fn mcp(&self, home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigTranslation {
+            let Some(key) = config_key(plugin, &def.name) else {
+                return ConfigTranslation::Skip {
+                    reason: SkipReason::InvalidName,
+                    note: None,
+                };
+            };
+            let cmd = def.config.get("command").cloned().unwrap_or(json!("x"));
+            let args = def.config.get("args").cloned().unwrap_or(json!([]));
+            let out = if def.name.starts_with("toml") {
+                let mut t = toml_edit::Table::new();
+                t["command"] = toml_edit::value(cmd.as_str().unwrap_or("x"));
+                let mut a = toml_edit::Array::new();
+                for x in args.as_array().unwrap() {
+                    a.push(x.as_str().unwrap());
+                }
+                t["args"] = toml_edit::value(a);
+                t["root"] = toml_edit::value(root);
+                ConfigOut::Table {
+                    file: home.join(".fake/config.toml"),
+                    table: vec!["mcp_servers".into(), key.clone()],
+                    value: t,
+                }
+            } else {
+                ConfigOut::Member {
+                    file: home.join(".fake/mcp.json"),
+                    path: vec!["mcpServers".into(), key.clone()],
+                    value: json!({"command": cmd, "args": args}),
+                }
+            };
+            ConfigTranslation::Write {
+                outs: vec![out],
+                key: Some(key),
+                losses: Vec::new(),
+            }
+        }
+        fn hooks(
+            &self,
+            home: &Path,
+            desc: &PluginDescription,
+            root: &str,
+        ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+            desc.hooks
+                .iter()
+                .map(|h| {
+                    let t = if h.event == "Bad" {
+                        ConfigTranslation::Skip {
+                            reason: SkipReason::NoClientSupport,
+                            note: None,
+                        }
+                    } else {
+                        ConfigTranslation::Write {
+                            outs: vec![ConfigOut::Element {
+                                file: home.join(".fake/hooks.json"),
+                                path: vec!["hooks".into(), h.event.clone()],
+                                value: json!({"matcher": "*", "hooks": [{
+                                    "type": "command",
+                                    "command": format!("sh \"{root}/{}.sh\"", h.event)
+                                }]}),
+                            }],
+                            key: None,
+                            losses: Vec::new(),
+                        }
+                    };
+                    (h.event.clone(), t, h.commands.clone())
+                })
+                .collect()
+        }
+    }
+
+    static FAKE: FakeClient = FakeClient;
+
+    struct Env {
+        home: tempfile::TempDir,
+        tree: tempfile::TempDir,
+    }
+
+    fn env() -> Env {
+        let e = Env {
+            home: tempfile::tempdir().unwrap(),
+            tree: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(e.home.path().join(".codex")).unwrap();
+        fs::create_dir_all(e.home.path().join(".fake")).unwrap();
+        fs::create_dir_all(e.tree.path().join("commands")).unwrap();
+        fs::write(e.tree.path().join("commands/edit.md"), "Edit\n").unwrap();
+        e
+    }
+
+    fn fake(e: &Env, f: &str) -> PathBuf {
+        e.home.path().join(".fake").join(f)
+    }
+
+    fn put(e: &Env, f: &str, text: &str) {
+        fs::write(fake(e, f), text).unwrap();
+    }
+
+    fn read(e: &Env, f: &str) -> Option<String> {
+        fs::read_to_string(fake(e, f)).ok()
+    }
+
+    fn jread(e: &Env, f: &str) -> Value {
+        serde_json::from_str(&read(e, f).unwrap()).unwrap()
+    }
+
+    /// Servers `(name, arg)` and hook events.
+    fn desc_with(servers: &[(&str, &str)], events: &[&str]) -> PluginDescription {
+        PluginDescription {
+            item_id: "market:o/r:plugin:w".into(),
+            name: "w".into(),
+            description: None,
+            version: "1.0.0".into(),
+            repo: "o/r".into(),
+            commit: "c".into(),
+            folder: "".into(),
+            skills: Vec::new(),
+            commands: vec!["edit".into()],
+            agents: Vec::new(),
+            command_files: vec![FilePart {
+                name: "edit".into(),
+                dest: "commands/edit.md".into(),
+            }],
+            agent_files: Vec::new(),
+            command_dupes: Vec::new(),
+            agent_dupes: Vec::new(),
+            hooks: events
+                .iter()
+                .map(|e| HookPart {
+                    event: (*e).into(),
+                    commands: vec!["echo checking".into()],
+                })
+                .collect(),
+            mcp_servers: servers
+                .iter()
+                .map(|(n, _)| McpPart {
+                    name: (*n).into(),
+                    command: "npx -y lint-mcp".into(),
+                })
+                .collect(),
+            lsp_servers: Vec::new(),
+            also_runs: Vec::new(),
+            manifests: vec!["claude".into()],
+            entry: Default::default(),
+            mcp_defs: servers
+                .iter()
+                .map(|(n, a)| McpDef {
+                    name: (*n).into(),
+                    config: serde_json::from_value(json!({"command": "npx", "args": ["-y", a]}))
+                        .unwrap(),
+                })
+                .collect(),
+            hook_sources: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    fn plan_for(
+        e: &Env,
+        d: &PluginDescription,
+        installed: Option<&MarketPluginRecord>,
+    ) -> ClientPlan {
+        PartsPlanner(&FAKE).plan(
+            d,
+            &PlanCtx {
+                home: e.home.path(),
+                shared_taken: &BTreeSet::new(),
+                owned_marketplaces: &BTreeSet::new(),
+                installed,
+                source: Some(e.tree.path()),
+                store_root: Some(Path::new(STORE)),
+            },
+        )
+    }
+
+    fn rec0() -> ClientRecord {
+        ClientRecord {
+            client: ClientId::Codex,
+            delivery: crate::market::adapters::Delivery::Parts,
+            status: "installed".into(),
+            enabled: true,
+            files: Vec::new(),
+            edits: Vec::new(),
+            skipped: Vec::new(),
+            delivered: Vec::new(),
+            plugin: Some("w".into()),
+            parked: Vec::new(),
+            native: None,
+        }
+    }
+
+    type Saved = RefCell<Vec<(ClientRecord, CreatedLedger)>>;
+
+    fn real() -> ConfigHooks {
+        ConfigHooks::real()
+    }
+
+    fn apply(
+        e: &Env,
+        d: &PluginDescription,
+        hooks: &ConfigHooks,
+        rec: &mut ClientRecord,
+        ledger: &mut CreatedLedger,
+        saved: &Saved,
+    ) -> Result<(), ApplyError> {
+        let p = plan_for(e, d, None);
+        let outs = translate_config(&FAKE, e.home.path(), d, &p, STORE);
+        apply_config(
+            &ConfigCtx {
+                home: e.home.path(),
+                hooks,
+            },
+            &FAKE,
+            &p,
+            &outs,
+            rec,
+            ledger,
+            &mut |r, l| {
+                saved.borrow_mut().push((r.clone(), l.clone()));
+                Ok(())
+            },
+        )
+    }
+
+    fn installed(e: &Env, d: &PluginDescription) -> (ClientRecord, CreatedLedger, Saved) {
+        let (mut rec, mut ledger, saved) = (rec0(), CreatedLedger::default(), Saved::default());
+        apply(e, d, &real(), &mut rec, &mut ledger, &saved).unwrap();
+        (rec, ledger, saved)
+    }
+
+    fn snapshot(e: &Env) -> Vec<(String, Option<Vec<u8>>)> {
+        ["mcp.json", "hooks.json", "config.toml"]
+            .iter()
+            .map(|f| (f.to_string(), fs::read(fake(e, f)).ok()))
+            .collect()
+    }
+
+    const ALL: &str = r#"{"mcpServers":{"mine":{"command":"x"}},"hooks":{}}"#;
+
+    #[test]
+    fn plan_lists_config_parts_with_key_path_and_disclosure() {
+        let e = env();
+        let d = desc_with(&[("lint", "lint-mcp")], &["PreToolUse"]);
+        let p = plan_for(&e, &d, None);
+        assert_eq!(
+            p.starts_mcp,
+            vec![McpPart {
+                name: "w-lint".into(),
+                command: "npx -y lint-mcp".into()
+            }]
+        );
+        assert_eq!(
+            p.runs_hooks,
+            vec![HookPart {
+                event: "PreToolUse".into(),
+                commands: vec!["echo checking".into()]
+            }]
+        );
+        let m = p
+            .parts
+            .iter()
+            .find(|x| x.kind == PartKind::McpServer)
+            .unwrap();
+        assert_eq!(m.delivery, PartDelivery::Config);
+        assert_eq!(m.key.as_deref(), Some("w-lint"));
+        assert_eq!(m.path.as_deref(), Some("~/.fake/mcp.json"));
+        let h = p.parts.iter().find(|x| x.kind == PartKind::Hook).unwrap();
+        assert_eq!(h.delivery, PartDelivery::Config);
+        assert_eq!(h.path.as_deref(), Some("~/.fake/hooks.json"));
+        // Config parts count as delivered.
+        assert_eq!(p.summary, crate::market::adapters::Summary::Everything);
+    }
+
+    #[test]
+    fn two_servers_one_key_is_name_taken() {
+        let e = env();
+        let d = desc_with(&[("lint-mcp", "a"), ("lint_mcp", "b")], &[]);
+        let p = plan_for(&e, &d, None);
+        let servers: Vec<_> = p
+            .parts
+            .iter()
+            .filter(|x| x.kind == PartKind::McpServer)
+            .collect();
+        assert_eq!(servers[0].delivery, PartDelivery::Config);
+        assert_eq!(servers[1].delivery, PartDelivery::Skipped);
+        assert_eq!(servers[1].reason, Some(SkipReason::NameTaken));
+        assert_eq!(
+            servers[1].note.as_deref(),
+            Some("same name as mcp_server:lint-mcp")
+        );
+        assert_eq!(p.starts_mcp.len(), 1);
+    }
+
+    #[test]
+    fn unusable_config_skips_only_config_parts() {
+        let e = env();
+        put(&e, "mcp.json", "// mine\n{}\n");
+        let d = desc_with(&[("lint", "x")], &["PreToolUse"]);
+        let p = plan_for(&e, &d, None);
+        for k in [PartKind::McpServer, PartKind::Hook] {
+            let x = p.parts.iter().find(|x| x.kind == k).unwrap();
+            assert_eq!(x.reason, Some(SkipReason::ConfigUnusable), "{k:?}");
+            assert!(x.note.as_deref().unwrap().contains("~/.fake/mcp.json"));
+        }
+        let c = p
+            .parts
+            .iter()
+            .find(|x| x.kind == PartKind::Command)
+            .unwrap();
+        assert_eq!(c.delivery, PartDelivery::Translated);
+        assert!(p.starts_mcp.is_empty() && p.runs_hooks.is_empty());
+    }
+
+    #[test]
+    fn existing_key_is_name_taken_and_bytes_untouched() {
+        let e = env();
+        let mine = r#"{"mcpServers":{"w-lint":{"command":"mine"}}}"#;
+        put(&e, "mcp.json", mine);
+        put(
+            &e,
+            "config.toml",
+            "[mcp_servers.w-toml]\ncommand = \"mine\"\n",
+        );
+        let d = desc_with(&[("lint", "x"), ("toml", "y")], &[]);
+        let p = plan_for(&e, &d, None);
+        for x in p.parts.iter().filter(|x| x.kind == PartKind::McpServer) {
+            assert_eq!(x.reason, Some(SkipReason::NameTaken), "{x:?}");
+            assert!(x.key.is_some() && x.path.is_some());
+        }
+        let before = snapshot(&e);
+        let (rec, ..) = installed(&e, &d);
+        assert!(rec.edits.is_empty());
+        assert_eq!(before, snapshot(&e));
+    }
+
+    #[test]
+    fn apply_records_every_edit_before_writing() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &["PreToolUse"]);
+        let (mut rec, mut ledger) = (rec0(), CreatedLedger::default());
+        let p = plan_for(&e, &d, None);
+        let outs = translate_config(&FAKE, e.home.path(), &d, &p, STORE);
+        let seen: RefCell<Vec<(bool, bool)>> = RefCell::new(Vec::new());
+        let mcp = fake(&e, "mcp.json");
+        apply_config(
+            &ConfigCtx {
+                home: e.home.path(),
+                hooks: &real(),
+            },
+            &FAKE,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |r, _| {
+                if let Some(ed) = r
+                    .edits
+                    .iter()
+                    .find(|x| x.part.as_deref() == Some("mcp:w-lint"))
+                {
+                    let has = fs::read_to_string(&mcp)
+                        .map(|t| t.contains("w-lint"))
+                        .unwrap_or(false);
+                    seen.borrow_mut().push((ed.written, has));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let seen = seen.into_inner();
+        assert!(seen.contains(&(false, false)), "{seen:?}");
+        assert!(seen.contains(&(true, true)), "{seen:?}");
+        assert!(!seen.contains(&(false, true)), "{seen:?}");
+        assert!(rec.edits.iter().all(|x| x.written));
+        assert!(rec.delivered.iter().any(|x| x.kind == PartKind::McpServer));
+    }
+
+    fn crash_desc() -> PluginDescription {
+        desc_with(&[("lint", "x"), ("toml-srv", "y")], &["PreToolUse", "Stop"])
+    }
+
+    #[test]
+    fn crash_after_each_edit_is_undone() {
+        for i in 0..4usize {
+            let e = env();
+            put(&e, "hooks.json", "{\n  \"hooks\": {\"Other\": []}\n}\n");
+            let before = snapshot(&e);
+            let d = crash_desc();
+            let hooks = ConfigHooks {
+                after_edit: Box::new(move |n| {
+                    if n == i {
+                        StepHook::Crash
+                    } else {
+                        StepHook::Go
+                    }
+                }),
+            };
+            let (mut rec, mut ledger, saved) = (rec0(), CreatedLedger::default(), Saved::default());
+            let r = apply(&e, &d, &hooks, &mut rec, &mut ledger, &saved);
+            assert!(matches!(r, Err(ApplyError::Crash)), "{i}");
+            // Recovery works from the last saved record and ledger.
+            let (mut srec, mut sledger) = saved.borrow().last().cloned().unwrap();
+            remove_config(
+                e.home.path(),
+                &FAKE,
+                "w",
+                &mut srec,
+                &mut sledger,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(before, snapshot(&e), "crash after edit {i}");
+            assert!(srec.edits.is_empty());
+        }
+    }
+
+    #[test]
+    fn crash_between_record_and_write_is_undone_too() {
+        // Every saved record, not only the last one, can be undone.
+        let e = env();
+        put(&e, "mcp.json", ALL);
+        let before = snapshot(&e);
+        let d = crash_desc();
+        let (_rec, _ledger, saved) = installed(&e, &d);
+        let states = saved.borrow().clone();
+        assert!(states.len() > 6);
+        for (n, (r, l)) in states.iter().enumerate() {
+            // Re-run the install up to that save: put the files back first.
+            let e2 = env();
+            put(&e2, "mcp.json", ALL);
+            let (mut rec, mut ledger, sv) = (rec0(), CreatedLedger::default(), Saved::default());
+            let count = RefCell::new(0usize);
+            let stop = n;
+            let p = plan_for(&e2, &d, None);
+            let outs = translate_config(&FAKE, e2.home.path(), &d, &p, STORE);
+            let _ = apply_config(
+                &ConfigCtx {
+                    home: e2.home.path(),
+                    hooks: &real(),
+                },
+                &FAKE,
+                &p,
+                &outs,
+                &mut rec,
+                &mut ledger,
+                &mut |r, l| {
+                    sv.borrow_mut().push((r.clone(), l.clone()));
+                    *count.borrow_mut() += 1;
+                    if *count.borrow() > stop {
+                        anyhow::bail!("stop");
+                    }
+                    Ok(())
+                },
+            );
+            let (mut srec, mut sl) = sv
+                .borrow()
+                .last()
+                .cloned()
+                .unwrap_or((r.clone(), l.clone()));
+            let _ = remove_config(
+                e2.home.path(),
+                &FAKE,
+                "w",
+                &mut srec,
+                &mut sl,
+                &mut Vec::new(),
+            );
+            assert_eq!(before, snapshot(&e2), "save {n}");
+        }
+    }
+
+    #[test]
+    fn key_added_by_user_between_plan_and_write_becomes_name_taken() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &["PreToolUse"]);
+        let p = plan_for(&e, &d, None);
+        let outs = translate_config(&FAKE, e.home.path(), &d, &p, STORE);
+        let mine = r#"{"mcpServers":{"w-lint":{"command":"mine"}}}"#;
+        put(&e, "mcp.json", mine);
+        let (mut rec, mut ledger) = (rec0(), CreatedLedger::default());
+        apply_config(
+            &ConfigCtx {
+                home: e.home.path(),
+                hooks: &real(),
+            },
+            &FAKE,
+            &p,
+            &outs,
+            &mut rec,
+            &mut ledger,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(read(&e, "mcp.json").unwrap(), mine);
+        assert!(rec
+            .edits
+            .iter()
+            .all(|x| !x.part.as_deref().unwrap().starts_with("mcp:")));
+        let s = rec
+            .skipped
+            .iter()
+            .find(|x| x.kind == PartKind::McpServer)
+            .unwrap();
+        assert_eq!(s.reason, Some(SkipReason::NameTaken));
+        assert!(!rec.delivered.iter().any(|x| x.kind == PartKind::McpServer));
+        assert_eq!(rec.status, "partial");
+        // The hook still went in.
+        assert!(read(&e, "hooks.json").unwrap().contains("PreToolUse"));
+    }
+
+    #[test]
+    fn failure_undoes_this_clients_edits_and_files() {
+        let e = env();
+        put(&e, "hooks.json", "{\"hooks\":{}}");
+        let before = snapshot(&e);
+        let d = crash_desc();
+        let hooks = ConfigHooks {
+            after_edit: Box::new(|n| if n == 2 { StepHook::Fail } else { StepHook::Go }),
+        };
+        let (mut rec, mut ledger, saved) = (rec0(), CreatedLedger::default(), Saved::default());
+        let r = apply(&e, &d, &hooks, &mut rec, &mut ledger, &saved);
+        assert!(matches!(r, Err(ApplyError::Failed { .. })));
+        assert_eq!(before, snapshot(&e));
+        assert!(rec.edits.is_empty());
+        assert!(ledger.files.is_empty() && ledger.members.is_empty());
+    }
+
+    #[test]
+    fn remove_sets_aside_edited_entry() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        put(
+            &e,
+            "mcp.json",
+            r#"{"mcpServers":{"w-lint":{"command":"mine"}}}"#,
+        );
+        let mut aside = Vec::new();
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        let kept = e
+            .home
+            .path()
+            .join("Scenery-restored/w-codex-mcp-w-lint/w-lint.json");
+        assert_eq!(aside, vec![kept.to_string_lossy().to_string()]);
+        let v: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+        assert_eq!(v, json!({"w-lint": {"command": "mine"}}));
+        // The entry is out, and the file Scenery made is gone.
+        assert!(read(&e, "mcp.json").is_none());
+        assert!(rec.edits.is_empty());
+    }
+
+    #[test]
+    fn remove_sets_aside_edited_toml_table() {
+        let e = env();
+        let d = desc_with(&[("toml", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let t = read(&e, "config.toml").unwrap();
+        put(
+            &e,
+            "config.toml",
+            &t.replace("command = \"npx\"", "command = \"mine\""),
+        );
+        let mut aside = Vec::new();
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(aside.len(), 1);
+        assert!(fs::read_to_string(&aside[0]).unwrap().contains("mine"));
+        assert!(read(&e, "config.toml").is_none());
+    }
+
+    #[test]
+    fn unconfirmed_edit_with_other_value_is_left_alone() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        rec.edits[0].written = false;
+        let mine = r#"{"mcpServers":{"w-lint":{"command":"mine"}}}"#;
+        put(&e, "mcp.json", mine);
+        let mut aside = Vec::new();
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(read(&e, "mcp.json").unwrap(), mine);
+        assert!(aside.is_empty() && rec.edits.is_empty());
+    }
+
+    #[test]
+    fn deleted_entry_counts_as_removed() {
+        let e = env();
+        let d = desc_with(&[("lint", "x"), ("toml", "y")], &["Stop"]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        put(&e, "mcp.json", "{}");
+        put(&e, "hooks.json", "{}");
+        put(&e, "config.toml", "[other]\na = 1\n");
+        remove_config(
+            e.home.path(),
+            &FAKE,
+            "w",
+            &mut rec,
+            &mut ledger,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(rec.edits.is_empty());
+        assert_eq!(read(&e, "config.toml").unwrap(), "[other]\na = 1\n");
+    }
+
+    #[test]
+    fn turn_off_takes_out_and_turn_on_puts_back() {
+        let e = env();
+        put(&e, "mcp.json", ALL);
+        put(&e, "hooks.json", "{\"hooks\":{\"Other\":[1]}}\n");
+        put(&e, "config.toml", "[a]\nb = 1\n");
+        let before = snapshot(&e);
+        let d = crash_desc();
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let after = snapshot(&e);
+        assert_ne!(before, after);
+        let mut save = |_: &ClientRecord, _: &CreatedLedger| anyhow::Ok(());
+        let mut aside = Vec::new();
+        let left = set_config_enabled(
+            e.home.path(),
+            &FAKE,
+            &mut rec,
+            &mut ledger,
+            &mut save,
+            &mut aside,
+            false,
+        )
+        .unwrap();
+        assert!(left.is_empty());
+        assert_eq!(before, snapshot(&e));
+        assert!(rec.edits.iter().all(|x| x.off));
+        let left = set_config_enabled(
+            e.home.path(),
+            &FAKE,
+            &mut rec,
+            &mut ledger,
+            &mut save,
+            &mut aside,
+            true,
+        )
+        .unwrap();
+        assert!(left.is_empty());
+        assert!(rec.edits.iter().all(|x| !x.off && x.written));
+        assert_eq!(after, snapshot(&e));
+        // And everything still comes out exactly.
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(before, snapshot(&e));
+    }
+
+    #[test]
+    fn turn_off_and_on_with_created_files() {
+        let e = env();
+        let before = snapshot(&e);
+        let d = crash_desc();
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let after = snapshot(&e);
+        let mut save = |_: &ClientRecord, _: &CreatedLedger| anyhow::Ok(());
+        let mut aside = Vec::new();
+        for on in [false, true] {
+            set_config_enabled(
+                e.home.path(),
+                &FAKE,
+                &mut rec,
+                &mut ledger,
+                &mut save,
+                &mut aside,
+                on,
+            )
+            .unwrap();
+            assert_eq!(if on { &after } else { &before }, &snapshot(&e));
+        }
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(before, snapshot(&e));
+    }
+
+    #[test]
+    fn turn_on_with_key_taken_keeps_it_off_and_names_it() {
+        let e = env();
+        let d = desc_with(&[("lint", "x"), ("toml", "y")], &["Stop"]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let mut save = |_: &ClientRecord, _: &CreatedLedger| anyhow::Ok(());
+        let mut aside = Vec::new();
+        set_config_enabled(
+            e.home.path(),
+            &FAKE,
+            &mut rec,
+            &mut ledger,
+            &mut save,
+            &mut aside,
+            false,
+        )
+        .unwrap();
+        let mine = r#"{"mcpServers":{"w-lint":{"command":"mine"}}}"#;
+        put(&e, "mcp.json", mine);
+        let left = set_config_enabled(
+            e.home.path(),
+            &FAKE,
+            &mut rec,
+            &mut ledger,
+            &mut save,
+            &mut aside,
+            true,
+        )
+        .unwrap();
+        assert_eq!(left, vec!["w-lint".to_string()]);
+        assert_eq!(read(&e, "mcp.json").unwrap(), mine);
+        assert!(read(&e, "hooks.json").unwrap().contains("Stop"));
+        assert!(read(&e, "config.toml").unwrap().contains("w-toml"));
+        assert!(config_stuck_off(&rec));
+        assert_eq!(rec.edits.iter().filter(|x| x.off).count(), 1);
+        // Removing the plugin never touches the user's entry.
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(read(&e, "mcp.json").unwrap(), mine);
+        assert!(rec.edits.is_empty());
+        assert!(read(&e, "hooks.json").is_none() && read(&e, "config.toml").is_none());
+    }
+
+    #[test]
+    fn turn_on_with_one_toml_table_taken_writes_the_rest() {
+        let e = env();
+        let d = desc_with(&[("toml-a", "x"), ("toml-b", "y")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let mut save = |_: &ClientRecord, _: &CreatedLedger| anyhow::Ok(());
+        let mut aside = Vec::new();
+        let off =
+            |on, rec: &mut ClientRecord, ledger: &mut CreatedLedger, aside: &mut Vec<String>| {
+                let mut save = |_: &ClientRecord, _: &CreatedLedger| anyhow::Ok(());
+                set_config_enabled(e.home.path(), &FAKE, rec, ledger, &mut save, aside, on).unwrap()
+            };
+        let _ = &mut save;
+        off(false, &mut rec, &mut ledger, &mut aside);
+        put(
+            &e,
+            "config.toml",
+            "[mcp_servers.w-toml-a]\ncommand = \"mine\"\n",
+        );
+        let left = off(true, &mut rec, &mut ledger, &mut aside);
+        assert_eq!(left, vec!["w-toml-a".to_string()]);
+        let t = read(&e, "config.toml").unwrap();
+        assert!(t.contains("w-toml-b") && t.contains("\"mine\""));
+        remove_config(e.home.path(), &FAKE, "w", &mut rec, &mut ledger, &mut aside).unwrap();
+        assert_eq!(
+            read(&e, "config.toml").unwrap(),
+            "[mcp_servers.w-toml-a]\ncommand = \"mine\"\n"
+        );
+    }
+
+    fn mp_of(rec: &ClientRecord) -> MarketPluginRecord {
+        MarketPluginRecord {
+            provenance: crate::managed_paths::local::MarketProvenance {
+                origin: "local_market".into(),
+                item_id: "market:o/r:plugin:w".into(),
+                repo: "o/r".into(),
+                commit: "c".into(),
+                content_hash: "h".into(),
+                accepted_findings: false,
+                installed_at: "now".into(),
+                update_backups: Vec::new(),
+                edited_backups: Vec::new(),
+                updating_to: None,
+                part_of: None,
+            },
+            name: "w".into(),
+            version: "1".into(),
+            marketplace: "m".into(),
+            shared_skills: Vec::new(),
+            clients: vec![rec.clone()],
+            adding: None,
+            parts: None,
+            installed_fingerprint: None,
+            store: None,
+        }
+    }
+
+    fn update_to(
+        e: &Env,
+        d: &PluginDescription,
+        rec: &mut ClientRecord,
+        ledger: &mut CreatedLedger,
+        hooks: &ConfigHooks,
+    ) -> Result<ConfigUndo, String> {
+        let mp = mp_of(rec);
+        let p = plan_for(e, d, Some(&mp));
+        let outs = translate_config(&FAKE, e.home.path(), d, &p, STORE);
+        update_config_deferred(
+            &ConfigCtx {
+                home: e.home.path(),
+                hooks,
+            },
+            &FAKE,
+            &outs,
+            rec,
+            ledger,
+            &mut |_, _| Ok(()),
+        )
+    }
+
+    #[test]
+    fn update_replaces_changed_adds_new_removes_dropped() {
+        let e = env();
+        put(&e, "mcp.json", ALL);
+        let d1 = desc_with(
+            &[
+                ("keep", "k"),
+                ("change", "1"),
+                ("gone", "g"),
+                ("toml", "t1"),
+            ],
+            &["Stop"],
+        );
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        let d2 = desc_with(
+            &[("keep", "k"), ("change", "2"), ("new", "n"), ("toml", "t2")],
+            &["PreToolUse"],
+        );
+        let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
+        let m = jread(&e, "mcp.json");
+        let s = &m["mcpServers"];
+        assert_eq!(s["w-change"]["args"], json!(["-y", "2"]));
+        assert_eq!(s["w-keep"]["args"], json!(["-y", "k"]));
+        assert!(s["w-new"].is_object() && s["w-gone"].is_null() && s["mine"].is_object());
+        let h = jread(&e, "hooks.json");
+        assert!(h["hooks"]["PreToolUse"].is_array());
+        assert!(h["hooks"]
+            .get("Stop")
+            .is_none_or(|v| v.as_array().unwrap().is_empty()));
+        let t = read(&e, "config.toml").unwrap();
+        assert!(t.contains("t2") && !t.contains("t1"));
+        // In flight: the record carries `next`.
+        assert!(rec.edits.iter().any(|x| x.next.is_some()));
+        undo.commit(&mut rec, &mut Vec::new());
+        assert!(rec.edits.iter().all(|x| x.next.is_none() && x.written));
+        let names: Vec<_> = rec.edits.iter().map(|x| x.part.clone().unwrap()).collect();
+        assert!(names.iter().any(|n| n == "mcp:w-new"));
+        assert!(!names.iter().any(|n| n == "mcp:w-gone"));
+        // Removal after the update takes out exactly the new entries.
+        remove_config(
+            e.home.path(),
+            &FAKE,
+            "w",
+            &mut rec,
+            &mut ledger,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            jread(&e, "mcp.json"),
+            json!({"mcpServers":{"mine":{"command":"x"}},"hooks":{}})
+        );
+        assert!(read(&e, "config.toml").is_none());
+    }
+
+    #[test]
+    fn update_failure_restores_old_entries_in_every_file() {
+        let e = env();
+        put(&e, "mcp.json", ALL);
+        let d1 = desc_with(&[("change", "1"), ("toml", "t1")], &["Stop"]);
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        let installed_state = snapshot(&e);
+        let rec_before = rec.clone();
+        // A failure inside the update puts everything back by itself.
+        let d2 = desc_with(
+            &[("change", "2"), ("toml", "t2"), ("new", "n")],
+            &["Stop", "PreToolUse"],
+        );
+        for stop in 0..3usize {
+            let hooks = ConfigHooks {
+                after_edit: Box::new(move |n| {
+                    if n == stop {
+                        StepHook::Fail
+                    } else {
+                        StepHook::Go
+                    }
+                }),
+            };
+            let r = update_to(&e, &d2, &mut rec, &mut ledger, &hooks);
+            assert!(r.is_err(), "{stop}");
+            assert_eq!(installed_state, snapshot(&e), "failure after step {stop}");
+            assert_eq!(rec.edits, rec_before.edits);
+        }
+        // A later failure elsewhere rolls back a finished update.
+        let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
+        assert_ne!(installed_state, snapshot(&e));
+        let stuck = undo.rollback(&mut rec, &mut ledger);
+        assert!(stuck.is_empty());
+        assert_eq!(installed_state, snapshot(&e));
+        assert_eq!(rec.edits, rec_before.edits);
+    }
+
+    #[test]
+    fn update_sets_aside_an_edited_member() {
+        let e = env();
+        let d1 = desc_with(&[("change", "1")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d1);
+        put(
+            &e,
+            "mcp.json",
+            r#"{"mcpServers":{"w-change":{"command":"mine"}}}"#,
+        );
+        let d2 = desc_with(&[("change", "2")], &[]);
+        let undo = update_to(&e, &d2, &mut rec, &mut ledger, &real()).unwrap();
+        let mut aside = Vec::new();
+        undo.commit(&mut rec, &mut aside);
+        assert_eq!(aside.len(), 1);
+        assert!(fs::read_to_string(&aside[0]).unwrap().contains("mine"));
+        assert_eq!(
+            jread(&e, "mcp.json")["mcpServers"]["w-change"]["args"],
+            json!(["-y", "2"])
+        );
+    }
+
+    #[test]
+    fn update_is_refused_while_an_entry_is_off() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        rec.edits[0].off = true;
+        let r = update_to(&e, &d, &mut rec, &mut ledger, &real());
+        assert!(r.err().unwrap().contains("Turn it on first"));
+    }
+
+    #[test]
+    fn undo_refuses_a_file_the_client_does_not_list() {
+        let e = env();
+        let d = desc_with(&[("lint", "x")], &[]);
+        let (mut rec, mut ledger, _) = installed(&e, &d);
+        let other = e.home.path().join(".other.json");
+        fs::write(&other, r#"{"mcpServers":{"w-lint":{"command":"npx"}}}"#).unwrap();
+        rec.edits[0].file = other.to_string_lossy().into_owned();
+        let err = remove_config(
+            e.home.path(),
+            &FAKE,
+            "w",
+            &mut rec,
+            &mut ledger,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.contains("does not edit"));
+        assert!(fs::read_to_string(&other).unwrap().contains("w-lint"));
+        assert_eq!(rec.edits.len(), 1);
+    }
+
+    #[test]
+    fn own_earlier_edits_are_not_a_clash() {
+        let e = env();
+        let d = desc_with(&[("lint", "x"), ("toml", "y")], &[]);
+        let (rec, ..) = installed(&e, &d);
+        let mp = mp_of(&rec);
+        let p = plan_for(&e, &d, Some(&mp));
+        assert!(p
+            .parts
+            .iter()
+            .filter(|x| x.kind == PartKind::McpServer)
+            .all(|x| x.delivery == PartDelivery::Config));
+    }
+}

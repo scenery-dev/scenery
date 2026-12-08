@@ -525,6 +525,7 @@ mod through_the_engine {
                 owned_marketplaces: &BTreeSet::new(),
                 installed: None,
                 source: Some(e.tree.path()),
+                store_root: None,
             },
         )
     }

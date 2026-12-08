@@ -92,8 +92,6 @@ pub(crate) fn set_aside_file(home: &Path, slug: &str, from: &Path) -> Result<Pat
 /// Save `bytes` as `~/Scenery-restored/<slug>[-N]/<file_name>`. The folder is
 /// claimed with an exclusive `create_dir`, so nothing existing is touched. The
 /// file is created owner-only (it may hold tokens). On error nothing is left.
-// Used by the config engine (Task 3 of part 3); until then only its test calls it.
-#[allow(dead_code)]
 pub(crate) fn set_aside_bytes(
     home: &Path,
     slug: &str,

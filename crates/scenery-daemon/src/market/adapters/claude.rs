@@ -1062,7 +1062,7 @@ fn allowed_file(home: &Path, file: &str) -> bool {
     .any(|p| p == Path::new(file))
 }
 
-fn remove_member(file: &Path, path: &[&str]) -> Result<(), EditError> {
+pub(super) fn remove_member(file: &Path, path: &[&str]) -> Result<(), EditError> {
     edit_file(
         file,
         &MemberEdit::Remove {
@@ -1099,13 +1099,30 @@ fn undo_edit(home: &Path, ed: &ConfigEdit, ledger: &mut CreatedLedger) -> Result
     let fail = |e: EditError| e.message(&lbl);
     let p: Vec<&str> = path.iter().map(String::as_str).collect();
     remove_member(file, &p).map_err(fail)?;
+    settle_after_remove(&ed.file, path, ledger, "plugins", &lbl)
+}
+
+/// After a member of `ed_file` at `path` is gone: the parents Scenery made go
+/// once empty (deepest first), the `version` it seeded goes once the member
+/// `guard` holds nothing, and the file itself goes (or a blank one is written
+/// back) once it is `{}` again. Shared with the config engine.
+pub(super) fn settle_after_remove(
+    ed_file: &str,
+    path: &[String],
+    ledger: &mut CreatedLedger,
+    guard: &str,
+    lbl: &str,
+) -> Result<(), String> {
+    let file = Path::new(ed_file);
+    let fail = |e: EditError| e.message(lbl);
+    let p: Vec<&str> = path.iter().map(String::as_str).collect();
     // Parents Scenery made, deepest first, once empty.
     for idx in (0..p.len().saturating_sub(1)).rev() {
-        let key = (ed.file.clone(), path[..=idx].to_vec());
+        let key = (ed_file.to_string(), path[..=idx].to_vec());
         if !ledger.members.contains(&key) {
             continue;
         }
-        match is_empty_obj(file, &p[..=idx]) {
+        match is_empty_container(file, &p[..=idx]) {
             Some(true) => {
                 remove_member(file, &p[..=idx]).map_err(fail)?;
                 ledger.members.remove(&key);
@@ -1117,29 +1134,39 @@ fn undo_edit(home: &Path, ed: &ConfigEdit, ledger: &mut CreatedLedger) -> Result
         }
     }
     // `version` Scenery seeded goes once the registry holds nothing.
-    if ledger.seeded_version.contains(&ed.file) {
-        match is_empty_obj(file, &["plugins"]) {
+    if ledger.seeded_version.contains(ed_file) {
+        match is_empty_obj(file, &[guard]) {
             None | Some(true) => {
                 remove_member(file, &["version"]).map_err(fail)?;
-                ledger.seeded_version.remove(&ed.file);
+                ledger.seeded_version.remove(ed_file);
             }
             Some(false) => {}
         }
     }
     // The file itself, once it is `{}` again.
     if is_empty_obj_file(file) {
-        if ledger.files.contains(&ed.file) {
+        if ledger.files.contains(ed_file) {
             // Re-reads the file right before unlinking it.
             if delete_if_empty_object(file).map_err(fail)? {
-                ledger.files.remove(&ed.file);
+                ledger.files.remove(ed_file);
             }
-        } else if let Some(bytes) = ledger.blanks.get(&ed.file).cloned() {
+        } else if let Some(bytes) = ledger.blanks.get(ed_file).cloned() {
             write_atomic(file, &bytes, None)
                 .map_err(|e| format!("Could not restore {lbl}: {e}."))?;
-            ledger.blanks.remove(&ed.file);
+            ledger.blanks.remove(ed_file);
         }
     }
     Ok(())
+}
+
+/// Is the member an empty object or an empty array? `None` when absent.
+fn is_empty_container(file: &Path, path: &[&str]) -> Option<bool> {
+    match read_member(file, path) {
+        Ok(None) => None,
+        Ok(Some(Value::Object(m))) => Some(m.is_empty()),
+        Ok(Some(Value::Array(a))) => Some(a.is_empty()),
+        _ => Some(false),
+    }
 }
 
 fn is_empty_obj_file(file: &Path) -> bool {

@@ -836,6 +836,7 @@ fn plan_of_an_installed_plugin_still_discloses_hooks_and_mcp() {
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: inputs.installed.as_ref(),
             source: None,
+            store_root: None,
         },
     );
     let claude = &plan.clients[0];
@@ -1821,6 +1822,7 @@ fn plan_losses_equal_written_losses() {
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: None,
             source: Some(&source),
+            store_root: None,
         },
     );
     let planned: Vec<PartPlan> = plan
@@ -2265,6 +2267,7 @@ fn finish_install_is_not_offered_when_nothing_new_would_be_delivered() {
                     .map(|p| p.record.clone())
                     .as_ref(),
                 source: Some(&source),
+                store_root: None,
             },
         ))
     };

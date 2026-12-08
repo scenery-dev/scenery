@@ -28,7 +28,8 @@ use std::{fs, io, ops::Range, path::Path};
 use toml_edit::{Document, DocumentMut, Item, Table};
 
 const ATTEMPTS: usize = 3;
-const ADDED_BY: &str = "# Added by Scenery with this plugin; Scenery removes it with the plugin.";
+pub(crate) const ADDED_BY: &str =
+    "# Added by Scenery with this plugin; Scenery removes it with the plugin.";
 
 /// What `render` makes: the two marker lines and the TOML of Scenery's tables
 /// (ends with a newline).
@@ -167,7 +168,7 @@ pub(crate) fn table_json(t: &Table) -> Value {
     item_json(&Item::Table(t.clone()))
 }
 
-fn item_json(item: &Item) -> Value {
+pub(crate) fn item_json(item: &Item) -> Value {
     match item {
         Item::None => Value::Null,
         Item::Value(v) => value_json(v),
@@ -352,6 +353,22 @@ fn block_text(block: &Block, eol: &str, lead: &str) -> String {
         "{lead}{}{eol}{ADDED_BY}{eol}{body}{}{eol}",
         block.begin, block.end
     )
+}
+
+/// The exact bytes `append` would add to a file in `state` (what a caller
+/// records before it writes).
+pub(crate) fn preview(state: &TomlState, block: &Block) -> String {
+    match state {
+        TomlState::Absent => block_text(block, "\n", ""),
+        TomlState::Blank(b) => {
+            let eol = eol_of(&String::from_utf8_lossy(b));
+            block_text(block, eol, "")
+        }
+        TomlState::Text(t) => {
+            let eol = eol_of(t);
+            block_text(block, eol, &lead_for(t, eol))
+        }
+    }
 }
 
 pub(crate) fn append(

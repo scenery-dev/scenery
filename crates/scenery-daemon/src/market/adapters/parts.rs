@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use super::claude::{missing_dirs, norm_home, sweep_dirs, ApplyError, StepHook};
+use super::config_parts::{plan_config, ConfigTranslation};
 use super::translate::{read_source, Output, Source, Translation};
 use super::{
     absent_plan, has_record, Blocked, ClientId, ClientPlan, ClientPlanner, ClientRecord,
@@ -27,7 +28,7 @@ use super::{
     SkipReason, Summary, WrittenPath,
 };
 use crate::managed_paths::local::fsops::{remove_any, set_aside_dir, set_aside_file};
-use crate::market::plugin::{marketplace_name, FilePart, PluginDescription};
+use crate::market::plugin::{marketplace_name, FilePart, McpDef, PluginDescription};
 
 /// One client's way of taking a plugin's commands and agents.
 pub trait PartsClient: Sync {
@@ -39,6 +40,41 @@ pub trait PartsClient: Sync {
     fn agent(&self, home: &Path, src: &Source) -> Translation;
     /// Is something the user has already there (so the part is skipped)?
     fn name_taken(&self, home: &Path, out: &Output, kind: PartKind, name: &str) -> bool;
+    /// Config files this client's config parts may edit (undo refuses any
+    /// other file). Default: none.
+    fn config_files(&self, _home: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// One MCP server; `root` is the absolute store path. Default: not yet.
+    fn mcp(&self, _home: &Path, _plugin: &str, _def: &McpDef, _root: &str) -> ConfigTranslation {
+        ConfigTranslation::Skip {
+            reason: SkipReason::NotYet,
+            note: None,
+        }
+    }
+    /// One entry per hook event of the client's hook source (the event, what
+    /// it becomes, the commands as written for disclosure). Default: every
+    /// event of the plugin, not yet.
+    fn hooks(
+        &self,
+        _home: &Path,
+        desc: &PluginDescription,
+        _root: &str,
+    ) -> Vec<(String, ConfigTranslation, Vec<String>)> {
+        desc.hooks
+            .iter()
+            .map(|h| {
+                (
+                    h.event.clone(),
+                    ConfigTranslation::Skip {
+                        reason: SkipReason::NotYet,
+                        note: None,
+                    },
+                    h.commands.clone(),
+                )
+            })
+            .collect()
+    }
 }
 
 pub struct PartsPlanner(pub &'static dyn PartsClient);
@@ -78,11 +114,11 @@ impl PartsHooks {
 
 // -- small helpers ------------------------------------------------------------
 
-fn s(p: &Path) -> String {
+pub(super) fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn mask(home: &Path, p: &Path) -> String {
+pub(super) fn mask(home: &Path, p: &Path) -> String {
     match p.strip_prefix(home) {
         Ok(r) => format!("~/{}", r.display()),
         Err(_) => p.display().to_string(),
@@ -93,11 +129,11 @@ fn sha_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn present(p: &Path) -> bool {
+pub(super) fn present(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
-fn client_word(c: ClientId) -> String {
+pub(super) fn client_word(c: ClientId) -> String {
     serde_json::to_value(c)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -105,7 +141,7 @@ fn client_word(c: ClientId) -> String {
 }
 
 /// A folder name part: letters, digits, `.`, `_`, `-` only.
-fn slug_part(v: &str) -> String {
+pub(super) fn slug_part(v: &str) -> String {
     let t: String = v
         .chars()
         .map(|c| {
@@ -151,7 +187,12 @@ fn link_block(home: &Path, client: ClientId, dirs: &[PathBuf]) -> Option<Blocked
         })
 }
 
-fn skipped_part(kind: PartKind, name: &str, reason: SkipReason, note: Option<String>) -> PartPlan {
+pub(super) fn skipped_part(
+    kind: PartKind,
+    name: &str,
+    reason: SkipReason,
+    note: Option<String>,
+) -> PartPlan {
     PartPlan {
         kind,
         name: name.to_string(),
@@ -173,7 +214,7 @@ fn tag_of(kind: PartKind, name: &str) -> String {
 }
 
 /// Is a valid single path component for a translated file's name?
-fn plain_name(name: &str) -> bool {
+pub(super) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -330,11 +371,13 @@ impl ClientPlanner for PartsPlanner {
             })
             .unwrap_or_default();
         let mut claims = Claims::new(home, &parts);
-        let plugin_root = s(&plugin_store(
-            Path::new("/plugin-store"),
-            &marketplace_name(&desc.repo),
-            &desc.name,
-        ));
+        let plugin_root = ctx.store_root.map(s).unwrap_or_else(|| {
+            s(&plugin_store(
+                Path::new("/plugin-store"),
+                &marketplace_name(&desc.repo),
+                &desc.name,
+            ))
+        });
         for (kind, files, names, dupes) in [
             (
                 PartKind::Command,
@@ -398,16 +441,15 @@ impl ClientPlanner for PartsPlanner {
                 parts.push(skipped_part(kind, n, SkipReason::Unreadable, None));
             }
         }
-        parts.extend(
-            desc.hooks
-                .iter()
-                .map(|h| skipped_part(PartKind::Hook, &h.event, SkipReason::NotYet, None)),
+        let cfg = plan_config(
+            spec,
+            home,
+            desc,
+            &plugin_root,
+            ctx.installed
+                .and_then(|r| r.clients.iter().find(|c| c.client == client)),
         );
-        parts.extend(
-            desc.mcp_servers
-                .iter()
-                .map(|m| skipped_part(PartKind::McpServer, &m.name, SkipReason::NotYet, None)),
-        );
+        parts.extend(cfg.parts);
         parts.extend(desc.lsp_servers.iter().map(|m| {
             skipped_part(
                 PartKind::LspServer,
@@ -446,8 +488,8 @@ impl ClientPlanner for PartsPlanner {
             },
             summary,
             parts,
-            runs_hooks: Vec::new(),
-            starts_mcp: Vec::new(),
+            runs_hooks: cfg.runs_hooks,
+            starts_mcp: cfg.starts_mcp,
             starts_lsp: Vec::new(),
             also_runs: Vec::new(),
             blocked: None,
@@ -722,7 +764,7 @@ fn move_path(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn failed(message: impl Into<String>) -> ApplyError {
+pub(super) fn failed(message: impl Into<String>) -> ApplyError {
     ApplyError::Failed {
         message: message.into(),
     }

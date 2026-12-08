@@ -233,6 +233,10 @@ pub struct PlanCtx<'a> {
     /// The plugin tree (snapshot folder or staging) the translations read.
     /// `None`: they cannot be read, so translated parts are skipped unreadable.
     pub source: Option<&'a Path>,
+    /// The real path of Scenery's copy of the plugin (what `${CLAUDE_PLUGIN_ROOT}`
+    /// points at in config entries). `None`: `/plugin-store/...`, for callers
+    /// that do not care.
+    pub store_root: Option<&'a Path>,
 }
 
 /// Pure: reads files, writes nothing.

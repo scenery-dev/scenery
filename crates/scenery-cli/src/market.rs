@@ -931,6 +931,7 @@ fn plan_core(
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: inputs.installed.as_ref(),
         source: Some(&source),
+        store_root: None,
     };
     let plan = plan_plugin(&desc, &hash, check, &ctx);
     let mut r = MarketResult::new(

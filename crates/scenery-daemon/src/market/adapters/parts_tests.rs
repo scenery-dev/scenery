@@ -157,6 +157,7 @@ fn plan_of(e: &Env, d: &PluginDescription, installed: Option<&MarketPluginRecord
             owned_marketplaces: &owned,
             installed,
             source: Some(e.tree.path()),
+            store_root: None,
         },
     )
 }
@@ -277,6 +278,7 @@ fn plan_lists_translated_parts_with_paths_and_losses() {
             owned_marketplaces: &owned,
             installed: None,
             source: None,
+            store_root: None,
         },
     );
     let edit = p.parts.iter().find(|x| x.name == "edit").unwrap();
@@ -1230,6 +1232,7 @@ fn name_taken_sees_the_same_output_at_plan_and_write_time() {
             owned_marketplaces: &BTreeSet::new(),
             installed: None,
             source: Some(e.tree.path()),
+            store_root: None,
         },
     );
     let ledger = CreatedLedger::default();

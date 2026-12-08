@@ -1400,6 +1400,7 @@ fn install_locked_plugin(
         owned_marketplaces: &inputs.owned_marketplaces,
         installed: existing.as_ref().map(|e| &e.rec),
         source: Some(&staging.0),
+        store_root: None,
     };
     let plan: PluginPlan = plan_plugin(desc, &hash, check, &plan_ctx);
     let mut slots: Vec<Slot> = plan
@@ -2718,6 +2719,7 @@ fn update_locked_plugin(
             owned_marketplaces: &inputs.owned_marketplaces,
             installed: Some(&rec),
             source: Some(&staging.0),
+            store_root: None,
         },
     );
     let mut results: Vec<ClientResult> = Vec::new();
