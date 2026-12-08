@@ -938,7 +938,9 @@ fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
             } else {
                 continue;
             };
-            out.entry(name.clone()).or_insert(command);
+            // The last declaration of a name wins (Claude Code's rule), the same
+            // one `server_defs` writes.
+            out.insert(name.clone(), command);
         }
     }
     out.into_iter()

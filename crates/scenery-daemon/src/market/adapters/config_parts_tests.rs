@@ -129,12 +129,39 @@ fn shell_root_escapes_and_refuses() {
 }
 
 #[test]
+fn shell_root_refuses_unmodelled_shell_features() {
+    for cmd in [
+        "echo \"$(cat ${CLAUDE_PLUGIN_ROOT}/f)\"",
+        "echo \"`dirname ${CLAUDE_PLUGIN_ROOT}`\"",
+        "\"$(echo 'a\"b')\" ${CLAUDE_PLUGIN_ROOT}",
+        "$'it\\'s' ${CLAUDE_PLUGIN_ROOT}",
+        "echo hi # it's ${CLAUDE_PLUGIN_ROOT}",
+        "${CLAUDE_PLUGIN_ROOT}/x # note",
+        "echo $\"x\" ${CLAUDE_PLUGIN_ROOT}",
+    ] {
+        assert_eq!(
+            shell_root(cmd, VAR, ROOT).unwrap_err(),
+            "this command uses shell features Scenery cannot rewrite safely",
+            "{cmd}"
+        );
+    }
+    // Without the variable nothing is looked at.
+    assert_eq!(
+        shell_root("echo \"$(date)\" # c", VAR, ROOT).unwrap(),
+        "echo \"$(date)\" # c"
+    );
+    // A `#` inside a word or quotes is not a comment.
+    assert!(shell_root("echo a#b '#' \"#\" ${CLAUDE_PLUGIN_ROOT}", VAR, ROOT).is_ok());
+}
+
+#[test]
 fn shell_root_result_tokenises_to_one_word() {
     let roots = [
         ROOT,
         "/Users/o'brien/Library/Application Support/S/x",
         "/Users/o\"x/a b",
         "/Users/$HOME/`id`/a\\b",
+        "/U s/\"q\"/$x/`y`/\\z",
     ];
     for root in roots {
         for cmd in [
@@ -142,7 +169,14 @@ fn shell_root_result_tokenises_to_one_word() {
             "sh ${CLAUDE_PLUGIN_ROOT}/x.sh",
             "node \"${CLAUDE_PLUGIN_ROOT}/a.js\" --b",
             "FOO=1 ${CLAUDE_PLUGIN_ROOT}",
+            "${CLAUDE_PLUGIN_ROOT}foo bar",
+            "${CLAUDE_PLUGIN_ROOT}/a ${CLAUDE_PLUGIN_ROOT}/b",
+            "sh \"${CLAUDE_PLUGIN_ROOT}/a\" '${CLAUDE_PLUGIN_ROOT}x'",
         ] {
+            // Single quotes cannot hold a quote character.
+            if cmd.contains("'${") && root.contains('\'') {
+                continue;
+            }
             let out = shell_root(cmd, VAR, root).unwrap();
             let got = words(&out);
             let template = words(&cmd.replace(VAR, "R"));
@@ -163,8 +197,16 @@ fn shell_root_result_tokenises_to_one_word() {
 #[test]
 fn argv_root_is_a_plain_replace() {
     assert_eq!(
-        argv_root("${CLAUDE_PLUGIN_ROOT}/s.js:${CLAUDE_PLUGIN_ROOT}", "/a b"),
+        argv_root(
+            "${CLAUDE_PLUGIN_ROOT}/s.js:${CLAUDE_PLUGIN_ROOT}",
+            VAR,
+            "/a b"
+        ),
         "/a b/s.js:/a b"
+    );
+    assert_eq!(
+        argv_root("${CURSOR_PLUGIN_ROOT}/x", "${CURSOR_PLUGIN_ROOT}", "/r"),
+        "/r/x"
     );
 }
 

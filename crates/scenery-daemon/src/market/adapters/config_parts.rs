@@ -111,9 +111,22 @@ fn clean(s: &str) -> String {
 /// the plugin folder so the path stays one word under POSIX quoting: inside
 /// `"..."` it is escaped, inside `'...'` it goes in as is, outside quotes it
 /// is wrapped in `"..."`. `Err` when the path cannot be written there (a
-/// newline or NUL, or a `'` inside single quotes).
+/// newline or NUL, or a `'` inside single quotes), or when the command uses
+/// shell features this walk does not model (`$(`, a backtick, `$'`, `$"`, a
+/// comment): those are refused, never guessed at. A command without the
+/// variable is returned unchanged whatever it holds.
+///
+/// Deliberate difference from a plain replace: an escaped `\${VAR}` is the
+/// shell's literal text, so it is left as written.
 pub fn shell_root(command: &str, var: &str, root: &str) -> Result<String, String> {
     const CANNOT: &str = "the plugin folder path cannot be written into this command";
+    const UNMODELLED: &str = "this command uses shell features Scenery cannot rewrite safely";
+    if !command.contains(var) {
+        return Ok(command.to_string());
+    }
+    if ["$(", "`", "$'", "$\""].iter().any(|t| command.contains(t)) {
+        return Err(UNMODELLED.into());
+    }
     if root.contains(['\n', '\0']) || var.is_empty() {
         return Err(CANNOT.into());
     }
@@ -157,6 +170,10 @@ pub fn shell_root(command: &str, var: &str, root: &str) -> Result<String, String
         }
         let n = c.len_utf8();
         match (q, c) {
+            // An unquoted `#` at the start of a word begins a comment.
+            (Q::None, '#') if out.chars().last().map_or(true, char::is_whitespace) => {
+                return Err(UNMODELLED.into());
+            }
             (Q::None, '\'') => q = Q::Single,
             (Q::None, '"') => q = Q::Double,
             (Q::Single, '\'') | (Q::Double, '"') => q = Q::None,
@@ -183,9 +200,10 @@ pub fn shell_root(command: &str, var: &str, root: &str) -> Result<String, String
     Ok(out)
 }
 
-/// `${CLAUDE_PLUGIN_ROOT}` replaced as plain text (argv, env value, url).
-pub fn argv_root(s: &str, root: &str) -> String {
-    s.replace("${CLAUDE_PLUGIN_ROOT}", root)
+/// `var` (for example `${CLAUDE_PLUGIN_ROOT}`) replaced as plain text (argv,
+/// env value, url).
+pub fn argv_root(s: &str, var: &str, root: &str) -> String {
+    s.replace(var, root)
 }
 
 /// The variables a config value uses, each list sorted and without repeats.

@@ -778,6 +778,8 @@ fn mcp_defs_keep_full_config_and_last_declaration_wins() {
     assert_eq!(b["command"], "new");
     assert_eq!(b["env"]["T"], "v");
     assert!(!b.contains_key("args"));
+    // The disclosed command line is the one that would be written.
+    assert_eq!(p.mcp_servers[1].command, "new");
 }
 
 #[test]
