@@ -33,7 +33,7 @@
 //! A symlinked settings file is never followed (`Unsupported`).
 
 use super::{
-    json_edit::{scan_object, skip_ws, Obj, SCAN_FAIL},
+    json_edit::{scan_fail, scan_object, skip_ws, Obj},
     lock::try_lock_commands,
     paths::mask,
     LocalOutcome, LocalResult,
@@ -458,15 +458,17 @@ fn edit_settings(
     Err("~/.claude/settings.json kept changing while it was being edited.".to_string())
 }
 
+const SETTINGS_LABEL: &str = "~/.claude/settings.json";
+
 /// The `enabledPlugins` object of the settings text and the index of
 /// `key`'s member in it. A repeated `enabledPlugins` or `key` is an error.
 fn locate(text: &str, key: &str) -> Result<(Obj, Option<usize>), String> {
     let b = text.as_bytes();
     let start = skip_ws(b, 0);
     if b.get(start) != Some(&b'{') {
-        return Err(SCAN_FAIL.into());
+        return Err(scan_fail(SETTINGS_LABEL));
     }
-    let (root, _) = scan_object(b, start, 1)?;
+    let (root, _) = scan_object(b, start, 1).map_err(|e| e.message(SETTINGS_LABEL))?;
     let mut hits = root.members.iter().filter(|m| m.key == "enabledPlugins");
     let (Some(ep), None) = (hits.next(), hits.next()) else {
         return Err("~/.claude/settings.json repeats or lacks `enabledPlugins`.".into());
@@ -474,7 +476,7 @@ fn locate(text: &str, key: &str) -> Result<(Obj, Option<usize>), String> {
     if b.get(ep.val_start) != Some(&b'{') {
         return Err(NO_PLUGINS.into());
     }
-    let (obj, _) = scan_object(b, ep.val_start, 2)?;
+    let (obj, _) = scan_object(b, ep.val_start, 2).map_err(|e| e.message(SETTINGS_LABEL))?;
     let mut found = obj.members.iter().enumerate().filter(|(_, m)| m.key == key);
     let first = found.next().map(|(i, _)| i);
     if found.next().is_some() {

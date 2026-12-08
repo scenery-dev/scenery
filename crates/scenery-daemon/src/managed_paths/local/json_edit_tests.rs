@@ -559,3 +559,195 @@ fn stacked_inserts_come_out_in_any_order_to_the_original_bytes() {
         }
     }
 }
+
+// ── Array elements ────────────────────────────────────────────────────────────
+
+fn app(text: &str, path: &[&str], v: &Value) -> String {
+    edit_text(text, &MemberEdit::Append { path, value: v })
+        .unwrap()
+        .0
+}
+
+fn rme(text: &str, path: &[&str], v: &Value) -> (String, EditOutcome) {
+    edit_text(text, &MemberEdit::RemoveElement { path, value: v }).unwrap()
+}
+
+#[test]
+fn append_then_remove_element_is_byte_exact() {
+    let v = json!({"type": "command", "command": "x"});
+    let sources = [
+        "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"a\": 1},\n      {\"b\": 2}\n    ]\n  }\n}\n",
+        "{\"hooks\":{\"Stop\":[{\"a\":1}, {\"b\":2}]}}",
+        "{\"hooks\":{\"Stop\":[]}}",
+        "{\"hooks\":{\"Stop\":[ ]}}",
+        "{\n  \"hooks\": {\n    \"Stop\": [\n    ]\n  }\n}\n",
+        "{\r\n  \"hooks\": {\r\n    \"Stop\": [\r\n      1\r\n    ]\r\n  }\r\n}\r\n",
+        "{\"hooks\":{\"Stop\":[1]}}",
+        "{\"hooks\":{\"Stop\":[1,2,3]}} ",
+    ];
+    for src in sources {
+        let added = app(src, &["hooks", "Stop"], &v);
+        assert_ne!(added, src);
+        let (back, o) = rme(&added, &["hooks", "Stop"], &v);
+        assert_eq!(back, src, "pair on {src:?}");
+        assert!(o.changed);
+    }
+}
+
+#[test]
+fn append_copies_the_last_elements_indentation() {
+    let src = "{\n  \"a\": [\n    1,\n    2\n  ]\n}\n";
+    assert_eq!(
+        app(src, &["a"], &json!(3)),
+        "{\n  \"a\": [\n    1,\n    2,\n    3\n  ]\n}\n"
+    );
+    assert_eq!(app("{\"a\":[]}", &["a"], &json!("x")), "{\"a\":[\"x\"]}");
+}
+
+#[test]
+fn remove_element_takes_the_last_equal_one_and_ignores_unequal() {
+    let (out, o) = rme("{\"a\":[1,2,1,3]}", &["a"], &json!(1));
+    assert_eq!(out, "{\"a\":[1,2,3]}");
+    assert!(o.changed);
+    // A middle or first element goes with its comma.
+    assert_eq!(rme("{\"a\":[1,2,3]}", &["a"], &json!(1)).0, "{\"a\":[2,3]}");
+    // Parsed compare: spelling does not matter.
+    assert_eq!(
+        rme(
+            "{\"a\":[{\"x\":1,\"y\":2}]}",
+            &["a"],
+            &json!({"y": 2, "x": 1})
+        )
+        .0,
+        "{\"a\":[]}"
+    );
+    for src in ["{\"a\":[1,2]}", "{\"b\":[1]}", "{}"] {
+        let (out, o) = rme(src, &["a"], &json!(9));
+        assert_eq!(out, src);
+        assert!(!o.changed);
+    }
+}
+
+#[test]
+fn append_refuses_a_non_array_and_a_link() {
+    let v = json!(1);
+    let e = edit_text(
+        "{\"a\":{}}",
+        &MemberEdit::Append {
+            path: &["a"],
+            value: &v,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(e, EditError::NotAnArray(_)));
+    let e = edit_text(
+        "{}",
+        &MemberEdit::Append {
+            path: &["a"],
+            value: &v,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(e, EditError::Missing(_)));
+    let e = edit_text(
+        "{\"a\":1}",
+        &MemberEdit::RemoveElement {
+            path: &["a"],
+            value: &v,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(e, EditError::NotAnArray(_)));
+
+    let d = tmp();
+    let target = d.path().join("t.json");
+    fs::write(&target, "{\"a\":[]}").unwrap();
+    let link = d.path().join("hooks.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(
+        edit_file(
+            &link,
+            &MemberEdit::Append {
+                path: &["a"],
+                value: &v
+            },
+            true,
+            &|_| {}
+        )
+        .unwrap_err(),
+        EditError::Symlink
+    );
+    assert_eq!(elements_at(&link, &["a"]).unwrap_err(), EditError::Symlink);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"a\":[]}");
+}
+
+#[test]
+fn messages_name_the_file_given() {
+    let m = EditError::NotJson.message("~/.cursor/hooks.json");
+    assert!(
+        m.starts_with("~/.cursor/hooks.json is not plain JSON"),
+        "{m}"
+    );
+    assert!(EditError::NotAnArray("hooks".into())
+        .message("~/.cursor/hooks.json")
+        .contains("~/.cursor/hooks.json"));
+    assert_eq!(
+        super::json_edit::scan_fail("~/.cursor/hooks.json"),
+        "~/.cursor/hooks.json could not be read safely for a byte-exact edit."
+    );
+}
+
+#[test]
+fn array_edits_work_on_files_and_elements_at_reads() {
+    let d = tmp();
+    let f = d.path().join("hooks.json");
+    fs::write(&f, "{\n  \"a\": [\n    1\n  ]\n}\n").unwrap();
+    let v = json!(2);
+    let o = edit_file(
+        &f,
+        &MemberEdit::Append {
+            path: &["a"],
+            value: &v,
+        },
+        false,
+        &|_| {},
+    )
+    .unwrap();
+    assert!(o.changed);
+    assert_eq!(
+        elements_at(&f, &["a"]).unwrap(),
+        Some(vec![json!(1), json!(2)])
+    );
+    assert_eq!(elements_at(&f, &["zz"]).unwrap(), None);
+    assert_eq!(
+        elements_at(&d.path().join("none.json"), &["a"]).unwrap(),
+        None
+    );
+    edit_file(
+        &f,
+        &MemberEdit::RemoveElement {
+            path: &["a"],
+            value: &v,
+        },
+        false,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "{\n  \"a\": [\n    1\n  ]\n}\n"
+    );
+    // On an absent file a removal is a no-op.
+    let none = d.path().join("none.json");
+    let o = edit_file(
+        &none,
+        &MemberEdit::RemoveElement {
+            path: &["a"],
+            value: &v,
+        },
+        false,
+        &|_| {},
+    )
+    .unwrap();
+    assert!(!o.changed && !none.exists());
+}

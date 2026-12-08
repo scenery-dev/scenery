@@ -89,6 +89,31 @@ pub(crate) fn set_aside_file(home: &Path, slug: &str, from: &Path) -> Result<Pat
     Ok(dest)
 }
 
+/// Save `bytes` as `~/Scenery-restored/<slug>[-N]/<file_name>`. The folder is
+/// claimed with an exclusive `create_dir`, so nothing existing is touched. The
+/// file is created owner-only (it may hold tokens). On error nothing is left.
+// Used by the config engine (Task 3 of part 3); until then only its test calls it.
+#[allow(dead_code)]
+pub(crate) fn set_aside_bytes(
+    home: &Path,
+    slug: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf> {
+    anyhow::ensure!(
+        !file_name.is_empty() && !file_name.contains(['/', '\\']) && file_name != "..",
+        "the kept file has no usable name"
+    );
+    let dir = claim_restored(home, slug)?;
+    let dest = dir.join(file_name);
+    if let Err(e) = scenery_core::atomic_file::write_atomic(&dest, bytes, Some(0o600)) {
+        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_dir(&dir);
+        return Err(e).context("could not save the kept copy to ~/Scenery-restored");
+    }
+    Ok(dest)
+}
+
 /// Create `~/Scenery-restored` if needed (never through a link) and claim a
 /// fresh `<slug>`, `<slug>-2`, ... folder in it.
 fn claim_restored(home: &Path, slug: &str) -> Result<PathBuf> {
@@ -302,4 +327,25 @@ fn drop_backup_tree(journal: &RestoreJournal, backup: &Path) -> Result<()> {
         dir = d.parent();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn set_aside_bytes_numbers_a_taken_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let a = set_aside_bytes(home.path(), "p-codex-mcp-x", "x.toml", b"one").unwrap();
+        let b = set_aside_bytes(home.path(), "p-codex-mcp-x", "x.toml", b"two").unwrap();
+        assert_eq!(a, home.path().join("Scenery-restored/p-codex-mcp-x/x.toml"));
+        assert_eq!(
+            b,
+            home.path().join("Scenery-restored/p-codex-mcp-x-2/x.toml")
+        );
+        assert_eq!(fs::read(&a).unwrap(), b"one");
+        assert_eq!(fs::read(&b).unwrap(), b"two");
+        assert!(set_aside_bytes(home.path(), "s", "../x", b"").is_err());
+    }
 }

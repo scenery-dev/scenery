@@ -70,6 +70,7 @@ mod compare;
 pub(crate) mod fsops;
 mod handover;
 pub(crate) mod json_edit;
+// Used by the config engine (Task 3 of part 3); until then only its tests call it.
 mod lock;
 mod manage;
 mod market_install;
@@ -83,6 +84,8 @@ mod remove;
 mod restore;
 mod synced;
 mod toggle;
+#[allow(dead_code)]
+pub(crate) mod toml_block;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
 use anyhow::Result;
@@ -442,6 +445,9 @@ mod tests;
 
 #[cfg(test)]
 mod json_edit_tests;
+
+#[cfg(test)]
+mod toml_block_tests;
 
 #[cfg(test)]
 mod ops_tests;

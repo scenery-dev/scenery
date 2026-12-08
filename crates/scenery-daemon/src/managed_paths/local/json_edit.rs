@@ -36,6 +36,26 @@ pub(super) struct Obj {
     pub(super) members: Vec<Member>,
 }
 
+/// An array: the `(start, end)` byte span of each element.
+pub(super) struct Arr {
+    pub(super) elems: Vec<(usize, usize)>,
+}
+
+/// The scanner could not read the text safely; the caller names the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ScanFail;
+
+impl ScanFail {
+    pub(super) fn message(self, label: &str) -> String {
+        scan_fail(label)
+    }
+}
+
+/// The sentence for a file the scanner could not read, naming `label`.
+pub(super) fn scan_fail(label: &str) -> String {
+    format!("{label} could not be read safely for a byte-exact edit.")
+}
+
 pub(super) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
         i += 1;
@@ -44,7 +64,7 @@ pub(super) fn skip_ws(b: &[u8], mut i: usize) -> usize {
 }
 
 /// `i` is at the opening quote; returns the index after the closing quote.
-fn scan_string(b: &[u8], mut i: usize) -> Result<usize, String> {
+fn scan_string(b: &[u8], mut i: usize) -> Result<usize, ScanFail> {
     i += 1;
     while i < b.len() {
         match b[i] {
@@ -53,16 +73,13 @@ fn scan_string(b: &[u8], mut i: usize) -> Result<usize, String> {
             _ => i += 1,
         }
     }
-    Err(SCAN_FAIL.into())
+    Err(ScanFail)
 }
 
-pub(super) const SCAN_FAIL: &str =
-    "~/.claude/settings.json could not be read safely for a byte-exact edit.";
-
 /// End index of the value starting at `i`.
-fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
+fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, ScanFail> {
     if depth > MAX_DEPTH || i >= b.len() {
-        return Err(SCAN_FAIL.into());
+        return Err(ScanFail);
     }
     match b[i] {
         b'"' => scan_string(b, i),
@@ -71,18 +88,8 @@ fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
             Ok(close + 1)
         }
         b'[' => {
-            let mut j = skip_ws(b, i + 1);
-            if b.get(j) == Some(&b']') {
-                return Ok(j + 1);
-            }
-            loop {
-                j = skip_ws(b, skip_value(b, j, depth + 1)?);
-                match b.get(j) {
-                    Some(b',') => j = skip_ws(b, j + 1),
-                    Some(b']') => return Ok(j + 1),
-                    _ => return Err(SCAN_FAIL.into()),
-                }
-            }
+            let (_, close) = scan_array(b, i, depth + 1)?;
+            Ok(close + 1)
         }
         _ => {
             let mut j = i;
@@ -91,7 +98,7 @@ fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
                 j += 1;
             }
             if j == i {
-                Err(SCAN_FAIL.into())
+                Err(ScanFail)
             } else {
                 Ok(j)
             }
@@ -99,8 +106,27 @@ fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
     }
 }
 
+/// Elements of the array whose `[` is at `open`, and the index of its `]`.
+pub(super) fn scan_array(b: &[u8], open: usize, depth: usize) -> Result<(Arr, usize), ScanFail> {
+    let mut elems = Vec::new();
+    let mut i = skip_ws(b, open + 1);
+    if b.get(i) == Some(&b']') {
+        return Ok((Arr { elems }, i));
+    }
+    loop {
+        let end = skip_value(b, i, depth)?;
+        elems.push((i, end));
+        i = skip_ws(b, end);
+        match b.get(i) {
+            Some(b',') => i = skip_ws(b, i + 1),
+            Some(b']') => return Ok((Arr { elems }, i)),
+            _ => return Err(ScanFail),
+        }
+    }
+}
+
 /// Members of the object whose `{` is at `open`, and the index of its `}`.
-pub(super) fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, usize), String> {
+pub(super) fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, usize), ScanFail> {
     let mut members = Vec::new();
     let mut i = skip_ws(b, open + 1);
     if b.get(i) == Some(&b'}') {
@@ -108,15 +134,15 @@ pub(super) fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, u
     }
     loop {
         if b.get(i) != Some(&b'"') {
-            return Err(SCAN_FAIL.into());
+            return Err(ScanFail);
         }
         let key_start = i;
         let key_end = scan_string(b, i)?;
-        let raw = std::str::from_utf8(&b[key_start..key_end]).map_err(|_| SCAN_FAIL)?;
-        let key: String = serde_json::from_str(raw).map_err(|_| SCAN_FAIL)?;
+        let raw = std::str::from_utf8(&b[key_start..key_end]).map_err(|_| ScanFail)?;
+        let key: String = serde_json::from_str(raw).map_err(|_| ScanFail)?;
         i = skip_ws(b, key_end);
         if b.get(i) != Some(&b':') {
-            return Err(SCAN_FAIL.into());
+            return Err(ScanFail);
         }
         let val_start = skip_ws(b, i + 1);
         let val_end = skip_value(b, val_start, depth)?;
@@ -130,13 +156,16 @@ pub(super) fn scan_object(b: &[u8], open: usize, depth: usize) -> Result<(Obj, u
         match b.get(i) {
             Some(b',') => i = skip_ws(b, i + 1),
             Some(b'}') => return Ok((Obj { open, members }, i)),
-            _ => return Err(SCAN_FAIL.into()),
+            _ => return Err(ScanFail),
         }
     }
 }
 
 // ── Editor ────────────────────────────────────────────────────────────────────
 
+// `Append`, `RemoveElement` and `elements_at` are used by the config engine
+// (Task 3 of part 3); until then only the tests build them.
+#[allow(dead_code)]
 pub(crate) enum MemberEdit<'a> {
     /// Creates missing parent objects; `Err(Exists)` when the leaf exists.
     Insert {
@@ -154,6 +183,18 @@ pub(crate) enum MemberEdit<'a> {
         path: &'a [&'a str],
         drop_empty_parents: usize,
     },
+    /// The array at `path` must exist. Appends `value` as its last element.
+    Append {
+        path: &'a [&'a str],
+        value: &'a Value,
+    },
+    /// Removes the LAST element of the array at `path` equal to `value`
+    /// (parsed compare); `Ok(changed: false)` when none is equal or the
+    /// array is absent.
+    RemoveElement {
+        path: &'a [&'a str],
+        value: &'a Value,
+    },
 }
 
 impl MemberEdit<'_> {
@@ -161,7 +202,9 @@ impl MemberEdit<'_> {
         match self {
             MemberEdit::Insert { path, .. }
             | MemberEdit::Replace { path, .. }
-            | MemberEdit::Remove { path, .. } => path,
+            | MemberEdit::Remove { path, .. }
+            | MemberEdit::Append { path, .. }
+            | MemberEdit::RemoveElement { path, .. } => path,
         }
     }
 }
@@ -181,6 +224,7 @@ pub(crate) enum EditError {
     NotUtf8,
     NotJson,
     NotAnObject(String),
+    NotAnArray(String),
     Duplicate(String),
     Exists(String),
     Missing(String),
@@ -204,6 +248,7 @@ impl EditError {
                 format!("{label} does not hold a JSON object at the top level.")
             }
             EditError::NotAnObject(k) => format!("{label}: `{k}` is not an object."),
+            EditError::NotAnArray(k) => format!("{label}: `{k}` is not an array."),
             EditError::Duplicate(k) => format!("{label} repeats the key `{k}`."),
             EditError::Exists(k) => format!("{label} already has `{k}`."),
             EditError::Missing(k) => format!("{label} has no `{k}`."),
@@ -358,11 +403,29 @@ fn apply_to_value(root: &mut Value, edit: &MemberEdit) {
         }
         Some(cur)
     }
+    fn array_mut<'v>(root: &'v mut Value, path: &[&str]) -> Option<&'v mut Vec<Value>> {
+        let (leaf, parents) = path.split_last()?;
+        parent_mut(root, parents, false)?
+            .get_mut(*leaf)?
+            .as_array_mut()
+    }
     match edit {
         MemberEdit::Insert { path, value } | MemberEdit::Replace { path, value } => {
             if let Some((leaf, parents)) = path.split_last() {
                 if let Some(m) = parent_mut(root, parents, true) {
                     m.insert((*leaf).to_string(), (*value).clone());
+                }
+            }
+        }
+        MemberEdit::Append { path, value } => {
+            if let Some(a) = array_mut(root, path) {
+                a.push((*value).clone());
+            }
+        }
+        MemberEdit::RemoveElement { path, value } => {
+            if let Some(a) = array_mut(root, path) {
+                if let Some(i) = a.iter().rposition(|e| e == *value) {
+                    a.remove(i);
                 }
             }
         }
@@ -440,6 +503,63 @@ pub(crate) fn edit_text(text: &str, edit: &MemberEdit) -> Result<(String, EditOu
                 &text[m.val_end..]
             )
         }
+        MemberEdit::Append { value, .. } => {
+            let Some(j) = w.leaf else {
+                return Err(EditError::Missing(path[last].to_string()));
+            };
+            let open = w.objs[level].members[j].val_start;
+            if text.as_bytes().get(open) != Some(&b'[') {
+                return Err(EditError::NotAnArray(path[last].to_string()));
+            }
+            let (arr, _) =
+                scan_array(text.as_bytes(), open, level + 2).map_err(|_| EditError::NotJson)?;
+            let json = json_str(value);
+            match arr.elems.last() {
+                // After `[`, so what sat inside an empty array stays put.
+                None => format!("{}{json}{}", &text[..=open], &text[open + 1..]),
+                Some(&(start, end)) => {
+                    let ws_from = match arr.elems.len() {
+                        1 => open + 1,
+                        n => skip_ws(text.as_bytes(), arr.elems[n - 2].1) + 1,
+                    };
+                    let ws = &text[ws_from..start];
+                    format!("{},{ws}{json}{}", &text[..end], &text[end..])
+                }
+            }
+        }
+        MemberEdit::RemoveElement { value, .. } => {
+            let Some(j) = w.leaf else {
+                return Ok((text.to_string(), outcome(false, 0, text)));
+            };
+            let open = w.objs[level].members[j].val_start;
+            if text.as_bytes().get(open) != Some(&b'[') {
+                return Err(EditError::NotAnArray(path[last].to_string()));
+            }
+            let (arr, _) =
+                scan_array(text.as_bytes(), open, level + 2).map_err(|_| EditError::NotJson)?;
+            let parsed: Vec<Value> = {
+                let mut cur = original.clone();
+                for k in path {
+                    cur = cur.get(*k).cloned().unwrap_or(Value::Null);
+                }
+                cur.as_array().cloned().unwrap_or_default()
+            };
+            let Some(i) = parsed.iter().rposition(|e| e == *value) else {
+                return Ok((text.to_string(), outcome(false, 0, text)));
+            };
+            if parsed.len() != arr.elems.len() {
+                return Err(EditError::VerifyFailed);
+            }
+            let (start, end) = arr.elems[i];
+            let (from, to) = if i + 1 < arr.elems.len() {
+                (start, arr.elems[i + 1].0)
+            } else if i > 0 {
+                (arr.elems[i - 1].1, end)
+            } else {
+                (start, end)
+            };
+            format!("{}{}", &text[..from], &text[to..])
+        }
         MemberEdit::Remove {
             drop_empty_parents, ..
         } => {
@@ -466,7 +586,7 @@ pub(crate) fn edit_text(text: &str, edit: &MemberEdit) -> Result<(String, EditOu
             out
         }
     };
-    let mut expected = original;
+    let mut expected = original.clone();
     apply_to_value(&mut expected, edit);
     let got = parse(&new_text).map_err(|_| EditError::VerifyFailed)?;
     if got != expected {
@@ -528,7 +648,10 @@ pub(super) fn edit_file_with(
         let blank = current.as_ref().map_or(true, |(_, t)| t.trim().is_empty());
         let (new_bytes, out, mode) = if blank {
             // Nothing to remove from an absent or blank file, whatever `create` is.
-            if matches!(edit, MemberEdit::Remove { .. }) {
+            if matches!(
+                edit,
+                MemberEdit::Remove { .. } | MemberEdit::RemoveElement { .. }
+            ) {
                 return Ok(outcome(false, 0, "{}"));
             }
             if !create {
@@ -570,12 +693,22 @@ pub(super) fn edit_file_with(
         }
         write_atomic(path, &new_bytes, mode).map_err(io_err)?;
         post_write_hook(path);
+        if matches!(
+            edit,
+            MemberEdit::Append { .. } | MemberEdit::RemoveElement { .. }
+        ) {
+            if fs::read(path).map_err(io_err)? != new_bytes {
+                return Err(EditError::VerifyFailed);
+            }
+            return Ok(out);
+        }
         let now = read_member(path, edit.path())?;
         let ok = match edit {
             MemberEdit::Insert { value, .. } | MemberEdit::Replace { value, .. } => {
                 now.as_ref() == Some(*value)
             }
             MemberEdit::Remove { .. } => now.is_none(),
+            MemberEdit::Append { .. } | MemberEdit::RemoveElement { .. } => true,
         };
         if !ok {
             return Err(EditError::VerifyFailed);
@@ -605,6 +738,19 @@ pub(crate) fn read_member(path: &Path, member: &[&str]) -> Result<Option<Value>,
         }
     }
     Ok(Some(cur))
+}
+
+/// The elements of the array at `member`; `Ok(None)` when the file or the
+/// array is absent. Refuses a symlink and a value that is not an array.
+#[allow(dead_code)]
+pub(crate) fn elements_at(path: &Path, member: &[&str]) -> Result<Option<Vec<Value>>, EditError> {
+    match read_member(path, member)? {
+        None => Ok(None),
+        Some(Value::Array(a)) => Ok(Some(a)),
+        Some(_) => Err(EditError::NotAnArray(
+            member.last().copied().unwrap_or("").to_string(),
+        )),
+    }
 }
 
 fn is_empty_object_file(path: &Path) -> Result<bool, EditError> {
