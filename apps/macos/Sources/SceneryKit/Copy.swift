@@ -77,7 +77,7 @@ public enum CopyKey: String, CaseIterable {
     case statusManaging, statusRunnerOutdated, statusRunnerVersionUnknown
     case statusBackups, statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
-    case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, enableSignInFailedNothing, checkingThisMac
+    case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, signedOutElsewhereRemoved, signedOutElsewhereNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
 
     // Marketplace
@@ -435,6 +435,10 @@ public enum Copy {
             return "An earlier sign-in to Scenery did not finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed."
         case .enableLeftoverNothing:
             return "An earlier sign-in to Scenery did not finish. Its background agent was no longer on this Mac, so nothing needed removing."
+        case .signedOutElsewhereRemoved:
+            return "Scenery was signed out on this Mac, so the background runner this app installed was removed."
+        case .signedOutElsewhereNothing:
+            return "Scenery was signed out on this Mac."
         case .enableSignInFailedNothing:
             return "Sign-in didn't finish. Scenery's background agent was no longer on this Mac, so nothing needed removing. Your skills, plugins and AI client settings were not changed."
         case .enableLeftoverNotRemoved:

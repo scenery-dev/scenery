@@ -28,6 +28,15 @@ private struct Rig {
                          home: URL(fileURLWithPath: "/Users/ada"), enableRecords: EnableRecordStore(folder: folder))
     }
 
+    /// A second launch over the same app folder.
+    func relaunch(status file: String) throws -> (FakeHandoverClient, AppModel) {
+        let h = FakeHandoverClient(status: .success(try Fixtures.status(file)))
+        let m = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: h, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"),
+                         enableRecords: EnableRecordStore(folder: folder))
+        return (h, m)
+    }
+
     var records: EnableRecordStore { EnableRecordStore(folder: folder) }
     func statusCalls() -> Int { handover.calls.filter { $0 == .status }.count }
 }
@@ -135,7 +144,8 @@ struct RunnerControlsModelTests {
         await r.model.start()
         await r.model.signOut()
         #expect(r.runner.calls == [.signOut(devRegistry)])
-        #expect(r.model.runnerMessage == Copy.text(.runnerSignedOut))
+        #expect(r.model.launchNotice == Copy.text(.runnerSignedOut), "shown on whichever screen the user lands on")
+        #expect(r.model.runnerMessage == nil)
     }
 
     @Test func sign_out_removes_only_the_agent_the_app_installed() async throws {
@@ -189,7 +199,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok(false))
         await r.model.start()
         await r.model.signOut()
-        #expect(r.model.runnerMessage
+        #expect(r.model.launchNotice
             == "Signed out on this Mac. Scenery could not reach the server, so the session there ends when it expires.")
     }
 
@@ -200,7 +210,7 @@ struct RunnerControlsModelTests {
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
         await r.model.signOut()
-        #expect(r.model.runnerMessage == Copy.text(.runnerSignedOutNotSignedIn))
+        #expect(r.model.launchNotice == Copy.text(.runnerSignedOutNotSignedIn))
         #expect(r.handover.calls.contains(.removeAgent))
     }
 
@@ -212,7 +222,7 @@ struct RunnerControlsModelTests {
         await r.model.start()
         await r.model.signOut()
         #expect(r.records.load() != nil)
-        #expect(r.model.runnerMessage == Copy.text(.runnerSignedOutAgentKept))
+        #expect(r.model.launchNotice == Copy.text(.runnerSignedOutAgentKept))
     }
 
     @Test func sign_out_that_could_not_read_its_data_changes_nothing() async throws {
@@ -248,6 +258,8 @@ struct RunnerControlsModelTests {
         defer { cleanUp(mine.folder) }
         let other = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(other.folder) }
+        await mine.model.start()
+        await other.model.start()
         #expect(mine.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
         #expect(!other.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
         #expect(other.model.signOutConfirmation.confirmLabel == Copy.text(.signOutConfirmButton))
@@ -287,5 +299,124 @@ struct RunnerControlsModelTests {
         #expect(listing() == before)
         #expect(r.records.load()?.agentExisted == false)
         #expect(r.model.route == .status)
+    }
+
+    // MARK: Fix round 1
+
+    private func edited(_ file: String, _ change: (inout [String: Any]) -> Void) throws -> RunnerStatus {
+        var object = try JSONSerialization.jsonObject(with: try Fixtures.data(file)) as! [String: Any]
+        change(&object)
+        return try RunnerJSON.decoder().decode(RunnerStatus.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    @Test func restore_exit_0_clears_the_record_and_a_relaunch_is_quiet() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false, completed: true))
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        await r.model.runStatusRestore()
+        #expect(r.records.load() == nil)
+        let (h, m) = try r.relaunch(status: "status-user-agent-not-signed-in.json")
+        await m.start()
+        #expect(!h.calls.contains(.removeAgent))
+        #expect(m.launchNotice == nil)
+    }
+
+    @Test func completed_record_signed_out_elsewhere_removes_the_agent_with_its_own_notice() async throws {
+        let r = try Rig(status: "status-user-agent-not-signed-in.json",
+                        record: EnableRecord(agentExisted: false, completed: true))
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.model.start()
+        #expect(r.handover.calls.contains(.removeAgent))
+        #expect(r.model.launchNotice == Copy.text(.signedOutElsewhereRemoved))
+        #expect(r.model.launchNotice != Copy.text(.enableLeftoverRemoved))
+        #expect(r.records.load() == nil)
+    }
+
+    @Test func completed_record_with_nothing_to_remove_says_only_signed_out() async throws {
+        let r = try Rig(status: "status-user-agent-not-signed-in.json",
+                        record: EnableRecord(agentExisted: false, completed: true))
+        defer { cleanUp(r.folder) }
+        r.handover.removeResult = try Fixtures.removal("remove-agent-nothing.json")
+        await r.model.start()
+        #expect(r.model.launchNotice == Copy.text(.signedOutElsewhereNothing))
+    }
+
+    @Test func unfinished_record_keeps_the_old_wording() async throws {
+        let r = try Rig(status: "status-user-agent-not-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.model.start()
+        #expect(r.model.launchNotice == Copy.text(.enableLeftoverRemoved))
+    }
+
+    @Test func a_record_file_without_completed_still_decodes() throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        _ = try folder.write(Data(#"{"schema":1,"agentExisted":false}"#.utf8), to: EnableRecordStore.fileName)
+        let record = EnableRecordStore(folder: folder).load()
+        #expect(record?.agentExisted == false)
+        #expect(record?.completed == false)
+    }
+
+    @Test func sign_out_needs_the_runners_registry() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        r.handover.statusResult = .success(try edited("status-user-agent-signed-in.json") { $0["registry"] = NSNull() })
+        r.runner.signOutResult = .success(ok())
+        await r.model.start()
+        r.model.requestSignOut()
+        #expect(r.model.presentations.current == nil)
+        await r.model.signOut()
+        #expect(r.runner.calls.isEmpty)
+    }
+
+    @Test func sign_out_confirmation_names_removal_only_for_a_user_agent() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false, completed: true))
+        defer { cleanUp(r.folder) }
+        r.handover.statusResult = .success(try pkgMdmStatus())
+        await r.model.start()
+        #expect(!r.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
+    }
+
+    @Test func sign_out_landing_on_welcome_leaves_the_text_in_the_app_notice() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.runner.signOutResult = .success(ok())
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.model.start()
+        await r.model.signOut()
+        #expect(r.model.route == .welcome)
+        #expect(r.model.launchNotice == Copy.text(.runnerSignedOut))
+    }
+
+    @Test func settings_row_from_status_opens_settings() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        r.model.selectSidebar(.settings)
+        #expect(r.model.route == .settings)
+        let s = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(s.folder) }
+        await s.model.start()
+        s.model.selectSidebar(.settings)
+        #expect(s.model.route == .results && s.model.settingsShowing)
+    }
+
+    @Test func refresh_runner_skips_sync_status_when_not_signed_in() async throws {
+        let r = try Rig(status: "status-user-agent-not-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        await r.model.refreshRunner()
+        #expect(r.runner.calls.isEmpty)
+    }
+
+    @Test func refresh_runner_alone_in_free_mode_records_no_call() async throws {
+        let r = try Rig(status: "status-none.json")
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        let before = r.handover.calls
+        await r.model.refreshRunner()
+        #expect(r.runner.calls.isEmpty && r.handover.calls == before)
     }
 }

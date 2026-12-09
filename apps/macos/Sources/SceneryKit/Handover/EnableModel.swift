@@ -114,7 +114,13 @@ public final class EnableModel: ObservableObject {
         if code == 0 {
             // Kept when the app installed the agent: it is how Sign out later
             // knows the agent is the app's to remove.
-            if !record.appInstalledAgent { try? records.clear() }
+            if record.appInstalledAgent {
+                var done = record
+                done.completed = true
+                try? records.save(done)
+            } else {
+                try? records.clear()
+            }
             finalStatus = try? await client.status()
             phase = .done
             return

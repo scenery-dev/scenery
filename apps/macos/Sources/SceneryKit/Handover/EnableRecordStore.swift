@@ -8,8 +8,22 @@ public struct EnableRecord: Codable, Equatable {
     /// A runner (agent plist or full-runner presence) was there before the app started the flow.
     public var agentExisted: Bool
 
-    public init(agentExisted: Bool) {
+    /// The Enable this record belongs to finished: the Mac signed in. Set at
+    /// that point only; a record file without the key reads false.
+    public var completed = false
+
+    public init(agentExisted: Bool, completed: Bool = false) {
         self.agentExisted = agentExisted
+        self.completed = completed
+    }
+
+    enum CodingKeys: String, CodingKey { case schema, agentExisted, completed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        agentExisted = try c.decode(Bool.self, forKey: .agentExisted)
+        completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
     }
 
     /// The agent is the app's to remove.

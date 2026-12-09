@@ -97,15 +97,21 @@ extension AppModel {
     // MARK: Sign out
 
     public func requestSignOut() {
-        guard !isBusy, runnerSection?.signOutVisible == true else { return }
+        guard !isBusy, canSignOut else { return }
         presentations.present(.signOutConfirm)
+    }
+
+    /// Sign out needs the runner's own server: without it `auth logout` would
+    /// fall back to the production default and could sign out of the wrong one.
+    private var canSignOut: Bool {
+        runnerSection?.signOutVisible == true && status?.registry?.isEmpty == false
     }
 
     public func cancelSignOut() { presentations.dismiss(.signOutConfirm) }
 
     public var signOutConfirmation: Confirmation {
         var body = Copy.text(.signOutConfirmBody)
-        if enableRecords.load()?.appInstalledAgent == true { body += " " + Copy.text(.signOutConfirmBodyRemoves) }
+        if enableRecords.load()?.appInstalledAgent == true, status?.installKind == .userAgent { body += " " + Copy.text(.signOutConfirmBodyRemoves) }
         return Confirmation(title: Copy.text(.signOutConfirmTitle), message: body,
                             confirmLabel: Copy.text(.signOutConfirmButton), cancelLabel: Copy.text(.cancel))
     }
@@ -115,7 +121,7 @@ extension AppModel {
     /// and goes where the launch rule says. Skills, plugins and backups are not touched.
     func signOut() async {
         presentations.dismiss(.signOutConfirm)
-        guard beginRunnerWork(.signingOut) else { return }
+        guard canSignOut, beginRunnerWork(.signingOut) else { return }
         defer { endRunnerWork() }
         let result: SignOutResult
         do {
@@ -138,14 +144,15 @@ extension AppModel {
         runnerSync = nil
         await refreshStatus()
         route = LaunchRouter.route(status: status, saved: saved)
+        // The user may land on Welcome, Results or Status: the app-level notice shows on all of them.
         if removal == .failed {
-            runnerMessage = Copy.text(.runnerSignedOutAgentKept)
+            launchNotice = Copy.text(.runnerSignedOutAgentKept)
         } else if !result.signedOut {
-            runnerMessage = Copy.text(.runnerSignedOutNotSignedIn)
+            launchNotice = Copy.text(.runnerSignedOutNotSignedIn)
         } else if !result.sessionRevoked {
-            runnerMessage = Copy.text(.runnerSignedOutOffline)
+            launchNotice = Copy.text(.runnerSignedOutOffline)
         } else {
-            runnerMessage = Copy.text(.runnerSignedOut)
+            launchNotice = Copy.text(.runnerSignedOut)
         }
     }
 

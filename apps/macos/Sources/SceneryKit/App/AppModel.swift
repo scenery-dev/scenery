@@ -184,7 +184,7 @@ public final class AppModel: ObservableObject {
     var leftoverAgent = false { didSet { pruneSelection() } }
 
     /// One line shown at launch (an unfinished earlier sign-in).
-    @Published public private(set) var launchNotice: String?
+    @Published public internal(set) var launchNotice: String?
 
     /// The runner's status, read at launch (nil: free mode, or it could not be read).
     @Published public internal(set) var status: RunnerStatus? { didSet { pruneSelection() } }
@@ -352,14 +352,16 @@ public final class AppModel: ObservableObject {
         guard let known = status, known.detailsKnown else { return }
         // Signed in: the record stays (Sign out reads it) and nothing is written.
         if known.signedIn { return }
+        // A finished Enable that was signed out elsewhere (the command line) is not an unfinished sign-in.
+        let done = record.completed
         switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
         case .removed:
             try? enableRecords.clear()
-            launchNotice = Copy.text(.enableLeftoverRemoved)
+            launchNotice = Copy.text(done ? .signedOutElsewhereRemoved : .enableLeftoverRemoved)
             status = await readStatus()
         case .nothingToRemove:
             try? enableRecords.clear()
-            launchNotice = Copy.text(.enableLeftoverNothing)
+            launchNotice = Copy.text(done ? .signedOutElsewhereNothing : .enableLeftoverNothing)
             status = await readStatus()
         case .refused:
             // Not the app's agent (pkg or brew): nothing to claim.
@@ -1469,6 +1471,8 @@ public final class AppModel: ObservableObject {
                 if saved != nil, let fresh = try? await runner.inventory() { adopt(fresh) }
             }
             if code == 0 {
+                // The agent is gone with the uninstall: nothing left for the record to say.
+                try? enableRecords.clear()
                 try? scans.delete()
                 try? appState.delete()
                 saved = nil
