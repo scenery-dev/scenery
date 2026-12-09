@@ -26,7 +26,9 @@ struct SidebarView: View {
                     .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(category)) })
             }
             if model.marketplaceVisible {
-                Section {
+                // A hairline, not a blank gap, sets the Marketplace apart from what is on this Mac.
+                Section(header: Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
+                    .padding(.leading, 2).padding(.trailing, 14).accessibilityHidden(true)) {
                     marketplaceRow
                         .tag(SidebarTarget.marketplace as SidebarTarget?)
                         .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.marketplace) })
