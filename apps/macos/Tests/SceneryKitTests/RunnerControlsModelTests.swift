@@ -420,3 +420,53 @@ struct RunnerControlsModelTests {
         #expect(r.runner.calls.isEmpty && r.handover.calls == before)
     }
 }
+
+@MainActor
+struct RunnerViewFacingTests {
+    @Test func restart_confirmation_is_routine_and_sign_out_is_destructive() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        #expect(r.model.confirmation(for: .restartRunnerConfirm)?.isDestructive == false)
+        #expect(r.model.confirmation(for: .signOutConfirm)?.isDestructive == true)
+        #expect(r.model.confirmation(for: .restoreConfirm)?.isDestructive == true)
+    }
+
+    @Test func copy_for_support_sets_copied_and_every_action_clears_it() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        r.runner.doctorResult = .success(try Fixtures.doctor("doctor-signed-in.json"))
+        r.runner.restartResult = .success(restarted())
+        r.runner.signOutResult = .success(ok())
+        await r.model.start()
+        #expect(!r.model.supportCopied)
+        func copy() { #expect(r.model.copySupportText() == r.model.supportText); #expect(r.model.supportCopied) }
+        copy(); await r.model.refreshRunner(); #expect(!r.model.supportCopied)
+        copy(); await r.model.runCheck(); #expect(!r.model.supportCopied)
+        copy(); await r.model.restartRunner(); #expect(!r.model.supportCopied)
+        copy(); await r.model.signOut(); #expect(!r.model.supportCopied)
+    }
+
+    @Test func refresh_shows_its_own_work_while_reading() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        r.handover.statusDelay = 400_000_000
+        let task = Task { await r.model.refreshRunner() }
+        #expect(await eventually { r.model.runnerWork == .refreshing })
+        #expect(r.model.isBusy)
+        await task.value
+        #expect(r.model.runnerWork == nil && !r.model.isBusy)
+    }
+
+    @Test func about_label_follows_the_mode() async throws {
+        let free = try Rig(status: "status-none.json")
+        defer { cleanUp(free.folder) }
+        await free.model.start()
+        #expect(free.model.aboutRunnerLabel == .settingsScannerVersion)
+        let paid = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(paid.folder) }
+        await paid.model.start()
+        #expect(paid.model.aboutRunnerLabel == .settingsRunnerVersion)
+    }
+}

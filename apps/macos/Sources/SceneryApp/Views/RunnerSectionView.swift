@@ -5,13 +5,11 @@ import SwiftUI
 /// check, Restart, Sign out and Refresh. Free mode shows only a lock.
 struct RunnerSectionView: View {
     @ObservedObject var model: AppModel
-    /// "Copied" shows until the next action.
-    @State private var copied = false
 
     var body: some View {
         if let section = model.runnerSection {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(section.rows, id: \.label) { row in
+                ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(row.label).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                             .frame(width: 190, alignment: .leading)
@@ -52,8 +50,6 @@ struct RunnerSectionView: View {
                     checkRows(DoctorPresentation.rows(check))
                 }
             }
-            .onChange(of: model.runnerWork) { _ in copied = false }
-            .onChange(of: model.runnerCheck) { _ in copied = false }
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "lock.fill")
@@ -64,12 +60,13 @@ struct RunnerSectionView: View {
             .frame(minHeight: 28, alignment: .leading)
             .help(Copy.text(.teamsLockHelp))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Copy.text(.teamsLockHelp))
+            .accessibilityLabel(Copy.text(.settingsRunnerLocked) + ". " + Copy.text(.teamsLockHelp))
         }
     }
 
     private static func workText(_ work: AppModel.RunnerWork) -> CopyKey {
         switch work {
+        case .refreshing: return .runnerRefreshing
         case .checking: return .runnerChecking
         case .restarting: return .runnerRestarting
         case .signingOut: return .runnerSigningOut
@@ -123,11 +120,10 @@ struct RunnerSectionView: View {
             }
             HStack(spacing: 10) {
                 Button(Copy.text(.runnerCopyForSupport)) {
-                    Pasteboard.copy(model.supportText)
-                    copied = true
+                    Pasteboard.copy(model.copySupportText())
                 }
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                if copied {
+                if model.supportCopied {
                     Text(Copy.text(.runnerCopied)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                 }
             }

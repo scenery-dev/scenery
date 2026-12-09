@@ -11,8 +11,11 @@ public struct Confirmation: Equatable {
     public let message: String
     public let confirmLabel: String
     public let cancelLabel: String
+    /// Drawn as a destructive button (data loss, removal). A routine action is not.
+    public let isDestructive: Bool
 
-    public init(title: String, message: String, confirmLabel: String, cancelLabel: String) {
+    public init(title: String, message: String, confirmLabel: String, cancelLabel: String, isDestructive: Bool = true) {
+        self.isDestructive = isDestructive
         self.title = title
         self.message = message
         self.confirmLabel = confirmLabel

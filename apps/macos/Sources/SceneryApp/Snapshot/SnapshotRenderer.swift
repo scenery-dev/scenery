@@ -31,6 +31,8 @@ enum SnapshotRenderer {
         var fit = false
         /// A long page: drawn 1400 high so the part under the fold is reviewed too.
         var tall = false
+        /// Taller still (2800): the whole Settings page with a check list, About included.
+        var full = false
         let make: () async throws -> AnyView
     }
 
@@ -60,7 +62,7 @@ enum SnapshotRenderer {
                 for (suffix, size) in sizes where !(scenario.fit && !suffix.isEmpty) {
                     let file = directory.appendingPathComponent("\(scenario.name)-\(dark ? "dark" : "light")\(suffix).png")
                     do {
-                        try await draw(view, size: scenario.fit ? nil : (scenario.tall ? CGSize(width: size.width, height: 1400) : size),
+                        try await draw(view, size: scenario.fit ? nil : (scenario.full ? CGSize(width: size.width, height: 2800) : (scenario.tall ? CGSize(width: size.width, height: 1400) : size)),
                                        dark: dark, to: file)
                     } catch {
                         FileHandle.standardError.write(Data("failed \(file.lastPathComponent): \(error)\n".utf8))
@@ -223,6 +225,7 @@ enum SnapshotRenderer {
         func enable(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
         func remove(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
         func restore() async throws -> LocalCommandResult { try local(localFile) }
+        func runnerVersion() async -> String? { "2.9.0" }
         func doctor(registry: String?) async throws -> DoctorReport { try SnapshotRenderer.decode(DoctorReport.self, "doctor-signed-in.json") }
         func syncStatus() async throws -> SyncStatusReport { try SnapshotRenderer.decode(SyncStatusReport.self, "sync-status-signed-in.json") }
         func restartRunner() async throws -> RestartResult { try SnapshotRenderer.decode(RestartResult.self, "restart-brew.json") }
@@ -825,12 +828,22 @@ enum SnapshotRenderer {
                 m.showStatus()
                 return root(m)
             },
-            Scenario(name: "settings-runner-paid", tall: true) {
+            Scenario(name: "settings-runner-paid", full: true) {
                 // Paid mode after "Run a check": rows, buttons and one line per check.
                 let m = try await c.model(status: "status-user-agent-signed-in.json")
                 m.selectSidebar(.settings)
                 await m.runCheck()
                 return root(m)
+            },
+            Scenario(name: "settings-runner-paid-copied", full: true) {
+                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                m.selectSidebar(.settings)
+                await m.runCheck()
+                // After the page's own refresh on appear (which clears it), as a click would come.
+                return AnyView(root(m).task {
+                    await settle(0.1)
+                    _ = m.copySupportText()
+                })
             },
             Scenario(name: "settings-runner-brew", tall: true) {
                 // Homebrew runs the runner: the command instead of Restart.

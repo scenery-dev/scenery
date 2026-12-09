@@ -74,7 +74,7 @@ struct SettingsView: View {
             section(.settingsAboutTitle) {
                 aboutRow(.settingsAppVersion, AboutInfo.appVersion)
                 if let runner = model.runnerVersion {
-                    aboutRow(model.runnerControlsVisible ? .settingsRunnerVersion : .settingsScannerVersion, runner)
+                    aboutRow(model.aboutRunnerLabel, runner)
                 }
             }
         }

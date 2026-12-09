@@ -23,11 +23,21 @@ extension AppModel {
                                home: home.path)
     }
 
+    /// The label of the runner row in Settings > About.
+    public var aboutRunnerLabel: CopyKey { runnerControlsVisible ? .settingsRunnerVersion : .settingsScannerVersion }
+
+    /// Returns the text for the clipboard (the view puts it there) and remembers it was copied.
+    public func copySupportText() -> String {
+        supportCopied = true
+        return supportText
+    }
+
     private func beginRunnerWork(_ work: RunnerWork) -> Bool {
         guard runnerControlsVisible, !isBusy, enable?.isRunning != true else { return false }
         isBusy = true
         runnerWork = work
         runnerMessage = nil
+        supportCopied = false
         return true
     }
 
@@ -46,7 +56,9 @@ extension AppModel {
     public func refreshRunner() async {
         guard runnerControlsVisible, !isBusy else { return }
         isBusy = true
-        defer { isBusy = false }
+        runnerWork = .refreshing
+        supportCopied = false
+        defer { runnerWork = nil; isBusy = false }
         await refreshStatus()
         if status?.signedIn == true { runnerSync = try? await runner.syncStatus() }
     }

@@ -4,7 +4,7 @@ import SwiftUI
 /// Remove, Restore original setup and the Status-screen restore. Cancel is
 /// the default button: Return and Escape go through `Confirmation`, which
 /// answers cancel for both, so only a click on the destructive button
-/// confirms.
+/// confirms. A routine confirmation (Restart runner) is a plain primary button.
 struct ConfirmationSheet: View {
     let confirmation: Confirmation
     let onAnswer: (ConfirmationChoice) -> Void
@@ -24,8 +24,13 @@ struct ConfirmationSheet: View {
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
                 Spacer()
-                Button(confirmation.confirmLabel, role: .destructive) { onAnswer(.confirm) }
-                    .buttonStyle(ScnButtonStyle(.danger))
+                if confirmation.isDestructive {
+                    Button(confirmation.confirmLabel, role: .destructive) { onAnswer(.confirm) }
+                        .buttonStyle(ScnButtonStyle(.danger))
+                } else {
+                    Button(confirmation.confirmLabel) { onAnswer(.confirm) }
+                        .buttonStyle(ScnButtonStyle(.primary))
+                }
                 // Return.
                 Button(confirmation.cancelLabel) { onAnswer(confirmation.choice(for: .returnKey)) }
                     .buttonStyle(ScnButtonStyle(.secondary))

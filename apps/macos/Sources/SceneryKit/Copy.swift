@@ -135,7 +135,7 @@ public enum CopyKey: String, CaseIterable {
     case runnerInstalledApp, runnerInstalledPkg, runnerInstalledBrew, runnerInstalledCommand, runnerRowToolErrors
     case runnerDetailsUnknown, runnerBrewRestartHint, runnerBrewRestartCommand
     case runnerRunCheck, runnerRestart, runnerSignOut, runnerRefresh, runnerCopyForSupport, runnerCopied
-    case runnerChecking, runnerRestarting, runnerSigningOut, runnerCheckOk, runnerCheckWarn, runnerCheckFail
+    case runnerRefreshing, runnerChecking, runnerRestarting, runnerSigningOut, runnerCheckOk, runnerCheckWarn, runnerCheckFail
     case checkDaemonRunning, checkServiceInstalled, checkSignedIn, checkDeviceActive, checkServerReachable
     case checkScanService, checkLiveUpdates, checkLastSync, checkToolsInSync, checkSkillsHeld, checkAutoManage
     case checkUploadQueue, checkSignInHelper, checkVersionMatch, checkClaudeCodePort, checkClaudeCodeConfig
@@ -703,6 +703,7 @@ public enum Copy {
         case .runnerRefresh: return "Refresh"
         case .runnerCopyForSupport: return "Copy for support"
         case .runnerCopied: return "Copied"
+        case .runnerRefreshing: return "Reading the runner's status…"
         case .runnerChecking: return "Running the check…"
         case .runnerRestarting: return "Restarting the runner…"
         case .runnerSigningOut: return "Signing out…"

@@ -199,7 +199,7 @@ public final class AppModel: ObservableObject {
 
     // MARK: Runner controls (logic in AppModel+Runner.swift)
 
-    public enum RunnerWork: Equatable { case checking, restarting, signingOut }
+    public enum RunnerWork: Equatable { case refreshing, checking, restarting, signingOut }
     /// The last "Run a check" report (in memory only).
     @Published public internal(set) var runnerCheck: DoctorReport?
     /// The last `sync status` (feeds the support text and one row).
@@ -208,6 +208,8 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var runnerWork: RunnerWork?
     /// What the last runner action did, in plain words.
     @Published public internal(set) var runnerMessage: String?
+    /// "Copy for support" was clicked and no runner action has run since.
+    @Published public internal(set) var supportCopied = false
 
     @Published public private(set) var isSubmittingLead = false
 
@@ -1229,7 +1231,8 @@ public final class AppModel: ObservableObject {
                                 confirmLabel: Copy.text(.restoreConfirmButton), cancelLabel: Copy.text(.cancel))
         case .restartRunnerConfirm:
             return Confirmation(title: Copy.text(.restartConfirmTitle), message: Copy.text(.restartConfirmBody),
-                                confirmLabel: Copy.text(.restartConfirmButton), cancelLabel: Copy.text(.cancel))
+                                confirmLabel: Copy.text(.restartConfirmButton), cancelLabel: Copy.text(.cancel),
+                                isDestructive: false)
         case .signOutConfirm:
             return signOutConfirmation
         case .removeRepositoryConfirm(let id):
