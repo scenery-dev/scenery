@@ -102,8 +102,7 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         let args = ["doctor"] + (registry.map { ["--registry-url", $0] } ?? []) + ["--json"]
         let out = try await executor.run(helper, args, environment: environment, timeout: Self.doctorTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
-        if out.exitCode == 2 { throw RunnerError.rootRefused }
-        guard out.exitCode == 0 else { throw unreadable(out) }
+        guard out.exitCode == 0 else { throw failure(out) }
         return try decode(DoctorReport.self, out)
     }
 
@@ -113,8 +112,7 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         let out = try await executor.run(
             helper, ["sync", "status", "--json"], environment: environment, timeout: Self.syncStatusTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
-        if out.exitCode == 2 { throw RunnerError.rootRefused }
-        guard out.exitCode == 0 else { throw unreadable(out) }
+        guard out.exitCode == 0 else { throw failure(out) }
         return try decode(SyncStatusReport.self, out)
     }
 
@@ -132,8 +130,7 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         let args = ["auth", "logout"] + (registry.map { ["--registry-url", $0] } ?? []) + ["--json"]
         let out = try await executor.run(helper, args, environment: environment, timeout: Self.signOutTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
-        if out.exitCode == 2 { throw RunnerError.rootRefused }
-        guard (0...1).contains(out.exitCode) else { throw unreadable(out) }
+        guard (0...1).contains(out.exitCode) else { throw failure(out) }
         var result = try decode(SignOutResult.self, out)
         result.exitCode = out.exitCode
         return result
@@ -207,6 +204,20 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         guard probe.schema == 1 else { throw RunnerError.incompatibleSchema(probe.schema) }
         guard let value = try? decoder.decode(T.self, from: out.stdout) else { throw unreadable(out) }
         return value
+    }
+
+    private struct ErrorProbe: Decodable {
+        let error: String?
+    }
+
+    /// A non-zero exit with no report: root only when the runner says so
+    /// (`"error": "run_as_root"`); exit 2 can also be a usage error from an
+    /// older runner.
+    private func failure(_ out: CommandOutput) -> RunnerError {
+        if out.exitCode == 2,
+           let probe = try? RunnerJSON.decoder().decode(ErrorProbe.self, from: out.stdout),
+           probe.error == "run_as_root" { return .rootRefused }
+        return unreadable(out)
     }
 
     private func unreadable(_ out: CommandOutput) -> RunnerError {

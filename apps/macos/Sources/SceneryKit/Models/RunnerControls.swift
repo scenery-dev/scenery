@@ -64,16 +64,14 @@ public struct SyncInstallation: Codable, Equatable {
     }
 }
 
-/// `scenery sync status --json`, schema 1. (The decoder turns the keys of
-/// `syncState` into camel case too.)
+/// `scenery sync status --json`, schema 1. Its `sync_state` object is not
+/// read: nothing here needs it, and a value of another type must not fail the decode.
 public struct SyncStatusReport: Codable, Equatable {
     public let schema: Int
-    public let syncState: [String: String]
     public let installations: [SyncInstallation]
 
-    public init(schema: Int, syncState: [String: String], installations: [SyncInstallation]) {
+    public init(schema: Int, installations: [SyncInstallation]) {
         self.schema = schema
-        self.syncState = syncState
         self.installations = installations
     }
 

@@ -59,7 +59,8 @@ struct RunnerSectionTests {
 
     @Test func stopped_runner_shows_stopped() throws {
         let p = RunnerSectionPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"),
-                                               appInstalledAgent: false, toolErrors: nil, now: now)
+                                               appInstalledAgent: false, toolErrors: nil, now: now,
+                                               locale: Locale(identifier: "en_US"))
         func row(_ l: String) -> String? { p.rows.first { $0.label == l }?.value }
         #expect(row("Status") == "Stopped")
         #expect(row("Server") == "https://dev.scenery.dev")
@@ -196,6 +197,51 @@ struct RunnerSectionTests {
                 output(2, stdout: #"{"schema":1,"command":"sign_out","error":"run_as_root"}"#)
             }).signOut(registry: nil)
         }
+    }
+
+    @Test func exit_two_is_root_only_with_the_root_error() async {
+        let root = ScriptedExecutor { _ in output(2, stdout: #"{"schema":1,"command":"x","error":"run_as_root"}"#) }
+        let usage = ScriptedExecutor { _ in output(2, stderr: "error: unrecognized subcommand 'status'\n") }
+        let want = RunnerError.unreadableOutput(exitCode: 2, stderr: "error: unrecognized subcommand 'status'")
+        await expectThrows(.rootRefused) { _ = try await client(root).doctor(registry: nil) }
+        await expectThrows(.rootRefused) { _ = try await client(root).syncStatus() }
+        await expectThrows(.rootRefused) { _ = try await client(root).signOut(registry: nil) }
+        await expectThrows(want) { _ = try await client(usage).doctor(registry: nil) }
+        await expectThrows(want) { _ = try await client(usage).syncStatus() }
+        await expectThrows(want) { _ = try await client(usage).signOut(registry: nil) }
+        await expectThrows(want) { _ = try await client(usage).restartRunner() }
+    }
+
+    @Test func sync_state_values_of_any_type_are_ignored() throws {
+        let json = #"{"schema":1,"command":"sync_status","sync_state":{"a":1,"b":true,"c":null},"installations":[{"installation_id":null,"installed_at":"x","skill_id":"s","source":"local","status":"error","version":"1"}]}"#
+        let r = try RunnerJSON.decoder().decode(SyncStatusReport.self, from: Data(json.utf8))
+        #expect(r.toolErrorCount == 1)
+    }
+
+    @Test func doctor_ignores_unknown_fields_and_tolerates_missing_checks() throws {
+        let json = #"{"schema":1,"command":"doctor","runner_version":"1","registry":"r","future":{"a":1},"checks":[{"id":"daemon_running","status":"ok","detail":"d","extra":5}]}"#
+        let r = try RunnerJSON.decoder().decode(DoctorReport.self, from: Data(json.utf8))
+        #expect(r.checks.count == 1 && r.stateDir == nil)
+        let ids = Set(try Fixtures.doctor("doctor-signed-in.json").checks.map(\.id))
+        #expect(!ids.contains("claude_code_port") && !ids.contains("claude_code_config"))
+        #expect(DoctorPresentation.rows(try Fixtures.doctor("doctor-signed-in.json")).count == 16)
+    }
+
+    @Test func restart_reason_unknown_and_not_answering() async throws {
+        let odd = #"{"schema":1,"command":"restart","restarted":false,"running":false,"reason":"brand_new","install_kind":null,"message":"m"}"#
+        #expect(try RunnerJSON.decoder().decode(RestartResult.self, from: Data(odd.utf8)).reason == .unknown)
+        let slow = #"{"schema":1,"command":"restart","restarted":true,"running":false,"reason":"restarted","install_kind":"user_agent","message":"m"}"#
+        let r = try await client(ScriptedExecutor { _ in output(0, stdout: slow) }).restartRunner()
+        #expect(r.restarted && !r.running && r.reason == .restarted && r.exitCode == 0)
+    }
+
+    @Test func support_text_masks_the_home_folder() {
+        let d = DoctorReport(schema: 1, runnerVersion: "1", registry: "r",
+                             checks: [DoctorCheck(id: "state_db", status: .ok, detail: "at /Users/zed/Library/x")],
+                             stateDir: "/Users/zed/Library")
+        let t = RunnerSupportText.make(appVersion: "1", status: nil, check: d, sync: nil, home: "/Users/zed")
+        #expect(!t.contains("/Users/zed"))
+        #expect(t.contains("state_db: ok: at ~/Library/x"))
     }
 
     @Test func sync_status_failure_is_a_runner_error() async {

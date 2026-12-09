@@ -22,7 +22,8 @@ public struct RunnerSectionPresentation: Equatable {
     public let brewRestartCommand: String?
     public let signOutVisible: Bool
 
-    public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date) -> RunnerSectionPresentation {
+    public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
+                            locale: Locale = .current) -> RunnerSectionPresentation {
         var rows: [RunnerRow] = []
         if s.detailsKnown {
             rows.append(RunnerRow(label: Copy.text(.runnerRowState),
@@ -31,7 +32,7 @@ public struct RunnerSectionPresentation: Equatable {
             if let registry = s.registry, !registry.isEmpty {
                 rows.append(RunnerRow(label: Copy.text(.runnerRowServer), value: registry))
             }
-            rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now)))
+            rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now, locale: locale)))
             rows.append(RunnerRow(label: Copy.text(.runnerRowVersion),
                                   value: s.daemonVersion.flatMap { $0.isEmpty ? nil : $0 } ?? Copy.text(.runnerVersionUnknown)))
         }
@@ -49,10 +50,11 @@ public struct RunnerSectionPresentation: Equatable {
             signOutVisible: s.detailsKnown && s.signedIn)
     }
 
-    private static func lastSyncText(_ raw: String?, now: Date) -> String {
+    private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {
         guard let raw, let date = RunnerJSON.parseDate(raw) else { return Copy.text(.runnerLastSyncNever) }
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .full
+        f.locale = locale
         return f.localizedString(for: date, relativeTo: now)
     }
 
@@ -117,9 +119,10 @@ public enum DoctorPresentation {
 
 /// The text "Copy for support" puts on the clipboard. Paths come from the
 /// runner already `~`-masked; nothing here expands them. The signed-in email
-/// is left out.
+/// is left out, and the home folder is shown as `~`.
 public enum RunnerSupportText {
-    public static func make(appVersion: String, status: RunnerStatus?, check: DoctorReport?, sync: SyncStatusReport?) -> String {
+    public static func make(appVersion: String, status: RunnerStatus?, check: DoctorReport?, sync: SyncStatusReport?,
+                            home: String = NSHomeDirectory()) -> String {
         var lines = ["Scenery app: \(appVersion)"]
         if let s = status {
             if s.detailsKnown {
@@ -148,6 +151,8 @@ public enum RunnerSupportText {
                 lines.append("\(i.skillId) \(i.version ?? ""): error".replacingOccurrences(of: "  ", with: " "))
             }
         }
-        return lines.joined(separator: "\n")
+        let text = lines.joined(separator: "\n")
+        // Defence in depth: the runner masks paths already.
+        return home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
     }
 }
