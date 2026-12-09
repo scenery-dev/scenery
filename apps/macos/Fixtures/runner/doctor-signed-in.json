@@ -6,7 +6,7 @@
       "status": "fail"
     },
     {
-      "detail": "per-user agent at ~/Library/LaunchAgents/dev.scenery.agent.plist",
+      "detail": "installed for this user: ~/Library/LaunchAgents/dev.scenery.agent.plist",
       "id": "service_installed",
       "status": "ok"
     },
@@ -31,7 +31,7 @@
       "status": "warn"
     },
     {
-      "detail": "not registered; run `scenery auth login` to enable live updates",
+      "detail": "this Mac is not registered for live updates",
       "id": "live_updates",
       "status": "fail"
     },
@@ -41,9 +41,9 @@
       "status": "warn"
     },
     {
-      "detail": "0 installed, 0 deactivated, 0 errors",
+      "detail": "1 installed, 0 turned off, 1 error",
       "id": "tools_in_sync",
-      "status": "ok"
+      "status": "warn"
     },
     {
       "detail": "none",
@@ -51,7 +51,7 @@
       "status": "ok"
     },
     {
-      "detail": "waiting for the server; 0 skill(s) converted, 0 tracked in place",
+      "detail": "waiting for the server; 0 converted, 0 tracked in place",
       "id": "auto_manage",
       "status": "warn"
     },

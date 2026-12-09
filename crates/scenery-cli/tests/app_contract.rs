@@ -437,9 +437,15 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
     let state = runner_state(&controls);
     sign_in(&state, "https://dev.scenery.dev", true);
+    // One organization tool the reconciler could not install, so `doctor`
+    // and `sync status` (captured below) count the same tool with errors.
     rusqlite::Connection::open(state.db_path.as_std_path())
         .unwrap()
-        .execute_batch("INSERT INTO meta (key, value) VALUES ('daemon_version', '0.0.1');")
+        .execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('daemon_version', '0.0.1');
+             INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at, source)
+             VALUES ('acme-notes', '1.2.0', '/unused', 'error', '2026-12-01 09:00:00', 'registry');",
+        )
         .unwrap();
     drop(state);
     let v = rec.capture(
@@ -469,6 +475,11 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
         "{v}"
     );
     assert_eq!(check("version_match")["status"], "warn");
+    assert_eq!(check("tools_in_sync")["status"], "warn");
+    assert_eq!(
+        check("tools_in_sync")["detail"],
+        "1 installed, 0 turned off, 1 error"
+    );
     assert!(
         check("service_installed")["detail"]
             .as_str()
@@ -477,15 +488,7 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
         "{v}"
     );
 
-    // `sync status --json` on the same Mac, with one organization tool the
-    // reconciler could not install.
-    rusqlite::Connection::open(data_dir(&controls).join("state.db"))
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at)
-             VALUES ('acme-notes', '1.2.0', '/unused', 'error', '2026-12-01 09:00:00');",
-        )
-        .unwrap();
+    // `sync status --json` on the same Mac: the tool with errors above.
     let v = rec.capture(
         &controls,
         "sync-status-signed-in.json",
@@ -495,6 +498,7 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     assert_eq!(v["schema"], 1);
     assert_eq!(v["command"], "sync_status");
     assert_eq!(v["installations"][0]["status"], "error", "{v}");
+    assert_eq!(v["installations"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["installations"][0]["installation_id"], Value::Null);
 
     // `auth logout --json` on that Mac, last, since it signs the home out:

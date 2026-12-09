@@ -26,6 +26,7 @@ fn check(id: &'static str, status: CheckStatus, detail: &str) -> Check {
         id,
         status,
         detail: detail.to_string(),
+        hint: None,
     }
 }
 
@@ -258,9 +259,9 @@ fn auto_manage_and_held_skills_and_backups() {
     let h = held_skills_check(&db, None);
     assert_eq!(h.status, CheckStatus::Warn);
     for want in [
-        "HELD (not uploaded, not changed): leaky",
+        "held back, not uploaded and not changed: leaky",
         "secrets_detected",
-        "BLOCKED by the backend (not changed): bad",
+        "blocked by your organization, not changed: bad",
         "scan_rejected",
     ] {
         assert!(h.detail.contains(want), "{want}: {}", h.detail);
@@ -269,11 +270,9 @@ fn auto_manage_and_held_skills_and_backups() {
     let b = restore_backups_check(&root, &home);
     assert_eq!(b.status, CheckStatus::Ok);
     assert!(b.detail.contains("MB in "), "{}", b.detail);
-    assert!(
-        b.detail
-            .contains("(originals of converted skills; not pruned automatically)"),
-        "{}",
-        b.detail
+    assert_eq!(
+        b.hint.as_deref(),
+        Some("originals of converted skills; not pruned automatically")
     );
 }
 
@@ -457,7 +456,8 @@ fn state_db_detail_names_why_it_could_not_be_read() {
     let r = block_on(collect_in(DEAD, Some(tmp.path()), Some(&root)));
     let c = get(&r, "state_db");
     assert_eq!(c.status, CheckStatus::Fail);
-    assert!(c.detail.starts_with("could not be read ("), "{}", c.detail);
+    assert_eq!(c.detail, "could not be read");
+    assert!(c.hint.as_deref().is_some_and(|h| !h.is_empty()), "{c:?}");
 }
 
 #[test]
@@ -603,4 +603,313 @@ fn a_missing_table_is_told_from_a_failed_read_by_its_error() {
     let busy =
         rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None);
     assert!(!is_missing_schema(&busy));
+}
+
+// ── Plain words in the JSON detail, commands in the text hint ───────────────
+
+/// Why `detail` reads like terminal output, if it does: a backtick, a
+/// `scenery <subcommand>`, a `(s)` plural, a parentheses note or a shouted
+/// word (HTTP and UTC are names, not shouting).
+fn terminal_words(detail: &str) -> Option<String> {
+    if detail.contains('`') {
+        return Some("backtick".into());
+    }
+    if detail.contains("(s)") {
+        return Some("(s)".into());
+    }
+    if detail.contains('(') || detail.contains(')') {
+        return Some("parentheses".into());
+    }
+    let lower = detail.to_lowercase();
+    for (i, _) in lower.match_indices("scenery ") {
+        let next = lower[i + "scenery ".len()..].chars().next();
+        if next.is_some_and(|c| c.is_ascii_lowercase()) {
+            return Some("scenery <subcommand>".into());
+        }
+    }
+    for word in detail.split(|c: char| !c.is_ascii_alphabetic()) {
+        if word.len() >= 3
+            && word.chars().all(|c| c.is_ascii_uppercase())
+            && !["HTTP", "UTC"].contains(&word)
+        {
+            return Some(format!("shouted word {word}"));
+        }
+    }
+    None
+}
+
+fn assert_plain(checks: &[Check]) {
+    for c in checks {
+        if let Some(why) = terminal_words(&c.detail) {
+            panic!(
+                "{} detail reads like a terminal ({why}): {}",
+                c.id, c.detail
+            );
+        }
+        let json = serde_json::to_value(c).unwrap();
+        assert!(json.get("hint").is_none(), "hint is never in JSON: {json}");
+    }
+}
+
+#[test]
+fn the_plain_words_rule_catches_terminal_text() {
+    for bad in [
+        "run `scenery auth login`",
+        "run scenery sync status",
+        "2 skill(s) converted",
+        "missing (not found)",
+        "HELD back",
+    ] {
+        assert!(terminal_words(bad).is_some(), "{bad}");
+    }
+    for good in [
+        "HTTP 503",
+        "2026-12-02 14:02:00 UTC",
+        "could not open Scenery's data folder",
+    ] {
+        assert!(terminal_words(good).is_none(), "{good}");
+    }
+}
+
+#[test]
+fn no_json_detail_reads_like_a_terminal() {
+    use scenery_core::local_state::{self, LocalItem, STATE_SYNCED};
+    use scenery_core::state::{AppState, AutoManagePolicy};
+    use scenery_daemon::managed_paths::auto_manage::{record_attempt, AttemptStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+
+    // Every problem at once: revoked, not registered, a bad timestamp, an
+    // errored tool, held, blocked, retried, deleted and update-blocked
+    // skills, a turned-off tracked skill, a policy that is off, a full
+    // upload queue and backups.
+    state
+        .cache_auto_manage_policy(&AutoManagePolicy {
+            auto_manage_skills: false,
+            auto_submit_mcp: false,
+        })
+        .unwrap();
+    for (slug, status) in [
+        ("leaky", AttemptStatus::Held),
+        ("bad", AttemptStatus::Blocked),
+        ("flaky", AttemptStatus::Failed),
+    ] {
+        record_attempt(
+            &state,
+            slug,
+            &format!("/h/.agents/skills/{slug}"),
+            "h",
+            status,
+            Some("a secret was found"),
+        );
+    }
+    let user_revoked = scenery_core::auth::USER_REVOKED_KEY;
+    sql(
+        &state,
+        &format!(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://x.example', '', '');
+             INSERT INTO sync_state (key, value) VALUES ('{user_revoked}', '2026-12-01T00:00:00Z');
+             INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-01T00:00:00Z');
+             INSERT INTO sync_state (key, value) VALUES ('update_blocked:edited', '1');
+             INSERT INTO meta (key, value) VALUES ('last_sync_at', 'yesterday');
+             INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at, source)
+               VALUES ('acme', '1.0.0', '/unused', 'error', 'now', 'registry');
+             INSERT INTO tracked_skills (path, slug, reason, neutralized, neutralized_reason)
+               VALUES ('/h/.claude/skills/old', 'old', 'foreign', 1, 'turned off by your organization');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001)
+               INSERT INTO audit_events (event_type, payload, created_at) SELECT 'x', '{{}}', 0 FROM n;"
+        ),
+    );
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    local_state::upsert(
+        &conn,
+        &LocalItem {
+            id: "skill:shared:gone".into(),
+            kind: "skill".into(),
+            slug: "gone".into(),
+            state: STATE_SYNCED.into(),
+            canonical_path: Some(home.join(".agents/skills/gone").display().to_string()),
+            original_paths: vec![],
+            prev_value: None,
+            changed_at: "2026-12-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    drop(conn);
+    let backups = root.join("restore-backups/t1");
+    std::fs::create_dir_all(backups.as_std_path()).unwrap();
+    std::fs::write(backups.join("x").as_std_path(), b"x").unwrap();
+
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    assert_plain(&r.checks);
+    let warned: Vec<&str> = r
+        .checks
+        .iter()
+        .filter(|c| c.status != CheckStatus::Ok)
+        .map(|c| c.id)
+        .collect();
+    for id in [
+        "signed_in",
+        "device_active",
+        "live_updates",
+        "last_sync",
+        "tools_in_sync",
+        "skills_held",
+        "upload_queue",
+    ] {
+        assert!(warned.contains(&id), "{id} not exercised: {warned:?}");
+    }
+    let held = get(&r, "skills_held");
+    for want in [
+        "held back, not uploaded and not changed: leaky",
+        "blocked by your organization, not changed: bad",
+        "will retry: flaky",
+        "deleted on this Mac: gone",
+        "update blocked: edited",
+    ] {
+        assert!(held.detail.contains(want), "{want}: {}", held.detail);
+    }
+    assert!(get(&r, "auto_manage").detail.contains("turned off: old"));
+    assert_eq!(get(&r, "last_sync").detail, "not known");
+
+    // Registered but degraded, a sync more than a day old.
+    sql(
+        &state,
+        &format!(
+            "INSERT INTO sync_state (key, value) VALUES ('device_id', 'd');
+             INSERT INTO sync_state (key, value) VALUES ('{}', '2026-12-08T00:00:00Z');
+             UPDATE meta SET value = '1000' WHERE key = 'last_sync_at';",
+            scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY
+        ),
+    );
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    assert_plain(&r.checks);
+    assert_eq!(get(&r, "live_updates").status, CheckStatus::Warn);
+    assert_eq!(get(&r, "last_sync").status, CheckStatus::Warn);
+
+    // A state.db that is not a database, and no data folder at all.
+    let bad = utf8(tmp.path().join("bad"));
+    std::fs::create_dir_all(bad.as_std_path()).unwrap();
+    std::fs::write(bad.join("state.db").as_std_path(), b"not a database").unwrap();
+    assert_plain(&block_on(collect_in(DEAD, Some(&home), Some(&bad))).checks);
+    let none = utf8(tmp.path().join("none"));
+    assert_plain(&block_on(collect_in(DEAD, Some(&home), Some(&none))).checks);
+
+    // The checks whose inputs a test cannot arrange on this Mac.
+    use crate::install::presence::InstallKind;
+    let mut pure = vec![
+        version_check("2.8.3", Some("2.9.0")),
+        version_check("2.8.3", None),
+        claude_code_config_check("~/.claude.json", true),
+        claude_code_config_check("~/.claude.json", false),
+    ];
+    for status in [
+        PortStatus::Free,
+        PortStatus::HeldByClaude("claude".into()),
+        PortStatus::HeldByOther("nginx".into()),
+        PortStatus::HolderUnknown,
+    ] {
+        pure.push(claude_code_port_check(39140, &status));
+    }
+    for kind in [InstallKind::Pkg, InstallKind::Brew, InstallKind::UserAgent] {
+        pure.push(check(
+            "service_installed",
+            CheckStatus::Ok,
+            &service_installed_detail(kind, Some("~/x.plist")),
+        ));
+    }
+    assert_plain(&pure);
+}
+
+#[test]
+fn service_installed_says_who_installed_it() {
+    use crate::install::presence::InstallKind;
+    assert_eq!(
+        service_installed_detail(InstallKind::UserAgent, Some("~/a.plist")),
+        "installed for this user: ~/a.plist"
+    );
+    assert_eq!(
+        service_installed_detail(InstallKind::Pkg, Some("/Library/b.plist")),
+        "installed by your IT department: /Library/b.plist"
+    );
+    assert_eq!(
+        service_installed_detail(InstallKind::Brew, None),
+        "installed with Homebrew"
+    );
+}
+
+#[test]
+fn commands_move_to_the_hint_and_the_text_keeps_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let _state = scenery_core::state::AppState::bootstrap_in(root.clone()).unwrap();
+    let live = query_sync_status(&Db::open(&root).unwrap());
+    assert_eq!(live.detail, "this Mac is not registered for live updates");
+    assert_eq!(live.hint.as_deref(), Some("run `scenery auth login`"));
+
+    let config = claude_code_config_check("~/.claude.json", true);
+    assert_eq!(
+        config.detail,
+        "Claude Code's settings file ~/.claude.json can be read by other users on this Mac"
+    );
+    assert!(config
+        .hint
+        .as_deref()
+        .unwrap()
+        .contains("`scenery mcp setup --rotate-local-key`"));
+
+    let text = render_text(&report(vec![live]));
+    assert!(
+        text.contains(
+            "SSE sync:        this Mac is not registered for live updates; \
+             run `scenery auth login`  (problem)\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn auto_manage_counts_in_words() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let detail = |root: &camino::Utf8Path| auto_manage_check(&Db::open(root).unwrap()).detail;
+    assert_eq!(
+        detail(&root),
+        "waiting for the server; 0 converted, 0 tracked in place"
+    );
+    sql(
+        &state,
+        "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin)
+           VALUES ('/x/a', 'skill', 'a', 'x', 'now', 'auto_managed');",
+    );
+    assert_eq!(
+        detail(&root),
+        "waiting for the server; 1 converted, 0 tracked in place"
+    );
+}
+
+/// One rule for "a tool with errors", shared with the Mac app: an
+/// installation that is not turned off and whose status is `error`.
+#[test]
+fn tools_in_sync_counts_errors_like_the_app() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    sql(
+        &state,
+        "INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at, source, deactivated)
+           VALUES ('on', '1', '/u', 'error', 'now', 'registry', 0);
+         INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at, source, deactivated)
+           VALUES ('off', '1', '/u', 'error', 'now', 'registry', 1);",
+    );
+    let c = query_reconcile_status(&Db::open(&root).unwrap());
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(c.detail, "1 installed, 1 turned off, 1 error");
+    assert_eq!(c.hint.as_deref(), Some("run `scenery sync status`"));
 }

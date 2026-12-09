@@ -5,7 +5,7 @@
       "installation_id": null,
       "installed_at": "2026-12-01 09:00:00",
       "skill_id": "acme-notes",
-      "source": "local",
+      "source": "registry",
       "status": "error",
       "version": "1.2.0"
     }

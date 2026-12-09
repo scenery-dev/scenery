@@ -3,7 +3,9 @@
 //!
 //! Network failures in a check's `detail` use fixed words (`could not
 //! connect`, `timed out`, `HTTP <code>`) and paths are `~`-masked, so the
-//! app can show them as they are.
+//! app can show them as they are. A `detail` is plain words: no command, no
+//! backtick, no parentheses note. What to type goes in `hint`, which only
+//! the text output shows (`detail; hint`) and the JSON leaves out.
 
 use std::path::Path;
 
@@ -24,6 +26,10 @@ pub(crate) struct Check {
     pub id: &'static str,
     pub status: CheckStatus,
     pub detail: String,
+    /// What to type to fix it, for the text output only. The app shows
+    /// `detail` as it is, so commands never go there.
+    #[serde(skip)]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -46,6 +52,19 @@ fn check(id: &'static str, status: CheckStatus, detail: impl Into<String>) -> Ch
         id,
         status,
         detail: detail.into(),
+        hint: None,
+    }
+}
+
+fn check_hint(
+    id: &'static str,
+    status: CheckStatus,
+    detail: impl Into<String>,
+    hint: impl Into<String>,
+) -> Check {
+    Check {
+        hint: Some(hint.into()),
+        ..check(id, status, detail)
     }
 }
 
@@ -89,7 +108,12 @@ pub(crate) fn render_text(r: &DoctorReport) -> String {
         };
         let label = text_label(c.id);
         let width = label.len().max(16) + 1;
-        out.push_str(&format!("{label:<width$}{}{suffix}\n", c.detail));
+        let hint = c
+            .hint
+            .as_deref()
+            .map(|h| format!("; {h}"))
+            .unwrap_or_default();
+        out.push_str(&format!("{label:<width$}{}{hint}{suffix}\n", c.detail));
     }
     out
 }
@@ -157,14 +181,14 @@ async fn probe_daemon_socket(path: &str) -> String {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             "not running".to_string()
         }
-        Ok(Err(_)) => "not running (could not connect)".to_string(),
+        Ok(Err(_)) => "not running".to_string(),
         Err(_) => "not answering".to_string(),
     }
 }
 
 #[cfg(not(unix))]
 async fn probe_daemon_socket(_path: &str) -> String {
-    "unknown (daemon socket probe not supported on this platform)".to_string()
+    "not known".to_string()
 }
 
 /// Query the running daemon for its OAuth callback listener port.
@@ -263,7 +287,7 @@ async fn probe_oauth_listener_port(socket_path: &str) -> String {
 
 #[cfg(not(unix))]
 async fn probe_oauth_listener_port(_socket_path: &str) -> String {
-    "not running (Unix sockets not supported on this platform)".to_string()
+    "not running".to_string()
 }
 
 // ── M8 / H3: doctor checks for Claude Code's HTTP+OAuth entry ────────────────
@@ -522,7 +546,7 @@ fn query_audit_queue_depth(db: &Db) -> Check {
             n => check(
                 "upload_queue",
                 CheckStatus::Warn,
-                format!("{n} pending (more than 1000)"),
+                format!("{n} pending, more than 1000"),
             ),
         },
     }
@@ -535,7 +559,7 @@ fn query_last_sync_time(db: &Db) -> Check {
         Ok(Some(v)) => v,
     };
     let Ok(ts) = val.parse::<i64>() else {
-        return check("last_sync", CheckStatus::Warn, "unknown (bad timestamp)");
+        return check("last_sync", CheckStatus::Warn, "not known");
     };
     let when = format_unix_timestamp(ts);
     let now = std::time::SystemTime::now()
@@ -548,7 +572,7 @@ fn query_last_sync_time(db: &Db) -> Check {
         check(
             "last_sync",
             CheckStatus::Warn,
-            format!("{when} (more than 24 hours ago)"),
+            format!("{when}, more than 24 hours ago"),
         )
     }
 }
@@ -563,20 +587,22 @@ fn query_sync_status(db: &Db) -> Check {
         return unreadable("live_updates");
     };
     if device.is_none() {
-        return check(
+        return check_hint(
             "live_updates",
             CheckStatus::Fail,
-            "not registered; run `scenery auth login` to enable live updates",
+            "this Mac is not registered for live updates",
+            "run `scenery auth login`",
         );
     }
     if let Some(since) = degraded {
-        return check(
+        return check_hint(
             "live_updates",
             CheckStatus::Warn,
             format!(
                 "not working since {since}: the server did not accept this Mac's sign-in. \
-                 The runner retries every 5 to 15 minutes; if it persists, run `scenery auth login`"
+                 The runner tries again every 5 to 15 minutes"
             ),
+            "if it persists, run `scenery auth login`",
         );
     }
     if last.is_some() {
@@ -600,7 +626,11 @@ fn query_reconcile_status(db: &Db) -> Check {
             "SELECT COUNT(*) FROM installed_skills WHERE deactivated = 0 AND source = 'registry'",
         ),
         db.count("SELECT COUNT(*) FROM installed_skills WHERE deactivated = 1"),
-        db.count("SELECT COUNT(*) FROM installed_skills WHERE current_status = 'error'"),
+        // The Mac app's rule too: a tool turned off is not one with errors.
+        db.count(
+            "SELECT COUNT(*) FROM installed_skills WHERE current_status = 'error' \
+             AND COALESCE(deactivated, 0) = 0",
+        ),
     ) else {
         return unreadable("tools_in_sync");
     };
@@ -609,22 +639,25 @@ fn query_reconcile_status(db: &Db) -> Check {
         deactivated.unwrap_or(0),
         errors.unwrap_or(0),
     );
+    let detail = format!(
+        "{installed} installed, {deactivated} turned off, {}",
+        count_words(errors, "error", "errors")
+    );
     if errors > 0 {
-        check(
+        check_hint(
             "tools_in_sync",
             CheckStatus::Warn,
-            format!(
-                "{installed} installed, {deactivated} deactivated, {errors} errors; \
-                 run `scenery sync status`"
-            ),
+            detail,
+            "run `scenery sync status`",
         )
     } else {
-        check(
-            "tools_in_sync",
-            CheckStatus::Ok,
-            format!("{installed} installed, {deactivated} deactivated, 0 errors"),
-        )
+        check("tools_in_sync", CheckStatus::Ok, detail)
     }
+}
+
+/// "1 error", "2 errors".
+fn count_words(n: i64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn format_unix_timestamp(ts: i64) -> String {
@@ -657,18 +690,18 @@ pub(crate) fn auto_manage_check(db: &Db) -> Check {
         .and_then(|raw| serde_json::from_str::<scenery_core::state::AutoManagePolicy>(&raw).ok());
     let (status, policy) = match policy {
         Some(p) if p.auto_manage_skills => (CheckStatus::Ok, "on"),
-        Some(_) => (CheckStatus::Ok, "off (set by your organization)"),
+        Some(_) => (CheckStatus::Ok, "off, set by your organization"),
         None => (CheckStatus::Warn, "waiting for the server"),
     };
     let mut detail = format!(
-        "{policy}; {} skill(s) converted, {} tracked in place",
+        "{policy}; {} converted, {} tracked in place",
         managed.unwrap_or(0),
         tracked.len()
     );
     for (slug, neutralized, reason) in &tracked {
         if *neutralized {
             detail.push_str(&format!(
-                "; disabled: {slug} ({})",
+                "; turned off: {slug}, {}",
                 reason.as_deref().unwrap_or("revoked")
             ));
         }
@@ -703,32 +736,43 @@ pub(crate) fn held_skills_check(db: &Db, home: Option<&Path>) -> Check {
     let mut items: Vec<String> = Vec::new();
     for (slug, source_path, status, reason) in attempts {
         let what = match status.as_str() {
-            "held" => "HELD (not uploaded, not changed)",
-            "blocked" => "BLOCKED by the backend (not changed)",
+            "held" => "held back, not uploaded and not changed",
+            "blocked" => "blocked by your organization, not changed",
             _ => "will retry",
         };
         items.push(format!(
-            "{what}: {slug} at {source_path} ({})",
-            reason.as_deref().unwrap_or("unknown reason")
+            "{what}: {slug} at {source_path}, {}",
+            reason.as_deref().unwrap_or("reason not known")
         ));
     }
+    let mut deleted = false;
     if let Some(home) = home {
         for slug in scenery_daemon::managed_paths::local::synced_folders_missing_in(&db.conn, home)
         {
+            deleted = true;
             items.push(format!(
-                "deleted on this Mac: {slug} (your own skill, synced from free mode; reinstall it from the portal, or `scenery uninstall` brings the original back)"
+                "deleted on this Mac: {slug}, your own skill synced from free mode; \
+                 reinstall it from the portal"
             ));
         }
     }
     for key in blocked {
         if let Some(slug) = key.strip_prefix("update_blocked:") {
             items.push(format!(
-                "update blocked: {slug} (local edits not uploaded yet; the catalog update waits)"
+                "update blocked: {slug}, local edits are not uploaded yet and the catalog \
+                 update waits"
             ));
         }
     }
     if items.is_empty() {
         check("skills_held", CheckStatus::Ok, "none")
+    } else if deleted {
+        check_hint(
+            "skills_held",
+            CheckStatus::Warn,
+            items.join("; "),
+            "`scenery uninstall` brings a deleted skill's original back",
+        )
     } else {
         check("skills_held", CheckStatus::Warn, items.join("; "))
     }
@@ -740,14 +784,15 @@ pub(crate) fn restore_backups_check(root: &camino::Utf8Path, home: &Path) -> Che
     if bytes == 0 {
         return check("restore_backups", CheckStatus::Ok, "none");
     }
-    check(
+    check_hint(
         "restore_backups",
         CheckStatus::Ok,
         format!(
-            "{:.1} MB in {} (originals of converted skills; not pruned automatically)",
+            "{:.1} MB in {}",
             bytes as f64 / 1_048_576.0,
             crate::status::mask_home(home, backups.as_str())
         ),
+        "originals of converted skills; not pruned automatically",
     )
 }
 
@@ -763,10 +808,14 @@ fn signed_in_check(db: &Db) -> Check {
         return unreadable("signed_in");
     };
     if let Some(at) = revoked {
-        return check(
+        return check_hint(
             "signed_in",
             CheckStatus::Fail,
-            format!("your account was removed or revoked by an admin (at {at}); ask your admin to restore access, then run `scenery auth pair`"),
+            format!(
+                "your access was turned off by your organization at {at}; \
+                 ask your admin to restore it"
+            ),
+            "then run `scenery auth pair`",
         );
     }
     match registry {
@@ -778,35 +827,47 @@ fn signed_in_check(db: &Db) -> Check {
 fn device_active_check(db: &Db) -> Check {
     match db.sync_state("device_revoked_at") {
         Err(()) => unreadable("device_active"),
-        Ok(Some(at)) => check(
+        Ok(Some(at)) => check_hint(
             "device_active",
             CheckStatus::Fail,
-            format!("this device was revoked by an admin (at {at}); run `scenery auth pair`"),
+            format!("access for this Mac was turned off by your organization at {at}"),
+            "run `scenery auth pair`",
         ),
         Ok(None) => check("device_active", CheckStatus::Ok, "allowed"),
     }
 }
 
 fn service_installed_check(home: &Path) -> Check {
-    use crate::install::presence::{self, InstallKind};
+    use crate::install::presence;
     let system = Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH);
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
     let Some(kind) = presence::install_kind(home, system, xdg.as_deref()) else {
         return check("service_installed", CheckStatus::Fail, "not installed");
     };
+    let path = presence::install_agent_path(kind, home, system, xdg.as_deref())
+        .map(|p| crate::status::mask_home(home, &p.display().to_string()));
+    check(
+        "service_installed",
+        CheckStatus::Ok,
+        service_installed_detail(kind, path.as_deref()),
+    )
+}
+
+/// Who installed the agent, in plain words, and where its file is.
+pub(crate) fn service_installed_detail(
+    kind: crate::install::presence::InstallKind,
+    path: Option<&str>,
+) -> String {
+    use crate::install::presence::InstallKind;
     let name = match kind {
-        InstallKind::Pkg => "pkg agent",
-        InstallKind::Brew => "brew service",
-        InstallKind::UserAgent => "per-user agent",
+        InstallKind::Pkg => "installed by your IT department",
+        InstallKind::Brew => "installed with Homebrew",
+        InstallKind::UserAgent => "installed for this user",
     };
-    let detail = match presence::install_agent_path(kind, home, system, xdg.as_deref()) {
-        Some(p) => format!(
-            "{name} at {}",
-            crate::status::mask_home(home, &p.display().to_string())
-        ),
+    match path {
+        Some(p) => format!("{name}: {p}"),
         None => name.to_string(),
-    };
-    check("service_installed", CheckStatus::Ok, detail)
+    }
 }
 
 /// Claude Code's HTTP+OAuth entry, if it has one: its callback port and
@@ -820,18 +881,36 @@ fn claude_code_checks(home: &Path) -> Vec<Check> {
     else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let status = claude_code_callback_port_status(port);
-    let detail = match &status {
+    let mut out = vec![claude_code_port_check(
+        port,
+        &claude_code_callback_port_status(port),
+    )];
+    let path = crate::status::mask_home(home, &config.config_path.display().to_string());
+    if let Some(open) = config_file_is_group_or_world_readable(&config.config_path) {
+        out.push(claude_code_config_check(&path, open));
+    }
+    out
+}
+
+/// Whether Claude Code's sign-in callback port is free or Claude Code's own.
+fn claude_code_port_check(port: u16, status: &PortStatus) -> Check {
+    let detail = match status {
         PortStatus::Free => format!("port {port} is free"),
         PortStatus::HeldByClaude(n) => format!("port {port} is held by '{n}'"),
-        PortStatus::HeldByOther(n) => format!(
-            "port {port} is held by '{n}' (not Claude Code); sign-in will fail until it is free. Re-run `scenery mcp setup` to pick a different one"
-        ),
-        PortStatus::HolderUnknown => format!("port {port} is busy (holder unknown)"),
+        PortStatus::HeldByOther(n) => {
+            return check_hint(
+                "claude_code_port",
+                CheckStatus::Warn,
+                format!(
+                    "port {port} is held by '{n}', not Claude Code; sign-in fails until it is free"
+                ),
+                "re-run `scenery mcp setup` to pick a different one",
+            )
+        }
+        PortStatus::HolderUnknown => format!("port {port} is busy and its holder is not known"),
     };
     let ok = matches!(status, PortStatus::Free | PortStatus::HeldByClaude(_));
-    out.push(check(
+    check(
         "claude_code_port",
         if ok {
             CheckStatus::Ok
@@ -839,25 +918,26 @@ fn claude_code_checks(home: &Path) -> Vec<Check> {
             CheckStatus::Warn
         },
         detail,
-    ));
-    let path = crate::status::mask_home(home, &config.config_path.display().to_string());
-    match config_file_is_group_or_world_readable(&config.config_path) {
-        Some(true) => out.push(check(
+    )
+}
+
+/// Whether Claude Code's settings file (`path`, masked) is private.
+fn claude_code_config_check(path: &str, readable_by_others: bool) -> Check {
+    if readable_by_others {
+        check_hint(
             "claude_code_config",
             CheckStatus::Warn,
-            format!(
-                "{path} is readable by other users on this machine and holds the local key; \
-                 run `scenery mcp setup --rotate-local-key` to rotate it and tighten the file"
-            ),
-        )),
-        Some(false) => out.push(check(
+            format!("Claude Code's settings file {path} can be read by other users on this Mac"),
+            "it holds the local key; run `scenery mcp setup --rotate-local-key` to rotate it \
+             and tighten the file",
+        )
+    } else {
+        check(
             "claude_code_config",
             CheckStatus::Ok,
-            format!("{path} is readable only by you"),
-        )),
-        None => {}
+            format!("Claude Code's settings file {path} can be read only by you"),
+        )
     }
-    out
 }
 
 /// Runs every probe and builds the report. Never fails and never writes:
@@ -930,10 +1010,11 @@ fn read_db_checks(
             Some(Ok(_)) => check("state_db", CheckStatus::Ok, "present"),
             Some(Err(OpenErr::Missing)) => check("state_db", CheckStatus::Fail, "missing"),
             Some(Err(OpenErr::Busy)) => unreadable("state_db"),
-            Some(Err(OpenErr::Bad(why))) => check(
+            Some(Err(OpenErr::Bad(why))) => check_hint(
                 "state_db",
                 CheckStatus::Fail,
-                format!("could not be read ({why})"),
+                "could not be read",
+                why.clone(),
             ),
             None => fail_folder("state_db"),
         },
@@ -1021,6 +1102,9 @@ pub(crate) async fn collect_hooked(
     // No home path in anything the app or a log shows.
     for c in &mut checks {
         c.detail = crate::status::mask_home(&home_path, &c.detail);
+        if let Some(h) = &mut c.hint {
+            *h = crate::status::mask_home(&home_path, h);
+        }
     }
     let masked = |p: Option<String>| match p {
         Some(p) => crate::status::mask_home(&home_path, &p),
