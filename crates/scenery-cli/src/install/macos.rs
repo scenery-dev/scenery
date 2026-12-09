@@ -12,6 +12,9 @@
 //!               longer writes to stdout, and launchd would otherwise leave
 //!               an unbounded, always-empty file behind.
 //!
+//! Install and uninstall both first boot out the pre-2.9 per-user agent
+//! `com.scenery.agent` and delete its plist ([`remove_legacy_agent`]).
+//!
 //! Install sequence:
 //! 1. Write plist with the current binary path.
 //! 2. Create `~/Library/Logs/Scenery/` (LaunchAgent will fail to start if
@@ -563,6 +566,52 @@ pub fn stand_down_user_agents() -> Result<Vec<String>> {
     Ok(booted)
 }
 
+// ── Legacy per-user agent (before 2.9) ──────────────────────────────────────
+
+/// The per-user agent's launchd label before it became `dev.scenery.agent`.
+/// Only the launchd job and its plist; the keychain service of the same name
+/// is a different thing and is never touched here.
+const LEGACY_LABEL: &str = "com.scenery.agent";
+
+/// Boot out the old per-user agent `com.scenery.agent` and delete its plist,
+/// so it neither fights our job for `daemon.lock` nor relaunches a deleted
+/// binary after uninstall. Nothing is asked of launchd when the plist is not
+/// there. A failed bootout (usually "not loaded") still deletes the plist.
+/// Returns whether the plist was there.
+pub(crate) fn remove_legacy_agent(
+    home: &std::path::Path,
+    uid: u32,
+    launchctl: &dyn Fn(&[&str]) -> Result<()>,
+) -> bool {
+    let plist = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{LEGACY_LABEL}.plist"));
+    if fs::symlink_metadata(&plist).is_err() {
+        return false;
+    }
+    if let Err(e) = launchctl(&["bootout", &format!("gui/{uid}/{LEGACY_LABEL}")]) {
+        let msg = format!("{e:#}");
+        let benign = msg.contains("(exit 3)")
+            || msg.contains("(exit 113)")
+            || launchctl_failure_is_benign(None, &msg);
+        if !benign {
+            tracing::warn!("could not boot out {LEGACY_LABEL}: {msg}");
+        }
+    }
+    if let Err(e) = fs::remove_file(&plist) {
+        tracing::warn!(path = %plist.display(), "could not remove the old agent plist: {e}");
+    }
+    true
+}
+
+/// [`remove_legacy_agent`] for this user, with the real `launchctl`.
+fn remove_legacy_agent_here() {
+    if let Some(home) = dirs::home_dir() {
+        remove_legacy_agent(&home, current_uid(), &launchctl);
+    }
+}
+
 // ── Public install / uninstall ────────────────────────────────────────────────
 
 /// Install the LaunchAgent and start the daemon.
@@ -572,6 +621,10 @@ pub fn install() -> Result<()> {
     let bin_path =
         super::resolve_daemon_bin_path().context("failed to resolve daemon binary path")?;
     let uid = current_uid();
+
+    // The old per-user agent would hold the same `daemon.lock` as ours (or
+    // brew's) with KeepAlive, so it goes first, whoever manages the daemon.
+    remove_legacy_agent_here();
 
     // ── Competing-manager guard — must run before anything else below ────────
     // If `brew services` owns the daemon (plist present — see
@@ -723,6 +776,7 @@ fn self_heal_remove_our_agent(plist: &std::path::Path, uid: u32) -> Result<()> {
 pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     let plist = plist_path().context("failed to resolve plist path")?;
     let uid = current_uid();
+    remove_legacy_agent_here();
     let system_plist = std::path::Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH).exists();
     uninstall_with(
         &plist,

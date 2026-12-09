@@ -38,6 +38,8 @@ if [[ "$(uname)" == "Darwin" ]]; then
   PLIST="$HOME/Library/LaunchAgents/dev.scenery.agent.plist"
   BREW_PLIST="$HOME/Library/LaunchAgents/homebrew.mxcl.scenery.plist"
   BREW_PLIST2="$HOME/Library/LaunchAgents/sh.brew.scenery.plist"
+  # The per-user agent's launchd label before 2.9 (not the keychain item).
+  LEGACY_PLIST="$HOME/Library/LaunchAgents/com.scenery.agent.plist"
 else
   # The runner uses dirs::data_dir()/Scenery; Linux paths are
   # case-sensitive. Fall back to the lowercase spelling older copies of this
@@ -306,10 +308,14 @@ if [[ "$(uname)" == "Darwin" ]]; then
   if [[ ! -e "/Library/LaunchAgents/dev.scenery.agent.plist" ]]; then
     labels="dev.scenery.agent $labels"
   fi
+  # The old per-user agent com.scenery.agent, only when its plist is here.
+  if [[ -e "$LEGACY_PLIST" ]]; then
+    labels="com.scenery.agent $labels"
+  fi
   for label in $labels; do
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   done
-  rm -f "$PLIST" "$BREW_PLIST" "$BREW_PLIST2"
+  rm -f "$PLIST" "$BREW_PLIST" "$BREW_PLIST2" "$LEGACY_PLIST"
 else
   for svc in scenery.service sh.brew.scenery.service; do
     systemctl --user disable --now "$svc" 2>/dev/null || true

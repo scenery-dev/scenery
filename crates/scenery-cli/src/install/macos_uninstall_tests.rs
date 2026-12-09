@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::{
-    stand_down_files, uninstall_with, AgentRemoval, BREW_PLIST_FILENAMES, LABEL, PLIST_FILENAME,
+    remove_legacy_agent, stand_down_files, uninstall_with, AgentRemoval, BREW_PLIST_FILENAMES,
+    LABEL, PLIST_FILENAME,
 };
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
@@ -216,6 +217,57 @@ fn daemon_uninstall_with_nothing_installed() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("nothing to remove"));
+}
+
+/// The pre-2.9 per-user agent `com.scenery.agent`: booted out and its plist
+/// deleted, our own and brew's plists untouched.
+#[test]
+fn legacy_agent_present_is_booted_out_and_removed() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = agents_dir(t.path());
+    let legacy = dir.join("com.scenery.agent.plist");
+    fs::write(&legacy, "<plist old/>").unwrap();
+    let ours = dir.join(PLIST_FILENAME);
+    fs::write(&ours, "<plist/>").unwrap();
+    let brew = dir.join(BREW_PLIST_FILENAMES[0]);
+    fs::write(&brew, "<plist brew/>").unwrap();
+    let fake = FakeLaunchctl::new();
+
+    assert!(remove_legacy_agent(t.path(), UID, &|a| fake.call(a)));
+
+    assert_eq!(
+        fake.calls(),
+        vec![vec![
+            "bootout".to_string(),
+            format!("gui/{UID}/com.scenery.agent")
+        ]]
+    );
+    assert!(!legacy.exists(), "the old plist is gone");
+    assert_eq!(fs::read(&ours).unwrap(), b"<plist/>");
+    assert_eq!(fs::read(&brew).unwrap(), b"<plist brew/>");
+}
+
+/// A bootout that fails (the old job is not loaded) still deletes the plist.
+#[test]
+fn legacy_agent_not_loaded_still_removes_the_plist() {
+    let t = tempfile::tempdir().unwrap();
+    let legacy = agents_dir(t.path()).join("com.scenery.agent.plist");
+    fs::write(&legacy, "<plist old/>").unwrap();
+    let failing = |_: &[&str]| -> anyhow::Result<()> {
+        anyhow::bail!("launchctl bootout failed (exit 3): Could not find service")
+    };
+    assert!(remove_legacy_agent(t.path(), UID, &failing));
+    assert!(!legacy.exists());
+}
+
+/// No old plist: launchctl is never asked anything.
+#[test]
+fn legacy_agent_absent_makes_no_launchctl_call() {
+    let t = tempfile::tempdir().unwrap();
+    agents_dir(t.path());
+    let fake = FakeLaunchctl::new();
+    assert!(!remove_legacy_agent(t.path(), UID, &|a| fake.call(a)));
+    assert!(fake.calls().is_empty(), "launchctl is not called");
 }
 
 #[test]
