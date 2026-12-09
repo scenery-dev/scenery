@@ -32,8 +32,9 @@ use super::{
     AgentRemoval, InstallStatus,
 };
 
-/// One launchd label for the pkg's system agent and the per-user agent
-/// (never both on one Mac; see `stand_down_user_agents`).
+/// One launchd label shared by the pkg's system agent and the per-user agent.
+/// launchd holds one job per label per GUI domain, so on a pkg Mac the label
+/// is the pkg's; see `stand_down_user_agents` and `uninstall_with`.
 pub(super) const LABEL: &str = scenery_core::pkg_mode::SYSTEM_AGENT_LABEL;
 pub(super) const PLIST_FILENAME: &str = "dev.scenery.agent.plist";
 
@@ -722,13 +723,22 @@ fn self_heal_remove_our_agent(plist: &std::path::Path, uid: u32) -> Result<()> {
 pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     let plist = plist_path().context("failed to resolve plist path")?;
     let uid = current_uid();
-    uninstall_with(&plist, service_is_loaded(uid), uid, &launchctl, out)
+    let system_plist = std::path::Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH).exists();
+    uninstall_with(
+        &plist,
+        system_plist,
+        service_is_loaded(uid),
+        uid,
+        &launchctl,
+        out,
+    )
 }
 
 /// [`uninstall_to`] with the plist path, launchd's answer and `launchctl`
 /// injected (tests pass a fixture path and a recording fake).
 fn uninstall_with(
     plist: &std::path::Path,
+    system_plist_exists: bool,
     loaded: bool,
     uid: u32,
     launchctl: &dyn Fn(&[&str]) -> Result<()>,
@@ -744,7 +754,9 @@ fn uninstall_with(
     }
 
     // ── 1. Stop + unload the service ──────────────────────────────────────────
-    if loaded {
+    // When the pkg's plist exists the label's job is the pkg's: only delete
+    // our plist, never boot it out.
+    if loaded && !system_plist_exists {
         launchctl(&["bootout", &service_target(uid)])
             .context("failed to bootout LaunchAgent (daemon may still be running)")?;
         let _ = writeln!(out, "LaunchAgent stopped and unloaded.");
@@ -792,7 +804,8 @@ pub fn stop_brew_service() -> Result<bool> {
 /// Uses `launchctl kickstart -k gui/<uid>/dev.scenery.agent`, which kills
 /// the running process (if any) and starts a fresh one — equivalent to a
 /// restart without re-writing the plist. Returns an error if the service is
-/// not installed.
+/// not installed. On a pkg Mac the label is the pkg's job, so this kickstarts
+/// that one.
 pub fn restart() -> Result<()> {
     let uid = current_uid();
 
@@ -861,7 +874,7 @@ mod tests {
     // ── stand_down_argv ──────────────────────────────────────────────────────
 
     #[test]
-    fn stand_down_targets_both_user_labels() {
+    fn stand_down_targets_only_the_brew_labels() {
         let argv = stand_down_argv(501);
         assert_eq!(argv.len(), 4);
         for label in ["sh.brew.scenery", "homebrew.mxcl.scenery"] {

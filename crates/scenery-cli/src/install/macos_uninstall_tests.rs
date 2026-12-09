@@ -179,7 +179,15 @@ fn daemon_uninstall_keeps_free_mode_state() {
     );
 
     let fake = FakeLaunchctl::new();
-    let got = uninstall_with(&plist, true, UID, &|a| fake.call(a), &mut std::io::sink()).unwrap();
+    let got = uninstall_with(
+        &plist,
+        false,
+        true,
+        UID,
+        &|a| fake.call(a),
+        &mut std::io::sink(),
+    )
+    .unwrap();
 
     assert_eq!(got, AgentRemoval::Removed);
     assert!(!plist.exists(), "the per-user plist is gone");
@@ -202,7 +210,7 @@ fn daemon_uninstall_with_nothing_installed() {
     let plist = t.path().join("Library/LaunchAgents").join(PLIST_FILENAME);
     let fake = FakeLaunchctl::new();
     let mut out = Vec::new();
-    let got = uninstall_with(&plist, false, UID, &|a| fake.call(a), &mut out).unwrap();
+    let got = uninstall_with(&plist, false, false, UID, &|a| fake.call(a), &mut out).unwrap();
     assert_eq!(got, AgentRemoval::NothingToRemove);
     assert!(fake.calls().is_empty(), "launchctl is not called");
     assert!(String::from_utf8(out)
@@ -223,12 +231,39 @@ fn uninstall_never_boots_out_the_pkg_agent() {
     let t = tempfile::tempdir().unwrap();
     let plist = t.path().join("Library/LaunchAgents").join(PLIST_FILENAME);
     let fake = FakeLaunchctl::new();
-    let got = uninstall_with(&plist, true, UID, &|a| fake.call(a), &mut std::io::sink()).unwrap();
+    let got = uninstall_with(
+        &plist,
+        false,
+        true,
+        UID,
+        &|a| fake.call(a),
+        &mut std::io::sink(),
+    )
+    .unwrap();
     assert_eq!(got, AgentRemoval::NothingToRemove);
-    assert!(
-        fake.calls().iter().all(|c| c[0] != "bootout"),
-        "no bootout recorded"
-    );
+    assert!(fake.calls().is_empty(), "launchctl is not called");
+}
+
+/// Our plist and the pkg's both exist: the label's job is the pkg's, so only
+/// our plist goes and nothing is booted out.
+#[test]
+fn uninstall_with_pkg_plist_present_never_boots_out() {
+    let t = tempfile::tempdir().unwrap();
+    let plist = agents_dir(t.path()).join(PLIST_FILENAME);
+    fs::write(&plist, "<plist/>").unwrap();
+    let fake = FakeLaunchctl::new();
+    let got = uninstall_with(
+        &plist,
+        true,
+        true,
+        UID,
+        &|a| fake.call(a),
+        &mut std::io::sink(),
+    )
+    .unwrap();
+    assert_eq!(got, AgentRemoval::Removed);
+    assert!(!plist.exists());
+    assert!(fake.calls().is_empty(), "no bootout recorded");
 }
 
 #[test]
@@ -343,7 +378,15 @@ fn enable_then_cancel_leaves_only_the_data_folder() {
     }
 
     let fake = FakeLaunchctl::new();
-    let got = uninstall_with(&plist, true, UID, &|a| fake.call(a), &mut std::io::sink()).unwrap();
+    let got = uninstall_with(
+        &plist,
+        false,
+        true,
+        UID,
+        &|a| fake.call(a),
+        &mut std::io::sink(),
+    )
+    .unwrap();
     assert_eq!(got, AgentRemoval::Removed);
 
     assert_eq!(
