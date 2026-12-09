@@ -306,6 +306,15 @@ fn pretty(v: &Value) -> String {
 /// (after the scenario's restore), the per-user agent before and after its
 /// removal, a signed-in per-user agent, and a brew agent from an old daemon.
 fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, launchctl_log: &Path) {
+    // Nothing installed: a restart is refused and never asks launchd.
+    let v = rec.capture(
+        home,
+        "restart-not-installed.json",
+        &["daemon", "restart", "--json"],
+        2,
+    );
+    assert_eq!(v["reason"], "not_installed");
+    assert_eq!(v["install_kind"], Value::Null);
     let v = rec.capture(home, "status-none.json", &["status", "--json"], 0);
     assert_eq!(v["presence"], "none");
     assert_eq!(v["install_kind"], Value::Null);
@@ -459,6 +468,41 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
             .unwrap()
             .contains("~/Library/LaunchAgents/dev.scenery.agent.plist"),
         "{v}"
+    );
+
+    // `sync status --json` on the same Mac, with one organization tool the
+    // reconciler could not install.
+    rusqlite::Connection::open(data_dir(&controls).join("state.db"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at)
+             VALUES ('acme-notes', '1.2.0', '/unused', 'error', '2026-12-01 09:00:00');",
+        )
+        .unwrap();
+    let v = rec.capture(
+        &controls,
+        "sync-status-signed-in.json",
+        &["sync", "status", "--json"],
+        0,
+    );
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "sync_status");
+    assert_eq!(v["installations"][0]["status"], "error", "{v}");
+    assert_eq!(v["installations"][0]["installation_id"], Value::Null);
+
+    // `daemon restart --json` only ever refuses here: Homebrew runs the
+    // agent, or nothing is installed. Never run it where it would restart.
+    let v = rec.capture(
+        &brew,
+        "restart-brew.json",
+        &["daemon", "restart", "--json"],
+        2,
+    );
+    assert_eq!(v["reason"], "brew");
+    assert_eq!(v["restarted"], false);
+    assert_eq!(
+        v["message"],
+        "Homebrew runs Scenery on this Mac. Restart it with: brew services restart scenery"
     );
 }
 
@@ -1820,6 +1864,8 @@ fn app_fixtures_match_the_runner() {
             let file = e["file"].as_str().unwrap_or_default();
             !file.starts_with("status-")
                 && !file.starts_with("doctor-")
+                && !file.starts_with("sync-status-")
+                && !file.starts_with("restart-")
                 && !file.starts_with("remove-agent-")
                 && !file.starts_with("market-")
                 && file != "inventory-market.json"

@@ -799,25 +799,29 @@ pub fn stop_brew_service() -> Result<bool> {
     Ok(stopped)
 }
 
-/// Stop and start the LaunchAgent in place.
-///
-/// Uses `launchctl kickstart -k gui/<uid>/dev.scenery.agent`, which kills
-/// the running process (if any) and starts a fresh one — equivalent to a
-/// restart without re-writing the plist. Returns an error if the service is
-/// not installed. On a pkg Mac the label is the pkg's job, so this kickstarts
-/// that one.
-pub fn restart() -> Result<()> {
-    let uid = current_uid();
+/// Whether `dev.scenery.agent` is loaded in this user's GUI domain.
+pub(crate) fn agent_loaded() -> bool {
+    service_is_loaded(current_uid())
+}
 
-    if !service_is_loaded(uid) {
-        anyhow::bail!("Scenery daemon is not installed — run `scenery daemon install` first.");
+/// Stop and start the LaunchAgent in place: runs the `launchctl` calls of
+/// `plan` (`kickstart -k gui/<uid>/dev.scenery.agent`, after a `bootstrap`
+/// when the job is not loaded). On a pkg Mac the label is the pkg's job, so
+/// this restarts that one. `launchctl` is injected so tests record the calls.
+pub(crate) fn restart_with(
+    plan: &crate::daemon_restart::RestartPlan,
+    launchctl: &dyn Fn(&[&str]) -> Result<()>,
+) -> Result<()> {
+    for argv in crate::daemon_restart::plan_argv(plan, current_uid()) {
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        launchctl(&args).context("failed to restart LaunchAgent")?;
     }
-
-    launchctl(&["kickstart", "-k", &service_target(uid)])
-        .context("failed to restart LaunchAgent")?;
-
-    println!("Scenery daemon restarted.");
     Ok(())
+}
+
+/// The real `launchctl`.
+pub(crate) fn run_launchctl(args: &[&str]) -> Result<()> {
+    launchctl(args)
 }
 
 /// Return the current install/running status of the LaunchAgent.

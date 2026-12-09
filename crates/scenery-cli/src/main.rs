@@ -37,6 +37,7 @@ use scenery_core::http::AsyncSendTrackedExt;
 use scenery_core::DEFAULT_REGISTRY_URL;
 
 mod commands_migrate;
+mod daemon_restart;
 mod daemon_uninstall;
 mod device_trust;
 mod doctor;
@@ -54,6 +55,7 @@ mod scan;
 pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod skill_edits;
 mod status;
+mod sync_status;
 mod token_input;
 mod uninstall;
 
@@ -627,7 +629,13 @@ pub enum DaemonCommand {
 
     /// Stop and start the daemon in place. Picks up a refreshed auth token
     /// or environment changes without re-running install.
-    Restart,
+    Restart {
+        /// Print one JSON object (`"command": "restart"`) instead of text.
+        /// Exit 0 restarted, 1 failed, 2 refused (Homebrew runs it, nothing
+        /// is installed, or run as root).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -717,7 +725,11 @@ pub enum SyncCommand {
     /// Shows skill_id, version, source (registry/local), installation_id, and
     /// deactivated status.  Useful for debugging reconcile failures reported by
     /// `scenery doctor`.
-    Status,
+    Status {
+        /// Print one JSON object (`"command": "sync_status"`) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -1048,7 +1060,15 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Daemon(DaemonCommand::Restart) => cmd_daemon_restart().await,
+        Command::Daemon(DaemonCommand::Restart { json }) => {
+            let code = tokio::task::spawn_blocking(move || daemon_restart::run(json))
+                .await
+                .context("restart task panicked")??;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
 
         Command::Plugin(PluginCommand::Export {
             path,
@@ -1068,7 +1088,7 @@ async fn run(cli: Cli) -> Result<()> {
             cmd_plugin_import(path, output_dir).await
         }
 
-        Command::Sync(SyncCommand::Status) => cmd_sync_status().await,
+        Command::Sync(SyncCommand::Status { json }) => sync_status::run(json),
 
         Command::Migrate(args) => commands_migrate::run(args).await,
         Command::Uninstall {
@@ -5803,123 +5823,6 @@ async fn cmd_daemon_uninstall_json() -> Result<i32> {
     })
     .await
     .context("uninstall task panicked")?
-}
-
-async fn cmd_daemon_restart() -> Result<()> {
-    tokio::task::spawn_blocking(install::restart)
-        .await
-        .context("restart task panicked")?
-        .context("daemon restart failed")
-}
-
-// ── sync status ───────────────────────────────────────────────────────────────
-
-async fn cmd_sync_status() -> Result<()> {
-    use rusqlite::Connection;
-    use scenery_core::state::AppState;
-
-    let state = AppState::bootstrap().context("failed to bootstrap state")?;
-    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
-
-    // Print sync_state key/value table.
-    println!("=== Sync State ===");
-    let sync_rows: Vec<(String, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT key, value FROM sync_state ORDER BY key")
-            .context("failed to prepare sync_state query")?;
-        let mapped = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .context("failed to query sync_state")?;
-        mapped
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .context("failed to collect sync_state rows")?
-    };
-
-    if sync_rows.is_empty() {
-        println!("  (no sync state — daemon may not be registered yet)");
-    } else {
-        for (k, v) in &sync_rows {
-            println!("  {k}: {v}");
-        }
-    }
-    println!();
-
-    // Print installation records with reconciler state.
-    println!("=== Installation Records ===");
-
-    struct InstallRow {
-        skill_id: String,
-        active_version: String,
-        source: String,
-        installation_id: Option<String>,
-        deactivated: bool,
-        current_status: String,
-        installed_at: String,
-    }
-
-    // The new columns (installation_id, source, deactivated) may not exist on
-    // older databases; use coalesce/default-value queries to be defensive.
-    let rows: Vec<InstallRow> = {
-        // Try querying with new columns; fall back gracefully.
-        let mut stmt = conn
-            .prepare(
-                "SELECT skill_id, active_version, \
-                 COALESCE(source, 'local'), \
-                 installation_id, \
-                 COALESCE(deactivated, 0), \
-                 current_status, \
-                 installed_at \
-                 FROM installed_skills ORDER BY skill_id",
-            )
-            .context("failed to prepare installations query")?;
-
-        let mapped = stmt
-            .query_map([], |row| {
-                Ok(InstallRow {
-                    skill_id: row.get(0)?,
-                    active_version: row.get(1)?,
-                    source: row.get(2)?,
-                    installation_id: row.get(3)?,
-                    deactivated: row.get::<_, i64>(4).map(|v| v != 0)?,
-                    current_status: row.get(5)?,
-                    installed_at: row.get(6)?,
-                })
-            })
-            .context("failed to execute installations query")?;
-        mapped
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .context("failed to collect installation rows")?
-    };
-
-    if rows.is_empty() {
-        println!("  (no installations)");
-        return Ok(());
-    }
-
-    println!(
-        "{:<30} {:<10} {:<10} {:<12} {:<38}",
-        "SKILL ID", "VERSION", "SOURCE", "STATUS", "INSTALLATION ID"
-    );
-    println!("{}", "-".repeat(105));
-    for r in &rows {
-        let status = if r.deactivated {
-            "deactivated".to_string()
-        } else {
-            r.current_status.clone()
-        };
-        let iid = r.installation_id.as_deref().unwrap_or("(local)");
-        println!(
-            "{:<30} {:<10} {:<10} {:<12} {:<38}",
-            r.skill_id, r.active_version, r.source, status, iid
-        );
-        if !r.installed_at.is_empty() {
-            println!("  installed_at: {}", r.installed_at);
-        }
-    }
-
-    Ok(())
 }
 
 // ── skill uninstall ───────────────────────────────────────────────────────────

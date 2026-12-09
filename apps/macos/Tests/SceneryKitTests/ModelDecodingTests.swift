@@ -5,12 +5,14 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 58)
+        #expect(manifest.count == 61)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }
             // `doctor` reports are decoded by the runner-controls model's tests.
             if entry.file.hasPrefix("doctor-") { continue }
+            // `sync status` and `daemon restart` reports likewise.
+            if entry.file.hasPrefix("sync-status-") || entry.file.hasPrefix("restart-") { continue }
             if entry.argv.first == "inventory" {
                 let inv = try Fixtures.inventory(entry.file)
                 #expect(inv.schema == 1, "\(entry.file)")

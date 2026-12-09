@@ -1,0 +1,9 @@
+{
+  "command": "restart",
+  "install_kind": "brew",
+  "message": "Homebrew runs Scenery on this Mac. Restart it with: brew services restart scenery",
+  "reason": "brew",
+  "restarted": false,
+  "running": false,
+  "schema": 1
+}

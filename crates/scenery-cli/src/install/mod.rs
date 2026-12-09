@@ -159,21 +159,46 @@ pub fn stop_brew_service() -> Result<bool> {
     Ok(false)
 }
 
+/// Whether the agent's job is loaded (macOS: `launchctl print`; Linux has no
+/// separate load step, so `true`).
+pub(crate) fn agent_loaded() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::agent_loaded();
+
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn macos_restart_with_for_tests(
+    plan: &crate::daemon_restart::RestartPlan,
+    launchctl: &dyn Fn(&[&str]) -> Result<()>,
+) -> Result<()> {
+    macos::restart_with(plan, launchctl)
+}
+
 /// Restart the daemon in place: kills the running process and starts a fresh
 /// one without rewriting the unit file. Useful for picking up a new auth
-/// token, env vars, or to recover from a stuck state.
-pub fn restart() -> Result<()> {
+/// token, env vars, or to recover from a stuck state. `plan` says which
+/// `launchctl` calls on macOS; Linux restarts its systemd user unit.
+pub(crate) fn restart_agent(plan: &crate::daemon_restart::RestartPlan) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::restart();
+    return macos::restart_with(plan, &macos::run_launchctl);
 
     #[cfg(target_os = "linux")]
-    return linux::restart();
+    {
+        let _ = plan;
+        return linux::restart();
+    }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    anyhow::bail!(
-        "scenery daemon restart is not yet supported on this platform \
-         (macOS and Linux only)"
-    )
+    {
+        let _ = plan;
+        anyhow::bail!(
+            "scenery daemon restart is not yet supported on this platform \
+             (macOS and Linux only)"
+        )
+    }
 }
 
 /// Idempotent install: install only when the unit is not already present.

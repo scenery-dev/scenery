@@ -1,0 +1,18 @@
+{
+  "command": "sync_status",
+  "installations": [
+    {
+      "installation_id": null,
+      "installed_at": "2026-12-01 09:00:00",
+      "skill_id": "acme-notes",
+      "source": "local",
+      "status": "error",
+      "version": "1.2.0"
+    }
+  ],
+  "schema": 1,
+  "sync_state": {
+    "account_identity": "{\"email\":\"ada@example.com\",\"org_name\":\"Example Co\",\"registry_url\":\"https://dev.scenery.dev\"}",
+    "legacy_secrets_moved": "1"
+  }
+}

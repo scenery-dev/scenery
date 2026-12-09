@@ -127,6 +127,15 @@
   },
   {
     "argv": [
+      "daemon",
+      "restart",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "restart-not-installed.json"
+  },
+  {
+    "argv": [
       "status",
       "--json"
     ],
@@ -193,6 +202,24 @@
     ],
     "exit": 0,
     "file": "doctor-signed-in.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sync-status-signed-in.json"
+  },
+  {
+    "argv": [
+      "daemon",
+      "restart",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "restart-brew.json"
   },
   {
     "argv": [

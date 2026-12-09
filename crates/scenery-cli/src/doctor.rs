@@ -416,7 +416,7 @@ fn is_missing_schema(e: &rusqlite::Error) -> bool {
     }
 }
 
-fn is_busy(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(
         e,
         rusqlite::Error::SqliteFailure(f, _)
@@ -457,6 +457,11 @@ impl Db {
             Err(e) if is_busy(&e) => Err(OpenErr::Busy),
             Err(e) => Err(OpenErr::Bad(e.to_string())),
         }
+    }
+
+    /// The connection, inside its one read transaction.
+    pub(crate) fn conn(&self) -> &rusqlite::Connection {
+        &self.conn
     }
 
     /// `Ok(None)`: no row, or a table or column an older database lacks.

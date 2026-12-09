@@ -1164,8 +1164,6 @@ pub fn restart() -> Result<()> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("systemctl --user restart failed: {stderr}");
     }
-
-    println!("Scenery daemon restarted.");
     Ok(())
 }
 
