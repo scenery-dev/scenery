@@ -465,7 +465,7 @@ async fn sign_out_everywhere(registry_url: &str, report: &mut RestoreReport) {
     use scenery_core::{secret_file, state::AppState};
 
     deprovision_this_device(registry_url, report).await;
-    match crate::cmd_auth_logout(registry_url, false).await {
+    match crate::cmd_auth_logout(registry_url, false, false).await {
         Ok(0) => {}
         Ok(_) => report
             .warnings
@@ -1982,7 +1982,7 @@ mod tests {
             state.set_sync_state("device_uuid", "uuid-1")?;
             state.set_sync_state("mcp_user_id", "user-1")?;
 
-            crate::cmd_auth_logout("https://example.invalid", false).await?;
+            crate::cmd_auth_logout("https://example.invalid", false, false).await?;
 
             Ok((
                 state.get_sync_state("device_id")?,

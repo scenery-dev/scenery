@@ -579,6 +579,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // the wire loop (which writes nothing while the daemon is never paired).
     let wire_kick = Arc::new(Notify::new());
     sync_controller.set_signed_in_hook(Arc::clone(&pending_alert), Arc::clone(&wire_kick));
+    sync_controller.set_shared_registry(Arc::clone(&registry));
     // Fire-and-forget: do NOT await this at boot. `ensure_started` now waits
     // (bounded, up to `SSE_CONNECT_CONFIRM_TIMEOUT` — 8s) for the SSE
     // connection to actually come up, so it can no longer be assumed to
@@ -1801,6 +1802,9 @@ pub struct SyncController {
     /// [`SyncController::set_signed_in_hook`]). Unset in most tests, so a
     /// test controller never writes into HOME.
     signed_in_hook: std::sync::OnceLock<SignedInHook>,
+    /// The shared `RegistryClient` (audit, ratings, stats): set once by
+    /// `run_daemon` so sign-out can drop its bearer at once.
+    shared_registry: std::sync::OnceLock<Arc<RegistryClient>>,
 }
 
 /// The adoption alert `run_daemon` owns, and the kick that wakes the
@@ -1852,6 +1856,35 @@ impl SyncController {
             handle: tokio::sync::Mutex::new(None),
             token_hint: std::sync::Mutex::new(None),
             signed_in_hook: std::sync::OnceLock::new(),
+            shared_registry: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Hand over the daemon's shared `RegistryClient`. Set once.
+    pub(crate) fn set_shared_registry(&self, registry: Arc<RegistryClient>) {
+        let _ = self.shared_registry.set(registry);
+    }
+
+    /// Whether `auth_tokens` has a row for this registry, by a plain SQLite
+    /// query (no keychain). `None` when the database cannot be read.
+    pub(crate) fn session_row_exists(&self) -> Option<bool> {
+        rusqlite::Connection::open(&self.state.db_path)
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
+                    [&self.registry_url],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .ok()
+            .map(|n| n > 0)
+    }
+
+    /// Forget every credential the daemon holds in memory.
+    pub(crate) fn drop_session_memory(&self) {
+        self.note_token(None);
+        if let Some(r) = self.shared_registry.get() {
+            r.clear_auth();
         }
     }
 
@@ -1922,14 +1955,13 @@ impl SyncController {
     /// reported within the CLI's 15 s `auth/reload` read timeout) closes that
     /// gap in both directions.
     pub(crate) async fn ensure_started(&self) -> bool {
-        // Signed out (the token store was read and holds nothing for this
-        // registry): forget any in-memory token, so neither this start nor
-        // the background retry can bring sync back from it. An unreadable
-        // store (keychain blocked) keeps the hint.
-        if let Ok(rows) = load_all_tokens(&self.state) {
-            if !rows.iter().any(|r| r.registry_url == self.registry_url) {
-                self.note_token(None);
-            }
+        // Signed out (no session row for this registry): forget the
+        // in-memory token and the shared client's bearer, so neither this
+        // start nor the background retry can bring sync back. A plain
+        // SQLite check, no keychain read. An unreadable database keeps
+        // them.
+        if self.session_row_exists() == Some(false) {
+            self.drop_session_memory();
         }
         let mut guard = self.handle.lock().await;
 

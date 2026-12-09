@@ -127,6 +127,15 @@ async fn retry_uses_in_memory_token_and_kick() {
         .create_async()
         .await;
 
+    // The session row exists but its secrets cannot be read (a keychain the
+    // user has not approved): only the in-memory token can start sync.
+    rusqlite::Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [&url],
+        )
+        .unwrap();
     let sc = controller(&url, &state);
     // Long delays: only the kick can start it within the test's lifetime.
     let slow = RetryConfig {
@@ -203,7 +212,8 @@ async fn register_sends_scan_identity() {
 
 /// Signing out while sync runs (the CLI clears the tokens, then sends
 /// `auth/reload`): the daemon stops syncing and forgets its in-memory token,
-/// so neither a reload nor the start retry brings sync back.
+/// so neither a reload nor the start retry brings sync back. The stored
+/// token and the hint differ, so the mocks tell which one was used.
 #[tokio::test]
 async fn reload_after_sign_out_stops_sync_and_forgets_the_token() {
     disable_keychain();
@@ -212,7 +222,7 @@ async fn reload_after_sign_out_stops_sync_and_forgets_the_token() {
     let url = server.url();
     let _register = server
         .mock("POST", "/api/devices/register")
-        .match_header("authorization", "Bearer mem-tok")
+        .match_header("authorization", "Bearer stored-tok")
         .with_status(200)
         .with_header("content-type", "application/json")
         .with_body(r#"{"device_id":"dev-so"}"#)
@@ -221,17 +231,25 @@ async fn reload_after_sign_out_stops_sync_and_forgets_the_token() {
         .await;
     let _sse = server
         .mock("GET", "/api/sync/events")
-        .match_header("authorization", "Bearer mem-tok")
+        .match_header("authorization", "Bearer stored-tok")
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_body("")
         .expect_at_least(1)
         .create_async()
         .await;
+    let other = server
+        .mock("POST", "/api/devices/register")
+        .match_header("authorization", "Bearer old-hint")
+        .with_status(200)
+        .with_body(r#"{"device_id":"nope"}"#)
+        .expect(0)
+        .create_async()
+        .await;
 
-    scenery_core::auth::save_tokens(&state, &url, "mem-tok", "ref").unwrap();
+    scenery_core::auth::save_tokens(&state, &url, "stored-tok", "ref").unwrap();
     let sc = controller(&url, &state);
-    sc.note_token(Some("mem-tok".to_string()));
+    sc.note_token(Some("old-hint".to_string()));
     assert!(sc.ensure_started().await, "signed in: sync starts");
     assert!(sc.is_started());
 
@@ -243,4 +261,78 @@ async fn reload_after_sign_out_stops_sync_and_forgets_the_token() {
         RetryOutcome::Started,
         "the in-memory token must not restart sync"
     );
+    other.assert_async().await;
+}
+
+/// A refresh tick that read the store just before sign-out can hand the old
+/// token back after the reload cleared it. With no session row, the retry
+/// must not start from that hint.
+#[tokio::test]
+async fn late_refresh_tick_cannot_restart_sync_after_sign_out() {
+    disable_keychain();
+    let (state, _tmp) = bootstrap_state();
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let register = server
+        .mock("POST", "/api/devices/register")
+        .with_status(200)
+        .with_body(r#"{"device_id":"nope"}"#)
+        .expect(0)
+        .create_async()
+        .await;
+
+    let sc = controller(&url, &state);
+    assert!(!sc.ensure_started().await);
+    // The late tick re-notes the old token after the reload.
+    sc.note_token(Some("old".to_string()));
+    assert_ne!(sc.retry_start_once().await, RetryOutcome::Started);
+    assert!(!sc.is_started());
+    register.assert_async().await;
+    assert!(
+        sc.token_hint.lock().unwrap().is_none(),
+        "the stale hint is dropped"
+    );
+}
+
+/// A session row whose tokens cannot be loaded (secrets locked, or a device
+/// not yet registered) keeps the hint, so the retry still starts from it.
+#[tokio::test]
+async fn row_with_unloadable_tokens_keeps_the_hint() {
+    disable_keychain();
+    let (state, _tmp) = bootstrap_state();
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let _register = server
+        .mock("POST", "/api/devices/register")
+        .match_header("authorization", "Bearer hint-tok")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"device_id":"dev-h"}"#)
+        .expect_at_least(1)
+        .create_async()
+        .await;
+    let _sse = server
+        .mock("GET", "/api/sync/events")
+        .match_header("authorization", "Bearer hint-tok")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("")
+        .expect_at_least(1)
+        .create_async()
+        .await;
+    // A row with blank secrets: `load_tokens` finds nothing.
+    rusqlite::Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [&url],
+        )
+        .unwrap();
+
+    let sc = controller(&url, &state);
+    sc.note_token(Some("hint-tok".to_string()));
+    // A reload keeps the hint (a row exists), and the retry starts from it.
+    let _ = sc.ensure_started().await;
+    assert!(sc.token_hint.lock().unwrap().is_some());
+    assert_eq!(sc.retry_start_once().await, RetryOutcome::Started);
 }

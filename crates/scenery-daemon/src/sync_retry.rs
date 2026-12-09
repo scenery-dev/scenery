@@ -99,6 +99,13 @@ impl SyncController {
             self.note_token(None);
             return RetryOutcome::Revoked;
         }
+        // A refresh tick that read the store before a sign-out can hand its
+        // token back after the reload cleared it: with no session row, there
+        // is nothing to start from.
+        if self.session_row_exists() == Some(false) {
+            self.drop_session_memory();
+            return RetryOutcome::Failed;
+        }
         let hint = self.token_hint.lock().ok().and_then(|h| h.clone());
         if self.start_locked(guard, hint).await {
             RetryOutcome::Started

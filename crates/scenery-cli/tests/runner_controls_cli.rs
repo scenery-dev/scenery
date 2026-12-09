@@ -23,23 +23,43 @@ fn data_dir(home: &Path) -> PathBuf {
 
 /// A home with a state.db holding one `auth_tokens` row (a refresh token).
 fn signed_in_home(tmp: &Path) -> PathBuf {
+    signed_in_home_to(tmp, &[REGISTRY])
+}
+
+/// The same, signed in to each of `registries`, with a device session
+/// (device_id, device_uuid and a cached identity) shared by them.
+fn signed_in_home_to(tmp: &Path, registries: &[&str]) -> PathBuf {
     let home = tmp.join("home");
     fs::create_dir_all(home.join("Library/Application Support")).unwrap();
     let root = camino::Utf8PathBuf::from_path_buf(data_dir(&home)).unwrap();
     let state = scenery_core::state::AppState::bootstrap_in(root).unwrap();
-    rusqlite::Connection::open(state.db_path.as_std_path())
-        .unwrap()
-        .execute(
-            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, 'acc', 'ref')",
-            [REGISTRY],
+    for r in registries {
+        rusqlite::Connection::open(state.db_path.as_std_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, 'acc', 'ref')",
+                [r],
+            )
+            .unwrap();
+    }
+    state.set_sync_state("device_id", "id-1").unwrap();
+    state.set_sync_state("device_uuid", "uuid-1").unwrap();
+    state
+        .set_sync_state(
+            scenery_core::auth::ACCOUNT_IDENTITY_KEY,
+            "{\"email\":\"a@b.c\"}",
         )
         .unwrap();
     home
 }
 
 fn logout(home: &Path) -> (i32, serde_json::Value) {
+    logout_from(home, REGISTRY)
+}
+
+fn logout_from(home: &Path, registry: &str) -> (i32, serde_json::Value) {
     let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
-        .args(["auth", "logout", "--registry-url", REGISTRY, "--json"])
+        .args(["auth", "logout", "--registry-url", registry, "--json"])
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
@@ -106,8 +126,7 @@ fn logout_json_offline_still_signs_out() {
     assert_eq!(v["daemon_notified"], false);
     assert_eq!(v["registry"], REGISTRY);
     assert_eq!(token_rows(&home), 0);
-    let msg = v["message"].as_str().unwrap();
-    assert!(!msg.contains("127.0.0.1:9 error"), "{msg}");
+    assert_eq!(v["message"], format!("Logged out from {REGISTRY}."));
 
     // A second run: nothing to sign out, still exit 0.
     let (code, v) = logout(&home);
@@ -144,4 +163,84 @@ fn logout_leaves_every_skill_in_place() {
         listing(&data_dir(&home).join("restore-backups")),
         "sign out changed a backup"
     );
+}
+
+const A: &str = "http://127.0.0.1:9";
+const B: &str = "http://127.0.0.1:10";
+
+/// Every device-session key in `sync_state`, as the home holds it now.
+fn device_state(home: &Path) -> Vec<Option<String>> {
+    let c = rusqlite::Connection::open(data_dir(home).join("state.db")).unwrap();
+    [
+        "device_id",
+        "device_uuid",
+        scenery_core::auth::ACCOUNT_IDENTITY_KEY,
+    ]
+    .iter()
+    .map(|k| {
+        c.query_row("SELECT value FROM sync_state WHERE key = ?1", [k], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+    })
+    .collect()
+}
+
+fn registries(home: &Path) -> Vec<String> {
+    let c = rusqlite::Connection::open(data_dir(home).join("state.db")).unwrap();
+    let mut s = c
+        .prepare("SELECT registry_url FROM auth_tokens ORDER BY 1")
+        .unwrap();
+    s.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn logout_of_another_registry_leaves_the_session_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let home = signed_in_home_to(t.path(), &[A]);
+    let before = device_state(&home);
+    assert!(before.iter().all(|v| v.is_some()));
+    let (code, v) = logout_from(&home, B);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["signed_out"], false);
+    assert_eq!(registries(&home), vec![A.to_string()]);
+    assert_eq!(device_state(&home), before, "device session was touched");
+}
+
+#[test]
+fn logout_of_one_of_two_registries_keeps_the_device_session() {
+    let t = tempfile::tempdir().unwrap();
+    let home = signed_in_home_to(t.path(), &[A, B]);
+    let before = device_state(&home);
+    let (code, v) = logout_from(&home, B);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["signed_out"], true);
+    assert_eq!(registries(&home), vec![A.to_string()]);
+    assert_eq!(device_state(&home), before, "device session was touched");
+}
+
+#[test]
+fn logout_of_the_only_registry_clears_the_device_session() {
+    let t = tempfile::tempdir().unwrap();
+    let home = signed_in_home_to(t.path(), &[A]);
+    let (code, v) = logout_from(&home, A);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["signed_out"], true);
+    assert!(registries(&home).is_empty());
+    assert_eq!(device_state(&home), vec![None, None, None]);
+}
+
+#[test]
+fn logout_json_with_unreadable_data_prints_a_report_and_exits_1() {
+    let t = tempfile::tempdir().unwrap();
+    // A HOME that is a file: the data folder cannot be made.
+    let home = t.path().join("home-is-a-file");
+    fs::write(&home, "x").unwrap();
+    let (code, v) = logout(&home);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["signed_out"], false);
+    assert_eq!(v["message"], "Scenery could not read its data on this Mac.");
 }

@@ -1033,7 +1033,7 @@ async fn run(cli: Cli) -> Result<()> {
 
         Command::Auth(AuthCommand::Login { registry_url }) => cmd_auth_login(&registry_url).await,
         Command::Auth(AuthCommand::Logout { registry_url, json }) => {
-            let code = cmd_auth_logout(&registry_url, json).await?;
+            let code = cmd_auth_logout(&registry_url, json, true).await?;
             if code != 0 {
                 std::process::exit(code);
             }
@@ -4539,8 +4539,11 @@ struct SignOutReport {
 }
 
 /// Returns the exit code: 0 (also when not signed in), 1 the tokens could not
-/// be cleared, 2 run as root. Touches no skill, plugin or backup.
-async fn cmd_auth_logout(registry_url: &str, json: bool) -> Result<i32> {
+/// be cleared or read, 2 run as root. Touches no skill, plugin or backup.
+/// `shared_device`: the device session (device id, user id, cached identity)
+/// is not per registry, so `auth logout` clears it only when no session row
+/// is left for any registry; `uninstall` passes `false` and always clears it.
+async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) -> Result<i32> {
     use scenery_core::{
         auth::{clear_tokens, load_tokens},
         state::AppState,
@@ -4575,28 +4578,49 @@ async fn cmd_auth_logout(registry_url: &str, json: bool) -> Result<i32> {
         registry: registry_url.to_string(),
         message: format!("Not signed in to {registry_url}."),
     };
+    let unreadable = |mut r: SignOutReport, e: anyhow::Error| -> Result<i32> {
+        if json {
+            r.message = "Scenery could not read its data on this Mac.".to_string();
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(1)
+        } else {
+            Err(e)
+        }
+    };
 
-    let state = AppState::bootstrap().context("failed to bootstrap state")?;
+    let state = match AppState::bootstrap().context("failed to bootstrap state") {
+        Ok(s) => s,
+        Err(e) => return unreadable(report, e),
+    };
+    let rows = |sql: &str, arg: &[&str]| -> i64 {
+        rusqlite::Connection::open(&state.db_path)
+            .and_then(|c| c.query_row(sql, rusqlite::params_from_iter(arg), |r| r.get::<_, i64>(0)))
+            .unwrap_or(0)
+    };
     // Signed in is what `status` reports: a session row (even one whose
     // secrets are gone), or secrets that load.
-    let has_row = rusqlite::Connection::open(&state.db_path)
-        .and_then(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
-                [registry_url],
-                |r| r.get::<_, i64>(0),
-            )
-        })
-        .map(|n| n > 0)
-        .unwrap_or(false);
-    let has_tokens = load_tokens(&state, registry_url)
-        .context("failed to load auth tokens")?
-        .is_some();
-    if !has_row && !has_tokens {
-        // Leftover device state is still dropped, as logout always did.
+    let has_row = rows(
+        "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
+        &[registry_url],
+    ) > 0;
+    let has_tokens = match load_tokens(&state, registry_url).context("failed to load auth tokens") {
+        Ok(t) => t.is_some(),
+        Err(e) => return unreadable(report, e),
+    };
+    // Whether the device session may be cleared: always for the legacy
+    // callers, else only when another registry still holds a session.
+    let clear_device = |state: &AppState| {
+        if shared_device && rows("SELECT COUNT(*) FROM auth_tokens", &[]) > 0 {
+            return;
+        }
         if let Err(e) = state.clear_device_session() {
             eprintln!("warning: failed to clear local device/session state: {e:#}");
         }
+    };
+    if !has_row && !has_tokens {
+        // Leftover device state is dropped unless another registry is
+        // still signed in on this Mac.
+        clear_device(&state);
         print(&report)?;
         return Ok(0);
     }
@@ -4614,9 +4638,7 @@ async fn cmd_auth_logout(registry_url: &str, json: bool) -> Result<i32> {
     // user's binding. Best-effort: the tokens are already cleared above,
     // which is the primary goal of `logout`, so a failure here is reported
     // but not fatal.
-    if let Err(e) = state.clear_device_session() {
-        eprintln!("warning: failed to clear local device/session state: {e:#}");
-    }
+    clear_device(&state);
     // Tell a running daemon, so it stops syncing from the token it holds.
     let socket_path = state.socket_path();
     report.daemon_notified =
