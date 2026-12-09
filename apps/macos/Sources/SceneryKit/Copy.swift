@@ -39,6 +39,7 @@ public enum CopyKey: String, CaseIterable {
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
+    case settingsAboutTitle, settingsAppVersion, settingsRunnerVersion
     // What Scenery did, on an item's page
     case detailSceneryLabel, detailNoteManaged, detailNoteTurnedOff, detailNoteNeedsChoice
     case enableFailingTitleOne, enableFailingTitleMany, enableFailingBodyOne, enableFailingBodyMany
@@ -261,6 +262,9 @@ public enum Copy {
             return "Teams adds sync across your team, IT review and a gateway for MCP servers."
         case .settingsReportTitle: return "Report"
         case .settingsReportBody: return "A one-page report of what the basic check found on this Mac."
+        case .settingsAboutTitle: return "About"
+        case .settingsAppVersion: return "App version"
+        case .settingsRunnerVersion: return "Runner version"
         case .teamsLockHelp: return "A Scenery Teams and Enterprise feature. Contact us for details."
         case .detailSceneryLabel: return "Scenery"
         case .detailNoteManaged: return "Scenery manages this skill. The original is backed up."

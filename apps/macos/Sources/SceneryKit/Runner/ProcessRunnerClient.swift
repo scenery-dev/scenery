@@ -4,6 +4,7 @@ import Foundation
 /// is passed through unchanged (`HOME` included) plus
 /// `SCENERY_REGISTRY_URL`, and only output with `"schema": 1` is read.
 public struct ProcessRunnerClient: RunnerClient, MarketClient {
+    static let versionTimeout: TimeInterval = 10
     static let inventoryTimeout: TimeInterval = 120
     static let localTimeout: TimeInterval = 300
     /// `market add` and `market refresh` download a repository.
@@ -35,6 +36,15 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         if out.exitCode == 2 { throw RunnerError.rootRefused }
         let inventory = try decode(Inventory.self, out)
         return InventorySnapshot(inventory: inventory, raw: out.stdout)
+    }
+
+    public func runnerVersion() async -> String? {
+        guard let out = try? await executor.run(
+            helper, ["--version"], environment: environment, timeout: Self.versionTimeout),
+            !out.terminatedBySignal, out.exitCode == 0,
+            let text = String(data: out.stdout, encoding: .utf8)
+        else { return nil }
+        return AboutInfo.runnerVersion(fromOutput: text)
     }
 
     public func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult {

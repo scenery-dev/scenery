@@ -66,6 +66,21 @@ struct SettingsView: View {
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))
                     .disabled(busy || model.isSubmittingLead)
             }
+            section(.settingsAboutTitle) {
+                aboutRow(.settingsAppVersion, AboutInfo.appVersion)
+                if let runner = model.runnerVersion {
+                    aboutRow(.settingsRunnerVersion, runner)
+                }
+            }
+        }
+        .task { await model.loadRunnerVersion() }
+    }
+
+    private func aboutRow(_ label: CopyKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Copy.text(label)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+            Text(value).font(Theme.Font.mono).foregroundColor(Theme.text)
+                .textSelection(.enabled)
         }
     }
 

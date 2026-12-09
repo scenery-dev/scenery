@@ -199,6 +199,19 @@ public final class AppModel: ObservableObject {
 
     @Published public private(set) var isSubmittingLead = false
 
+    /// The bundled runner's version for the Settings About section (nil until read, or when it cannot be).
+    @Published public private(set) var runnerVersion: String?
+    private var runnerVersionRequested = false
+
+    /// Reads the runner's version once, off the main thread; later calls do nothing.
+    public func loadRunnerVersion() async {
+        guard !runnerVersionRequested else { return }
+        runnerVersionRequested = true
+        let runner = self.runner
+        let version = await Task.detached { await runner.runnerVersion() }.value
+        runnerVersion = version
+    }
+
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 registry: URL = AppConfig.defaultRegistry,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,

@@ -53,4 +53,10 @@ public protocol RunnerClient: Sendable {
     func enable(_ ids: [String]) async throws -> LocalCommandResult
     func remove(_ ids: [String]) async throws -> LocalCommandResult
     func restore() async throws -> LocalCommandResult
+    /// The bundled runner's version ("2.8.3"); nil when it cannot be read.
+    func runnerVersion() async -> String?
+}
+
+public extension RunnerClient {
+    func runnerVersion() async -> String? { nil }
 }

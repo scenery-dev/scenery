@@ -39,7 +39,10 @@ export COPYFILE_DISABLE=1
 APP=dist/Scenery.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-sed "s/@VERSION@/$VERSION/g" apps/macos/Resources/Info.plist.in >"$APP/Contents/Info.plist"
+# The short commit the app is built from, shown in Settings > About.
+COMMIT=$(git rev-parse --short=7 HEAD 2>/dev/null || true)
+if [ -n "$COMMIT" ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then COMMIT="$COMMIT-dirty"; fi
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@COMMIT@/$COMMIT/g" apps/macos/Resources/Info.plist.in >"$APP/Contents/Info.plist"
 cp "$APP_BIN" "$APP/Contents/MacOS/SceneryApp"
 cp target/release/scenery "$APP/Contents/MacOS/scenery"
 cp apps/macos/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
