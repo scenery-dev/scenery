@@ -195,6 +195,48 @@ pub(crate) fn install_kind(
     own_agent_installed(home, xdg_config_home).then_some(InstallKind::UserAgent)
 }
 
+/// The agent file behind `kind` (for `scenery doctor` to name). Files only;
+/// `None` when the file cannot be found (it was just removed).
+pub(crate) fn install_agent_path(
+    kind: InstallKind,
+    home: &Path,
+    system_plist: &Path,
+    xdg_config_home: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    if kind == InstallKind::Pkg {
+        return Some(system_plist.to_path_buf());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = xdg_config_home;
+        let dir = home.join("Library").join("LaunchAgents");
+        let names: Vec<&str> = match kind {
+            InstallKind::Brew => super::macos::BREW_PLIST_FILENAMES.to_vec(),
+            _ => vec![super::macos::PLIST_FILENAME],
+        };
+        names.iter().map(|n| dir.join(n)).find(|p| p.exists())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use super::linux::{BREW_SERVICE_NAME, DESKTOP_FILENAME, SERVICE_NAME};
+        let files = if kind == InstallKind::Brew {
+            linux_agent_files(home, xdg_config_home, &[BREW_SERVICE_NAME], "")
+        } else {
+            linux_agent_files(home, xdg_config_home, &[SERVICE_NAME], DESKTOP_FILENAME)
+        };
+        files.into_iter().find(|p| {
+            p.exists()
+                && (kind != InstallKind::Brew
+                    || p.file_name().is_some_and(|n| n == BREW_SERVICE_NAME))
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (home, xdg_config_home);
+        None
+    }
+}
+
 /// Every file whose presence means a Linux agent is installed: the systemd
 /// user units and the XDG autostart entry, under `home/.config` and, when set
 /// and absolute, `$XDG_CONFIG_HOME` (which `dirs::config_dir()` honors at

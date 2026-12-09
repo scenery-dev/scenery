@@ -411,6 +411,55 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
     assert_eq!(v["removed"], false);
     assert_eq!(v["presence"], "full_runner");
+
+    // `doctor --json` on a signed-in Mac whose daemon is stopped, whose
+    // server cannot be reached and whose last daemon was another version.
+    let controls = new_home(tmp_path, "controls");
+    write(
+        &controls.join("Library/LaunchAgents/dev.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    let state = runner_state(&controls);
+    sign_in(&state, "https://dev.scenery.dev", true);
+    rusqlite::Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute_batch("INSERT INTO meta (key, value) VALUES ('daemon_version', '0.0.1');")
+        .unwrap();
+    drop(state);
+    let v = rec.capture(
+        &controls,
+        "doctor-signed-in.json",
+        &["doctor", "--registry-url", "http://127.0.0.1:9", "--json"],
+        0,
+    );
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "doctor");
+    let check = |id: &str| -> Value {
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap_or_else(|| panic!("no check {id}: {v}"))
+            .clone()
+    };
+    assert_eq!(check("daemon_running")["status"], "fail");
+    assert_eq!(check("server_reachable")["status"], "fail");
+    assert!(
+        check("server_reachable")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("could not connect"),
+        "{v}"
+    );
+    assert_eq!(check("version_match")["status"], "warn");
+    assert!(
+        check("service_installed")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("~/Library/LaunchAgents/dev.scenery.agent.plist"),
+        "{v}"
+    );
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg
@@ -1770,6 +1819,7 @@ fn app_fixtures_match_the_runner() {
         want.as_array_mut().unwrap().retain(|e| {
             let file = e["file"].as_str().unwrap_or_default();
             !file.starts_with("status-")
+                && !file.starts_with("doctor-")
                 && !file.starts_with("remove-agent-")
                 && !file.starts_with("market-")
                 && file != "inventory-market.json"

@@ -186,6 +186,16 @@
   },
   {
     "argv": [
+      "doctor",
+      "--registry-url",
+      "http://127.0.0.1:9",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "doctor-signed-in.json"
+  },
+  {
+    "argv": [
       "market",
       "list",
       "--json"

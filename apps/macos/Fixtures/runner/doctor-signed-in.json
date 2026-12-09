@@ -1,0 +1,88 @@
+{
+  "checks": [
+    {
+      "detail": "not running",
+      "id": "daemon_running",
+      "status": "fail"
+    },
+    {
+      "detail": "per-user agent at ~/Library/LaunchAgents/dev.scenery.agent.plist",
+      "id": "service_installed",
+      "status": "ok"
+    },
+    {
+      "detail": "signed in to https://dev.scenery.dev",
+      "id": "signed_in",
+      "status": "ok"
+    },
+    {
+      "detail": "allowed",
+      "id": "device_active",
+      "status": "ok"
+    },
+    {
+      "detail": "could not connect",
+      "id": "server_reachable",
+      "status": "fail"
+    },
+    {
+      "detail": "could not connect",
+      "id": "scan_service",
+      "status": "warn"
+    },
+    {
+      "detail": "not registered; run `scenery auth login` to enable sync",
+      "id": "live_updates",
+      "status": "warn"
+    },
+    {
+      "detail": "never",
+      "id": "last_sync",
+      "status": "warn"
+    },
+    {
+      "detail": "0 installed, 0 deactivated, 0 errors",
+      "id": "tools_in_sync",
+      "status": "ok"
+    },
+    {
+      "detail": "none",
+      "id": "skills_held",
+      "status": "ok"
+    },
+    {
+      "detail": "waiting for the server; 0 skill(s) converted, 0 tracked in place",
+      "id": "auto_manage",
+      "status": "warn"
+    },
+    {
+      "detail": "0 pending",
+      "id": "upload_queue",
+      "status": "ok"
+    },
+    {
+      "detail": "not running",
+      "id": "sign_in_helper",
+      "status": "warn"
+    },
+    {
+      "detail": "running 0.0.1",
+      "id": "version_match",
+      "status": "warn"
+    },
+    {
+      "detail": "present",
+      "id": "state_db",
+      "status": "ok"
+    },
+    {
+      "detail": "none",
+      "id": "restore_backups",
+      "status": "ok"
+    }
+  ],
+  "command": "doctor",
+  "registry": "http://127.0.0.1:9",
+  "runner_version": "0.0.0-fixture",
+  "schema": 1
+}

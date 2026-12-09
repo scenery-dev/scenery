@@ -30,11 +30,12 @@ fn doctor_parses() {
     // re-set the var.
     unsafe { std::env::remove_var("SCENERY_REGISTRY_URL") };
     match parse(&["doctor"]).command {
-        Command::Doctor { registry_url } => {
+        Command::Doctor { registry_url, json } => {
             assert!(
                 registry_url.is_none(),
                 "expected None, got {registry_url:?}"
             );
+            assert!(!json);
         }
         other => panic!("expected Doctor, got {other:?}"),
     }
@@ -44,9 +45,19 @@ fn doctor_parses() {
 fn doctor_with_registry_url_parses() {
     use super::Command;
     match parse(&["doctor", "--registry-url", "http://localhost:8000"]).command {
-        Command::Doctor { registry_url } => {
+        Command::Doctor { registry_url, json } => {
             assert_eq!(registry_url.as_deref(), Some("http://localhost:8000"));
+            assert!(!json);
         }
+        other => panic!("expected Doctor, got {other:?}"),
+    }
+}
+
+#[test]
+fn doctor_json_flag_parses() {
+    use super::Command;
+    match parse(&["doctor", "--json"]).command {
+        Command::Doctor { json, .. } => assert!(json),
         other => panic!("expected Doctor, got {other:?}"),
     }
 }
@@ -983,140 +994,4 @@ async fn skill_convert_produces_a_skill_md_that_passes_validation() {
         "converted SKILL.md failed validation: {:#?}",
         report.checks
     );
-}
-
-// ── M8 doctor: lsof output parsing ─────────────────────────────────────────
-
-#[test]
-fn parse_lsof_output_command_name_reads_first_data_row() {
-    let stdout = "COMMAND   PID  USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n\
-                  Claude    1234 adam   42u  IPv4 0x...      0t0  TCP 127.0.0.1:39150 (LISTEN)\n";
-    assert_eq!(
-        super::parse_lsof_output_command_name(stdout),
-        Some("Claude".to_string())
-    );
-}
-
-#[test]
-fn parse_lsof_output_command_name_none_for_header_only_output() {
-    let stdout = "COMMAND   PID  USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n";
-    assert_eq!(super::parse_lsof_output_command_name(stdout), None);
-}
-
-#[test]
-fn parse_lsof_output_command_name_none_for_empty_output() {
-    assert_eq!(super::parse_lsof_output_command_name(""), None);
-}
-
-// ── doctor: auto-manage block ─────────────────────────────────────────────────
-
-#[test]
-fn doctor_lists_held_and_blocked_skills_tracked_counts_and_backup_size() {
-    use scenery_core::state::{AppState, AutoManagePolicy};
-    use scenery_daemon::managed_paths::auto_manage::{record_attempt, AttemptStatus};
-
-    let tmp = tempfile::tempdir().unwrap();
-    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
-    let state = AppState::bootstrap_in(root).unwrap();
-
-    let lines = super::auto_manage_status_lines(&state);
-    assert!(lines[0].contains("waiting for the backend"), "{lines:?}");
-
-    state
-        .cache_auto_manage_policy(&AutoManagePolicy {
-            auto_manage_skills: true,
-            auto_submit_mcp: true,
-        })
-        .unwrap();
-    record_attempt(
-        &state,
-        "leaky",
-        "/h/.agents/skills/leaky",
-        "h",
-        AttemptStatus::Held,
-        Some("secrets_detected"),
-    );
-    record_attempt(
-        &state,
-        "bad",
-        "/h/.agents/skills/bad",
-        "h",
-        AttemptStatus::Blocked,
-        Some("scan_rejected"),
-    );
-    record_attempt(
-        &state,
-        "fine",
-        "/h/.agents/skills/fine",
-        "h",
-        AttemptStatus::Managed,
-        None,
-    );
-    let backups = state.root_dir.join("restore-backups/t1/adopted/x");
-    std::fs::create_dir_all(backups.as_std_path()).unwrap();
-    std::fs::write(backups.join("SKILL.md").as_std_path(), vec![b'x'; 2048]).unwrap();
-
-    let text = super::auto_manage_status_lines(&state).join("\n");
-    assert!(text.contains("Auto-manage:     on"), "{text}");
-    assert!(
-        text.contains("HELD (not uploaded, not changed): leaky"),
-        "{text}"
-    );
-    assert!(text.contains("secrets_detected"), "{text}");
-    assert!(
-        text.contains("BLOCKED by the backend (not changed): bad"),
-        "{text}"
-    );
-    assert!(text.contains("scan_rejected"), "{text}");
-    assert!(
-        !text.contains("fine at"),
-        "managed skills are not listed as problems: {text}"
-    );
-    assert!(text.contains("Restore backups:"), "{text}");
-}
-
-#[test]
-fn doctor_lists_handed_over_skills_whose_folder_is_gone() {
-    use scenery_core::local_state::{self, LocalItem, STATE_SYNCED};
-    use scenery_core::state::AppState;
-
-    let _lock = crate::HOME_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    std::fs::create_dir_all(home.join(".agents/skills/here")).unwrap();
-    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
-    let state = AppState::bootstrap_in(root).unwrap();
-    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
-    for slug in ["gone", "here"] {
-        local_state::upsert(
-            &conn,
-            &LocalItem {
-                id: format!("skill:shared:{slug}"),
-                kind: "skill".into(),
-                slug: slug.into(),
-                state: STATE_SYNCED.into(),
-                canonical_path: Some(
-                    home.join(".agents/skills")
-                        .join(slug)
-                        .to_string_lossy()
-                        .to_string(),
-                ),
-                original_paths: vec![],
-                prev_value: None,
-                changed_at: "2026-12-01T00:00:00Z".into(),
-            },
-        )
-        .unwrap();
-    }
-    let prev = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-    let text = super::auto_manage_status_lines(&state).join("\n");
-    match prev {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
-    assert!(text.contains("deleted on this Mac: gone"), "{text}");
-    assert!(!text.contains("deleted on this Mac: here"), "{text}");
 }

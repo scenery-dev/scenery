@@ -352,7 +352,7 @@ fn daemon_running(socket: &Path) -> bool {
     }
 }
 
-fn mask_home(home: &Path, text: &str) -> String {
+pub(crate) fn mask_home(home: &Path, text: &str) -> String {
     let h = home.display().to_string();
     if h.is_empty() || h == "/" {
         text.to_string()
