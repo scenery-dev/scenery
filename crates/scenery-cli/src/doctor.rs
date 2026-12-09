@@ -399,6 +399,23 @@ pub(crate) struct Db {
     conn: rusqlite::Connection,
 }
 
+/// A table or column an older database lacks. SQLite reports it as a plain
+/// SQLITE_ERROR; rusqlite exposes no finer code, so the message is the only
+/// thing that tells it from other SQL errors.
+fn is_missing_schema(e: &rusqlite::Error) -> bool {
+    let says_missing =
+        |msg: &str| msg.starts_with("no such table") || msg.starts_with("no such column");
+    match e {
+        rusqlite::Error::SqliteFailure(f, Some(msg)) => {
+            f.code == rusqlite::ErrorCode::Unknown && says_missing(msg)
+        }
+        rusqlite::Error::SqlInputError { error, msg, .. } => {
+            error.code == rusqlite::ErrorCode::Unknown && says_missing(msg)
+        }
+        _ => false,
+    }
+}
+
 fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(
         e,
@@ -452,12 +469,7 @@ impl Db {
         match f(&self.conn) {
             Ok(v) => Ok(Some(v)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e)
-                if e.to_string().contains("no such table")
-                    || e.to_string().contains("no such column") =>
-            {
-                Ok(None)
-            }
+            Err(e) if is_missing_schema(&e) => Ok(None),
             Err(_) => Err(()),
         }
     }
@@ -866,12 +878,33 @@ pub(crate) async fn collect_with(
     root: Option<&camino::Utf8Path>,
     busy: std::time::Duration,
 ) -> DoctorReport {
-    let bundled = env!("CARGO_PKG_VERSION");
-    let home_path = home.map(Path::to_path_buf).unwrap_or_default();
-    let socket = root.map(scenery_core::state::socket_path_in);
+    collect_hooked(registry, home, root, busy, &|| {}).await
+}
+
+/// The checks that read `state.db`, all taken in one read transaction.
+struct DbChecks {
+    signed_in: Check,
+    device_active: Check,
+    live_updates: Check,
+    last_sync: Check,
+    tools_in_sync: Check,
+    skills_held: Check,
+    auto_manage: Check,
+    upload_queue: Check,
+    state_db: Check,
+    running_version: Option<String>,
+}
+
+/// Reads everything `state.db` holds in one read transaction, then closes
+/// it: the database is never held across a slow probe.
+fn read_db_checks(
+    root: Option<&camino::Utf8Path>,
+    home: Option<&Path>,
+    busy: std::time::Duration,
+) -> DbChecks {
+    let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
     let db = root.map(|r| Db::open_with(r, busy));
     let db_ok = db.as_ref().and_then(|d| d.as_ref().ok());
-    let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
     // A check that reads state.db: fails when there is no database, and
     // only warns when there is one that is locked right now.
     let with_db = |id: &'static str, f: &dyn Fn(&Db) -> Check| match (&db, db_ok) {
@@ -879,9 +912,49 @@ pub(crate) async fn collect_with(
         (Some(Err(OpenErr::Busy)), _) => unreadable(id),
         _ => fail_folder(id),
     };
+    DbChecks {
+        signed_in: with_db("signed_in", &signed_in_check),
+        device_active: with_db("device_active", &device_active_check),
+        live_updates: with_db("live_updates", &query_sync_status),
+        last_sync: with_db("last_sync", &query_last_sync_time),
+        tools_in_sync: with_db("tools_in_sync", &query_reconcile_status),
+        skills_held: with_db("skills_held", &|d| held_skills_check(d, home)),
+        auto_manage: with_db("auto_manage", &auto_manage_check),
+        upload_queue: with_db("upload_queue", &query_audit_queue_depth),
+        state_db: match &db {
+            Some(Ok(_)) => check("state_db", CheckStatus::Ok, "present"),
+            Some(Err(OpenErr::Missing)) => check("state_db", CheckStatus::Fail, "missing"),
+            Some(Err(OpenErr::Busy)) => unreadable("state_db"),
+            Some(Err(OpenErr::Bad(why))) => check(
+                "state_db",
+                CheckStatus::Fail,
+                format!("could not be read ({why})"),
+            ),
+            None => fail_folder("state_db"),
+        },
+        running_version: db_ok.and_then(|d| d.meta("daemon_version").ok().flatten()),
+    }
+    // `db` drops here: the read transaction ends and the file is closed.
+}
 
-    let mut checks: Vec<Check> = Vec::new();
-    checks.push(match &socket {
+/// [`collect_with`] that calls `before_probes` once the database is closed
+/// and before the first socket, network or port probe (a test seam).
+pub(crate) async fn collect_hooked(
+    registry: &str,
+    home: Option<&Path>,
+    root: Option<&camino::Utf8Path>,
+    busy: std::time::Duration,
+    before_probes: &dyn Fn(),
+) -> DoctorReport {
+    let bundled = env!("CARGO_PKG_VERSION");
+    let home_path = home.map(Path::to_path_buf).unwrap_or_default();
+    let socket = root.map(scenery_core::state::socket_path_in);
+    let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
+
+    let d = read_db_checks(root, home, busy);
+    before_probes();
+
+    let daemon = match &socket {
         Some(s) => {
             let probe = probe_daemon_socket(s.as_str()).await;
             if probe == "running" {
@@ -891,25 +964,16 @@ pub(crate) async fn collect_with(
             }
         }
         None => fail_folder("daemon_running"),
-    });
-    checks.push(service_installed_check(&home_path));
-    checks.push(with_db("signed_in", &signed_in_check));
-    checks.push(with_db("device_active", &device_active_check));
-    checks.push(match probe_registry(registry).await {
+    };
+    let server = match probe_registry(registry).await {
         Ok(()) => check("server_reachable", CheckStatus::Ok, "reachable"),
         Err(why) => check("server_reachable", CheckStatus::Fail, why),
-    });
-    checks.push(match probe_scan_endpoint(registry).await {
+    };
+    let scan = match probe_scan_endpoint(registry).await {
         Ok(()) => check("scan_service", CheckStatus::Ok, "reachable"),
         Err(why) => check("scan_service", CheckStatus::Warn, why),
-    });
-    checks.push(with_db("live_updates", &query_sync_status));
-    checks.push(with_db("last_sync", &query_last_sync_time));
-    checks.push(with_db("tools_in_sync", &query_reconcile_status));
-    checks.push(with_db("skills_held", &|d| held_skills_check(d, home)));
-    checks.push(with_db("auto_manage", &auto_manage_check));
-    checks.push(with_db("upload_queue", &query_audit_queue_depth));
-    checks.push(match &socket {
+    };
+    let helper = match &socket {
         Some(s) => {
             let status = probe_oauth_listener_port(s.as_str()).await;
             let ok = status.starts_with("running");
@@ -924,21 +988,26 @@ pub(crate) async fn collect_with(
             )
         }
         None => fail_folder("sign_in_helper"),
-    });
-    let running = db_ok.and_then(|d| d.meta("daemon_version").ok().flatten());
-    checks.push(version_check(bundled, running.as_deref()));
+    };
+
+    let mut checks: Vec<Check> = vec![
+        daemon,
+        service_installed_check(&home_path),
+        d.signed_in,
+        d.device_active,
+        server,
+        scan,
+        d.live_updates,
+        d.last_sync,
+        d.tools_in_sync,
+        d.skills_held,
+        d.auto_manage,
+        d.upload_queue,
+        helper,
+        version_check(bundled, d.running_version.as_deref()),
+    ];
     checks.extend(claude_code_checks(&home_path));
-    checks.push(match &db {
-        Some(Ok(_)) => check("state_db", CheckStatus::Ok, "present"),
-        Some(Err(OpenErr::Missing)) => check("state_db", CheckStatus::Fail, "missing"),
-        Some(Err(OpenErr::Busy)) => unreadable("state_db"),
-        Some(Err(OpenErr::Bad(why))) => check(
-            "state_db",
-            CheckStatus::Fail,
-            format!("could not be read ({why})"),
-        ),
-        None => fail_folder("state_db"),
-    });
+    checks.push(d.state_db);
     checks.push(match root {
         Some(r) if r.is_dir() => restore_backups_check(r, &home_path),
         _ => fail_folder("restore_backups"),

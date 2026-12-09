@@ -551,3 +551,56 @@ fn the_daemon_probe_says_the_same_whatever_the_path_length() {
         "not running"
     );
 }
+
+#[test]
+fn the_database_is_released_before_the_slow_probes() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+
+    let outcome = std::cell::RefCell::new(None);
+    let hook = || {
+        // What a daemon commit needs while doctor probes the network.
+        let other = rusqlite::Connection::open(&state.db_path).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let got = other.execute_batch("BEGIN EXCLUSIVE");
+        let _ = other.execute_batch("ROLLBACK");
+        *outcome.borrow_mut() = Some(got.map_err(|e| e.to_string()));
+    };
+    let r = block_on(collect_hooked(
+        DEAD,
+        Some(&home),
+        Some(&root),
+        std::time::Duration::from_millis(50),
+        &hook,
+    ));
+    assert_eq!(
+        *outcome.borrow(),
+        Some(Ok(())),
+        "doctor still held state.db when the probes started"
+    );
+    // The checks read before the release are all there.
+    assert_eq!(get(&r, "signed_in").status, CheckStatus::Fail);
+    assert_eq!(get(&r, "state_db").status, CheckStatus::Ok);
+}
+
+#[test]
+fn a_missing_table_is_told_from_a_failed_read_by_its_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = rusqlite::Connection::open(tmp.path().join("x.db")).unwrap();
+    let e = c
+        .query_row("SELECT 1 FROM nope", [], |r| r.get::<_, i64>(0))
+        .unwrap_err();
+    assert!(is_missing_schema(&e), "{e}");
+    let e = c
+        .query_row("SELECT nope FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+        .unwrap_err();
+    assert!(is_missing_schema(&e), "{e}");
+    let busy =
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None);
+    assert!(!is_missing_schema(&busy));
+}
