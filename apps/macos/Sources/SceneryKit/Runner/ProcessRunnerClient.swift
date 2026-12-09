@@ -7,6 +7,10 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     static let versionTimeout: TimeInterval = 10
     static let inventoryTimeout: TimeInterval = 120
     static let localTimeout: TimeInterval = 300
+    static let doctorTimeout: TimeInterval = 60
+    static let syncStatusTimeout: TimeInterval = 30
+    static let restartTimeout: TimeInterval = 60
+    static let signOutTimeout: TimeInterval = 60
     /// `market add` and `market refresh` download a repository.
     static let marketFetchTimeout: TimeInterval = 600
 
@@ -90,6 +94,49 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         let report = try decode(LocalReport.self, out)
         guard (0...3).contains(out.exitCode) else { throw unreadable(out) }
         return LocalCommandResult(report: report, exitCode: out.exitCode)
+    }
+
+    // MARK: Runner controls
+
+    public func doctor(registry: String?) async throws -> DoctorReport {
+        let args = ["doctor"] + (registry.map { ["--registry-url", $0] } ?? []) + ["--json"]
+        let out = try await executor.run(helper, args, environment: environment, timeout: Self.doctorTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 { throw RunnerError.rootRefused }
+        guard out.exitCode == 0 else { throw unreadable(out) }
+        return try decode(DoctorReport.self, out)
+    }
+
+    /// Exit 1 with a plain message on stderr (no JSON) when its data is
+    /// missing or locked: reported as unreadable output.
+    public func syncStatus() async throws -> SyncStatusReport {
+        let out = try await executor.run(
+            helper, ["sync", "status", "--json"], environment: environment, timeout: Self.syncStatusTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 { throw RunnerError.rootRefused }
+        guard out.exitCode == 0 else { throw unreadable(out) }
+        return try decode(SyncStatusReport.self, out)
+    }
+
+    public func restartRunner() async throws -> RestartResult {
+        let out = try await executor.run(
+            helper, ["daemon", "restart", "--json"], environment: environment, timeout: Self.restartTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        guard (0...2).contains(out.exitCode) else { throw unreadable(out) }
+        var result = try decode(RestartResult.self, out)
+        result.exitCode = out.exitCode
+        return result
+    }
+
+    public func signOut(registry: String?) async throws -> SignOutResult {
+        let args = ["auth", "logout"] + (registry.map { ["--registry-url", $0] } ?? []) + ["--json"]
+        let out = try await executor.run(helper, args, environment: environment, timeout: Self.signOutTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 { throw RunnerError.rootRefused }
+        guard (0...1).contains(out.exitCode) else { throw unreadable(out) }
+        var result = try decode(SignOutResult.self, out)
+        result.exitCode = out.exitCode
+        return result
     }
 
     // MARK: Market

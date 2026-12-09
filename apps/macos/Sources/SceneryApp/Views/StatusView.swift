@@ -60,14 +60,11 @@ struct StatusView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .scnNotice(tone: .blue)
             }
-            ForEach([p.sync, p.managed, p.lastSync].compactMap { $0 }, id: \.self) { line in
+            ForEach([p.managed].compactMap { $0 }, id: \.self) { line in
                 Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
             }
             if let backups = p.backups {
                 Text(backups).font(Theme.Font.mono).foregroundColor(Theme.textMuted).textSelection(.enabled)
-            }
-            if let registry = p.registry {
-                Text(registry).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
             }
         }
     }

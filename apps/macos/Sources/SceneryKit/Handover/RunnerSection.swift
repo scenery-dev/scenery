@@ -1,0 +1,153 @@
+import Foundation
+
+public struct RunnerRow: Equatable {
+    public let label: String
+    public let value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+/// The Settings "Runner" section's lines and which buttons it offers, from
+/// what `scenery status --json` reported. A value the runner did not give is
+/// not shown.
+public struct RunnerSectionPresentation: Equatable {
+    public let rows: [RunnerRow]
+    /// Set when the status was guessed from files and nothing but the install is known.
+    public let detailsUnknown: String?
+    public let restartVisible: Bool
+    /// Homebrew runs the runner: shown instead of a Restart button.
+    public let brewRestartCommand: String?
+    public let signOutVisible: Bool
+
+    public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date) -> RunnerSectionPresentation {
+        var rows: [RunnerRow] = []
+        if s.detailsKnown {
+            rows.append(RunnerRow(label: Copy.text(.runnerRowState),
+                                  value: Copy.text(s.daemonRunning ? .runnerStateRunning : .runnerStateStopped)))
+            rows.append(RunnerRow(label: Copy.text(.runnerRowAccount), value: StatusPresentation.accountText(s)))
+            if let registry = s.registry, !registry.isEmpty {
+                rows.append(RunnerRow(label: Copy.text(.runnerRowServer), value: registry))
+            }
+            rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now)))
+            rows.append(RunnerRow(label: Copy.text(.runnerRowVersion),
+                                  value: s.daemonVersion.flatMap { $0.isEmpty ? nil : $0 } ?? Copy.text(.runnerVersionUnknown)))
+        }
+        if let installed = installedBy(s.installKind, appInstalledAgent: appInstalledAgent) {
+            rows.append(RunnerRow(label: Copy.text(.runnerRowInstalledBy), value: installed))
+        }
+        if s.detailsKnown, let n = toolErrors, n > 0 {
+            rows.append(RunnerRow(label: Copy.text(.runnerRowToolErrors), value: String(n)))
+        }
+        return RunnerSectionPresentation(
+            rows: rows,
+            detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
+            restartVisible: s.installKind == .userAgent || s.installKind == .pkg,
+            brewRestartCommand: s.installKind == .brew ? Copy.text(.runnerBrewRestartCommand) : nil,
+            signOutVisible: s.detailsKnown && s.signedIn)
+    }
+
+    private static func lastSyncText(_ raw: String?, now: Date) -> String {
+        guard let raw, let date = RunnerJSON.parseDate(raw) else { return Copy.text(.runnerLastSyncNever) }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f.localizedString(for: date, relativeTo: now)
+    }
+
+    private static func installedBy(_ kind: InstallKind?, appInstalledAgent: Bool) -> String? {
+        switch kind {
+        case .userAgent: return Copy.text(appInstalledAgent ? .runnerInstalledApp : .runnerInstalledCommand)
+        case .pkg: return Copy.text(.runnerInstalledPkg)
+        case .brew: return Copy.text(.runnerInstalledBrew)
+        case .unknown, .none: return nil
+        }
+    }
+}
+
+public struct CheckRow: Equatable {
+    public let label: String
+    public let status: DoctorStatus
+    public let detail: String?
+
+    public init(label: String, status: DoctorStatus, detail: String?) {
+        self.label = label
+        self.status = status
+        self.detail = detail
+    }
+}
+
+public enum DoctorPresentation {
+    /// One row per check the runner reported, in its order. A check this app
+    /// has no label for shows its detail as the label.
+    public static func rows(_ r: DoctorReport) -> [CheckRow] {
+        r.checks.map { c in
+            guard let label = label(for: c.id) else { return CheckRow(label: c.detail, status: c.status, detail: nil) }
+            return CheckRow(label: label, status: c.status, detail: c.detail)
+        }
+    }
+
+    public static func label(for id: String) -> String? {
+        let key: CopyKey
+        switch id {
+        case "daemon_running": key = .checkDaemonRunning
+        case "service_installed": key = .checkServiceInstalled
+        case "signed_in": key = .checkSignedIn
+        case "device_active": key = .checkDeviceActive
+        case "server_reachable": key = .checkServerReachable
+        case "scan_service": key = .checkScanService
+        case "live_updates": key = .checkLiveUpdates
+        case "last_sync": key = .checkLastSync
+        case "tools_in_sync": key = .checkToolsInSync
+        case "skills_held": key = .checkSkillsHeld
+        case "auto_manage": key = .checkAutoManage
+        case "upload_queue": key = .checkUploadQueue
+        case "sign_in_helper": key = .checkSignInHelper
+        case "version_match": key = .checkVersionMatch
+        case "claude_code_port": key = .checkClaudeCodePort
+        case "claude_code_config": key = .checkClaudeCodeConfig
+        case "state_db": key = .checkStateDb
+        case "restore_backups": key = .checkRestoreBackups
+        default: return nil
+        }
+        return Copy.text(key)
+    }
+}
+
+/// The text "Copy for support" puts on the clipboard. Paths come from the
+/// runner already `~`-masked; nothing here expands them. The signed-in email
+/// is left out.
+public enum RunnerSupportText {
+    public static func make(appVersion: String, status: RunnerStatus?, check: DoctorReport?, sync: SyncStatusReport?) -> String {
+        var lines = ["Scenery app: \(appVersion)"]
+        if let s = status {
+            if s.detailsKnown {
+                lines.append("Runner running: \(s.daemonRunning ? "yes" : "no")")
+                lines.append("Runner version: \(s.daemonVersion ?? "not known")")
+                lines.append("Signed in: \(s.signedIn ? "yes" : "no")")
+                if let registry = s.registry { lines.append("Server: \(registry)") }
+                lines.append("Last sync: \(s.lastSync ?? "never")")
+            }
+            lines.append("Installed by: \(s.installKind?.rawValue ?? "none")")
+        }
+        if let c = check {
+            lines.append("")
+            lines.append("Runner version (doctor): \(c.runnerVersion)")
+            lines.append("Server (doctor): \(c.registry)")
+            if let v = c.stateDir { lines.append("State folder: \(v)") }
+            if let v = c.stateDb { lines.append("State database: \(v)") }
+            if let v = c.socket { lines.append("Socket: \(v)") }
+            lines.append("Checks:")
+            for k in c.checks { lines.append("\(k.id): \(k.status.rawValue): \(k.detail)") }
+        }
+        if let y = sync {
+            lines.append("")
+            lines.append("Organization tools: \(y.installations.count), with errors: \(y.toolErrorCount)")
+            for i in y.installations where i.status == "error" {
+                lines.append("\(i.skillId) \(i.version ?? ""): error".replacingOccurrences(of: "  ", with: " "))
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}

@@ -55,8 +55,20 @@ public protocol RunnerClient: Sendable {
     func restore() async throws -> LocalCommandResult
     /// The bundled runner's version ("2.8.3"); nil when it cannot be read.
     func runnerVersion() async -> String?
+    /// `scenery doctor --json`. `registry` nil: the runner's own.
+    func doctor(registry: String?) async throws -> DoctorReport
+    /// `scenery sync status --json`.
+    func syncStatus() async throws -> SyncStatusReport
+    /// `scenery daemon restart --json`; exit 0, 1 and 2 all carry a result.
+    func restartRunner() async throws -> RestartResult
+    /// `scenery auth logout --json`; exit 0 and 1 carry a result.
+    func signOut(registry: String?) async throws -> SignOutResult
 }
 
 public extension RunnerClient {
     func runnerVersion() async -> String? { nil }
+    func doctor(registry: String?) async throws -> DoctorReport { throw RunnerError.helperMissing }
+    func syncStatus() async throws -> SyncStatusReport { throw RunnerError.helperMissing }
+    func restartRunner() async throws -> RestartResult { throw RunnerError.helperMissing }
+    func signOut(registry: String?) async throws -> SignOutResult { throw RunnerError.helperMissing }
 }

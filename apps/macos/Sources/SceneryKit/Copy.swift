@@ -74,8 +74,8 @@ public enum CopyKey: String, CaseIterable {
     case enableMoveToApplications, enableStatusFailed, enableInstallFailed
     case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
     case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
-    case statusSyncRunning, statusSyncNotRunning, statusManaging, statusLastSync, statusRunnerOutdated, statusRunnerVersionUnknown
-    case statusBackups, statusRegistry, statusInstalled, statusInstalledBrew, statusInstalledPkg
+    case statusManaging, statusRunnerOutdated, statusRunnerVersionUnknown
+    case statusBackups, statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
     case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
@@ -127,6 +127,23 @@ public enum CopyKey: String, CaseIterable {
     case catalogCountLsp, pluginPartsLsp, catalogPartOfNote, catalogOpenPlugin, pluginPlanStale
     case clientClaudeCode, clientCodex, clientCursor, clientGeminiCli, clientAntigravity, clientVsCode, clientWindsurf
     case clientPi, clientOther
+
+    // Runner section
+    case settingsRunnerTitle, settingsRunnerLocked, settingsScannerVersion
+    case runnerRowState, runnerStateRunning, runnerStateStopped, runnerRowAccount, runnerRowServer
+    case runnerRowLastSync, runnerLastSyncNever, runnerRowVersion, runnerVersionUnknown, runnerRowInstalledBy
+    case runnerInstalledApp, runnerInstalledPkg, runnerInstalledBrew, runnerInstalledCommand, runnerRowToolErrors
+    case runnerDetailsUnknown, runnerBrewRestartHint, runnerBrewRestartCommand
+    case runnerRunCheck, runnerRestart, runnerSignOut, runnerRefresh, runnerCopyForSupport, runnerCopied
+    case runnerChecking, runnerRestarting, runnerSigningOut, runnerCheckOk, runnerCheckWarn, runnerCheckFail
+    case checkDaemonRunning, checkServiceInstalled, checkSignedIn, checkDeviceActive, checkServerReachable
+    case checkScanService, checkLiveUpdates, checkLastSync, checkToolsInSync, checkSkillsHeld, checkAutoManage
+    case checkUploadQueue, checkSignInHelper, checkVersionMatch, checkClaudeCodePort, checkClaudeCodeConfig
+    case checkStateDb, checkRestoreBackups
+    case restartConfirmTitle, restartConfirmBody, restartConfirmButton, runnerRestarted, runnerRestartNotAnswering
+    case runnerRestartFailed
+    case signOutConfirmTitle, signOutConfirmBody, signOutConfirmBodyRemoves, signOutConfirmButton, runnerSignedOut
+    case runnerSignedOutOffline, runnerSignOutFailed, runnerSignedOutAgentKept, runnerSignedOutNotSignedIn
 
     // Errors
     case tryAgain
@@ -399,16 +416,12 @@ public enum Copy {
         case .statusSignedIn: return "Signed in"
         case .statusSignedInAs: return "Signed in as %@"
         case .statusSignedInAsOrg: return "Signed in as %@ · %@"
-        case .statusSyncRunning: return "Background agent running"
-        case .statusSyncNotRunning: return "Background agent not running"
         case .statusManaging: return "Managed by Scenery: %@ · %@ · %@"
-        case .statusLastSync: return "Last sync %@"
         case .statusRunnerOutdated:
             return "The Scenery runner on this Mac is older than this app. Update it before using this app to manage your AI tools."
         case .statusRunnerVersionUnknown:
             return "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to manage your AI tools."
         case .statusBackups: return "Backups: %@"
-        case .statusRegistry: return "Registry: %@"
         case .statusInstalled: return "Scenery is set up on this Mac."
         case .statusInstalledBrew: return "Scenery is set up on this Mac (installed with Homebrew)."
         case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."
@@ -659,6 +672,72 @@ public enum Copy {
             return "Scenery could not start its scanner. Try again, or download Scenery again."
         case .errorUsage:
             return "The scanner did not accept the request. Download Scenery again."
+        case .settingsRunnerTitle: return "Runner"
+        case .settingsRunnerLocked: return "Runner status and controls"
+        case .settingsScannerVersion: return "Scanner version"
+        case .runnerRowState: return "Status"
+        case .runnerStateRunning: return "Running"
+        case .runnerStateStopped: return "Stopped"
+        case .runnerRowAccount: return "Account"
+        case .runnerRowServer: return "Server"
+        case .runnerRowLastSync: return "Last sync"
+        case .runnerLastSyncNever: return "Not yet"
+        case .runnerRowVersion: return "Version"
+        case .runnerVersionUnknown: return "Not known"
+        case .runnerRowInstalledBy: return "Installed by"
+        case .runnerInstalledApp: return "This app"
+        case .runnerInstalledPkg: return "Your IT department"
+        case .runnerInstalledBrew: return "Homebrew"
+        case .runnerInstalledCommand: return "The scenery command"
+        case .runnerRowToolErrors: return "Organization tools with errors"
+        case .runnerDetailsUnknown: return "Scenery could not read the runner's details. Try Refresh."
+        case .runnerBrewRestartHint: return "Homebrew runs the runner on this Mac. To restart it, run:"
+        case .runnerBrewRestartCommand: return "brew services restart scenery"
+        case .runnerRunCheck: return "Run a check"
+        case .runnerRestart: return "Restart runner"
+        case .runnerSignOut: return "Sign out"
+        case .runnerRefresh: return "Refresh"
+        case .runnerCopyForSupport: return "Copy for support"
+        case .runnerCopied: return "Copied"
+        case .runnerChecking: return "Running the check…"
+        case .runnerRestarting: return "Restarting the runner…"
+        case .runnerSigningOut: return "Signing out…"
+        case .runnerCheckOk: return "Pass"
+        case .runnerCheckWarn: return "Warning"
+        case .runnerCheckFail: return "Problem"
+        case .checkDaemonRunning: return "Runner running"
+        case .checkServiceInstalled: return "Starts when you log in"
+        case .checkSignedIn: return "Signed in"
+        case .checkDeviceActive: return "This Mac is allowed"
+        case .checkServerReachable: return "Scenery server reachable"
+        case .checkScanService: return "Security scan service reachable"
+        case .checkLiveUpdates: return "Live updates from your organization"
+        case .checkLastSync: return "Synced recently"
+        case .checkToolsInSync: return "Organization tools installed"
+        case .checkSkillsHeld: return "No skills held back"
+        case .checkAutoManage: return "Skills managed automatically"
+        case .checkUploadQueue: return "Activity uploads"
+        case .checkSignInHelper: return "Sign-in helper"
+        case .checkVersionMatch: return "Runner matches this app"
+        case .checkClaudeCodePort: return "Claude Code sign-in port free"
+        case .checkClaudeCodeConfig: return "Claude Code settings private"
+        case .checkStateDb: return "Local database"
+        case .checkRestoreBackups: return "Backups of your originals"
+        case .restartConfirmTitle: return "Restart the runner?"
+        case .restartConfirmBody: return "Sync pauses for a few seconds while the runner starts again."
+        case .restartConfirmButton: return "Restart"
+        case .runnerRestarted: return "The runner was restarted."
+        case .runnerRestartNotAnswering: return "The runner was restarted but is not answering yet. Try Refresh in a minute."
+        case .runnerRestartFailed: return "The runner could not be restarted: %@"
+        case .signOutConfirmTitle: return "Sign out of Scenery on this Mac?"
+        case .signOutConfirmBody: return "Sync stops on this Mac and the app goes back to the free version. Your skills, plugins and backups stay exactly where they are."
+        case .signOutConfirmBodyRemoves: return "The background runner this app installed is removed too."
+        case .signOutConfirmButton: return "Sign out"
+        case .runnerSignedOut: return "Signed out. Your skills stay where they are."
+        case .runnerSignedOutOffline: return "Signed out on this Mac. Scenery could not reach the server, so the session there ends when it expires."
+        case .runnerSignOutFailed: return "Sign out did not finish: %@"
+        case .runnerSignedOutAgentKept: return "Signed out. The runner this app installed could not be removed; Scenery tries again the next time it opens."
+        case .runnerSignedOutNotSignedIn: return "This Mac was not signed in."
         }
     }
 

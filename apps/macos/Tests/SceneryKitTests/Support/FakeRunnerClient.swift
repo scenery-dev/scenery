@@ -9,6 +9,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         case manage(URL, ManageSelection, [String])
         case disable([String]), enable([String]), remove([String])
         case restore
+        case doctor(String?), syncStatus, restartRunner, signOut(String?)
     }
 
     private let lock = NSLock()
@@ -16,6 +17,10 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
 
     var inventoryResult: Result<InventorySnapshot, RunnerError>
     var localResult: Result<LocalCommandResult, RunnerError>
+    var doctorResult: Result<DoctorReport, RunnerError> = .failure(.helperMissing)
+    var syncStatusResult: Result<SyncStatusReport, RunnerError> = .failure(.helperMissing)
+    var restartResult: Result<RestartResult, RunnerError> = .failure(.helperMissing)
+    var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
 
     init(inventory: String = "inventory-unmanaged.json", local: String = "local-manage-keep.json") throws {
         let raw = try Fixtures.data(inventory)
@@ -64,5 +69,25 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     func restore() async throws -> LocalCommandResult {
         record(.restore)
         return try localResult.get()
+    }
+
+    func doctor(registry: String?) async throws -> DoctorReport {
+        record(.doctor(registry))
+        return try doctorResult.get()
+    }
+
+    func syncStatus() async throws -> SyncStatusReport {
+        record(.syncStatus)
+        return try syncStatusResult.get()
+    }
+
+    func restartRunner() async throws -> RestartResult {
+        record(.restartRunner)
+        return try restartResult.get()
+    }
+
+    func signOut(registry: String?) async throws -> SignOutResult {
+        record(.signOut(registry))
+        return try signOutResult.get()
     }
 }

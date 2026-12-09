@@ -6,13 +6,9 @@ public struct StatusPresentation: Equatable {
     public let account: String
     /// The runner on this Mac is older than the one in this app.
     public let notice: String?
-    public let sync: String?
     public let managed: String?
-    public let lastSync: String?
     /// Shown in mono.
     public let backups: String?
-    /// Only when it is not production.
-    public let registry: String?
 
     /// `bundledRunnerVersion` is the runner inside this app (nil: no
     /// version check).
@@ -25,47 +21,27 @@ public struct StatusPresentation: Equatable {
         }
         guard s.detailsKnown else {
             // Only the install is known: claim nothing about sign-in or sync.
-            return StatusPresentation(account: installedText(s.installKind), notice: notice, sync: nil, managed: nil,
-                                      lastSync: nil, backups: nil, registry: nil)
-        }
-        let account: String
-        if !s.signedIn {
-            account = Copy.text(.statusNotSignedIn)
-        } else if let user = s.user, !user.isEmpty {
-            if let org = s.org, !org.isEmpty {
-                account = Copy.format(.statusSignedInAsOrg, user, org)
-            } else {
-                account = Copy.format(.statusSignedInAs, user)
-            }
-        } else {
-            account = Copy.text(.statusSignedIn)
-        }
-        var last: String?
-        if let raw = s.lastSync, let date = RunnerJSON.parseDate(raw) {
-            let f = RelativeDateTimeFormatter()
-            f.unitsStyle = .full
-            last = Copy.format(.statusLastSync, f.localizedString(for: date, relativeTo: now))
+            return StatusPresentation(account: installedText(s.installKind), notice: notice, managed: nil, backups: nil)
         }
         return StatusPresentation(
-            account: account,
+            account: accountText(s),
             notice: notice,
-            sync: Copy.text(s.daemonRunning ? .statusSyncRunning : .statusSyncNotRunning),
             managed: Copy.format(.statusManaging, count(s.managed.skills, .countSkillOne, .countSkillMany),
                                  count(s.managed.plugins, .countPluginOne, .countPluginMany),
                                  count(s.managed.mcp, .countMcpOne, .countMcpMany)),
-            lastSync: last,
-            backups: s.backupLocation.map { Copy.format(.statusBackups, $0) },
-            registry: s.registry.flatMap { isProduction($0) ? nil : Copy.format(.statusRegistry, $0) })
+            backups: s.backupLocation.map { Copy.format(.statusBackups, $0) })
+    }
+
+    /// "Signed in as ada@example.com · Example Co", or what is known of it.
+    static func accountText(_ s: RunnerStatus) -> String {
+        if !s.signedIn { return Copy.text(.statusNotSignedIn) }
+        guard let user = s.user, !user.isEmpty else { return Copy.text(.statusSignedIn) }
+        if let org = s.org, !org.isEmpty { return Copy.format(.statusSignedInAsOrg, user, org) }
+        return Copy.format(.statusSignedInAs, user)
     }
 
     private static func count(_ n: Int, _ one: CopyKey, _ many: CopyKey) -> String {
         n == 1 ? Copy.text(one) : Copy.format(many, n)
-    }
-
-    private static func isProduction(_ registry: String) -> Bool {
-        var r = registry.trimmingCharacters(in: .whitespaces).lowercased()
-        while r.hasSuffix("/") { r.removeLast() }
-        return r == AppConfig.defaultRegistry.absoluteString.lowercased()
     }
 
     private static func installedText(_ kind: InstallKind?) -> String {

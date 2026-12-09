@@ -107,3 +107,25 @@ extension Fixtures {
         return MarketCommandResult(report: report, exitCode: try entry(file).exit)
     }
 }
+
+extension Fixtures {
+    static func doctor(_ file: String) throws -> DoctorReport {
+        try RunnerJSON.decoder().decode(DoctorReport.self, from: data(file))
+    }
+
+    static func syncStatus(_ file: String) throws -> SyncStatusReport {
+        try RunnerJSON.decoder().decode(SyncStatusReport.self, from: data(file))
+    }
+
+    static func restart(_ file: String) throws -> RestartResult {
+        var r = try RunnerJSON.decoder().decode(RestartResult.self, from: data(file))
+        r.exitCode = try entry(file).exit
+        return r
+    }
+
+    static func signOut(_ file: String) throws -> SignOutResult {
+        var r = try RunnerJSON.decoder().decode(SignOutResult.self, from: data(file))
+        r.exitCode = try entry(file).exit
+        return r
+    }
+}

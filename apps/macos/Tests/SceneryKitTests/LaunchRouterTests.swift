@@ -246,23 +246,16 @@ struct StatusPresentationTests {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"), now: now)
         #expect(p.account == "Signed in as ada@example.com · Example Co")
         #expect(p.notice == nil)
-        #expect(p.sync == "Background agent not running")
         #expect(p.managed == "Managed by Scenery: 1 skill · 0 plugins · 1 MCP server")
-        #expect(p.lastSync?.hasPrefix("Last sync ") == true)
-        #expect(p.lastSync?.contains("2 hours ago") == true, "\(p.lastSync ?? "")")
         #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/restore-backups")
-        #expect(p.registry == "Registry: https://dev.scenery.dev")
     }
 
     @Test func signed_in_without_a_name() throws {
         let p = StatusPresentation.make(try pkgMdmStatus(), now: now)
         #expect(p.account == "Signed in")
-        #expect(p.sync == "Background agent running")
         #expect(p.backups == nil)
-        #expect(p.registry == nil, "production is not named")
         let brew = StatusPresentation.make(try Fixtures.status("status-brew-old-daemon.json"), now: now)
         #expect(brew.account == "Signed in")
-        #expect(brew.registry == nil)
         let userOnly = StatusPresentation.make(makeStatus(presence: .fullRunner, signedIn: true, user: "a@b.co"), now: now)
         #expect(userOnly.account == "Signed in as a@b.co")
     }
@@ -271,10 +264,7 @@ struct StatusPresentationTests {
     @Test func unknown_values_are_not_shown() throws {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-not-signed-in.json"), now: now)
         #expect(p.account == "Not signed in")
-        #expect(p.sync == "Background agent not running")
-        #expect(p.lastSync == nil)
         #expect(p.backups == nil)
-        #expect(p.registry == nil)
     }
 
     @Test func old_daemon_notice() throws {
@@ -305,7 +295,7 @@ struct StatusPresentationTests {
         let p = StatusPresentation.make(s, bundledRunnerVersion: "2.9.0", now: now)
         #expect(p.account == "Scenery is set up on this Mac (installed with Homebrew).")
         #expect(p.notice == nil, "a guessed status says nothing about the daemon's version")
-        #expect(p.sync == nil && p.managed == nil && p.lastSync == nil && p.backups == nil)
+        #expect(p.managed == nil && p.backups == nil)
     }
 }
 
