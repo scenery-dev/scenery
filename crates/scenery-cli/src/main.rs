@@ -6324,7 +6324,7 @@ async fn cmd_daemon_run(
             Ok(Ok(labels)) => tracing::info!(
                 booted_out = ?labels,
                 "stand-down: pkg-managed daemon checked per-user launchd agents \
-                 (com.scenery.agent, sh.brew.scenery, homebrew.mxcl.scenery)"
+                 (sh.brew.scenery, homebrew.mxcl.scenery; our own per-user plist is deleted)"
             ),
             Ok(Err(e)) => tracing::warn!("failed to stand down per-user agents: {e:#}"),
             Err(e) => tracing::warn!("stand-down task panicked: {e}"),

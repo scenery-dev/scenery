@@ -35,7 +35,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 if [[ "$(uname)" == "Darwin" ]]; then
   DATA="$HOME/Library/Application Support/Scenery"
   LOGS="$HOME/Library/Logs/Scenery"
-  PLIST="$HOME/Library/LaunchAgents/com.scenery.agent.plist"
+  PLIST="$HOME/Library/LaunchAgents/dev.scenery.agent.plist"
   BREW_PLIST="$HOME/Library/LaunchAgents/homebrew.mxcl.scenery.plist"
   BREW_PLIST2="$HOME/Library/LaunchAgents/sh.brew.scenery.plist"
 else
@@ -300,7 +300,13 @@ done
 # configs and re-saves refreshed tokens. That includes the `brew services`
 # one, which is what Homebrew installs actually run.
 if [[ "$(uname)" == "Darwin" ]]; then
-  for label in com.scenery.agent sh.brew.scenery homebrew.mxcl.scenery; do
+  # dev.scenery.agent is also the pkg agent's label: boot it out only when the
+  # per-user plist is ours (the pkg plist is not in this folder).
+  labels="sh.brew.scenery homebrew.mxcl.scenery"
+  if [[ ! -e "/Library/LaunchAgents/dev.scenery.agent.plist" ]]; then
+    labels="dev.scenery.agent $labels"
+  fi
+  for label in $labels; do
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   done
   rm -f "$PLIST" "$BREW_PLIST" "$BREW_PLIST2"

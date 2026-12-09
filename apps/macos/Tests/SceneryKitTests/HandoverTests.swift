@@ -216,7 +216,7 @@ struct PlistStatusFallbackTests {
         do {
             let home = try tempHome()
             defer { try? FileManager.default.removeItem(at: home) }
-            try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
+            try touch(home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist"))
             let s = try await fallback(home).status()
             #expect(s.presence == .fullRunner && s.installKind == .userAgent)
         }
@@ -232,7 +232,7 @@ struct PlistStatusFallbackTests {
             defer { try? FileManager.default.removeItem(at: home) }
             let system = home.appendingPathComponent("system/dev.scenery.agent.plist")
             try touch(system)
-            try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
+            try touch(home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist"))
             let s = try await fallback(home, systemPlist: system).status()
             #expect(s.presence == .fullRunner && s.installKind == .pkg && !s.mdmManaged)
         }
@@ -317,7 +317,7 @@ struct EnableModelTests {
         #expect(e.calls == [statusArgv, installArgv, loginArgv, removeArgv])
         #expect(!ranRestoreOrUninstall(e.calls))
         #expect(m.phase == .failed(Copy.text(.enableSignInFailed)))
-        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist").path))
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist").path))
         #expect(Copy.text(.enableSignInFailed)
             == "Sign-in didn't finish. Scenery removed the background agent it had set up. Your skills, plugins and AI client settings were not changed.")
     }
@@ -359,7 +359,7 @@ struct EnableModelTests {
     @Test func nothing_to_remove_is_not_called_removed() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        let plist = home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist")
+        let plist = home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist")
         let e = scripted(home) { args in
             if args == loginArgv {
                 try? FileManager.default.removeItem(at: plist)
@@ -407,7 +407,7 @@ struct EnableModelTests {
     @Test func an_agent_that_was_already_there_is_never_removed() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        try touch(home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist"))
+        try touch(home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist"))
         let e = scripted(home) { args in args.first == "auth" ? output(1) : output(0) }
         let m = model(process(home, e), home: home)
         await m.signIn()

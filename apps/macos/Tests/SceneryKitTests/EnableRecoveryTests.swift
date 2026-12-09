@@ -17,7 +17,7 @@ private func tempHome() throws -> URL {
 }
 
 private func agentPlist(_ home: URL) -> URL {
-    home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist")
+    home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist")
 }
 
 private func writeAgent(_ home: URL) {

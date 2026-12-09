@@ -22,7 +22,7 @@ public struct PlistStatusFallback: RunnerStatusSource {
         if exists("Library/LaunchAgents/sh.brew.scenery.plist") || exists("Library/LaunchAgents/homebrew.mxcl.scenery.plist") {
             return .brew
         }
-        if exists("Library/LaunchAgents/com.scenery.agent.plist") { return .userAgent }
+        if exists("Library/LaunchAgents/dev.scenery.agent.plist") { return .userAgent }
         return nil
     }
 

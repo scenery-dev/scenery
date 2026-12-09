@@ -120,7 +120,7 @@ fn status_with_a_full_runner_changes_nothing() {
     let home = home(tmp.path());
     // The per-user agent file alone means a full runner.
     #[cfg(target_os = "macos")]
-    let agent = home.join("Library/LaunchAgents/com.scenery.agent.plist");
+    let agent = home.join("Library/LaunchAgents/dev.scenery.agent.plist");
     #[cfg(not(target_os = "macos"))]
     let agent = home.join(".config/systemd/user/scenery.service");
     fs::create_dir_all(agent.parent().unwrap()).unwrap();

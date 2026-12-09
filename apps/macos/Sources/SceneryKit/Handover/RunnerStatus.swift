@@ -75,7 +75,7 @@ public struct RunnerStatus: Codable, Equatable {
 }
 
 /// `scenery daemon uninstall --json`: only the per-user agent
-/// (`~/Library/LaunchAgents/com.scenery.agent.plist`) is ever removed.
+/// (`~/Library/LaunchAgents/dev.scenery.agent.plist`) is ever removed.
 /// `{"schema": 1, "command": "remove_agent", "removed", "presence", "message"}`;
 /// `presence` is read after the removal. Exit 0 removed or nothing to
 /// remove, 1 the removal failed, 2 run as root or the agent is a pkg or brew one.

@@ -119,7 +119,7 @@ pub enum AgentRemoval {
 }
 
 /// Removes only the per-user agent `scenery daemon install` created
-/// (macOS `~/Library/LaunchAgents/com.scenery.agent.plist`, Linux its systemd
+/// (macOS `~/Library/LaunchAgents/dev.scenery.agent.plist`, Linux its systemd
 /// unit or autostart entry) and stops the daemon it runs. Never the pkg or
 /// brew agent, never state. Prints its progress lines to stdout.
 pub fn uninstall() -> Result<AgentRemoval> {
@@ -765,7 +765,7 @@ pub(crate) fn should_start_other_unit(other_active: Option<SystemdState>) -> boo
 }
 
 /// Pure decision: should the installer remove its *own* auto-start unit
-/// (`scenery.service` / `com.scenery.agent.plist`)?
+/// (`scenery.service` / `dev.scenery.agent.plist`)?
 ///
 /// Only when the daemon is confirmed managed elsewhere (`managed_elsewhere`)
 /// AND our own unit actually has something to remove (it exists on disk, or

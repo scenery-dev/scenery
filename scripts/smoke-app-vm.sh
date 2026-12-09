@@ -121,7 +121,7 @@ snap "$TMP/before"
 perapp >"$TMP/perapp.before"
 APPDIR_EXISTED=$(exists "$APPSUP/$BID")
 SCN_EXISTED=$(exists "$APPSUP/Scenery")
-PLIST_EXISTED=$(exists "$LIB/LaunchAgents/com.scenery.agent.plist")
+PLIST_EXISTED=$(exists "$LIB/LaunchAgents/dev.scenery.agent.plist")
 pass "before-snapshot ($(wc -l <"$TMP/before" | tr -d ' ') entries)"
 [ "$APPDIR_EXISTED" -eq 0 ] || echo "NOTE $APPSUP/$BID existed before; compared in full"
 [ ! -s "$TMP/perapp.before" ] || { echo "NOTE these existed before and are compared in full:"; sed 's/^/NOTE   /' "$TMP/perapp.before"; }
@@ -177,7 +177,7 @@ if [ "$APPDIR_EXISTED" -eq 0 ] && [ -e "$APPSUP/$BID" ]; then
     fail "no $BID folder created"; rm -rf "${APPSUP:?}/$BID"
 else pass "no $BID folder created"; fi
 if [ "$SCN_EXISTED" -eq 0 ] && [ -e "$APPSUP/Scenery" ]; then fail "no Application Support/Scenery created"; else pass "no Application Support/Scenery created"; fi
-if [ "$PLIST_EXISTED" -eq 0 ] && [ -e "$LIB/LaunchAgents/com.scenery.agent.plist" ]; then fail "no LaunchAgent plist created"; else pass "no LaunchAgent plist created"; fi
+if [ "$PLIST_EXISTED" -eq 0 ] && [ -e "$LIB/LaunchAgents/dev.scenery.agent.plist" ]; then fail "no LaunchAgent plist created"; else pass "no LaunchAgent plist created"; fi
 
 # 6. detach (the copied app stays for manual testing)
 finish

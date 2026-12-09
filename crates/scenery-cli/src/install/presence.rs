@@ -21,7 +21,7 @@ pub enum RunnerPresence {
 
 /// Checked in this order:
 /// 1. any Scenery agent file (pkg plist `/Library/LaunchAgents/dev.scenery.agent.plist`,
-///    user plist `~/Library/LaunchAgents/com.scenery.agent.plist`, a brew
+///    user plist `~/Library/LaunchAgents/dev.scenery.agent.plist`, a brew
 ///    service plist, the Linux systemd units or autostart entry): FullRunner,
 ///    whether or not `state.db` exists (a freshly installed runner has none
 ///    yet);
@@ -114,7 +114,7 @@ pub(crate) fn agent_installed(
 }
 
 /// The per-user agent `scenery daemon install` writes (macOS
-/// `com.scenery.agent.plist`; Linux its systemd unit or autostart entry).
+/// `dev.scenery.agent.plist`; Linux its systemd unit or autostart entry).
 fn own_agent_installed(home: &Path, xdg_config_home: Option<&Path>) -> bool {
     #[cfg(target_os = "macos")]
     {

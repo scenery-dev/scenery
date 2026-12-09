@@ -118,7 +118,7 @@ fn daemon_uninstall_failure_exits_1_with_home_masked() {
     let fail = move || -> Result<AgentRemoval> {
         anyhow::bail!(
             "failed to remove plist: {}",
-            home.join("Library/LaunchAgents/com.scenery.agent.plist")
+            home.join("Library/LaunchAgents/dev.scenery.agent.plist")
                 .display()
         )
     };

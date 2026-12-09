@@ -314,7 +314,7 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     // The per-user agent the app's Enable installs, on a daemon that never
     // signed in: full runner, not signed in. Then the app removes it.
     let fresh = new_home(tmp_path, "fresh");
-    let agent = fresh.join("Library/LaunchAgents/com.scenery.agent.plist");
+    let agent = fresh.join("Library/LaunchAgents/dev.scenery.agent.plist");
     write(&agent, "<plist/>\n");
     drop(runner_state(&fresh));
     let v = rec.capture(
@@ -354,7 +354,7 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     // daemon that recorded its version, a sync and backups.
     let signed = new_home(tmp_path, "signed");
     write(
-        &signed.join("Library/LaunchAgents/com.scenery.agent.plist"),
+        &signed.join("Library/LaunchAgents/dev.scenery.agent.plist"),
         "<plist/>\n",
     );
     let state = runner_state(&signed);
@@ -788,7 +788,7 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     rec.market_origin = None;
     let full = new_home(tmp_path, "market-full");
     write(
-        &full.join("Library/LaunchAgents/com.scenery.agent.plist"),
+        &full.join("Library/LaunchAgents/dev.scenery.agent.plist"),
         "<plist/>\n",
     );
     write(
@@ -1697,7 +1697,7 @@ fn app_fixtures_match_the_runner() {
     skill(&full, ".claude/skills", "solo", "One skill.", "Solo body.");
     rec.scan(&full);
     write(
-        &full.join("Library/LaunchAgents/com.scenery.agent.plist"),
+        &full.join("Library/LaunchAgents/dev.scenery.agent.plist"),
         "<plist/>\n",
     );
     write(

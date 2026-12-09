@@ -3,7 +3,9 @@
 //! launchd is never asked anything.
 #![allow(clippy::unwrap_used)]
 
-use super::{uninstall_with, AgentRemoval, BREW_PLIST_FILENAMES, PLIST_FILENAME};
+use super::{
+    stand_down_files, uninstall_with, AgentRemoval, BREW_PLIST_FILENAMES, LABEL, PLIST_FILENAME,
+};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     manage_skill, set_plugin_enabled, LocalOutcome, SkillSource,
@@ -185,7 +187,7 @@ fn daemon_uninstall_keeps_free_mode_state() {
         fake.calls(),
         vec![vec![
             "bootout".to_string(),
-            format!("gui/{UID}/com.scenery.agent")
+            format!("gui/{UID}/dev.scenery.agent")
         ]]
     );
     assert_eq!(tree(&home, &[]), want, "every other path is identical");
@@ -206,6 +208,41 @@ fn daemon_uninstall_with_nothing_installed() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("nothing to remove"));
+}
+
+#[test]
+fn label_matches_the_pkg() {
+    assert_eq!(LABEL, scenery_core::pkg_mode::SYSTEM_AGENT_LABEL);
+    assert_eq!(PLIST_FILENAME, "dev.scenery.agent.plist");
+}
+
+/// With no per-user plist, a loaded `dev.scenery.agent` is the pkg's own job:
+/// `daemon uninstall` must not boot it out.
+#[test]
+fn uninstall_never_boots_out_the_pkg_agent() {
+    let t = tempfile::tempdir().unwrap();
+    let plist = t.path().join("Library/LaunchAgents").join(PLIST_FILENAME);
+    let fake = FakeLaunchctl::new();
+    let got = uninstall_with(&plist, true, UID, &|a| fake.call(a), &mut std::io::sink()).unwrap();
+    assert_eq!(got, AgentRemoval::NothingToRemove);
+    assert!(
+        fake.calls().iter().all(|c| c[0] != "bootout"),
+        "no bootout recorded"
+    );
+}
+
+#[test]
+fn stand_down_removes_only_our_user_plist() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    assert!(stand_down_files(home).is_empty(), "nothing to remove yet");
+    let dir = agents_dir(home);
+    fs::write(dir.join("dev.scenery.agent.plist"), "<plist/>").unwrap();
+    fs::write(dir.join("sh.brew.scenery.plist"), "<plist brew/>").unwrap();
+    assert_eq!(
+        stand_down_files(home),
+        vec![dir.join("dev.scenery.agent.plist")]
+    );
 }
 
 /// Sets `HOME` (and turns the keychain off) for the test; restores both.
@@ -272,7 +309,7 @@ fn enable_then_cancel_leaves_only_the_data_folder() {
                                             // After the removal: everything as it was, minus the plist
                                             // (`~/Library/LaunchAgents` itself stays, as with any agent removal).
     let mut before = tree(&home, &[&root]);
-    before.remove("Library/LaunchAgents/com.scenery.agent.plist");
+    before.remove("Library/LaunchAgents/dev.scenery.agent.plist");
     let rows_before = rows(&state);
 
     let url = "http://127.0.0.1:9".to_string();

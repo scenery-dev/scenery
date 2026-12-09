@@ -67,7 +67,7 @@ fn agent_dir(f: &Fx) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-const USER_AGENT: &str = "com.scenery.agent.plist";
+const USER_AGENT: &str = "dev.scenery.agent.plist";
 #[cfg(not(target_os = "macos"))]
 const USER_AGENT: &str = "scenery.service";
 #[cfg(target_os = "macos")]

@@ -49,7 +49,7 @@ fn plist_path() -> PathBuf {
     let home = dirs::home_dir().expect("HOME directory must be resolvable");
     home.join("Library")
         .join("LaunchAgents")
-        .join("com.scenery.agent.plist")
+        .join("dev.scenery.agent.plist")
 }
 
 fn socket_path() -> PathBuf {

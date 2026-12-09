@@ -1,6 +1,6 @@
 //! macOS LaunchAgent install/uninstall for the Scenery daemon.
 //!
-//! Plist path:   `~/Library/LaunchAgents/com.scenery.agent.plist`
+//! Plist path:   `~/Library/LaunchAgents/dev.scenery.agent.plist`
 //! Crash log:    `~/Library/Logs/Scenery/stderr.log` (StandardErrorPath —
 //!               launchd does NOT rotate this, so it carries panic/early-
 //!               startup output only, never the durable daemon log)
@@ -17,11 +17,11 @@
 //! 2. Create `~/Library/Logs/Scenery/` (LaunchAgent will fail to start if
 //!    the log dir does not exist).
 //! 3. `launchctl bootstrap gui/<uid> <plist>` — loads and starts the agent.
-//! 4. `launchctl enable gui/<uid>/com.scenery.agent` — persists across
+//! 4. `launchctl enable gui/<uid>/dev.scenery.agent` — persists across
 //!    reboots even if the agent crashes during first run.
 //!
 //! Uninstall sequence:
-//! 1. `launchctl bootout gui/<uid>/com.scenery.agent` — stops + unloads.
+//! 1. `launchctl bootout gui/<uid>/dev.scenery.agent` — stops + unloads.
 //! 2. Remove the plist file.
 
 use anyhow::{Context, Result};
@@ -32,8 +32,10 @@ use super::{
     AgentRemoval, InstallStatus,
 };
 
-const LABEL: &str = "com.scenery.agent";
-pub(super) const PLIST_FILENAME: &str = "com.scenery.agent.plist";
+/// One launchd label for the pkg's system agent and the per-user agent
+/// (never both on one Mac; see `stand_down_user_agents`).
+pub(super) const LABEL: &str = scenery_core::pkg_mode::SYSTEM_AGENT_LABEL;
+pub(super) const PLIST_FILENAME: &str = "dev.scenery.agent.plist";
 
 /// `brew services`' launchd labels for this formula. Modern Homebrew uses
 /// `sh.brew.<name>`; older versions used `homebrew.mxcl.<name>`. Not
@@ -44,7 +46,7 @@ const BREW_SERVICE_LABELS: [&str; 2] = ["sh.brew.scenery", "homebrew.mxcl.scener
 pub(super) const BREW_PLIST_FILENAMES: [&str; 2] =
     ["sh.brew.scenery.plist", "homebrew.mxcl.scenery.plist"];
 
-/// Return `~/Library/LaunchAgents/com.scenery.agent.plist`.
+/// Return `~/Library/LaunchAgents/dev.scenery.agent.plist`.
 fn plist_path() -> Result<std::path::PathBuf> {
     let home = dirs::home_dir().context("failed to resolve HOME directory")?;
     Ok(home
@@ -65,7 +67,7 @@ fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// Build the service target string: `gui/<uid>/com.scenery.agent`.
+/// Build the service target string: `gui/<uid>/dev.scenery.agent`.
 fn service_target(uid: u32) -> String {
     format!("gui/{uid}/{LABEL}")
 }
@@ -291,7 +293,7 @@ fn service_is_loaded(uid: u32) -> bool {
 // `brew services` loads its own LaunchAgent for this formula
 // (`sh.brew.scenery` or legacy `homebrew.mxcl.scenery`, plist at
 // `~/Library/LaunchAgents/<label>.plist`) — a completely
-// separate launchd job from ours (`com.scenery.agent`). Both carry
+// separate launchd job from ours (`dev.scenery.agent`). Both carry
 // `KeepAlive: true` against the same single-instance socket lock
 // (`daemon.lock`): whichever loses the race can never acquire it, exits
 // non-zero, and launchd restarts it right back — forever. `daemon install`
@@ -343,7 +345,7 @@ fn brew_service_is_loaded(uid: u32, label: &str) -> bool {
 /// cycles onto the new binary — the plist is untouched the whole time, but
 /// `launchctl print` can fail in that window. Gating ownership on "loaded"
 /// meant `daemon install` saw neither signal and proceeded to install our
-/// own competing `com.scenery.agent`, exactly the bug this guard exists
+/// own competing `dev.scenery.agent`, exactly the bug this guard exists
 /// to prevent. The caller (`install`) still checks loaded/running state
 /// separately — see [`brew_recovery_action`] — to decide whether brew's job
 /// needs a bootstrap or kickstart, but that is a *recovery* decision, not
@@ -473,12 +475,13 @@ pub(super) fn reconcile_competing_manager() -> Result<bool> {
 /// installed system-wide by the macOS .pkg.
 pub const PKG_MANAGED_INSTALL_MSG: &str = "Scenery is managed by your IT department on this Mac (installed system-wide). Nothing to install.";
 
-/// `launchctl` argv (pure) that unloads and disables both per-user agents so
-/// the system agent (`dev.scenery.agent`) is the only daemon manager
-/// (ours plus both brew labels).
-/// For each label: `bootout` first, then `disable` (so it stays off at login).
+/// `launchctl` argv (pure) that unloads and disables both brew labels so the
+/// system agent (`dev.scenery.agent`) is the only daemon manager. Our own
+/// label is not here: it is the pkg's own job now (see
+/// [`stand_down_files`]). For each label: `bootout` first, then `disable`
+/// (so it stays off at login).
 pub(crate) fn stand_down_argv(uid: u32) -> Vec<Vec<String>> {
-    [LABEL, BREW_SERVICE_LABELS[0], BREW_SERVICE_LABELS[1]]
+    BREW_SERVICE_LABELS
         .iter()
         .flat_map(|label| {
             ["bootout", "disable"].map(|verb| {
@@ -500,12 +503,40 @@ pub(crate) fn launchctl_failure_is_benign(code: Option<i32>, stderr: &str) -> bo
         || stderr.contains("not find")
 }
 
-/// Boot out and disable the per-user agents (our own and brew's) when the
-/// pkg-installed system agent owns the daemon. Not-loaded failures are
-/// ignored. Never deletes files in `~/Library/LaunchAgents/`. Returns the
-/// labels that were actually booted out.
+/// Per-user files the stand-down deletes: our own
+/// `~/Library/LaunchAgents/dev.scenery.agent.plist`, only when it exists.
+/// Brew's plists are never listed.
+pub(crate) fn stand_down_files(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let plist = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(PLIST_FILENAME);
+    if plist.exists() {
+        vec![plist]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Boot out and disable brew's per-user agents when the pkg-installed system
+/// agent owns the daemon, and delete our own per-user plist. The label
+/// `dev.scenery.agent` is the pkg's own job, so no `launchctl` call is made
+/// for it. Not-loaded failures are ignored. Never touches brew's plists.
+/// Returns the labels that were actually booted out.
 pub fn stand_down_user_agents() -> Result<Vec<String>> {
     let mut booted = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        for file in stand_down_files(&home) {
+            match fs::remove_file(&file) {
+                Ok(()) => {
+                    tracing::info!(path = %file.display(), "stand-down: removed per-user plist")
+                }
+                Err(e) => {
+                    tracing::warn!(path = %file.display(), "stand-down: could not remove plist: {e}")
+                }
+            }
+        }
+    }
     for argv in stand_down_argv(current_uid()) {
         let output = Command::new(&argv[0])
             .args(&argv[1..])
@@ -657,7 +688,7 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
-/// Disable, stop, and remove our own LaunchAgent (`com.scenery.agent`),
+/// Disable, stop, and remove our own LaunchAgent (`dev.scenery.agent`),
 /// because the daemon is confirmed managed elsewhere (`brew services`).
 ///
 /// Only touches our own plist/label — never `brew services`' job. A no-op
@@ -705,7 +736,9 @@ fn uninstall_with(
 ) -> Result<AgentRemoval> {
     let plist_exists = plist.exists();
 
-    if !loaded && !plist_exists {
+    // No per-user plist means the label is not ours (the pkg's system agent
+    // uses the same one): never boot it out.
+    if !plist_exists {
         let _ = writeln!(out, "Scenery daemon is not installed — nothing to remove.");
         return Ok(AgentRemoval::NothingToRemove);
     }
@@ -718,11 +751,9 @@ fn uninstall_with(
     }
 
     // ── 2. Remove the plist file ──────────────────────────────────────────────
-    if plist_exists {
-        fs::remove_file(plist)
-            .with_context(|| format!("failed to remove plist: {}", plist.display()))?;
-        let _ = writeln!(out, "Removed plist: {}", plist.display());
-    }
+    fs::remove_file(plist)
+        .with_context(|| format!("failed to remove plist: {}", plist.display()))?;
+    let _ = writeln!(out, "Removed plist: {}", plist.display());
 
     let _ = writeln!(out, "Scenery daemon uninstalled.");
     Ok(AgentRemoval::Removed)
@@ -758,7 +789,7 @@ pub fn stop_brew_service() -> Result<bool> {
 
 /// Stop and start the LaunchAgent in place.
 ///
-/// Uses `launchctl kickstart -k gui/<uid>/com.scenery.agent`, which kills
+/// Uses `launchctl kickstart -k gui/<uid>/dev.scenery.agent`, which kills
 /// the running process (if any) and starts a fresh one — equivalent to a
 /// restart without re-writing the plist. Returns an error if the service is
 /// not installed.
@@ -832,12 +863,8 @@ mod tests {
     #[test]
     fn stand_down_targets_both_user_labels() {
         let argv = stand_down_argv(501);
-        assert_eq!(argv.len(), 6);
-        for label in [
-            "com.scenery.agent",
-            "sh.brew.scenery",
-            "homebrew.mxcl.scenery",
-        ] {
+        assert_eq!(argv.len(), 4);
+        for label in ["sh.brew.scenery", "homebrew.mxcl.scenery"] {
             let target = format!("gui/501/{label}");
             let pos = |verb: &str| {
                 argv.iter()
@@ -861,7 +888,7 @@ mod tests {
     // Original regression coverage: testhost, 2026-10-13. `brew services`
     // already owned a healthy daemon under `homebrew.mxcl.scenery`;
     // `mcp setup`'s `daemon install` step must recognize that and refuse to
-    // install/enable a second, competing `com.scenery.agent` LaunchAgent
+    // install/enable a second, competing `dev.scenery.agent` LaunchAgent
     // that can never win the single-instance socket lock.
     //
     // Follow-on fix (also covered here): ownership now follows from plist

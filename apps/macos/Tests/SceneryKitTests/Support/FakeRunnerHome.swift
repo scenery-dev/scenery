@@ -13,7 +13,7 @@ import Foundation
 ///   bootout` fails after the file was deleted); on 2 `remove-agent-refused.json`.
 /// Everything else goes to `other`.
 func runnerAnswering(home: URL, _ other: @escaping ScriptedExecutor.Reply) -> ScriptedExecutor.Reply {
-    let plist = home.appendingPathComponent("Library/LaunchAgents/com.scenery.agent.plist")
+    let plist = home.appendingPathComponent("Library/LaunchAgents/dev.scenery.agent.plist")
     let exists = { FileManager.default.fileExists(atPath: plist.path) }
     return { args in
         switch args {

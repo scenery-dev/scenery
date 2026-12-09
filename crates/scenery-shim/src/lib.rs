@@ -502,7 +502,7 @@ fn filter_tools_for_aggregator(
 fn daemon_required_error(id: Option<serde_json::Value>, reason: &str) -> JsonRpcResponse {
     let message = format!(
         "Scenery daemon unreachable. Run `scenery daemon install` to install \
-         and start it, or restart it with `launchctl kickstart gui/$(id -u)/com.scenery.agent` \
+         and start it, or restart it with `launchctl kickstart gui/$(id -u)/dev.scenery.agent` \
          (macOS) / `systemctl --user start scenery-agent` (Linux). Detail: {reason}"
     );
     JsonRpcResponse::error(id, DAEMON_UNREACHABLE, message)
