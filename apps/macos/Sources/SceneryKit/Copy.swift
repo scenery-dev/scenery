@@ -141,8 +141,8 @@ public enum CopyKey: String, CaseIterable {
     case checkUploadQueue, checkSignInHelper, checkVersionMatch, checkClaudeCodePort, checkClaudeCodeConfig
     case checkStateDb, checkRestoreBackups
     case restartConfirmTitle, restartConfirmBody, restartConfirmButton, runnerRestarted, runnerRestartNotAnswering
-    case runnerRestartFailed
-    case signOutConfirmTitle, signOutConfirmBody, signOutConfirmBodyRemoves, signOutConfirmButton, runnerSignedOut
+    case runnerRestartFailedPlain, runnerRestartNotInstalled
+    case signOutConfirmTitle, signOutConfirmBody, signOutConfirmButton, runnerSignedOut
     case runnerSignedOutOffline, runnerSignOutFailed, runnerSignedOutAgentKept, runnerSignedOutNotSignedIn
 
     // Errors
@@ -693,7 +693,7 @@ public enum Copy {
         case .runnerInstalledPkg: return "Your IT department"
         case .runnerInstalledBrew: return "Homebrew"
         case .runnerInstalledCommand: return "The scenery command"
-        case .runnerRowToolErrors: return "Organization tools with errors"
+        case .runnerRowToolErrors: return "Tools with errors"
         case .runnerDetailsUnknown: return "Scenery could not read the runner's details. Try Refresh."
         case .runnerBrewRestartHint: return "Homebrew runs the runner on this Mac. To restart it, run:"
         case .runnerBrewRestartCommand: return "brew services restart scenery"
@@ -719,7 +719,7 @@ public enum Copy {
         case .checkLiveUpdates: return "Live updates from your organization"
         case .checkLastSync: return "Synced recently"
         case .checkToolsInSync: return "Organization tools installed"
-        case .checkSkillsHeld: return "No skills held back"
+        case .checkSkillsHeld: return "Skills held back"
         case .checkAutoManage: return "Skills managed automatically"
         case .checkUploadQueue: return "Activity uploads"
         case .checkSignInHelper: return "Sign-in helper"
@@ -733,13 +733,13 @@ public enum Copy {
         case .restartConfirmButton: return "Restart"
         case .runnerRestarted: return "The runner was restarted."
         case .runnerRestartNotAnswering: return "The runner was restarted but is not answering yet. Try Refresh in a minute."
-        case .runnerRestartFailed: return "The runner could not be restarted: %@"
+        case .runnerRestartFailedPlain: return "The runner could not be restarted."
+        case .runnerRestartNotInstalled: return "The runner is not installed on this Mac."
         case .signOutConfirmTitle: return "Sign out of Scenery on this Mac?"
-        case .signOutConfirmBody: return "Sync stops on this Mac and the app goes back to the free version. Your skills, plugins and backups stay exactly where they are."
-        case .signOutConfirmBodyRemoves: return "The background runner this app installed is removed too."
+        case .signOutConfirmBody: return "Sync stops on this Mac, the background runner this app installed is removed, and the app goes back to the free version. Your skills, plugins and backups stay exactly where they are."
         case .signOutConfirmButton: return "Sign out"
         case .runnerSignedOut: return "Signed out. Your skills stay where they are."
-        case .runnerSignedOutOffline: return "Signed out on this Mac. Scenery could not reach the server, so the session there ends when it expires."
+        case .runnerSignedOutOffline: return "Signed out on this Mac. The session on the server ends when it expires."
         case .runnerSignOutFailed: return "Sign out did not finish: %@"
         case .runnerSignedOutAgentKept: return "Signed out. The runner this app installed could not be removed; Scenery tries again the next time it opens."
         case .runnerSignedOutNotSignedIn: return "This Mac was not signed in."

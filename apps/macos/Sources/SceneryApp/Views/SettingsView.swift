@@ -1,7 +1,8 @@
 import SceneryKit
 import SwiftUI
 
-/// The Settings page: what Scenery did here and the backups, Scenery for Teams, and the report.
+/// The Settings page: what Scenery did here and the backups, Scenery for
+/// Teams and the report (free mode only), the Runner and About.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
 
@@ -47,6 +48,7 @@ struct SettingsView: View {
                 }
             }
             }
+            if model.settingsFreeCardsVisible {
             section(.settingsTeamsTitle) {
                 Text(Copy.text(.settingsTeamsBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -67,6 +69,7 @@ struct SettingsView: View {
                 Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))
                     .disabled(busy || model.isSubmittingLead)
+            }
             }
             section(.settingsRunnerTitle) {
                 RunnerSectionView(model: model)

@@ -13,7 +13,7 @@ struct RunnerSectionView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(row.label).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                             .frame(width: 190, alignment: .leading)
-                        Text(row.value).font(Theme.Font.mono).foregroundColor(Theme.text)
+                        Text(row.value).font(row.isCode ? Theme.Font.mono : Theme.Font.small).foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                         Spacer(minLength: 0)
@@ -76,9 +76,11 @@ struct RunnerSectionView: View {
     private func buttons(_ section: RunnerSectionPresentation) -> some View {
         let busy = model.isBusy
         return HStack(spacing: 8) {
-            Button(Copy.text(.runnerRunCheck)) { Task { await model.runCheck() } }
-                .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                .disabled(busy)
+            if section.checkVisible {
+                Button(Copy.text(.runnerRunCheck)) { Task { await model.runCheck() } }
+                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                    .disabled(busy)
+            }
             if section.restartVisible {
                 Button(Copy.text(.runnerRestart)) { model.requestRestart() }
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))

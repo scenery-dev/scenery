@@ -9,9 +9,14 @@ extension AppModel {
         !leftoverAgent && (status?.hasRunner == true || handedOver)
     }
 
-    /// The section's rows and buttons; nil in free mode.
+    /// Settings shows the Scenery for Teams and report cards only in free mode.
+    public var settingsFreeCardsVisible: Bool { !runnerControlsVisible }
+
+    /// The section's rows and buttons; nil in free mode. With sync on but no
+    /// status read, a notice and Refresh.
     public var runnerSection: RunnerSectionPresentation? {
-        guard runnerControlsVisible, let s = status else { return nil }
+        guard runnerControlsVisible else { return nil }
+        guard let s = status else { return .unknown }
         return RunnerSectionPresentation.make(
             s, appInstalledAgent: enableRecords.load()?.appInstalledAgent == true,
             toolErrors: runnerSync?.toolErrorCount, now: Date())
@@ -65,7 +70,7 @@ extension AppModel {
 
     /// `scenery doctor --json` for the runner's own server, then `sync status`.
     public func runCheck() async {
-        guard beginRunnerWork(.checking) else { return }
+        guard runnerSection?.checkVisible == true, beginRunnerWork(.checking) else { return }
         defer { endRunnerWork() }
         do {
             runnerCheck = try await runner.doctor(registry: status?.registry)
@@ -101,7 +106,12 @@ extension AppModel {
         if result.exitCode == 0 {
             runnerMessage = Copy.text(result.running ? .runnerRestarted : .runnerRestartNotAnswering)
         } else {
-            runnerMessage = Copy.format(.runnerRestartFailed, result.message)
+            // The app's own words: the runner's message names terminal commands.
+            switch result.reason {
+            case .notInstalled: runnerMessage = Copy.text(.runnerRestartNotInstalled)
+            case .brew: runnerMessage = Copy.text(.runnerBrewRestartHint) + " " + Copy.text(.runnerBrewRestartCommand)
+            case .failed, .unknown, .restarted: runnerMessage = Copy.text(.runnerRestartFailedPlain)
+            }
         }
         await refreshStatus()
     }
@@ -121,11 +131,10 @@ extension AppModel {
 
     public func cancelSignOut() { presentations.dismiss(.signOutConfirm) }
 
+    /// Sign out is offered only for the app's own runner, so it always goes too.
     public var signOutConfirmation: Confirmation {
-        var body = Copy.text(.signOutConfirmBody)
-        if enableRecords.load()?.appInstalledAgent == true, status?.installKind == .userAgent { body += " " + Copy.text(.signOutConfirmBodyRemoves) }
-        return Confirmation(title: Copy.text(.signOutConfirmTitle), message: body,
-                            confirmLabel: Copy.text(.signOutConfirmButton), cancelLabel: Copy.text(.cancel))
+        Confirmation(title: Copy.text(.signOutConfirmTitle), message: Copy.text(.signOutConfirmBody),
+                     confirmLabel: Copy.text(.signOutConfirmButton), cancelLabel: Copy.text(.cancel))
     }
 
     /// Signs out of the server the runner is signed in to (its own registry,

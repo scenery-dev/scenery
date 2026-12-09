@@ -104,25 +104,51 @@ struct RunnerSectionTests {
         #expect(!none.restartVisible && none.brewRestartCommand == nil)
     }
 
-    @Test func sign_out_visible_only_when_signed_in() throws {
-        let signedIn = RunnerSectionPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"),
-                                                      appInstalledAgent: false, toolErrors: nil, now: now)
-        #expect(signedIn.signOutVisible)
-        let out = RunnerSectionPresentation.make(try Fixtures.status("status-user-agent-not-signed-in.json"),
+    /// Sign out only for a signed-in runner the app installed itself.
+    @Test func sign_out_visible_only_for_the_apps_signed_in_agent() throws {
+        func visible(_ s: RunnerStatus, app: Bool) -> Bool {
+            RunnerSectionPresentation.make(s, appInstalledAgent: app, toolErrors: nil, now: now).signOutVisible
+        }
+        let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
+        #expect(visible(signedIn, app: true))
+        #expect(!visible(signedIn, app: false))
+        #expect(!visible(try Fixtures.status("status-user-agent-not-signed-in.json"), app: true))
+        #expect(!visible(try Fixtures.status("status-brew-old-daemon.json"), app: true))
+        #expect(!visible(try pkgMdmStatus(), app: true))
+    }
+
+    /// Mono only for values that are code: the server and a real version.
+    @Test func only_server_and_version_rows_are_code() throws {
+        let p = RunnerSectionPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"),
+                                               appInstalledAgent: true, toolErrors: 2, now: now)
+        let code = Dictionary(uniqueKeysWithValues: p.rows.map { ($0.label, $0.isCode) })
+        #expect(code == ["Status": false, "Account": false, "Server": true, "Last sync": false, "Version": true,
+                         "Installed by": false, "Tools with errors": false])
+        let old = RunnerSectionPresentation.make(try Fixtures.status("status-brew-old-daemon.json"),
                                                  appInstalledAgent: false, toolErrors: nil, now: now)
-        #expect(!out.signOutVisible)
+        #expect(old.rows.first { $0.label == "Version" }?.isCode == false, "Not known is a word")
+    }
+
+    @Test func the_unknown_section_offers_only_refresh() {
+        let p = RunnerSectionPresentation.unknown
+        #expect(p.rows.isEmpty)
+        #expect(p.detailsUnknown == "Scenery could not read the runner's details. Try Refresh.")
+        #expect(!p.checkVisible && !p.restartVisible && !p.signOutVisible && p.brewRestartCommand == nil)
+        let known = RunnerSectionPresentation.make(try! Fixtures.status("status-user-agent-signed-in.json"),
+                                                   appInstalledAgent: false, toolErrors: nil, now: now)
+        #expect(known.checkVisible)
     }
 
     @Test func tool_errors_row_only_when_nonzero() throws {
         let s = try Fixtures.status("status-user-agent-signed-in.json")
         func has(_ n: Int?) -> Bool {
             RunnerSectionPresentation.make(s, appInstalledAgent: false, toolErrors: n, now: now).rows
-                .contains { $0.label == "Organization tools with errors" }
+                .contains { $0.label == "Tools with errors" }
         }
         #expect(!has(nil) && !has(0))
         #expect(has(2))
         let p = RunnerSectionPresentation.make(s, appInstalledAgent: false, toolErrors: 2, now: now)
-        #expect(p.rows.first { $0.label == "Organization tools with errors" }?.value == "2")
+        #expect(p.rows.first { $0.label == "Tools with errors" }?.value == "2")
     }
 
     @Test func fallback_status_says_details_unknown() {

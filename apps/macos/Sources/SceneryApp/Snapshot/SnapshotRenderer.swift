@@ -364,8 +364,10 @@ enum SnapshotRenderer {
         }
 
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
+        /// `appAgent`: the enable record says this app installed the runner (its scratch folder only).
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
-                   status: String? = nil, started: Bool = true, disable: String? = nil, later: [String] = [],
+                   status: String? = nil, appAgent: Bool = false, started: Bool = true, disable: String? = nil,
+                   later: [String] = [],
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
                    marketFile: String? = nil, planFile: String? = nil,
                    planNeverAnswers: Bool = false) async throws -> AppModel {
@@ -379,6 +381,8 @@ enum SnapshotRenderer {
                     at: home.appendingPathComponent("Library/Application Support/Scenery/restore-backups/TS/adopted"),
                     withIntermediateDirectories: true)
             }
+            let records = EnableRecordStore(folder: folder)
+            if appAgent { try records.save(EnableRecord(agentExisted: false, completed: true)) }
             let marketStore = MarketStore(folder: folder)
             if let marketFile { try marketStore.save(try SnapshotRenderer.decode(MarketReport.self, marketFile)) }
             let model = AppModel(
@@ -388,6 +392,7 @@ enum SnapshotRenderer {
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
                 bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home,
+                enableRecords: records,
                 market: marketFile.map { FixtureMarket(file: $0, planFile: planFile, planNeverAnswers: planNeverAnswers) }, marketStore: marketStore)
             if started { await model.start() }
             return model
@@ -824,19 +829,19 @@ enum SnapshotRenderer {
                 return root(m)
             },
             Scenario(name: "status-signed-in") {
-                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.showStatus()
                 return root(m)
             },
             Scenario(name: "settings-runner-paid", full: true) {
                 // Paid mode after "Run a check": rows, buttons and one line per check.
-                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.selectSidebar(.settings)
                 await m.runCheck()
                 return root(m)
             },
             Scenario(name: "settings-runner-paid-copied", full: true) {
-                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.selectSidebar(.settings)
                 await m.runCheck()
                 // After the page's own refresh on appear (which clears it), as a click would come.
@@ -854,19 +859,19 @@ enum SnapshotRenderer {
             },
             Scenario(name: "settings-standalone") {
                 // Paid, no saved scan: Settings opened from Status as its own page.
-                let m = try await c.model(inventory: nil, status: "status-user-agent-signed-in.json")
+                let m = try await c.model(inventory: nil, status: "status-user-agent-signed-in.json", appAgent: true)
                 m.showStatus()
                 m.openSettingsFromStatus()
                 await m.refreshRunner()
                 return root(m)
             },
             Scenario(name: "sheet-confirm-restart-runner", fit: true) {
-                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 guard let confirmation = m.confirmation(for: .restartRunnerConfirm) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
             Scenario(name: "sheet-confirm-sign-out", fit: true) {
-                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 return sheet(ConfirmationSheet(confirmation: m.signOutConfirmation, onAnswer: { _ in }))
             },
             Scenario(name: "status-old-daemon") {

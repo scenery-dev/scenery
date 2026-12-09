@@ -4,8 +4,9 @@ public enum ConfirmationChoice: Equatable { case confirm, cancel }
 
 public enum ConfirmationKey: Equatable { case returnKey, escape }
 
-/// A confirmation sheet's texts and keys. Return and Escape both cancel:
-/// only a click on the destructive button confirms.
+/// A confirmation sheet's texts and keys. Escape always cancels. Return
+/// cancels a destructive sheet (only a click confirms it) and confirms a
+/// routine one.
 public struct Confirmation: Equatable {
     public let title: String
     public let message: String
@@ -23,7 +24,7 @@ public struct Confirmation: Equatable {
     }
 
     /// The button drawn as the default one (Return).
-    public var defaultChoice: ConfirmationChoice { .cancel }
+    public var defaultChoice: ConfirmationChoice { isDestructive ? .cancel : .confirm }
 
     public func choice(for key: ConfirmationKey) -> ConfirmationChoice {
         switch key {

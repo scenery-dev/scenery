@@ -120,9 +120,20 @@ struct RunnerControlsModelTests {
         r.runner.restartResult = .success(restarted(running: false))
         await r.model.restartRunner()
         #expect(r.model.runnerMessage == Copy.text(.runnerRestartNotAnswering))
-        r.runner.restartResult = .success(restarted(running: true, exit: 2, message: "Run it as yourself."))
-        await r.model.restartRunner()
-        #expect(r.model.runnerMessage == Copy.format(.runnerRestartFailed, "Run it as yourself."))
+        // A failure is told in the app's own words, never the runner's message.
+        for (reason, exit, want) in [
+            (RestartReason.failed, Int32(1), Copy.text(.runnerRestartFailedPlain)),
+            (.unknown, 1, Copy.text(.runnerRestartFailedPlain)),
+            (.notInstalled, 2, Copy.text(.runnerRestartNotInstalled)),
+            (.brew, 2, Copy.text(.runnerBrewRestartHint) + " " + Copy.text(.runnerBrewRestartCommand)),
+        ] {
+            r.runner.restartResult = .success(RestartResult(
+                schema: 1, restarted: false, running: false, reason: reason, installKind: .userAgent,
+                message: "Scenery could not be restarted. Run scenery daemon install.", exitCode: exit))
+            await r.model.restartRunner()
+            #expect(r.model.runnerMessage == want, "\(reason)")
+            #expect(r.model.runnerMessage?.contains("scenery daemon") == false)
+        }
         r.runner.restartResult = .failure(.rootRefused)
         await r.model.restartRunner()
         #expect(r.model.runnerWork == nil)
@@ -138,9 +149,10 @@ struct RunnerControlsModelTests {
     }
 
     @Test func sign_out_passes_the_status_registry() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .success(ok())
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
         await r.model.signOut()
         #expect(r.runner.calls == [.signOut(devRegistry)])
@@ -164,13 +176,20 @@ struct RunnerControlsModelTests {
         #expect(r.model.route == .welcome)
     }
 
+    /// A runner the app did not install (hand-run `daemon install`) offers no
+    /// Sign out: the app could not sign the Mac back in afterwards.
     @Test func sign_out_keeps_an_agent_the_app_did_not_install() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .success(ok())
         await r.model.start()
+        #expect(r.model.runnerSection?.signOutVisible == false)
+        r.model.requestSignOut()
+        #expect(r.model.presentations.current == nil)
         await r.model.signOut()
+        #expect(r.runner.calls.isEmpty)
         #expect(!r.handover.calls.contains(.removeAgent))
+        #expect(r.model.route == .status)
     }
 
     @Test func brew_signed_out_keeps_runner_section_without_sign_out() async throws {
@@ -185,8 +204,9 @@ struct RunnerControlsModelTests {
             RunnerStatus.self, from: JSONSerialization.data(withJSONObject: edited))
         r.runner.onSignOut = { r.handover.statusResult = .success(status) }
         await r.model.start()
-        #expect(r.model.runnerSection?.signOutVisible == true)
+        #expect(r.model.runnerSection?.signOutVisible == false, "Homebrew's runner: no Sign out")
         await r.model.signOut()
+        #expect(r.runner.calls.isEmpty)
         #expect(!r.handover.calls.contains(.removeAgent))
         #expect(r.model.runnerControlsVisible)
         #expect(r.model.runnerSection?.signOutVisible == false)
@@ -194,13 +214,13 @@ struct RunnerControlsModelTests {
     }
 
     @Test func sign_out_offline_says_so() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .success(ok(false))
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
         await r.model.signOut()
-        #expect(r.model.launchNotice
-            == "Signed out on this Mac. Scenery could not reach the server, so the session there ends when it expires.")
+        #expect(r.model.launchNotice == "Signed out on this Mac. The session on the server ends when it expires.")
     }
 
     @Test func sign_out_when_not_signed_in_still_finishes() async throws {
@@ -253,16 +273,15 @@ struct RunnerControlsModelTests {
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
     }
 
-    @Test func sign_out_confirmation_mentions_removal_only_for_the_apps_agent() async throws {
+    @Test func sign_out_confirmation_says_the_runner_is_removed() async throws {
         let mine = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(mine.folder) }
-        let other = try Rig(status: "status-user-agent-signed-in.json")
-        defer { cleanUp(other.folder) }
         await mine.model.start()
-        await other.model.start()
-        #expect(mine.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
-        #expect(!other.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
-        #expect(other.model.signOutConfirmation.confirmLabel == Copy.text(.signOutConfirmButton))
+        #expect(mine.model.runnerSection?.signOutVisible == true)
+        mine.model.requestSignOut()
+        #expect(mine.model.presentations.current?.presentation == .signOutConfirm)
+        #expect(mine.model.signOutConfirmation.message == Copy.text(.signOutConfirmBody))
+        #expect(mine.model.signOutConfirmation.confirmLabel == Copy.text(.signOutConfirmButton))
     }
 
     @Test func settings_opens_from_status() async throws {
@@ -360,7 +379,7 @@ struct RunnerControlsModelTests {
     }
 
     @Test func sign_out_needs_the_runners_registry() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         r.handover.statusResult = .success(try edited("status-user-agent-signed-in.json") { $0["registry"] = NSNull() })
         r.runner.signOutResult = .success(ok())
@@ -371,12 +390,17 @@ struct RunnerControlsModelTests {
         #expect(r.runner.calls.isEmpty)
     }
 
-    @Test func sign_out_confirmation_names_removal_only_for_a_user_agent() async throws {
+    @Test func sign_out_is_not_offered_for_the_pkg_runner() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false, completed: true))
         defer { cleanUp(r.folder) }
         r.handover.statusResult = .success(try pkgMdmStatus())
+        r.runner.signOutResult = .success(ok())
         await r.model.start()
-        #expect(!r.model.signOutConfirmation.message.contains(Copy.text(.signOutConfirmBodyRemoves)))
+        #expect(r.model.runnerSection?.signOutVisible == false, "the pkg's runner is IT's: no Sign out")
+        r.model.requestSignOut()
+        #expect(r.model.presentations.current == nil)
+        await r.model.signOut()
+        #expect(r.runner.calls.isEmpty)
     }
 
     @Test func sign_out_landing_on_welcome_leaves_the_text_in_the_app_notice() async throws {
@@ -432,9 +456,56 @@ struct RunnerViewFacingTests {
         #expect(r.model.confirmation(for: .restoreConfirm)?.isDestructive == true)
     }
 
-    @Test func copy_for_support_sets_copied_and_every_action_clears_it() async throws {
+    /// Return confirms a routine action; a destructive sheet still cancels on Return.
+    @Test func return_confirms_restart_and_cancels_sign_out() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        let restart = try #require(r.model.confirmation(for: .restartRunnerConfirm))
+        #expect(restart.defaultChoice == .confirm)
+        #expect(restart.choice(for: .returnKey) == .confirm)
+        #expect(restart.choice(for: .escape) == .cancel)
+        let signOut = try #require(r.model.confirmation(for: .signOutConfirm))
+        #expect(signOut.defaultChoice == .cancel)
+        #expect(signOut.choice(for: .returnKey) == .cancel)
+    }
+
+    /// Paid mode: the Teams pitch and the free report are not shown in Settings.
+    @Test func teams_and_report_cards_only_in_free_mode() async throws {
+        let free = try Rig(status: "status-none.json")
+        defer { cleanUp(free.folder) }
+        await free.model.start()
+        #expect(free.model.settingsFreeCardsVisible)
+        let paid = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(paid.folder) }
+        await paid.model.start()
+        #expect(!paid.model.settingsFreeCardsVisible)
+    }
+
+    /// Sync was turned on but the status could not be read: the Runner
+    /// section says so and offers Refresh, never the free lock.
+    @Test func handed_over_without_a_status_shows_details_unknown() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
+        await r.model.start()
+        r.model.handedOver = true
+        r.model.status = nil
+        let section = try #require(r.model.runnerSection)
+        #expect(section.detailsUnknown == Copy.text(.runnerDetailsUnknown))
+        #expect(section.rows.isEmpty)
+        #expect(!section.checkVisible && !section.restartVisible && !section.signOutVisible)
+        #expect(section.brewRestartCommand == nil)
+        await r.model.runCheck()
+        #expect(r.runner.calls.isEmpty, "no check without the runner's own server")
+        let before = r.statusCalls()
+        await r.model.refreshRunner()
+        #expect(r.statusCalls() == before + 1)
+    }
+
+    @Test func copy_for_support_sets_copied_and_every_action_clears_it() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         r.runner.doctorResult = .success(try Fixtures.doctor("doctor-signed-in.json"))
         r.runner.restartResult = .success(restarted())
         r.runner.signOutResult = .success(ok())

@@ -3,10 +3,14 @@ import Foundation
 public struct RunnerRow: Equatable {
     public let label: String
     public let value: String
+    /// The value is code (a server URL or a version): shown in mono. State
+    /// words, the account line, times and counts use the regular font.
+    public let isCode: Bool
 
-    public init(label: String, value: String) {
+    public init(label: String, value: String, isCode: Bool = false) {
         self.label = label
         self.value = value
+        self.isCode = isCode
     }
 }
 
@@ -20,7 +24,18 @@ public struct RunnerSectionPresentation: Equatable {
     public let restartVisible: Bool
     /// Homebrew runs the runner: shown instead of a Restart button.
     public let brewRestartCommand: String?
+    /// Only for a signed-in runner the app installed itself (its enable
+    /// record says so and it is the per-user agent): after signing out, the
+    /// app can sign the Mac in again. Any other runner offers no Sign out.
     public let signOutVisible: Bool
+    /// Run a check needs the runner's own server, so it needs a status.
+    public let checkVisible: Bool
+
+    /// Sync is on but the runner's status could not be read: a notice and Refresh only.
+    public static var unknown: RunnerSectionPresentation {
+        RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
+                                  brewRestartCommand: nil, signOutVisible: false, checkVisible: false)
+    }
 
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
                             locale: Locale = .current) -> RunnerSectionPresentation {
@@ -30,11 +45,14 @@ public struct RunnerSectionPresentation: Equatable {
                                   value: Copy.text(s.daemonRunning ? .runnerStateRunning : .runnerStateStopped)))
             rows.append(RunnerRow(label: Copy.text(.runnerRowAccount), value: StatusPresentation.accountText(s)))
             if let registry = s.registry, !registry.isEmpty {
-                rows.append(RunnerRow(label: Copy.text(.runnerRowServer), value: registry))
+                rows.append(RunnerRow(label: Copy.text(.runnerRowServer), value: registry, isCode: true))
             }
             rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now, locale: locale)))
-            rows.append(RunnerRow(label: Copy.text(.runnerRowVersion),
-                                  value: s.daemonVersion.flatMap { $0.isEmpty ? nil : $0 } ?? Copy.text(.runnerVersionUnknown)))
+            if let version = s.daemonVersion, !version.isEmpty {
+                rows.append(RunnerRow(label: Copy.text(.runnerRowVersion), value: version, isCode: true))
+            } else {
+                rows.append(RunnerRow(label: Copy.text(.runnerRowVersion), value: Copy.text(.runnerVersionUnknown)))
+            }
         }
         if let installed = installedBy(s.installKind, appInstalledAgent: appInstalledAgent) {
             rows.append(RunnerRow(label: Copy.text(.runnerRowInstalledBy), value: installed))
@@ -47,7 +65,8 @@ public struct RunnerSectionPresentation: Equatable {
             detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
             restartVisible: s.installKind == .userAgent || s.installKind == .pkg,
             brewRestartCommand: s.installKind == .brew ? Copy.text(.runnerBrewRestartCommand) : nil,
-            signOutVisible: s.detailsKnown && s.signedIn)
+            signOutVisible: s.detailsKnown && s.signedIn && appInstalledAgent && s.installKind == .userAgent,
+            checkVisible: true)
     }
 
     private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {
