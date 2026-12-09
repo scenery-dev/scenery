@@ -64,6 +64,39 @@ struct MarketModelTests {
         #expect(m.marketReport == nil)
     }
 
+    @Test func marketplace_row_selects_the_page_and_other_rows_leave_it() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(try scripted(), try FakeMarketClient(), folder, cache: "market-add.json")
+        let repo = try #require(m.marketReport?.sources.first?.id)
+        #expect(!m.marketplacePageShowing)
+        m.selectSidebar(.marketplace)
+        #expect(m.marketplacePageShowing && m.sidebarTarget == .marketplace)
+        #expect(m.currentSource == nil && !m.catalogShowing)
+        // A repository row opens its catalog and leaves the page.
+        m.selectSidebar(.repository(repo))
+        #expect(!m.marketplacePageShowing && m.sidebarTarget == .repository(repo))
+        m.selectSidebar(.marketplace)
+        #expect(m.marketplacePageShowing && m.currentSource == nil)
+        // A category and Settings leave it too.
+        m.selectSidebar(.category(.skills))
+        #expect(!m.marketplacePageShowing && m.sidebarTarget == .category(.skills))
+        m.selectSidebar(.marketplace)
+        m.selectSidebar(.settings)
+        #expect(!m.marketplacePageShowing && m.sidebarTarget == .settings)
+        m.selectSidebar(.marketplace)
+        #expect(!m.settingsShowing && m.marketplacePageShowing)
+    }
+
+    @Test func marketplace_target_is_ignored_when_the_marketplace_is_hidden() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let h = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .brew)))
+        let m = try await model(try scripted(), try FakeMarketClient(), folder, handover: h)
+        m.selectSidebar(.category(.skills))
+        m.selectSidebar(.marketplace)
+        #expect(!m.marketplacePageShowing)
+        #expect(m.sidebarTarget == .category(.skills))
+    }
+
     @Test func marketplace_hidden_without_market_client_or_results() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let none = try await model(try scripted(), nil, folder)

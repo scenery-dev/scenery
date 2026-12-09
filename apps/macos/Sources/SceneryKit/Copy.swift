@@ -93,7 +93,7 @@ public enum CopyKey: String, CaseIterable {
     case catalogCountCommands, catalogCountAgents, catalogCountSkills, catalogCountHooks, catalogCountMcp
     case installFindingsTitleOne, installFindingsTitleMany, installFindingsBody, installAnyway
     case catalogContentsOnly, catalogInPlugin, catalogInstallsToLabel, catalogSourceLabel, catalogCommitLine, catalogNotInstalled
-    case catalogPluginSkills, marketplaceIntro
+    case catalogPluginSkills, marketplaceIntro, marketplaceNoRepositories
     case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
     case suggestedRepositories, suggestedAnthropicSkills, suggestedMattPocockSkills, suggestedVercelAgentSkills, suggestedAddLabel
@@ -506,6 +506,7 @@ public enum Copy {
         case .catalogPluginSkills: return "Skills in this plugin"
         case .marketplaceIntro:
             return "Link a public GitHub repository to see its skills and plugins here, and install single skills from it."
+        case .marketplaceNoRepositories: return "No repositories linked yet."
         case .addRepositoryField: return "Repository"
         case .removeRepositoryMenu: return "Remove Repository…"
         case .catalogMcpShort: return "MCP"

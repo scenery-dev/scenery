@@ -26,13 +26,15 @@ struct SidebarView: View {
                     .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(category)) })
             }
             if model.marketplaceVisible {
-                Section(header: Text(Copy.text(.sidebarMarketplace))) {
+                Section {
+                    marketplaceRow
+                        .tag(SidebarTarget.marketplace as SidebarTarget?)
+                        .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.marketplace) })
                     ForEach(model.marketReport?.sources ?? []) { source in
                         repositoryRow(source)
                             .tag(SidebarTarget.repository(source.id) as SidebarTarget?)
                             .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.repository(source.id)) })
                     }
-                    addRow
                 }
             }
         }
@@ -104,25 +106,12 @@ struct SidebarView: View {
         }
     }
 
-    /// Not selectable: it opens the Add repository sheet.
-    private var addRow: some View {
-        Button { model.requestAddRepository() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus")
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(Copy.text(.addRepository))
-                    .font(.system(size: 14))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-            }
-            .padding(.vertical, 3)
-            .padding(.horizontal, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!model.canAddRepository)
-        .accessibilityLabel(Copy.text(.addRepository))
+    private var marketplaceRow: some View {
+        let selected = model.sidebarTarget == .marketplace
+        return rowLabel(symbol: "bag", title: Copy.text(.sidebarMarketplace), count: nil, selected: selected)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Copy.text(.sidebarMarketplace))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func row(_ category: SidebarCategory, count: Int) -> some View {

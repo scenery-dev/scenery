@@ -19,6 +19,8 @@ struct ResultsView: View {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
                     if model.settingsShowing {
                         SettingsView(model: model)
+                    } else if model.marketplacePageShowing {
+                        MarketplaceView(model: model)
                     } else if let catalogDetail = model.catalogDetail, model.catalogShowing {
                         CatalogDetailView(
                             detail: catalogDetail, isBusy: isBusy, onBack: model.closeDetail,
@@ -60,10 +62,6 @@ struct ResultsView: View {
                         AdoptionReportCard(model: model)
                         BulkBar(model: model)
                         content(inventory, rows, contentWidth)
-                        if model.marketplaceVisible, model.marketReport?.sources.isEmpty != false,
-                           model.sidebarSelection == .all || model.sidebarSelection == .skills {
-                            MarketplaceIntroCard(onAdd: model.requestAddRepository, isBusy: isBusy || !model.canAddRepository)
-                        }
                         footer
                     }
                 }

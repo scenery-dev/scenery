@@ -8,6 +8,9 @@ extension AppModel {
     /// The Marketplace sidebar group and every market action: on the results screen, free mode only.
     public var marketplaceVisible: Bool { market != nil && managementAllowed && resultsShowing }
 
+    /// The Marketplace page is the screen: picked, and the Marketplace is still there (free mode).
+    public var marketplacePageShowing: Bool { marketplaceVisible && marketplaceSelected && !settingsShowing }
+
     /// The linked repository whose catalog is the screen.
     public var currentSource: MarketSource? {
         guard let id = marketSourceID else { return nil }
@@ -40,6 +43,7 @@ extension AppModel {
         cardCameFromDetailID = nil
         clearPluginPlan()
         marketSelection = []
+        marketplaceSelected = false
         marketSourceID = id
     }
 
@@ -225,6 +229,7 @@ extension AppModel {
         try? marketStore?.delete()
         marketReport = nil
         marketSourceID = nil
+        marketplaceSelected = false
         catalogDetailItemID = nil
         cardCameFromDetailID = nil
         clearPluginPlan()

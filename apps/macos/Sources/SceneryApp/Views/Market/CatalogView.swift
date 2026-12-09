@@ -166,33 +166,3 @@ struct CatalogView: View {
             .lineLimit(1)
     }
 }
-
-/// The note under the installed table while no repository is linked: what the Marketplace is, and the way in.
-struct MarketplaceIntroCard: View {
-    let onAdd: () -> Void
-    let isBusy: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            Image(systemName: "shippingbox")
-                .font(.system(size: 24))
-                .foregroundColor(Theme.textMuted)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Copy.text(.sidebarMarketplace))
-                    .font(Theme.Font.buttonMd)
-                    .foregroundColor(Theme.text)
-                Text(Copy.text(.marketplaceIntro))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-            Button(Copy.text(.addRepository), action: onAdd)
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .disabled(isBusy)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
-    }
-}

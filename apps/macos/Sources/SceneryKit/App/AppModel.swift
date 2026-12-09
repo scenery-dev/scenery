@@ -92,6 +92,7 @@ public final class AppModel: ObservableObject {
             detailItemID = nil
             // ... and leaves the Marketplace.
             marketSourceID = nil
+            marketplaceSelected = false
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
@@ -115,6 +116,8 @@ public final class AppModel: ObservableObject {
 
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
     @Published public internal(set) var marketReport: MarketReport?
+    /// The Marketplace page (the sidebar's Marketplace row) was picked. Read through `marketplacePageShowing`.
+    @Published public internal(set) var marketplaceSelected = false
     /// Non-nil: the catalog of that repository is the screen.
     @Published public internal(set) var marketSourceID: String?
     /// The catalog item whose detail page is open (a page, not a sheet).
@@ -632,6 +635,11 @@ public final class AppModel: ObservableObject {
             // The setter resets the detail, repository and Settings state, also for the same category.
             sidebarSelection = category
             clearPluginPlan()
+        case .marketplace:
+            guard marketplaceVisible else { return }
+            sidebarSelection = sidebarSelection
+            clearPluginPlan()
+            marketplaceSelected = true
         case .repository(let id):
             settingsShowing = false
             showRepository(id)
@@ -650,6 +658,7 @@ public final class AppModel: ObservableObject {
     /// The row the sidebar highlights.
     public var sidebarTarget: SidebarTarget {
         if settingsShowing { return .settings }
+        if marketplacePageShowing { return .marketplace }
         if marketplaceVisible, let id = marketSourceID { return .repository(id) }
         return .category(sidebarSelection)
     }

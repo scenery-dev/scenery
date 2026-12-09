@@ -3,6 +3,7 @@ import Foundation
 /// What a sidebar row shows.
 public enum SidebarTarget: Hashable {
     case category(SidebarCategory)
+    case marketplace
     case repository(String)
     case settings
 }

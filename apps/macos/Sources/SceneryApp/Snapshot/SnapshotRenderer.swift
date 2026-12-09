@@ -452,9 +452,20 @@ enum SnapshotRenderer {
             Scenario(name: "results-sidebar-marketplace") {
                 root(try await c.marketModel(try mixedCatalog(c, second: true), open: "acme-labs/agent-skills"))
             },
-            Scenario(name: "results-marketplace-intro") {
+            Scenario(name: "results-no-repository") {
                 let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
                 return root(try await c.marketModel(none))
+            },
+            Scenario(name: "marketplace-empty") {
+                let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
+                let m = try await c.marketModel(none)
+                m.selectSidebar(.marketplace)
+                return root(m)
+            },
+            Scenario(name: "marketplace-linked") {
+                let m = try await c.marketModel(try mixedCatalog(c, second: true))
+                m.selectSidebar(.marketplace)
+                return root(m)
             },
             Scenario(name: "market-catalog") {
                 root(try await c.marketModel(try mixedCatalog(c), open: demoRepo))
