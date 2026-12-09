@@ -52,3 +52,35 @@ public final class EnableRecordStore {
         try folder.remove(Self.fileName)
     }
 }
+
+public enum AppAgentRemoval: Equatable { case removed, nothingToRemove, failed, refused, notTheApps }
+
+/// The one rule for taking the background agent off this Mac, shared by a
+/// failed Enable and by Sign out: only an agent the record says the app
+/// installed is removed.
+public enum AppAgent {
+    /// Removes the agent when the record says the app installed it. The
+    /// record is cleared unless the removal failed (exit 1, or no answer),
+    /// which keeps it for a retry or the next launch. A refusal (exit 2: not
+    /// a per-user agent) clears it without claiming anything was removed. No
+    /// record: nothing is the app's, nothing is run.
+    public static func removeIfAppInstalled(records: EnableRecordStore, client: HandoverClient) async -> AppAgentRemoval {
+        guard let record = records.load() else { return .notTheApps }
+        return await removeIfAppInstalled(record, records: records, client: client)
+    }
+
+    static func removeIfAppInstalled(_ record: EnableRecord, records: EnableRecordStore,
+                                     client: HandoverClient) async -> AppAgentRemoval {
+        guard record.appInstalledAgent else {
+            try? records.clear()
+            return .notTheApps
+        }
+        guard let removal = try? await client.removeAgentAfterFailedSignIn() else { return .failed }
+        switch removal.outcome {
+        case .failed: return .failed
+        case .removed: try? records.clear(); return .removed
+        case .nothingToRemove: try? records.clear(); return .nothingToRemove
+        case .refused: try? records.clear(); return .refused
+        }
+    }
+}

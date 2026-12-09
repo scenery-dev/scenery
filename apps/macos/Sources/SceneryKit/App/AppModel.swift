@@ -52,7 +52,7 @@ public struct LeadOutcome: Equatable {
 
 public enum ToolbarTrailing: Equatable { case status, enableSync }
 
-public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
+public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync, settings }
 
 /// What `scenery uninstall --yes` printed (it has no `--json`).
 public struct UninstallOutcome: Equatable {
@@ -63,7 +63,7 @@ public struct UninstallOutcome: Equatable {
 /// What the window shows and the one runner command that may run at a time.
 @MainActor
 public final class AppModel: ObservableObject {
-    @Published public private(set) var route: Route = .welcome
+    @Published public internal(set) var route: Route = .welcome
     @Published public private(set) var saved: SavedScan? { didSet { followScan(from: oldValue) } }
     @Published public internal(set) var isBusy = false
     /// The last scan is on screen but could not be written to disk.
@@ -169,33 +169,45 @@ public final class AppModel: ObservableObject {
     private let leads: LeadSending?
     private let pendingLeads: PendingLeadStore?
     private let reportDestination: ReportDestination?
-    private let appVersion: String
     private let machineName: () -> String?
     private var retriedPendingLeads = false
-    private let handover: HandoverClient?
+    let handover: HandoverClient?
     private let bundleURL: URL
     let home: URL
-    private let registry: URL
-    private let enableRecords: EnableRecordStore
+    let registry: URL
+    let appVersion: String
+    let enableRecords: EnableRecordStore
     private let fallbackStatus: RunnerStatusSource?
     private let statusTimeout: UInt64
     /// The app's own agent from an unfinished sign-in could not be removed
     /// at launch: free mode carries on and the next launch tries again.
-    private var leftoverAgent = false { didSet { pruneSelection() } }
+    var leftoverAgent = false { didSet { pruneSelection() } }
 
     /// One line shown at launch (an unfinished earlier sign-in).
     @Published public private(set) var launchNotice: String?
 
     /// The runner's status, read at launch (nil: free mode, or it could not be read).
-    @Published public private(set) var status: RunnerStatus? { didSet { pruneSelection() } }
+    @Published public internal(set) var status: RunnerStatus? { didSet { pruneSelection() } }
     /// Sync was turned on in this session (management is then the runner's).
-    @Published public private(set) var handedOver = false { didSet { pruneSelection() } }
+    @Published public internal(set) var handedOver = false { didSet { pruneSelection() } }
     /// Nothing is shown until the launch status check is done.
     @Published public private(set) var isStarting = true
     /// The Enable screen, while it is open.
     @Published public private(set) var enable: EnableModel?
     /// The output of the last `scenery uninstall --yes`.
     @Published public private(set) var uninstallOutcome: UninstallOutcome?
+
+    // MARK: Runner controls (logic in AppModel+Runner.swift)
+
+    public enum RunnerWork: Equatable { case checking, restarting, signingOut }
+    /// The last "Run a check" report (in memory only).
+    @Published public internal(set) var runnerCheck: DoctorReport?
+    /// The last `sync status` (feeds the support text and one row).
+    @Published public internal(set) var runnerSync: SyncStatusReport?
+    /// The runner command running now; every runner button waits for it.
+    @Published public internal(set) var runnerWork: RunnerWork?
+    /// What the last runner action did, in plain words.
+    @Published public internal(set) var runnerMessage: String?
 
     @Published public private(set) var isSubmittingLead = false
 
@@ -338,10 +350,8 @@ public final class AppModel: ObservableObject {
             return
         }
         guard let known = status, known.detailsKnown else { return }
-        if known.signedIn {
-            try? enableRecords.clear()
-            return
-        }
+        // Signed in: the record stays (Sign out reads it) and nothing is written.
+        if known.signedIn { return }
         switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
         case .removed:
             try? enableRecords.clear()
@@ -387,7 +397,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func refreshStatus() async {
+    func refreshStatus() async {
         status = await readStatus()
     }
 
@@ -610,6 +620,7 @@ public final class AppModel: ObservableObject {
     /// the results first; the other screens (Enable sync, the restore report) hide the sidebar and own their
     /// Back or Close, so a click that reaches the model there is ignored. Nothing is saved.
     public func selectSidebar(_ target: SidebarTarget) {
+        if route == .status, target == .settings, !isBusy { return openSettingsFromStatus() }
         if route == .status, saved != nil, !isBusy { route = .results }
         guard resultsShowing else { return }
         switch target {
@@ -628,7 +639,9 @@ public final class AppModel: ObservableObject {
     }
 
     /// Settings… (Cmd-,): on the results screen with no sheet showing.
-    public var canOpenSettings: Bool { resultsShowing && !presentationActive }
+    public var canOpenSettings: Bool {
+        (resultsShowing || (route == .status && !isStarting)) && !presentationActive
+    }
 
     /// The row the sidebar highlights.
     public var sidebarTarget: SidebarTarget {
@@ -1212,6 +1225,11 @@ public final class AppModel: ObservableObject {
         case .statusRestoreConfirm:
             return Confirmation(title: Copy.text(.restoreConfirmTitle), message: Copy.text(.statusRestoreConfirmBody),
                                 confirmLabel: Copy.text(.restoreConfirmButton), cancelLabel: Copy.text(.cancel))
+        case .restartRunnerConfirm:
+            return Confirmation(title: Copy.text(.restartConfirmTitle), message: Copy.text(.restartConfirmBody),
+                                confirmLabel: Copy.text(.restartConfirmButton), cancelLabel: Copy.text(.cancel))
+        case .signOutConfirm:
+            return signOutConfirmation
         case .removeRepositoryConfirm(let id):
             return Confirmation(title: Copy.format(.removeRepositoryTitle, id), message: Copy.text(.removeRepositoryBody),
                                 confirmLabel: Copy.text(.removeRepository), cancelLabel: Copy.text(.cancel))
@@ -1230,6 +1248,10 @@ public final class AppModel: ObservableObject {
         case (.restoreConfirm, .cancel): cancelRestore()
         case (.statusRestoreConfirm, .confirm): await runStatusRestore()
         case (.statusRestoreConfirm, .cancel): cancelStatusRestore()
+        case (.restartRunnerConfirm, .confirm): await restartRunner()
+        case (.restartRunnerConfirm, .cancel): cancelRestart()
+        case (.signOutConfirm, .confirm): await signOut()
+        case (.signOutConfirm, .cancel): cancelSignOut()
         case (.removeRepositoryConfirm(let id), .confirm): await confirmRemoveRepository(id)
         case (.removeRepositoryConfirm, .cancel): presentations.dismiss(.removeRepositoryConfirm)
         default: break

@@ -13,11 +13,13 @@ public enum Presentation: Equatable {
     case addRepository
     case installFindings([CatalogItem])
     case removeRepositoryConfirm(String)
+    case restartRunnerConfirm, signOutConfirm
 
     public enum Kind: Equatable {
         case enableFailing, upgrade, leadForm, leadOutcome, conflict
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
+        case restartRunnerConfirm, signOutConfirm
     }
 
     public var kind: Kind {
@@ -33,6 +35,8 @@ public enum Presentation: Equatable {
         case .addRepository: return .addRepository
         case .installFindings: return .installFindings
         case .removeRepositoryConfirm: return .removeRepositoryConfirm
+        case .restartRunnerConfirm: return .restartRunnerConfirm
+        case .signOutConfirm: return .signOutConfirm
         }
     }
 }

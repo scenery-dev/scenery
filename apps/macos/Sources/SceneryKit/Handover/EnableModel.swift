@@ -85,7 +85,7 @@ public final class EnableModel: ObservableObject {
             // anyway (a no-op when nothing was written).
             let text = install.map { String(decoding: $0.stderr, as: UTF8.self) }?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let removal = await removeIfAppInstalled(record)
+            let removal = await AppAgent.removeIfAppInstalled(record, records: records, client: client)
             let message = removal == .failed
                 ? Copy.text(.enableRemoveFailed) : (text.isEmpty ? Copy.text(.enableInstallFailed) : text)
             phase = .failed(message)
@@ -112,7 +112,9 @@ public final class EnableModel: ObservableObject {
 
         // `auth login` exited 0: signed in, even if Cancel came late.
         if code == 0 {
-            try? records.clear()
+            // Kept when the app installed the agent: it is how Sign out later
+            // knows the agent is the app's to remove.
+            if !record.appInstalledAgent { try? records.clear() }
             finalStatus = try? await client.status()
             phase = .done
             return
@@ -129,7 +131,7 @@ public final class EnableModel: ObservableObject {
 
     private func undo(_ record: EnableRecord) async {
         let text: String
-        switch await removeIfAppInstalled(record) {
+        switch await AppAgent.removeIfAppInstalled(record, records: records, client: client) {
         case .removed: text = Copy.text(.enableSignInFailed)
         case .nothingToRemove: text = Copy.text(.enableSignInFailedNothing)
         case .failed: text = Copy.text(.enableRemoveFailed)
@@ -137,26 +139,6 @@ public final class EnableModel: ObservableObject {
         }
         phase = cancelRequested ? .cancelled : .failed(text)
         failureText = text
-    }
-
-    enum Removal: Equatable { case removed, nothingToRemove, failed, refused, notTheApps }
-
-    /// Removes the agent when the record says the app installed it. The
-    /// record is cleared unless the removal failed (exit 1, or no answer),
-    /// which keeps it for a retry or the next launch. A refusal (exit 2: not
-    /// a per-user agent) clears it without claiming anything was removed.
-    private func removeIfAppInstalled(_ record: EnableRecord) async -> Removal {
-        guard record.appInstalledAgent else {
-            try? records.clear()
-            return .notTheApps
-        }
-        guard let removal = try? await client.removeAgentAfterFailedSignIn() else { return .failed }
-        switch removal.outcome {
-        case .failed: return .failed
-        case .removed: try? records.clear(); return .removed
-        case .nothingToRemove: try? records.clear(); return .nothingToRemove
-        case .refused: try? records.clear(); return .refused
-        }
     }
 
     /// The text shown for `.failed` and `.cancelled`.

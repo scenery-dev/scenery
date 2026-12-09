@@ -1,0 +1,169 @@
+import Foundation
+
+/// The Settings "Runner" section's actions. All of them run only for a Mac
+/// with a runner (never in free mode), only on a click or when Settings
+/// opens, and one at a time (`isBusy`). No timers, no polling.
+extension AppModel {
+    /// A runner is installed, or sync was turned on in this session.
+    public var runnerControlsVisible: Bool {
+        !leftoverAgent && (status?.hasRunner == true || handedOver)
+    }
+
+    /// The section's rows and buttons; nil in free mode.
+    public var runnerSection: RunnerSectionPresentation? {
+        guard runnerControlsVisible, let s = status else { return nil }
+        return RunnerSectionPresentation.make(
+            s, appInstalledAgent: enableRecords.load()?.appInstalledAgent == true,
+            toolErrors: runnerSync?.toolErrorCount, now: Date())
+    }
+
+    /// The text "Copy for support" puts on the clipboard.
+    public var supportText: String {
+        RunnerSupportText.make(appVersion: appVersion, status: status, check: runnerCheck, sync: runnerSync,
+                               home: home.path)
+    }
+
+    private func beginRunnerWork(_ work: RunnerWork) -> Bool {
+        guard runnerControlsVisible, !isBusy, enable?.isRunning != true else { return false }
+        isBusy = true
+        runnerWork = work
+        runnerMessage = nil
+        return true
+    }
+
+    private func endRunnerWork() {
+        runnerWork = nil
+        isBusy = false
+    }
+
+    private func failureText(_ error: Error) -> String {
+        Copy.message(for: (error as? RunnerError) ?? .launchFailed(error.localizedDescription))
+    }
+
+    // MARK: Read
+
+    /// Reads the runner's status again, and its tool errors when signed in (Settings opening, Refresh).
+    public func refreshRunner() async {
+        guard runnerControlsVisible, !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        await refreshStatus()
+        if status?.signedIn == true { runnerSync = try? await runner.syncStatus() }
+    }
+
+    /// `scenery doctor --json` for the runner's own server, then `sync status`.
+    public func runCheck() async {
+        guard beginRunnerWork(.checking) else { return }
+        defer { endRunnerWork() }
+        do {
+            runnerCheck = try await runner.doctor(registry: status?.registry)
+        } catch {
+            runnerMessage = failureText(error)
+            return
+        }
+        runnerSync = try? await runner.syncStatus()
+        await refreshStatus()
+    }
+
+    // MARK: Restart
+
+    public func requestRestart() {
+        guard !isBusy, runnerSection?.restartVisible == true else { return }
+        presentations.present(.restartRunnerConfirm)
+    }
+
+    public func cancelRestart() { presentations.dismiss(.restartRunnerConfirm) }
+
+    /// Judged by the exit code first: 0 restarted (answering or not), 1 and 2 failed.
+    func restartRunner() async {
+        presentations.dismiss(.restartRunnerConfirm)
+        guard runnerSection?.restartVisible == true, beginRunnerWork(.restarting) else { return }
+        defer { endRunnerWork() }
+        let result: RestartResult
+        do {
+            result = try await runner.restartRunner()
+        } catch {
+            runnerMessage = failureText(error)
+            return
+        }
+        if result.exitCode == 0 {
+            runnerMessage = Copy.text(result.running ? .runnerRestarted : .runnerRestartNotAnswering)
+        } else {
+            runnerMessage = Copy.format(.runnerRestartFailed, result.message)
+        }
+        await refreshStatus()
+    }
+
+    // MARK: Sign out
+
+    public func requestSignOut() {
+        guard !isBusy, runnerSection?.signOutVisible == true else { return }
+        presentations.present(.signOutConfirm)
+    }
+
+    public func cancelSignOut() { presentations.dismiss(.signOutConfirm) }
+
+    public var signOutConfirmation: Confirmation {
+        var body = Copy.text(.signOutConfirmBody)
+        if enableRecords.load()?.appInstalledAgent == true { body += " " + Copy.text(.signOutConfirmBodyRemoves) }
+        return Confirmation(title: Copy.text(.signOutConfirmTitle), message: body,
+                            confirmLabel: Copy.text(.signOutConfirmButton), cancelLabel: Copy.text(.cancel))
+    }
+
+    /// Signs out of the server the runner is signed in to (its own registry,
+    /// never the app's), takes off the agent only when the app installed it,
+    /// and goes where the launch rule says. Skills, plugins and backups are not touched.
+    func signOut() async {
+        presentations.dismiss(.signOutConfirm)
+        guard beginRunnerWork(.signingOut) else { return }
+        defer { endRunnerWork() }
+        let result: SignOutResult
+        do {
+            result = try await runner.signOut(registry: status?.registry)
+        } catch {
+            runnerMessage = failureText(error)
+            return
+        }
+        // Its data could not be read: nothing was signed out, so nothing else changes.
+        guard result.exitCode == 0 else {
+            runnerMessage = Copy.format(.runnerSignOutFailed, result.message)
+            return
+        }
+        var removal = AppAgentRemoval.notTheApps
+        if let handover {
+            removal = await AppAgent.removeIfAppInstalled(records: enableRecords, client: handover)
+        }
+        handedOver = false
+        runnerCheck = nil
+        runnerSync = nil
+        await refreshStatus()
+        route = LaunchRouter.route(status: status, saved: saved)
+        if removal == .failed {
+            runnerMessage = Copy.text(.runnerSignedOutAgentKept)
+        } else if !result.signedOut {
+            runnerMessage = Copy.text(.runnerSignedOutNotSignedIn)
+        } else if !result.sessionRevoked {
+            runnerMessage = Copy.text(.runnerSignedOutOffline)
+        } else {
+            runnerMessage = Copy.text(.runnerSignedOut)
+        }
+    }
+
+    // MARK: Settings from Status
+
+    /// With a saved scan: Results with Settings selected; without: the standalone Settings page.
+    public func openSettingsFromStatus() {
+        guard route == .status else { return }
+        if saved != nil {
+            route = .results
+            selectSidebar(.settings)
+        } else {
+            route = .settings
+        }
+    }
+
+    public func closeStandaloneSettings() {
+        guard route == .settings else { return }
+        route = .status
+    }
+}

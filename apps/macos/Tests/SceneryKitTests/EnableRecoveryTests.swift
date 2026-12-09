@@ -52,7 +52,7 @@ struct EnableRecordFlowTests {
         EnableModel(client: client, bundleURL: bundle, home: home, records: store, signInRetryDelay: 1_000_000)
     }
 
-    @Test func record_is_written_before_install_and_cleared_on_success() async throws {
+    @Test func record_is_written_before_install_and_kept_on_success_when_the_app_installed_it() async throws {
         let home = try tempHome()
         let folder = tempFolder()
         defer { try? FileManager.default.removeItem(at: home); cleanUp(folder) }
@@ -66,7 +66,7 @@ struct EnableRecordFlowTests {
         await m.signIn()
         #expect(m.phase == .done)
         #expect(seenAtInstall.next() == 1, "the record existed when daemon install ran")
-        #expect(store.load() == nil)
+        #expect(store.load()?.agentExisted == false, "kept: it is how sign out knows the app installed the agent")
     }
 
     @Test func removed_agent_clears_the_record() async throws {
@@ -139,7 +139,7 @@ struct EnableRecordFlowTests {
         await running.value
         #expect(m.phase == .done)
         #expect(!e.calls.contains(removeArgv))
-        #expect(store.load() == nil)
+        #expect(store.load()?.agentExisted == false)
     }
 }
 
@@ -238,7 +238,7 @@ struct EnableLaunchRecoveryTests {
         #expect(EnableRecordStore(folder: folder).load() == nil)
     }
 
-    @Test func leftover_record_signed_in_clears_and_shows_status() async throws {
+    @Test func leftover_record_signed_in_is_kept_and_shows_status() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         try EnableRecordStore(folder: folder).save(EnableRecord(agentExisted: false))
@@ -248,7 +248,7 @@ struct EnableLaunchRecoveryTests {
         #expect(h.calls == [.status])
         #expect(m.route == .status)
         #expect(m.launchNotice == nil)
-        #expect(EnableRecordStore(folder: folder).load() == nil)
+        #expect(EnableRecordStore(folder: folder).load()?.agentExisted == false)
     }
 
     @Test func leftover_record_for_an_existing_agent_removes_nothing() async throws {

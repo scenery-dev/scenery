@@ -70,6 +70,8 @@ struct RootView: View {
             } else {
                 WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
             }
+        case .settings:
+            SettingsView(model: model)
         case .welcome:
             WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
         }

@@ -21,6 +21,10 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var syncStatusResult: Result<SyncStatusReport, RunnerError> = .failure(.helperMissing)
     var restartResult: Result<RestartResult, RunnerError> = .failure(.helperMissing)
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
+    /// `restartRunner()` waits here first when set.
+    var restartGate: RestartGate?
+    /// Runs when `signOut` is called (a test changes what `status` answers next).
+    var onSignOut: (() -> Void)?
 
     init(inventory: String = "inventory-unmanaged.json", local: String = "local-manage-keep.json") throws {
         let raw = try Fixtures.data(inventory)
@@ -83,11 +87,42 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
 
     func restartRunner() async throws -> RestartResult {
         record(.restartRunner)
+        await restartGate?.wait()
         return try restartResult.get()
     }
 
     func signOut(registry: String?) async throws -> SignOutResult {
         record(.signOut(registry))
+        onSignOut?()
         return try signOutResult.get()
+    }
+}
+
+/// Holds a call until a test opens it.
+final class RestartGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if opened {
+                lock.unlock()
+                c.resume()
+            } else {
+                waiting.append(c)
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        let all = waiting
+        waiting = []
+        lock.unlock()
+        all.forEach { $0.resume() }
     }
 }
