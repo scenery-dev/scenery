@@ -1,7 +1,7 @@
 {
   "checks": [
     {
-      "detail": "not running (path must be shorter than SUN_LEN)",
+      "detail": "not running",
       "id": "daemon_running",
       "status": "fail"
     },

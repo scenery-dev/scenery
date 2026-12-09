@@ -55,7 +55,12 @@ pub(crate) fn synced_folders_missing(state: &AppState, home: &Path) -> Vec<Strin
     else {
         return Vec::new();
     };
-    local_state::list(&conn)
+    synced_folders_missing_in(&conn, home)
+}
+
+/// [`synced_folders_missing`] on a connection the caller already holds.
+pub(crate) fn synced_folders_missing_in(conn: &Connection, home: &Path) -> Vec<String> {
+    local_state::list(conn)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.kind == "skill" && r.state == STATE_SYNCED && r.id == row_id(&r.slug))

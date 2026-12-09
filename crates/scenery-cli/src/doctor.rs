@@ -146,11 +146,19 @@ async fn probe_daemon_socket(path: &str) -> String {
     use tokio::net::UnixStream;
     use tokio::time::{timeout, Duration};
 
-    let path = path.to_string();
-    match timeout(Duration::from_millis(500), UnixStream::connect(&path)).await {
+    // No socket file means no daemon, whatever the path looks like (a path
+    // too long for a socket is also "not there"), so the words never depend
+    // on the machine.
+    if !Path::new(path).exists() {
+        return "not running".to_string();
+    }
+    match timeout(Duration::from_millis(500), UnixStream::connect(path)).await {
         Ok(Ok(_)) => "running".to_string(),
-        Ok(Err(e)) => format!("not running ({e})"),
-        Err(_) => "not running (timeout)".to_string(),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            "not running".to_string()
+        }
+        Ok(Err(_)) => "not running (could not connect)".to_string(),
+        Err(_) => "not answering".to_string(),
     }
 }
 
@@ -369,74 +377,145 @@ async fn probe_scan_endpoint(base_url: &str) -> std::result::Result<(), String> 
     }
 }
 
-/// Read-only view of `state.db`, opened the way `scenery status` does: no
-/// file is created and nothing is written.
+/// What the data checks say when the database could not be read at all
+/// (locked, or a read failed): never "signed out" or "not registered".
+const UNREADABLE: &str = "could not read Scenery's data";
+
+/// Why [`Db::open`] gave no database.
+#[derive(Debug)]
+pub(crate) enum OpenErr {
+    /// No `state.db` file.
+    Missing,
+    /// It exists but is locked right now (a daemon is writing).
+    Busy,
+    /// It exists but is not a readable database.
+    Bad(String),
+}
+
+/// Read-only view of `state.db`, opened the way `scenery status` does (no
+/// file is created, nothing is written) and read inside ONE read
+/// transaction, so every check sees the same committed state.
 pub(crate) struct Db {
     conn: rusqlite::Connection,
-    pub(crate) root: camino::Utf8PathBuf,
-    pub(crate) path: camino::Utf8PathBuf,
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(
+                f.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
 }
 
 impl Db {
-    /// `Err` carries the plain reason: `missing`, or `could not be read (..)`.
-    pub(crate) fn open(root: &camino::Utf8Path) -> Result<Db, String> {
+    #[cfg(test)]
+    pub(crate) fn open(root: &camino::Utf8Path) -> Result<Db, OpenErr> {
+        Self::open_with(root, std::time::Duration::from_secs(2))
+    }
+
+    pub(crate) fn open_with(
+        root: &camino::Utf8Path,
+        busy: std::time::Duration,
+    ) -> Result<Db, OpenErr> {
         let path = root.join("state.db");
         if !path.is_file() {
-            return Err("missing".to_string());
+            return Err(OpenErr::Missing);
         }
-        let conn = scenery_core::state::open_read_only_no_new_files(path.as_std_path())
-            .and_then(|c| {
-                c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
-                    r.get::<_, i64>(0)
-                })?;
-                Ok(c)
-            })
-            .map_err(|e| format!("could not be read ({e})"))?;
-        Ok(Db {
-            conn,
-            root: root.to_path_buf(),
-            path,
-        })
+        let started = (|| {
+            let c = scenery_core::state::open_read_only_no_new_files(path.as_std_path())?;
+            // Longer than the 100 ms the shared open sets: a daemon commit
+            // must not read as "no data".
+            c.busy_timeout(busy)?;
+            c.execute_batch("BEGIN")?;
+            c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            Ok::<_, rusqlite::Error>(c)
+        })();
+        match started {
+            Ok(conn) => Ok(Db { conn }),
+            Err(e) if is_busy(&e) => Err(OpenErr::Busy),
+            Err(e) => Err(OpenErr::Bad(e.to_string())),
+        }
     }
 
-    fn count(&self, sql: &str) -> Option<i64> {
-        self.conn.query_row(sql, [], |r| r.get(0)).ok()
+    /// `Ok(None)`: no row, or a table or column an older database lacks.
+    /// `Err`: the read failed (locked or broken), which says nothing about
+    /// whether the data exists.
+    fn read<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, ()> {
+        match f(&self.conn) {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e)
+                if e.to_string().contains("no such table")
+                    || e.to_string().contains("no such column") =>
+            {
+                Ok(None)
+            }
+            Err(_) => Err(()),
+        }
     }
 
-    fn text(&self, sql: &str, key: &str) -> Option<String> {
-        self.conn
-            .query_row(sql, [key], |r| r.get::<_, String>(0))
-            .ok()
+    fn count(&self, sql: &str) -> Result<Option<i64>, ()> {
+        self.read(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0)))
     }
 
-    fn sync_state(&self, key: &str) -> Option<String> {
+    fn text(&self, sql: &str, key: &str) -> Result<Option<String>, ()> {
+        self.read(|c| c.query_row(sql, [key], |r| r.get::<_, String>(0)))
+    }
+
+    fn sync_state(&self, key: &str) -> Result<Option<String>, ()> {
         self.text("SELECT value FROM sync_state WHERE key = ?1", key)
     }
 
-    fn meta(&self, key: &str) -> Option<String> {
+    fn meta(&self, key: &str) -> Result<Option<String>, ()> {
         self.text("SELECT value FROM meta WHERE key = ?1", key)
     }
+
+    /// All rows of `sql`; a missing table gives none.
+    fn rows<T>(
+        &self,
+        sql: &str,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, ()> {
+        self.read(|c| {
+            c.prepare(sql)?
+                .query_map([], map)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map(Option::unwrap_or_default)
+    }
+}
+
+fn unreadable(id: &'static str) -> Check {
+    check(id, CheckStatus::Warn, UNREADABLE)
 }
 
 fn query_audit_queue_depth(db: &Db) -> Check {
     match db.count("SELECT COUNT(*) FROM audit_events WHERE uploaded = 0") {
-        Some(n) if n <= 1000 => check("upload_queue", CheckStatus::Ok, format!("{n} pending")),
-        Some(n) => check(
-            "upload_queue",
-            CheckStatus::Warn,
-            format!("{n} pending (more than 1000)"),
-        ),
-        None => check(
-            "upload_queue",
-            CheckStatus::Warn,
-            "could not read the queue",
-        ),
+        Err(()) => unreadable("upload_queue"),
+        Ok(n) => match n.unwrap_or(0) {
+            n if n <= 1000 => check("upload_queue", CheckStatus::Ok, format!("{n} pending")),
+            n => check(
+                "upload_queue",
+                CheckStatus::Warn,
+                format!("{n} pending (more than 1000)"),
+            ),
+        },
     }
 }
 
 fn query_last_sync_time(db: &Db) -> Check {
-    let Some(val) = db.meta("last_sync_at") else {
-        return check("last_sync", CheckStatus::Warn, "never");
+    let val = match db.meta("last_sync_at") {
+        Err(()) => return unreadable("last_sync"),
+        Ok(None) => return check("last_sync", CheckStatus::Warn, "never"),
+        Ok(Some(v)) => v,
     };
     let Ok(ts) = val.parse::<i64>() else {
         return check("last_sync", CheckStatus::Warn, "unknown (bad timestamp)");
@@ -459,14 +538,21 @@ fn query_last_sync_time(db: &Db) -> Check {
 
 /// Live updates: the device must be registered and the stream not degraded.
 fn query_sync_status(db: &Db) -> Check {
-    if db.sync_state("device_id").is_none() {
+    let (Ok(device), Ok(degraded), Ok(last)) = (
+        db.sync_state("device_id"),
+        db.sync_state(scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY),
+        db.sync_state("last_event_id"),
+    ) else {
+        return unreadable("live_updates");
+    };
+    if device.is_none() {
         return check(
             "live_updates",
             CheckStatus::Fail,
             "not registered; run `scenery auth login` to enable live updates",
         );
     }
-    if let Some(since) = db.sync_state(scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY) {
+    if let Some(since) = degraded {
         return check(
             "live_updates",
             CheckStatus::Warn,
@@ -476,7 +562,7 @@ fn query_sync_status(db: &Db) -> Check {
             ),
         );
     }
-    if db.sync_state("last_event_id").is_some() {
+    if last.is_some() {
         check(
             "live_updates",
             CheckStatus::Ok,
@@ -492,12 +578,20 @@ fn query_sync_status(db: &Db) -> Check {
 }
 
 fn query_reconcile_status(db: &Db) -> Check {
-    let count = |sql: &str| db.count(sql).unwrap_or(0);
-    let installed = count(
-        "SELECT COUNT(*) FROM installed_skills WHERE deactivated = 0 AND source = 'registry'",
+    let (Ok(installed), Ok(deactivated), Ok(errors)) = (
+        db.count(
+            "SELECT COUNT(*) FROM installed_skills WHERE deactivated = 0 AND source = 'registry'",
+        ),
+        db.count("SELECT COUNT(*) FROM installed_skills WHERE deactivated = 1"),
+        db.count("SELECT COUNT(*) FROM installed_skills WHERE current_status = 'error'"),
+    ) else {
+        return unreadable("tools_in_sync");
+    };
+    let (installed, deactivated, errors) = (
+        installed.unwrap_or(0),
+        deactivated.unwrap_or(0),
+        errors.unwrap_or(0),
     );
-    let deactivated = count("SELECT COUNT(*) FROM installed_skills WHERE deactivated = 1");
-    let errors = count("SELECT COUNT(*) FROM installed_skills WHERE current_status = 'error'");
     if errors > 0 {
         check(
             "tools_in_sync",
@@ -523,22 +617,26 @@ fn format_unix_timestamp(ts: i64) -> String {
 /// Auto-manage: the organization's policy and what Scenery converted or
 /// tracks. Skills it holds back are in [`held_skills_check`].
 pub(crate) fn auto_manage_check(db: &Db) -> Check {
-    let managed = db
-        .count(
+    let (Ok(managed), Ok(tracked), Ok(policy)) = (
+        db.count(
             "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'skill' \
              AND origin = 'auto_managed'",
-        )
-        .unwrap_or(0);
-    let tracked: Vec<(String, bool, Option<String>)> = db
-        .conn
-        .prepare("SELECT slug, neutralized, neutralized_reason FROM tracked_skills ORDER BY path")
-        .and_then(|mut st| {
-            st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap_or_default();
-    let policy = db
-        .sync_state(scenery_core::state::AUTO_MANAGE_POLICY_KEY)
+        ),
+        db.rows(
+            "SELECT slug, neutralized, neutralized_reason FROM tracked_skills ORDER BY path",
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        ),
+        db.sync_state(scenery_core::state::AUTO_MANAGE_POLICY_KEY),
+    ) else {
+        return unreadable("auto_manage");
+    };
+    let policy = policy
         .and_then(|raw| serde_json::from_str::<scenery_core::state::AutoManagePolicy>(&raw).ok());
     let (status, policy) = match policy {
         Some(p) if p.auto_manage_skills => (CheckStatus::Ok, "on"),
@@ -546,7 +644,8 @@ pub(crate) fn auto_manage_check(db: &Db) -> Check {
         None => (CheckStatus::Warn, "waiting for the server"),
     };
     let mut detail = format!(
-        "{policy}; {managed} skill(s) converted, {} tracked in place",
+        "{policy}; {} skill(s) converted, {} tracked in place",
+        managed.unwrap_or(0),
         tracked.len()
     );
     for (slug, neutralized, reason) in &tracked {
@@ -564,18 +663,27 @@ pub(crate) fn auto_manage_check(db: &Db) -> Check {
 /// reason, so nothing is skipped silently. `home` is only needed to spot
 /// handed-over skills whose folder was deleted.
 pub(crate) fn held_skills_check(db: &Db, home: Option<&Path>) -> Check {
-    let mut items: Vec<String> = Vec::new();
-    let attempts: Vec<(String, String, String, Option<String>)> = db
-        .conn
-        .prepare(
+    let (Ok(attempts), Ok(blocked)) = (
+        db.rows(
             "SELECT slug, source_path, status, reason FROM auto_manage_attempts \
              WHERE status IN ('held','blocked','failed') ORDER BY last_try DESC",
-        )
-        .and_then(|mut st| {
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap_or_default();
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        ),
+        db.rows(
+            "SELECT key FROM sync_state WHERE key LIKE 'update_blocked:%'",
+            |r| r.get::<_, String>(0),
+        ),
+    ) else {
+        return unreadable("skills_held");
+    };
+    let mut items: Vec<String> = Vec::new();
     for (slug, source_path, status, reason) in attempts {
         let what = match status.as_str() {
             "held" => "HELD (not uploaded, not changed)",
@@ -588,28 +696,13 @@ pub(crate) fn held_skills_check(db: &Db, home: Option<&Path>) -> Check {
         ));
     }
     if let Some(home) = home {
-        // Same read-only lookup the daemon crate offers; it only needs the path.
-        let state = scenery_core::state::AppState {
-            root_dir: db.root.clone(),
-            db_path: db.path.clone(),
-            block_third_party_inference: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-                false,
-            )),
-        };
-        for slug in scenery_daemon::managed_paths::local::synced_folders_missing(&state, home) {
+        for slug in scenery_daemon::managed_paths::local::synced_folders_missing_in(&db.conn, home)
+        {
             items.push(format!(
                 "deleted on this Mac: {slug} (your own skill, synced from free mode; reinstall it from the portal, or `scenery uninstall` brings the original back)"
             ));
         }
     }
-    let blocked: Vec<String> = db
-        .conn
-        .prepare("SELECT key FROM sync_state WHERE key LIKE 'update_blocked:%'")
-        .and_then(|mut st| {
-            st.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap_or_default();
     for key in blocked {
         if let Some(slug) = key.strip_prefix("update_blocked:") {
             items.push(format!(
@@ -642,19 +735,23 @@ pub(crate) fn restore_backups_check(root: &camino::Utf8Path, home: &Path) -> Che
 }
 
 fn signed_in_check(db: &Db) -> Check {
-    if let Some(at) = db.sync_state(scenery_core::auth::USER_REVOKED_KEY) {
+    let (Ok(revoked), Ok(registry)) = (
+        db.sync_state(scenery_core::auth::USER_REVOKED_KEY),
+        db.read(|c| {
+            c.query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+        }),
+    ) else {
+        return unreadable("signed_in");
+    };
+    if let Some(at) = revoked {
         return check(
             "signed_in",
             CheckStatus::Fail,
             format!("your account was removed or revoked by an admin (at {at}); ask your admin to restore access, then run `scenery auth pair`"),
         );
     }
-    let registry: Option<String> = db
-        .conn
-        .query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
-            r.get(0)
-        })
-        .ok();
     match registry {
         Some(r) => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
@@ -663,12 +760,13 @@ fn signed_in_check(db: &Db) -> Check {
 
 fn device_active_check(db: &Db) -> Check {
     match db.sync_state("device_revoked_at") {
-        Some(at) => check(
+        Err(()) => unreadable("device_active"),
+        Ok(Some(at)) => check(
             "device_active",
             CheckStatus::Fail,
             format!("this device was revoked by an admin (at {at}); run `scenery auth pair`"),
         ),
-        None => check("device_active", CheckStatus::Ok, "allowed"),
+        Ok(None) => check("device_active", CheckStatus::Ok, "allowed"),
     }
 }
 
@@ -758,16 +856,28 @@ pub(crate) async fn collect_in(
     home: Option<&Path>,
     root: Option<&camino::Utf8Path>,
 ) -> DoctorReport {
+    collect_with(registry, home, root, std::time::Duration::from_secs(2)).await
+}
+
+/// [`collect_in`] with the time to wait for a locked database.
+pub(crate) async fn collect_with(
+    registry: &str,
+    home: Option<&Path>,
+    root: Option<&camino::Utf8Path>,
+    busy: std::time::Duration,
+) -> DoctorReport {
     let bundled = env!("CARGO_PKG_VERSION");
     let home_path = home.map(Path::to_path_buf).unwrap_or_default();
     let socket = root.map(scenery_core::state::socket_path_in);
-    let db = root.map(Db::open);
+    let db = root.map(|r| Db::open_with(r, busy));
     let db_ok = db.as_ref().and_then(|d| d.as_ref().ok());
     let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
-    // A check that reads state.db: fails when there is no readable database.
-    let with_db = |id: &'static str, f: &dyn Fn(&Db) -> Check| match db_ok {
-        Some(d) => f(d),
-        None => fail_folder(id),
+    // A check that reads state.db: fails when there is no database, and
+    // only warns when there is one that is locked right now.
+    let with_db = |id: &'static str, f: &dyn Fn(&Db) -> Check| match (&db, db_ok) {
+        (_, Some(d)) => f(d),
+        (Some(Err(OpenErr::Busy)), _) => unreadable(id),
+        _ => fail_folder(id),
     };
 
     let mut checks: Vec<Check> = Vec::new();
@@ -815,12 +925,18 @@ pub(crate) async fn collect_in(
         }
         None => fail_folder("sign_in_helper"),
     });
-    let running = db_ok.and_then(|d| d.meta("daemon_version"));
+    let running = db_ok.and_then(|d| d.meta("daemon_version").ok().flatten());
     checks.push(version_check(bundled, running.as_deref()));
     checks.extend(claude_code_checks(&home_path));
     checks.push(match &db {
         Some(Ok(_)) => check("state_db", CheckStatus::Ok, "present"),
-        Some(Err(why)) => check("state_db", CheckStatus::Fail, why.clone()),
+        Some(Err(OpenErr::Missing)) => check("state_db", CheckStatus::Fail, "missing"),
+        Some(Err(OpenErr::Busy)) => unreadable("state_db"),
+        Some(Err(OpenErr::Bad(why))) => check(
+            "state_db",
+            CheckStatus::Fail,
+            format!("could not be read ({why})"),
+        ),
         None => fail_folder("state_db"),
     });
     checks.push(match root {

@@ -324,6 +324,12 @@ pub fn synced_folders_missing(state: &AppState, home: &Path) -> Vec<String> {
     synced::synced_folders_missing(state, home)
 }
 
+/// [`synced_folders_missing`] on a read-only connection the caller holds
+/// (so it reads the same snapshot as the caller's other queries).
+pub fn synced_folders_missing_in(conn: &rusqlite::Connection, home: &Path) -> Vec<String> {
+    synced::synced_folders_missing_in(conn, home)
+}
+
 /// What [`restore_all`] did: one result per item, and where content that
 /// could not go back to its original path was kept instead.
 #[derive(Debug, Clone, Default, Serialize)]

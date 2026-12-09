@@ -224,6 +224,8 @@ fn auto_manage_and_held_skills_and_backups() {
     assert_eq!(held_skills_check(&db, None).detail, "none");
     let b = restore_backups_check(&root, &home);
     assert_eq!((b.status, b.detail.as_str()), (CheckStatus::Ok, "none"));
+    // The read transaction ends before the daemon-side writes below.
+    drop(db);
 
     state
         .cache_auto_manage_policy(&AutoManagePolicy {
@@ -456,4 +458,96 @@ fn state_db_detail_names_why_it_could_not_be_read() {
     let c = get(&r, "state_db");
     assert_eq!(c.status, CheckStatus::Fail);
     assert!(c.detail.starts_with("could not be read ("), "{}", c.detail);
+}
+
+#[test]
+fn a_failed_read_is_not_the_same_as_an_absent_row() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let _state = AppState::bootstrap_in(root.clone()).unwrap();
+    let db = Db::open(&root).unwrap();
+
+    // No row, or a table an older database lacks: absent.
+    assert!(matches!(
+        db.read(|_| Err::<i64, _>(rusqlite::Error::QueryReturnedNoRows)),
+        Ok(None)
+    ));
+    assert!(matches!(
+        db.read(
+            |c| c.query_row("SELECT COUNT(*) FROM no_such_table", [], |r| r
+                .get::<_, i64>(0))
+        ),
+        Ok(None)
+    ));
+    // A database that is locked (or any other failure): a failed read.
+    let busy =
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None);
+    assert!(db.read(|_| Err::<i64, _>(busy)).is_err());
+    // A real value.
+    assert!(matches!(db.read(|_| Ok(7_i64)), Ok(Some(7))));
+}
+
+#[test]
+fn a_locked_database_warns_and_never_says_signed_out() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    sql(
+        &state,
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://x.example', '', '');
+         INSERT INTO sync_state (key, value) VALUES ('device_id', 'd');",
+    );
+    // A second connection holds the database exclusively, as a daemon
+    // does while it commits.
+    let locker = rusqlite::Connection::open(&state.db_path).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let r = block_on(collect_with(
+        DEAD,
+        Some(&home),
+        Some(&root),
+        std::time::Duration::from_millis(50),
+    ));
+    for id in [
+        "signed_in",
+        "device_active",
+        "live_updates",
+        "last_sync",
+        "tools_in_sync",
+        "skills_held",
+        "auto_manage",
+        "upload_queue",
+        "state_db",
+    ] {
+        let c = get(&r, id);
+        assert_eq!(c.status, CheckStatus::Warn, "{id}: {}", c.detail);
+        assert_eq!(c.detail, "could not read Scenery's data", "{id}");
+    }
+    locker.execute_batch("ROLLBACK").unwrap();
+    drop(locker);
+    // Unlocked again: the real answers.
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    assert_eq!(get(&r, "signed_in").status, CheckStatus::Ok);
+    assert_eq!(get(&r, "live_updates").status, CheckStatus::Ok);
+}
+
+#[test]
+fn the_daemon_probe_says_the_same_whatever_the_path_length() {
+    use std::os::unix::net::UnixListener;
+    let tmp = tempfile::tempdir().unwrap();
+    let short = tmp.path().join("a.sock");
+    let long = tmp.path().join("x".repeat(150)).join("agent.sock");
+    for p in [&short, &long] {
+        let word = block_on(probe_daemon_socket(p.to_str().unwrap()));
+        assert_eq!(word, "not running", "{}", p.display());
+    }
+    // A stale socket file nobody listens on.
+    drop(UnixListener::bind(&short).unwrap());
+    assert_eq!(
+        block_on(probe_daemon_socket(short.to_str().unwrap())),
+        "not running"
+    );
 }
