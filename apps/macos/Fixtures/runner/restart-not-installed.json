@@ -1,7 +1,7 @@
 {
   "command": "restart",
   "install_kind": null,
-  "message": "Scenery's background agent is not installed on this Mac.",
+  "message": "Scenery's background agent is not installed. Run `scenery daemon install` first.",
   "reason": "not_installed",
   "restarted": false,
   "running": false,

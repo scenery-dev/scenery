@@ -28,7 +28,7 @@ fn json_and_text_share_rows() {
          VALUES ('notes', '2.0.0', '/r', 'error', 'registry', 'abc');",
     )
     .unwrap();
-    let r = collect(&c).unwrap();
+    let r = collect(&c, None).unwrap();
     assert_eq!(r.schema, 1);
     assert_eq!(r.command, "sync_status");
     assert_eq!(r.sync_state["registry_url"], "https://x");
@@ -55,7 +55,7 @@ fn json_and_text_share_rows() {
 
 #[test]
 fn empty_db_says_no_installations() {
-    let r = collect(&db()).unwrap();
+    let r = collect(&db(), None).unwrap();
     assert!(render_text(&r).contains("(no installations)"));
     assert!(serde_json::to_value(&r).unwrap()["installations"]
         .as_array()
@@ -67,7 +67,7 @@ fn empty_db_says_no_installations() {
 fn missing_state_db_is_a_plain_error_and_creates_nothing() {
     let t = tempfile::tempdir().unwrap();
     let root = camino::Utf8Path::from_path(t.path()).unwrap();
-    let e = collect_in(root, std::time::Duration::from_millis(50)).unwrap_err();
+    let e = collect_in(root, None, std::time::Duration::from_millis(50)).unwrap_err();
     assert!(e.to_string().contains("state.db is missing"), "{e}");
     assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
 }
@@ -85,6 +85,31 @@ fn locked_database_is_an_error_not_an_empty_report() {
          BEGIN EXCLUSIVE;",
     )
     .unwrap();
-    let e = collect_in(root, std::time::Duration::from_millis(100)).unwrap_err();
+    let e = collect_in(root, None, std::time::Duration::from_millis(100)).unwrap_err();
     assert!(e.to_string().contains("locked"), "{e}");
+}
+
+#[test]
+fn secret_keys_are_dropped_and_the_home_path_is_masked() {
+    let c = db();
+    c.execute_batch(
+        "INSERT INTO sync_state VALUES ('mcp_local_key', 'SECRETVALUE1');
+         INSERT INTO sync_state VALUES ('refresh_token_memo', 'SECRETVALUE2');
+         INSERT INTO sync_state VALUES ('api_secret', 'SECRETVALUE3');
+         INSERT INTO sync_state VALUES ('last_upload', '{\"path\":\"/Users/ada/notes/a.md\"}');
+         INSERT INTO installed_skills (skill_id, active_version, install_root, source, installed_at)
+         VALUES ('s', '1', '/r', '/Users/ada/src', '2026-12-01');",
+    )
+    .unwrap();
+    let home = std::path::Path::new("/Users/ada");
+    let r = collect(&c, Some(home)).unwrap();
+    let json = serde_json::to_string(&r).unwrap();
+    let text = render_text(&r);
+    for out in [&json, &text] {
+        assert!(!out.contains("SECRETVALUE"), "{out}");
+        assert!(!out.contains("mcp_local_key"), "{out}");
+        assert!(!out.contains("/Users/ada"), "{out}");
+        assert!(out.contains("~/notes/a.md"), "{out}");
+        assert!(out.contains("~/src"), "{out}");
+    }
 }

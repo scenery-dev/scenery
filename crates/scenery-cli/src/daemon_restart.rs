@@ -20,8 +20,12 @@ use serde::Serialize;
 
 use crate::install::presence::{self, InstallKind};
 
+#[cfg(target_os = "macos")]
 pub(crate) const BREW_MESSAGE: &str =
     "Homebrew runs Scenery on this Mac. Restart it with: brew services restart scenery";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const BREW_MESSAGE: &str =
+    "Homebrew runs Scenery on this computer. Restart it with: brew services restart scenery";
 
 /// What a restart does. The plan is pure so tests need no `launchctl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +158,7 @@ pub(crate) fn decide(env: &RestartEnv) -> (i32, RestartReport, Option<String>) {
                 false,
                 "not_installed",
                 kind,
-                "Scenery's background agent is not installed on this Mac.",
+                "Scenery's background agent is not installed. Run `scenery daemon install` first.",
             ),
             None,
         ),

@@ -41,15 +41,41 @@ pub(crate) struct SyncStatusReport {
     pub installations: Vec<InstallationRow>,
 }
 
-/// Reads both tables from `conn`. The caller keeps one read transaction open
-/// around it.
-pub(crate) fn collect(conn: &Connection) -> rusqlite::Result<SyncStatusReport> {
+/// `sync_state` keys that never leave this module: the local MCP key an
+/// older build kept here (`move_legacy_secrets` moves it out only at daemon
+/// start, and this command never writes), and anything else named like a
+/// secret. One filter, so text and JSON cannot differ.
+fn is_secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    key == scenery_core::state::LOCAL_MCP_KEY_SECRET
+        || k.starts_with("secret")
+        || k.ends_with("_secret")
+        || ["token", "password", "passwd", "api_key", "private_key"]
+            .iter()
+            .any(|w| k.contains(w))
+}
+
+/// Reads both tables from `conn`, without secret keys and with the home
+/// folder shown as `~` in every string. The caller keeps one read
+/// transaction open around it.
+pub(crate) fn collect(
+    conn: &Connection,
+    home: Option<&std::path::Path>,
+) -> rusqlite::Result<SyncStatusReport> {
+    let mask = |t: String| match home {
+        Some(h) => crate::status::mask_home(h, &t),
+        None => t,
+    };
     let sync_state = {
         let mut stmt = conn.prepare("SELECT key, value FROM sync_state ORDER BY key")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(k, _)| !is_secret_key(k))
+            .map(|(k, v)| (mask(k), mask(v)))
+            .collect::<BTreeMap<_, _>>()
     };
 
     // The newer columns (installation_id, source, deactivated) may be NULL on
@@ -64,16 +90,16 @@ pub(crate) fn collect(conn: &Connection) -> rusqlite::Result<SyncStatusReport> {
             let deactivated = row.get::<_, i64>(4)? != 0;
             let current: String = row.get(5)?;
             Ok(InstallationRow {
-                skill_id: row.get(0)?,
-                version: row.get(1)?,
-                source: row.get(2)?,
+                skill_id: mask(row.get(0)?),
+                version: mask(row.get(1)?),
+                source: mask(row.get(2)?),
                 status: if deactivated {
                     "deactivated".to_string()
                 } else {
-                    current
+                    mask(current)
                 },
-                installation_id: row.get(3)?,
-                installed_at: row.get(6)?,
+                installation_id: row.get::<_, Option<String>>(3)?.map(mask),
+                installed_at: mask(row.get(6)?),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -126,6 +152,7 @@ pub(crate) fn render_text(r: &SyncStatusReport) -> String {
 /// collects the report.
 pub(crate) fn collect_in(
     root: &camino::Utf8Path,
+    home: Option<&std::path::Path>,
     busy: std::time::Duration,
 ) -> Result<SyncStatusReport> {
     let db = match Db::open_with(root, busy) {
@@ -136,7 +163,7 @@ pub(crate) fn collect_in(
         }
         Err(OpenErr::Bad(_)) => bail!("could not read Scenery's data (state.db)"),
     };
-    collect(db.conn()).map_err(|e| {
+    collect(db.conn(), home).map_err(|e| {
         if crate::doctor::is_busy(&e) {
             anyhow::anyhow!(
                 "Scenery's data is busy right now (state.db is locked); try again in a moment"
@@ -150,7 +177,11 @@ pub(crate) fn collect_in(
 pub(crate) fn run(json: bool) -> Result<()> {
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
-    let report = collect_in(&root, std::time::Duration::from_secs(2))?;
+    let report = collect_in(
+        &root,
+        dirs::home_dir().as_deref(),
+        std::time::Duration::from_secs(2),
+    )?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

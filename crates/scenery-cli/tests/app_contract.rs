@@ -315,6 +315,13 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
     assert_eq!(v["reason"], "not_installed");
     assert_eq!(v["install_kind"], Value::Null);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("scenery daemon install"),
+        "{v}"
+    );
     let v = rec.capture(home, "status-none.json", &["status", "--json"], 0);
     assert_eq!(v["presence"], "none");
     assert_eq!(v["install_kind"], Value::Null);
@@ -503,6 +510,13 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     assert_eq!(
         v["message"],
         "Homebrew runs Scenery on this Mac. Restart it with: brew services restart scenery"
+    );
+    // Both restart refusals came after the first check above: still only
+    // `launchctl print`, never a kickstart or bootstrap.
+    let calls = fs::read_to_string(launchctl_log).unwrap_or_default();
+    assert!(
+        calls.lines().all(|l| l.starts_with("print ")),
+        "only `launchctl print` was asked: {calls}"
     );
 }
 
