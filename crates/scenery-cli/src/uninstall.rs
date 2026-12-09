@@ -465,10 +465,14 @@ async fn sign_out_everywhere(registry_url: &str, report: &mut RestoreReport) {
     use scenery_core::{secret_file, state::AppState};
 
     deprovision_this_device(registry_url, report).await;
-    if let Err(e) = crate::cmd_auth_logout(registry_url).await {
-        report
+    match crate::cmd_auth_logout(registry_url, false).await {
+        Ok(0) => {}
+        Ok(_) => report
             .warnings
-            .push(format!("could not log out cleanly: {e:#}"));
+            .push("could not log out cleanly".to_string()),
+        Err(e) => report
+            .warnings
+            .push(format!("could not log out cleanly: {e:#}")),
     }
     // Every other registry this machine signed in to: revoke that session
     // server side too before its tokens are dropped below.
@@ -1978,7 +1982,7 @@ mod tests {
             state.set_sync_state("device_uuid", "uuid-1")?;
             state.set_sync_state("mcp_user_id", "user-1")?;
 
-            crate::cmd_auth_logout("https://example.invalid").await?;
+            crate::cmd_auth_logout("https://example.invalid", false).await?;
 
             Ok((
                 state.get_sync_state("device_id")?,

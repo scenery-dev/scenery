@@ -1922,6 +1922,15 @@ impl SyncController {
     /// reported within the CLI's 15 s `auth/reload` read timeout) closes that
     /// gap in both directions.
     pub(crate) async fn ensure_started(&self) -> bool {
+        // Signed out (the token store was read and holds nothing for this
+        // registry): forget any in-memory token, so neither this start nor
+        // the background retry can bring sync back from it. An unreadable
+        // store (keychain blocked) keeps the hint.
+        if let Ok(rows) = load_all_tokens(&self.state) {
+            if !rows.iter().any(|r| r.registry_url == self.registry_url) {
+                self.note_token(None);
+            }
+        }
         let mut guard = self.handle.lock().await;
 
         if let Some(running) = guard.as_ref() {

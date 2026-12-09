@@ -472,6 +472,8 @@ impl AuthClient {
             .http
             .post(&url)
             .json(&serde_json::json!({ "refresh_token": refresh_token, "scope": scope }))
+            // Sign-out must not hang offline: best effort, a few seconds.
+            .timeout(std::time::Duration::from_secs(5))
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
         if !resp.status().is_success() {

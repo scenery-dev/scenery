@@ -1,0 +1,9 @@
+{
+  "command": "sign_out",
+  "daemon_notified": false,
+  "message": "Not signed in to https://dev.scenery.dev.",
+  "registry": "https://dev.scenery.dev",
+  "schema": 1,
+  "session_revoked": false,
+  "signed_out": false
+}

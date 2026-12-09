@@ -1,0 +1,147 @@
+//! `scenery auth logout --json` in a throwaway HOME: it signs out even when
+//! the server cannot be reached, and it never touches a skill, plugin or
+//! backup. The real home and keychain are never involved.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use sha2::{Digest, Sha256};
+
+const REGISTRY: &str = "http://127.0.0.1:9";
+
+fn data_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Scenery")
+    } else {
+        home.join(".local/share/Scenery")
+    }
+}
+
+/// A home with a state.db holding one `auth_tokens` row (a refresh token).
+fn signed_in_home(tmp: &Path) -> PathBuf {
+    let home = tmp.join("home");
+    fs::create_dir_all(home.join("Library/Application Support")).unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(data_dir(&home)).unwrap();
+    let state = scenery_core::state::AppState::bootstrap_in(root).unwrap();
+    rusqlite::Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, 'acc', 'ref')",
+            [REGISTRY],
+        )
+        .unwrap();
+    home
+}
+
+fn logout(home: &Path) -> (i32, serde_json::Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
+        .args(["auth", "logout", "--registry-url", REGISTRY, "--json"])
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("SCENERY_DISABLE_KEYCHAIN", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let v = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "not JSON ({e}): {text} / {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap(), v)
+}
+
+fn token_rows(home: &Path) -> i64 {
+    rusqlite::Connection::open(data_dir(home).join("state.db"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM auth_tokens", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Every path under `root` with its kind and content hash (a symlink by its
+/// target text), so any change shows.
+fn listing(root: &Path) -> BTreeMap<String, String> {
+    fn walk(dir: &Path, out: &mut BTreeMap<String, String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let key = path.display().to_string();
+            if meta.file_type().is_symlink() {
+                out.insert(
+                    key,
+                    format!("link -> {}", fs::read_link(&path).unwrap().display()),
+                );
+            } else if meta.is_dir() {
+                out.insert(key, "dir".into());
+                walk(&path, out);
+            } else {
+                let hash = Sha256::digest(fs::read(&path).unwrap());
+                out.insert(key, format!("file {hash:x}"));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, &mut out);
+    out
+}
+
+#[test]
+fn logout_json_offline_still_signs_out() {
+    let t = tempfile::tempdir().unwrap();
+    let home = signed_in_home(t.path());
+    assert_eq!(token_rows(&home), 1);
+    let started = std::time::Instant::now();
+    let (code, v) = logout(&home);
+    assert!(started.elapsed().as_secs() < 20, "logout hung offline");
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "sign_out");
+    assert_eq!(v["signed_out"], true);
+    assert_eq!(v["session_revoked"], false);
+    assert_eq!(v["daemon_notified"], false);
+    assert_eq!(v["registry"], REGISTRY);
+    assert_eq!(token_rows(&home), 0);
+    let msg = v["message"].as_str().unwrap();
+    assert!(!msg.contains("127.0.0.1:9 error"), "{msg}");
+
+    // A second run: nothing to sign out, still exit 0.
+    let (code, v) = logout(&home);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["signed_out"], false);
+    assert_eq!(v["message"], format!("Not signed in to {REGISTRY}."));
+}
+
+#[test]
+fn logout_leaves_every_skill_in_place() {
+    let t = tempfile::tempdir().unwrap();
+    let home = signed_in_home(t.path());
+    let skill = home.join(".agents/skills/notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: notes\n---\nhi\n").unwrap();
+    fs::create_dir_all(home.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(&skill, home.join(".claude/skills/notes")).unwrap();
+    let backup = data_dir(&home).join("restore-backups/x");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("f"), "backup bytes").unwrap();
+
+    let skills = [home.join(".agents"), home.join(".claude")];
+    let before: Vec<_> = skills.iter().map(|p| listing(p)).collect();
+    let backups_before = listing(&data_dir(&home).join("restore-backups"));
+
+    let (code, v) = logout(&home);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["signed_out"], true);
+
+    let after: Vec<_> = skills.iter().map(|p| listing(p)).collect();
+    assert_eq!(before, after, "sign out changed a skill folder");
+    assert_eq!(
+        backups_before,
+        listing(&data_dir(&home).join("restore-backups")),
+        "sign out changed a backup"
+    );
+}

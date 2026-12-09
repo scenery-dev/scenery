@@ -497,6 +497,27 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     assert_eq!(v["installations"][0]["status"], "error", "{v}");
     assert_eq!(v["installations"][0]["installation_id"], Value::Null);
 
+    // `auth logout --json` on that Mac, last, since it signs the home out:
+    // signed in with no refresh token (nothing to revoke, no network), then
+    // signed out already. No daemon runs here, so none is notified.
+    let argv = [
+        "auth",
+        "logout",
+        "--registry-url",
+        "https://dev.scenery.dev",
+        "--json",
+    ];
+    let v = rec.capture(&controls, "sign-out.json", &argv, 0);
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "sign_out");
+    assert_eq!(v["signed_out"], true);
+    assert_eq!(v["session_revoked"], false);
+    assert_eq!(v["daemon_notified"], false);
+    assert_eq!(v["registry"], "https://dev.scenery.dev");
+    let v = rec.capture(&controls, "sign-out-not-signed-in.json", &argv, 0);
+    assert_eq!(v["signed_out"], false);
+    assert_eq!(v["message"], "Not signed in to https://dev.scenery.dev.");
+
     // `daemon restart --json` only ever refuses here: Homebrew runs the
     // agent, or nothing is installed. Never run it where it would restart.
     let v = rec.capture(
@@ -1880,6 +1901,7 @@ fn app_fixtures_match_the_runner() {
                 && !file.starts_with("doctor-")
                 && !file.starts_with("sync-status-")
                 && !file.starts_with("restart-")
+                && !file.starts_with("sign-out")
                 && !file.starts_with("remove-agent-")
                 && !file.starts_with("market-")
                 && file != "inventory-market.json"

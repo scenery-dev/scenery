@@ -476,6 +476,11 @@ pub enum AuthCommand {
             env = "SCENERY_REGISTRY_URL",
             default_value = DEFAULT_REGISTRY_URL, value_parser = parse_registry_url)]
         registry_url: String,
+        /// Print one JSON object (`"command": "sign_out"`) instead of text.
+        /// Exit 0 (also when not signed in), 1 the tokens could not be
+        /// cleared, 2 run as root.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Show current authentication status.
@@ -1027,7 +1032,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Command::Auth(AuthCommand::Login { registry_url }) => cmd_auth_login(&registry_url).await,
-        Command::Auth(AuthCommand::Logout { registry_url }) => cmd_auth_logout(&registry_url).await,
+        Command::Auth(AuthCommand::Logout { registry_url, json }) => {
+            let code = cmd_auth_logout(&registry_url, json).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Auth(AuthCommand::Status { registry_url }) => cmd_auth_status(&registry_url).await,
         Command::Auth(AuthCommand::Pair { code, registry_url }) => {
             cmd_auth_pair(code.as_deref(), &registry_url).await
@@ -4514,12 +4525,88 @@ pub(crate) fn try_open_browser(url: &str) -> bool {
 
 // ── auth logout ───────────────────────────────────────────────────────────────
 
-async fn cmd_auth_logout(registry_url: &str) -> Result<()> {
-    use scenery_core::{auth::clear_tokens, state::AppState};
+/// `auth logout --json`, which the Mac app reads. Words are fixed, never a
+/// raw error.
+#[derive(Debug, serde::Serialize)]
+struct SignOutReport {
+    schema: u32,
+    command: &'static str,
+    signed_out: bool,
+    session_revoked: bool,
+    daemon_notified: bool,
+    registry: String,
+    message: String,
+}
+
+/// Returns the exit code: 0 (also when not signed in), 1 the tokens could not
+/// be cleared, 2 run as root. Touches no skill, plugin or backup.
+async fn cmd_auth_logout(registry_url: &str, json: bool) -> Result<i32> {
+    use scenery_core::{
+        auth::{clear_tokens, load_tokens},
+        state::AppState,
+    };
+
+    if inventory::real_euid() == 0 {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"schema": 1, "command": "sign_out", "error": "run_as_root"})
+            );
+        } else {
+            eprintln!("Run `scenery auth logout` as your own user, not as root.");
+        }
+        return Ok(2);
+    }
+
+    let print = |r: &SignOutReport| -> Result<()> {
+        if json {
+            println!("{}", serde_json::to_string_pretty(r)?);
+        } else {
+            println!("{}", r.message);
+        }
+        Ok(())
+    };
+    let mut report = SignOutReport {
+        schema: 1,
+        command: "sign_out",
+        signed_out: false,
+        session_revoked: false,
+        daemon_notified: false,
+        registry: registry_url.to_string(),
+        message: format!("Not signed in to {registry_url}."),
+    };
 
     let state = AppState::bootstrap().context("failed to bootstrap state")?;
-    revoke_session(&state, registry_url, "family").await;
-    clear_tokens(&state, registry_url).context("failed to clear auth tokens")?;
+    // Signed in is what `status` reports: a session row (even one whose
+    // secrets are gone), or secrets that load.
+    let has_row = rusqlite::Connection::open(&state.db_path)
+        .and_then(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
+                [registry_url],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    let has_tokens = load_tokens(&state, registry_url)
+        .context("failed to load auth tokens")?
+        .is_some();
+    if !has_row && !has_tokens {
+        // Leftover device state is still dropped, as logout always did.
+        if let Err(e) = state.clear_device_session() {
+            eprintln!("warning: failed to clear local device/session state: {e:#}");
+        }
+        print(&report)?;
+        return Ok(0);
+    }
+    report.session_revoked = revoke_session(&state, registry_url, "family").await;
+    if clear_tokens(&state, registry_url).is_err() {
+        report.message = format!("Could not sign out of {registry_url}.");
+        print(&report)?;
+        return Ok(1);
+    }
+    report.signed_out = true;
     // M6: also clear device_id/device_uuid/mcp_user_id — otherwise a
     // different user logging in afterward (via `auth pair` or via the MCP
     // HTTP resource server's first-run device exchange) would have their
@@ -4530,27 +4617,32 @@ async fn cmd_auth_logout(registry_url: &str) -> Result<()> {
     if let Err(e) = state.clear_device_session() {
         eprintln!("warning: failed to clear local device/session state: {e:#}");
     }
-    println!("Logged out from {registry_url}.");
-    Ok(())
+    // Tell a running daemon, so it stops syncing from the token it holds.
+    let socket_path = state.socket_path();
+    report.daemon_notified =
+        daemon_auth_reload(socket_path.as_str()).await != DaemonReload::DaemonDown;
+    report.message = format!("Logged out from {registry_url}.");
+    print(&report)?;
+    Ok(0)
 }
 
 /// Best-effort server-side revoke of the stored session for `registry_url`
 /// (`scope`: `"family"` or `"device"`), so a copy of the refresh token taken
 /// earlier stops working too. Skipped for a PAT, which has no session to
 /// revoke. A failure is printed, never fatal: the local tokens are cleared
-/// either way.
+/// either way. Returns whether the server revoked it.
 async fn revoke_session(
     state: &scenery_core::state::AppState,
     registry_url: &str,
     scope: &'static str,
-) {
+) -> bool {
     use scenery_core::auth::{load_tokens, AuthClient};
 
     let Some(tokens) = load_tokens(state, registry_url).ok().flatten() else {
-        return;
+        return false;
     };
     if tokens.refresh_token.is_empty() || tokens.access_token.starts_with("scn_pat_") {
-        return;
+        return false;
     }
     // Built inside spawn_blocking: reqwest's blocking client can't be built
     // or dropped on an async thread.
@@ -4559,11 +4651,15 @@ async fn revoke_session(
     match tokio::task::spawn_blocking(move || AuthClient::new(url).revoke(&refresh_token, scope))
         .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => true,
         Ok(Err(e)) => {
-            eprintln!("warning: could not revoke the session on {registry_url}: {e:#}")
+            eprintln!("warning: could not revoke the session on {registry_url}: {e:#}");
+            false
         }
-        Err(e) => eprintln!("warning: session revoke task failed: {e}"),
+        Err(e) => {
+            eprintln!("warning: session revoke task failed: {e}");
+            false
+        }
     }
 }
 

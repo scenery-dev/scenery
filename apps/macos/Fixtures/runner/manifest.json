@@ -214,6 +214,28 @@
   },
   {
     "argv": [
+      "auth",
+      "logout",
+      "--registry-url",
+      "https://dev.scenery.dev",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sign-out.json"
+  },
+  {
+    "argv": [
+      "auth",
+      "logout",
+      "--registry-url",
+      "https://dev.scenery.dev",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sign-out-not-signed-in.json"
+  },
+  {
+    "argv": [
       "daemon",
       "restart",
       "--json"

@@ -200,3 +200,47 @@ async fn register_sends_scan_identity() {
     assert_eq!(id.unwrap(), "dev-si");
     register.assert_async().await;
 }
+
+/// Signing out while sync runs (the CLI clears the tokens, then sends
+/// `auth/reload`): the daemon stops syncing and forgets its in-memory token,
+/// so neither a reload nor the start retry brings sync back.
+#[tokio::test]
+async fn reload_after_sign_out_stops_sync_and_forgets_the_token() {
+    disable_keychain();
+    let (state, _tmp) = bootstrap_state();
+    let mut server = mockito::Server::new_async().await;
+    let url = server.url();
+    let _register = server
+        .mock("POST", "/api/devices/register")
+        .match_header("authorization", "Bearer mem-tok")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"device_id":"dev-so"}"#)
+        .expect_at_least(1)
+        .create_async()
+        .await;
+    let _sse = server
+        .mock("GET", "/api/sync/events")
+        .match_header("authorization", "Bearer mem-tok")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("")
+        .expect_at_least(1)
+        .create_async()
+        .await;
+
+    scenery_core::auth::save_tokens(&state, &url, "mem-tok", "ref").unwrap();
+    let sc = controller(&url, &state);
+    sc.note_token(Some("mem-tok".to_string()));
+    assert!(sc.ensure_started().await, "signed in: sync starts");
+    assert!(sc.is_started());
+
+    scenery_core::auth::clear_tokens(&state, &url).unwrap();
+    assert!(!sc.ensure_started().await, "signed out: reload stops sync");
+    assert!(!sc.is_started());
+    assert_ne!(
+        sc.retry_start_once().await,
+        RetryOutcome::Started,
+        "the in-memory token must not restart sync"
+    );
+}
