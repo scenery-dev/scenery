@@ -223,6 +223,10 @@ enum SnapshotRenderer {
         func enable(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
         func remove(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
         func restore() async throws -> LocalCommandResult { try local(localFile) }
+        func doctor(registry: String?) async throws -> DoctorReport { try SnapshotRenderer.decode(DoctorReport.self, "doctor-signed-in.json") }
+        func syncStatus() async throws -> SyncStatusReport { try SnapshotRenderer.decode(SyncStatusReport.self, "sync-status-signed-in.json") }
+        func restartRunner() async throws -> RestartResult { try SnapshotRenderer.decode(RestartResult.self, "restart-brew.json") }
+        func signOut(registry: String?) async throws -> SignOutResult { try SnapshotRenderer.decode(SignOutResult.self, "sign-out.json") }
     }
 
     /// Answers every market command with one fixture report (the screens are drawn, never clicked).
@@ -699,7 +703,7 @@ enum SnapshotRenderer {
                 await m.adoptAll()
                 return root(m)
             },
-            Scenario(name: "results-settings") {
+            Scenario(name: "results-settings", tall: true) {
                 // The Settings page after the same run (with sync on offer, as on a Mac with no full runner).
                 let (after, off) = try c.adoptedFiles()
                 let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", status: "status-none.json",
@@ -820,6 +824,37 @@ enum SnapshotRenderer {
                 let m = try await c.model(status: "status-user-agent-signed-in.json")
                 m.showStatus()
                 return root(m)
+            },
+            Scenario(name: "settings-runner-paid", tall: true) {
+                // Paid mode after "Run a check": rows, buttons and one line per check.
+                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                m.selectSidebar(.settings)
+                await m.runCheck()
+                return root(m)
+            },
+            Scenario(name: "settings-runner-brew", tall: true) {
+                // Homebrew runs the runner: the command instead of Restart.
+                let m = try await c.model(status: "status-brew-old-daemon.json")
+                m.selectSidebar(.settings)
+                await m.refreshRunner()
+                return root(m)
+            },
+            Scenario(name: "settings-standalone") {
+                // Paid, no saved scan: Settings opened from Status as its own page.
+                let m = try await c.model(inventory: nil, status: "status-user-agent-signed-in.json")
+                m.showStatus()
+                m.openSettingsFromStatus()
+                await m.refreshRunner()
+                return root(m)
+            },
+            Scenario(name: "sheet-confirm-restart-runner", fit: true) {
+                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                guard let confirmation = m.confirmation(for: .restartRunnerConfirm) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-sign-out", fit: true) {
+                let m = try await c.model(status: "status-user-agent-signed-in.json")
+                return sheet(ConfirmationSheet(confirmation: m.signOutConfirmation, onAnswer: { _ in }))
             },
             Scenario(name: "status-old-daemon") {
                 let m = try await c.model(status: "status-brew-old-daemon.json")

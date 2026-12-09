@@ -71,7 +71,21 @@ struct RootView: View {
                 WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
             }
         case .settings:
-            SettingsView(model: model)
+            // Settings already draws its own cards, so this page is a plain scroll view (no card around them).
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                    Button { model.closeStandaloneSettings() } label: {
+                        Label(Copy.text(.back), systemImage: "chevron.left")
+                    }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    .keyboardShortcut(.cancelAction)
+                    SettingsView(model: model)
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(Theme.Metric.pagePadding)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Theme.background)
         case .welcome:
             WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
         }

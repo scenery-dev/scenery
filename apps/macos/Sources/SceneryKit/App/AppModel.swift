@@ -338,7 +338,7 @@ public final class AppModel: ObservableObject {
 
     /// An Enable that never finished (quit, crash): when the runner says it
     /// is not signed in, the agent the app installed is removed and free mode
-    /// carries on; when it is signed in, the record is simply cleared. When
+    /// carries on; when it is signed in, the record is kept (Sign out reads it) and nothing is written. When
     /// the status is not known (the runner's `status` failed or was too slow
     /// and the plist fallback answered), nothing is removed and the record
     /// stays for the next launch.

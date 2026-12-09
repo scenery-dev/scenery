@@ -13,6 +13,7 @@ struct SettingsView: View {
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
                 .accessibilityAddTraits(.isHeader)
+            if model.setupMessage != nil || model.backupFolderPath != nil || model.restoreAvailable {
             section(.settingsSetupTitle) {
                 if let message = model.setupMessage {
                     Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
@@ -45,6 +46,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            }
             section(.settingsTeamsTitle) {
                 Text(Copy.text(.settingsTeamsBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -66,14 +68,20 @@ struct SettingsView: View {
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))
                     .disabled(busy || model.isSubmittingLead)
             }
+            section(.settingsRunnerTitle) {
+                RunnerSectionView(model: model)
+            }
             section(.settingsAboutTitle) {
                 aboutRow(.settingsAppVersion, AboutInfo.appVersion)
                 if let runner = model.runnerVersion {
-                    aboutRow(.settingsRunnerVersion, runner)
+                    aboutRow(model.runnerControlsVisible ? .settingsRunnerVersion : .settingsScannerVersion, runner)
                 }
             }
         }
-        .task { await model.loadRunnerVersion() }
+        .task {
+            await model.loadRunnerVersion()
+            await model.refreshRunner()
+        }
     }
 
     private func aboutRow(_ label: CopyKey, _ value: String) -> some View {

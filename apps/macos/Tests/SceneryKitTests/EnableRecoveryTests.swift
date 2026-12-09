@@ -67,6 +67,7 @@ struct EnableRecordFlowTests {
         #expect(m.phase == .done)
         #expect(seenAtInstall.next() == 1, "the record existed when daemon install ran")
         #expect(store.load()?.agentExisted == false, "kept: it is how sign out knows the app installed the agent")
+        #expect(store.load()?.completed == true, "a finished Enable is marked completed")
     }
 
     @Test func removed_agent_clears_the_record() async throws {

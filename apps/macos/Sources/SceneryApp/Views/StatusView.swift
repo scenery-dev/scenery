@@ -1,8 +1,8 @@
 import SceneryKit
 import SwiftUI
 
-/// Scenery through sync on this Mac: account, sync, counts, backups,
-/// registry, and "Restore original setup" (`scenery uninstall --yes`,
+/// Scenery through sync on this Mac: account, counts and backups, "Open
+/// Settings" for the runner, and "Restore original setup" (`scenery uninstall --yes`,
 /// hidden when MDM manages Scenery) with the runner's plain output.
 struct StatusView: View {
     @Environment(\.colorSchemeContrast) private var contrast
@@ -33,6 +33,9 @@ struct StatusView: View {
                         .buttonStyle(ScnButtonStyle(.primary))
                 } else {
                     Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
+                        .buttonStyle(ScnButtonStyle(.secondary))
+                        .disabled(model.isBusy)
+                    Button(Copy.text(.openSettings)) { model.openSettingsFromStatus() }
                         .buttonStyle(ScnButtonStyle(.secondary))
                         .disabled(model.isBusy)
                     Spacer()
