@@ -50,10 +50,9 @@ fn synced_row(conn: &Connection, slug: &str) -> Option<LocalItem> {
 /// Skills handed over to sync whose `~/.agents/skills/<slug>` folder is
 /// gone. Read-only; any failure gives an empty list.
 pub(crate) fn synced_folders_missing(state: &AppState, home: &Path) -> Vec<String> {
-    let Ok(conn) = Connection::open_with_flags(
-        &state.db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    // Creates no journal, `-wal` or `-shm` file (`scenery doctor` calls this).
+    let Ok(conn) = scenery_core::state::open_read_only_no_new_files(state.db_path.as_std_path())
+    else {
         return Vec::new();
     };
     local_state::list(&conn)

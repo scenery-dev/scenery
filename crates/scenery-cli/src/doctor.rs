@@ -32,6 +32,10 @@ pub(crate) struct DoctorReport {
     pub command: &'static str,
     pub runner_version: String,
     pub registry: String,
+    /// `~`-masked paths, for the text header.
+    pub state_dir: String,
+    pub state_db: String,
+    pub socket: String,
     pub checks: Vec<Check>,
 }
 
@@ -73,8 +77,9 @@ pub(crate) fn text_label(id: &str) -> &'static str {
 /// The header lines, then one line per check.
 pub(crate) fn render_text(r: &DoctorReport) -> String {
     let mut out = format!(
-        "Scenery runner version: {}\nRegistry URL: {}\n",
-        r.runner_version, r.registry
+        "Scenery runner version: {}\nState directory: {}\nState database:  {}\n\
+         Socket path:     {}\nRegistry URL: {}\n",
+        r.runner_version, r.state_dir, r.state_db, r.socket, r.registry
     );
     for c in &r.checks {
         let suffix = match c.status {
@@ -82,7 +87,9 @@ pub(crate) fn render_text(r: &DoctorReport) -> String {
             CheckStatus::Warn => "  (warning)",
             CheckStatus::Fail => "  (problem)",
         };
-        out.push_str(&format!("{:<17}{}{suffix}\n", text_label(c.id), c.detail));
+        let label = text_label(c.id);
+        let width = label.len().max(16) + 1;
+        out.push_str(&format!("{label:<width$}{}{suffix}\n", c.detail));
     }
     out
 }
@@ -156,16 +163,13 @@ async fn probe_daemon_socket(_path: &str) -> String {
 ///
 /// Issues `auth/get_oauth_listener_port` over the Unix socket (500 ms timeout).
 /// Returns a human-readable status string:
-/// - "running on port 39127"          — success
-/// - "running on port 39134 (fallback)" — success on a non-default port
+/// - "running on port 39127"          — success (any port)
 /// - "not running"                    — daemon unreachable or listener not bound
 #[cfg(unix)]
 async fn probe_oauth_listener_port(socket_path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
     use tokio::time::{timeout, Duration};
-
-    const OAUTH_PORT_BASE: u16 = 39127;
 
     let path = socket_path.to_string();
     let connected = match timeout(Duration::from_millis(500), UnixStream::connect(&path)).await {
@@ -246,11 +250,7 @@ async fn probe_oauth_listener_port(socket_path: &str) -> String {
         None => return "not running".to_string(),
     };
 
-    if port == OAUTH_PORT_BASE {
-        format!("running on port {port}")
-    } else {
-        format!("running on port {port} (fallback)")
-    }
+    format!("running on port {port}")
 }
 
 #[cfg(not(unix))]
@@ -369,29 +369,57 @@ async fn probe_scan_endpoint(base_url: &str) -> std::result::Result<(), String> 
     }
 }
 
-fn open_db(db_path: &camino::Utf8Path) -> Option<rusqlite::Connection> {
-    rusqlite::Connection::open(db_path).ok()
+/// Read-only view of `state.db`, opened the way `scenery status` does: no
+/// file is created and nothing is written.
+pub(crate) struct Db {
+    conn: rusqlite::Connection,
+    pub(crate) root: camino::Utf8PathBuf,
+    pub(crate) path: camino::Utf8PathBuf,
 }
 
-fn meta_value(conn: &rusqlite::Connection, table: &str, key: &str) -> Option<String> {
-    conn.query_row(
-        &format!("SELECT value FROM {table} WHERE key = ?1"),
-        [key],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
+impl Db {
+    /// `Err` carries the plain reason: `missing`, or `could not be read (..)`.
+    pub(crate) fn open(root: &camino::Utf8Path) -> Result<Db, String> {
+        let path = root.join("state.db");
+        if !path.is_file() {
+            return Err("missing".to_string());
+        }
+        let conn = scenery_core::state::open_read_only_no_new_files(path.as_std_path())
+            .and_then(|c| {
+                c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+                    r.get::<_, i64>(0)
+                })?;
+                Ok(c)
+            })
+            .map_err(|e| format!("could not be read ({e})"))?;
+        Ok(Db {
+            conn,
+            root: root.to_path_buf(),
+            path,
+        })
+    }
+
+    fn count(&self, sql: &str) -> Option<i64> {
+        self.conn.query_row(sql, [], |r| r.get(0)).ok()
+    }
+
+    fn text(&self, sql: &str, key: &str) -> Option<String> {
+        self.conn
+            .query_row(sql, [key], |r| r.get::<_, String>(0))
+            .ok()
+    }
+
+    fn sync_state(&self, key: &str) -> Option<String> {
+        self.text("SELECT value FROM sync_state WHERE key = ?1", key)
+    }
+
+    fn meta(&self, key: &str) -> Option<String> {
+        self.text("SELECT value FROM meta WHERE key = ?1", key)
+    }
 }
 
-fn query_audit_queue_depth(db_path: &camino::Utf8Path) -> Check {
-    let n = open_db(db_path).and_then(|c| {
-        c.query_row(
-            "SELECT COUNT(*) FROM audit_events WHERE uploaded = 0",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .ok()
-    });
-    match n {
+fn query_audit_queue_depth(db: &Db) -> Check {
+    match db.count("SELECT COUNT(*) FROM audit_events WHERE uploaded = 0") {
         Some(n) if n <= 1000 => check("upload_queue", CheckStatus::Ok, format!("{n} pending")),
         Some(n) => check(
             "upload_queue",
@@ -406,15 +434,8 @@ fn query_audit_queue_depth(db_path: &camino::Utf8Path) -> Check {
     }
 }
 
-fn query_last_sync_time(db_path: &camino::Utf8Path) -> Check {
-    let Some(conn) = open_db(db_path) else {
-        return check(
-            "last_sync",
-            CheckStatus::Warn,
-            "could not read the database",
-        );
-    };
-    let Some(val) = meta_value(&conn, "meta", "last_sync_at") else {
+fn query_last_sync_time(db: &Db) -> Check {
+    let Some(val) = db.meta("last_sync_at") else {
         return check("last_sync", CheckStatus::Warn, "never");
     };
     let Ok(ts) = val.parse::<i64>() else {
@@ -437,58 +458,41 @@ fn query_last_sync_time(db_path: &camino::Utf8Path) -> Check {
 }
 
 /// Live updates: the device must be registered and the stream not degraded.
-fn query_sync_status(state: &scenery_core::state::AppState) -> Check {
-    let Some(conn) = open_db(&state.db_path) else {
+fn query_sync_status(db: &Db) -> Check {
+    if db.sync_state("device_id").is_none() {
         return check(
             "live_updates",
-            CheckStatus::Warn,
-            "could not read the database",
+            CheckStatus::Fail,
+            "not registered; run `scenery auth login` to enable live updates",
         );
-    };
-    if let Some(since) = state
-        .get_sync_state(scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY)
-        .ok()
-        .flatten()
-    {
+    }
+    if let Some(since) = db.sync_state(scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY) {
         return check(
             "live_updates",
             CheckStatus::Warn,
             format!(
-                "degraded since {since}: the server keeps rejecting this device's token (401); \
-                 the runner retries every 5-15 minutes, and if it persists run `scenery auth login`"
+                "not working since {since}: the server did not accept this Mac's sign-in. \
+                 The runner retries every 5 to 15 minutes; if it persists, run `scenery auth login`"
             ),
         );
     }
-    let device = meta_value(&conn, "sync_state", "device_id");
-    let last = meta_value(&conn, "sync_state", "last_event_id");
-    match (device, last) {
-        (Some(did), Some(eid)) => check(
+    if db.sync_state("last_event_id").is_some() {
+        check(
             "live_updates",
             CheckStatus::Ok,
-            format!("device {did}, last event id {eid}"),
-        ),
-        (Some(did), None) => check(
+            "registered, updates arriving",
+        )
+    } else {
+        check(
             "live_updates",
             CheckStatus::Ok,
-            format!("device {did}, no events received yet"),
-        ),
-        (None, _) => check(
-            "live_updates",
-            CheckStatus::Warn,
-            "not registered; run `scenery auth login` to enable sync",
-        ),
+            "registered, no updates received yet",
+        )
     }
 }
 
-fn query_reconcile_status(db_path: &camino::Utf8Path) -> Check {
-    let Some(conn) = open_db(db_path) else {
-        return check(
-            "tools_in_sync",
-            CheckStatus::Warn,
-            "could not read the database",
-        );
-    };
-    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+fn query_reconcile_status(db: &Db) -> Check {
+    let count = |sql: &str| db.count(sql).unwrap_or(0);
     let installed = count(
         "SELECT COUNT(*) FROM installed_skills WHERE deactivated = 0 AND source = 'registry'",
     );
@@ -518,36 +522,40 @@ fn format_unix_timestamp(ts: i64) -> String {
 
 /// Auto-manage: the organization's policy and what Scenery converted or
 /// tracks. Skills it holds back are in [`held_skills_check`].
-pub(crate) fn auto_manage_check(state: &scenery_core::state::AppState) -> Check {
-    use scenery_daemon::managed_paths::tracked;
-    let tracked_rows = tracked::list(state).unwrap_or_default();
-    let managed: i64 = rusqlite::Connection::open(&state.db_path)
-        .ok()
-        .and_then(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'skill' \
-                 AND origin = 'auto_managed'",
-                [],
-                |r| r.get(0),
-            )
-            .ok()
-        })
+pub(crate) fn auto_manage_check(db: &Db) -> Check {
+    let managed = db
+        .count(
+            "SELECT COUNT(*) FROM managed_path_markers WHERE kind = 'skill' \
+             AND origin = 'auto_managed'",
+        )
         .unwrap_or(0);
-    let (status, policy) = match state.cached_auto_manage_policy() {
+    let tracked: Vec<(String, bool, Option<String>)> = db
+        .conn
+        .prepare("SELECT slug, neutralized, neutralized_reason FROM tracked_skills ORDER BY path")
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    let policy = db
+        .sync_state(scenery_core::state::AUTO_MANAGE_POLICY_KEY)
+        .and_then(|raw| serde_json::from_str::<scenery_core::state::AutoManagePolicy>(&raw).ok());
+    let (status, policy) = match policy {
         Some(p) if p.auto_manage_skills => (CheckStatus::Ok, "on"),
         Some(_) => (CheckStatus::Ok, "off (set by your organization)"),
         None => (CheckStatus::Warn, "waiting for the server"),
     };
     let mut detail = format!(
         "{policy}; {managed} skill(s) converted, {} tracked in place",
-        tracked_rows.len()
+        tracked.len()
     );
-    for t in tracked_rows.iter().filter(|t| t.neutralized) {
-        detail.push_str(&format!(
-            "; disabled: {} ({})",
-            t.slug,
-            t.neutralized_reason.as_deref().unwrap_or("revoked")
-        ));
+    for (slug, neutralized, reason) in &tracked {
+        if *neutralized {
+            detail.push_str(&format!(
+                "; disabled: {slug} ({})",
+                reason.as_deref().unwrap_or("revoked")
+            ));
+        }
     }
     check("auto_manage", status, detail)
 }
@@ -555,36 +563,59 @@ pub(crate) fn auto_manage_check(state: &scenery_core::state::AppState) -> Check 
 /// Every skill Scenery holds back, blocks, retries or cannot find, with the
 /// reason, so nothing is skipped silently. `home` is only needed to spot
 /// handed-over skills whose folder was deleted.
-pub(crate) fn held_skills_check(
-    state: &scenery_core::state::AppState,
-    home: Option<&Path>,
-) -> Check {
-    use scenery_daemon::managed_paths::auto_manage;
+pub(crate) fn held_skills_check(db: &Db, home: Option<&Path>) -> Check {
     let mut items: Vec<String> = Vec::new();
-    for a in auto_manage::attention_list(state) {
-        let what = match a.status.as_str() {
+    let attempts: Vec<(String, String, String, Option<String>)> = db
+        .conn
+        .prepare(
+            "SELECT slug, source_path, status, reason FROM auto_manage_attempts \
+             WHERE status IN ('held','blocked','failed') ORDER BY last_try DESC",
+        )
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    for (slug, source_path, status, reason) in attempts {
+        let what = match status.as_str() {
             "held" => "HELD (not uploaded, not changed)",
             "blocked" => "BLOCKED by the backend (not changed)",
             _ => "will retry",
         };
         items.push(format!(
-            "{what}: {} at {} ({})",
-            a.slug,
-            a.source_path,
-            a.reason.as_deref().unwrap_or("unknown reason")
+            "{what}: {slug} at {source_path} ({})",
+            reason.as_deref().unwrap_or("unknown reason")
         ));
     }
     if let Some(home) = home {
-        for slug in scenery_daemon::managed_paths::local::synced_folders_missing(state, home) {
+        // Same read-only lookup the daemon crate offers; it only needs the path.
+        let state = scenery_core::state::AppState {
+            root_dir: db.root.clone(),
+            db_path: db.path.clone(),
+            block_third_party_inference: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
+        };
+        for slug in scenery_daemon::managed_paths::local::synced_folders_missing(&state, home) {
             items.push(format!(
                 "deleted on this Mac: {slug} (your own skill, synced from free mode; reinstall it from the portal, or `scenery uninstall` brings the original back)"
             ));
         }
     }
-    for slug in scenery_daemon::managed_paths::local_edits::update_blocked_slugs(state) {
-        items.push(format!(
-            "update blocked: {slug} (local edits not uploaded yet; the catalog update waits)"
-        ));
+    let blocked: Vec<String> = db
+        .conn
+        .prepare("SELECT key FROM sync_state WHERE key LIKE 'update_blocked:%'")
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    for key in blocked {
+        if let Some(slug) = key.strip_prefix("update_blocked:") {
+            items.push(format!(
+                "update blocked: {slug} (local edits not uploaded yet; the catalog update waits)"
+            ));
+        }
     }
     if items.is_empty() {
         check("skills_held", CheckStatus::Ok, "none")
@@ -593,8 +624,8 @@ pub(crate) fn held_skills_check(
     }
 }
 
-pub(crate) fn restore_backups_check(state: &scenery_core::state::AppState, home: &Path) -> Check {
-    let backups = state.root_dir.join("restore-backups");
+pub(crate) fn restore_backups_check(root: &camino::Utf8Path, home: &Path) -> Check {
+    let backups = root.join("restore-backups");
     let bytes = dir_size_bytes(backups.as_std_path());
     if bytes == 0 {
         return check("restore_backups", CheckStatus::Ok, "none");
@@ -603,41 +634,41 @@ pub(crate) fn restore_backups_check(state: &scenery_core::state::AppState, home:
         "restore_backups",
         CheckStatus::Ok,
         format!(
-            "{:.1} MB in {}",
+            "{:.1} MB in {} (originals of converted skills; not pruned automatically)",
             bytes as f64 / 1_048_576.0,
             crate::status::mask_home(home, backups.as_str())
         ),
     )
 }
 
-fn signed_in_check(state: &scenery_core::state::AppState) -> Check {
-    if let Ok(Some(at)) = state.get_sync_state(scenery_core::auth::USER_REVOKED_KEY) {
+fn signed_in_check(db: &Db) -> Check {
+    if let Some(at) = db.sync_state(scenery_core::auth::USER_REVOKED_KEY) {
         return check(
             "signed_in",
             CheckStatus::Fail,
             format!("your account was removed or revoked by an admin (at {at}); ask your admin to restore access, then run `scenery auth pair`"),
         );
     }
-    let registry: Option<String> = open_db(&state.db_path).and_then(|c| {
-        c.query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
+    let registry: Option<String> = db
+        .conn
+        .query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
             r.get(0)
         })
-        .ok()
-    });
+        .ok();
     match registry {
         Some(r) => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
     }
 }
 
-fn device_active_check(state: &scenery_core::state::AppState) -> Check {
-    match state.get_sync_state("device_revoked_at") {
-        Ok(Some(at)) => check(
+fn device_active_check(db: &Db) -> Check {
+    match db.sync_state("device_revoked_at") {
+        Some(at) => check(
             "device_active",
             CheckStatus::Fail,
             format!("this device was revoked by an admin (at {at}); run `scenery auth pair`"),
         ),
-        _ => check("device_active", CheckStatus::Ok, "allowed"),
+        None => check("device_active", CheckStatus::Ok, "allowed"),
     }
 }
 
@@ -714,40 +745,46 @@ fn claude_code_checks(home: &Path) -> Vec<Check> {
     out
 }
 
-/// Runs every probe and builds the report. Never fails: what cannot be
-/// read is reported as a check.
+/// Runs every probe and builds the report. Never fails and never writes:
+/// what cannot be read is reported as a check.
 pub(crate) async fn collect(registry: &str) -> DoctorReport {
-    use scenery_core::app::SceneryApp;
-
-    let bundled = env!("CARGO_PKG_VERSION");
     let home = dirs::home_dir();
-    let home_ref = home.as_deref();
-    let masked_home = home.clone().unwrap_or_default();
-    let app = SceneryApp::bootstrap().ok();
+    let root = scenery_core::state::AppState::resolve_root_dir().ok();
+    collect_in(registry, home.as_deref(), root.as_deref()).await
+}
+
+pub(crate) async fn collect_in(
+    registry: &str,
+    home: Option<&Path>,
+    root: Option<&camino::Utf8Path>,
+) -> DoctorReport {
+    let bundled = env!("CARGO_PKG_VERSION");
+    let home_path = home.map(Path::to_path_buf).unwrap_or_default();
+    let socket = root.map(scenery_core::state::socket_path_in);
+    let db = root.map(Db::open);
+    let db_ok = db.as_ref().and_then(|d| d.as_ref().ok());
     let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
+    // A check that reads state.db: fails when there is no readable database.
+    let with_db = |id: &'static str, f: &dyn Fn(&Db) -> Check| match db_ok {
+        Some(d) => f(d),
+        None => fail_folder(id),
+    };
 
     let mut checks: Vec<Check> = Vec::new();
-    let socket = app.as_ref().map(|a| a.state.socket_path());
-    let daemon = match &socket {
+    checks.push(match &socket {
         Some(s) => {
-            if probe_daemon_socket(s.as_str()).await == "running" {
-                check("daemon_running", CheckStatus::Ok, "running")
+            let probe = probe_daemon_socket(s.as_str()).await;
+            if probe == "running" {
+                check("daemon_running", CheckStatus::Ok, probe)
             } else {
-                check("daemon_running", CheckStatus::Fail, "not running")
+                check("daemon_running", CheckStatus::Fail, probe)
             }
         }
         None => fail_folder("daemon_running"),
-    };
-    checks.push(daemon);
-    checks.push(service_installed_check(&masked_home));
-    checks.push(match &app {
-        Some(a) => signed_in_check(&a.state),
-        None => fail_folder("signed_in"),
     });
-    checks.push(match &app {
-        Some(a) => device_active_check(&a.state),
-        None => fail_folder("device_active"),
-    });
+    checks.push(service_installed_check(&home_path));
+    checks.push(with_db("signed_in", &signed_in_check));
+    checks.push(with_db("device_active", &device_active_check));
     checks.push(match probe_registry(registry).await {
         Ok(()) => check("server_reachable", CheckStatus::Ok, "reachable"),
         Err(why) => check("server_reachable", CheckStatus::Fail, why),
@@ -756,30 +793,12 @@ pub(crate) async fn collect(registry: &str) -> DoctorReport {
         Ok(()) => check("scan_service", CheckStatus::Ok, "reachable"),
         Err(why) => check("scan_service", CheckStatus::Warn, why),
     });
-    checks.push(match &app {
-        Some(a) => query_sync_status(&a.state),
-        None => fail_folder("live_updates"),
-    });
-    checks.push(match &app {
-        Some(a) => query_last_sync_time(&a.state.db_path),
-        None => fail_folder("last_sync"),
-    });
-    checks.push(match &app {
-        Some(a) => query_reconcile_status(&a.state.db_path),
-        None => fail_folder("tools_in_sync"),
-    });
-    checks.push(match &app {
-        Some(a) => held_skills_check(&a.state, home_ref),
-        None => fail_folder("skills_held"),
-    });
-    checks.push(match &app {
-        Some(a) => auto_manage_check(&a.state),
-        None => fail_folder("auto_manage"),
-    });
-    checks.push(match &app {
-        Some(a) => query_audit_queue_depth(&a.state.db_path),
-        None => fail_folder("upload_queue"),
-    });
+    checks.push(with_db("live_updates", &query_sync_status));
+    checks.push(with_db("last_sync", &query_last_sync_time));
+    checks.push(with_db("tools_in_sync", &query_reconcile_status));
+    checks.push(with_db("skills_held", &|d| held_skills_check(d, home)));
+    checks.push(with_db("auto_manage", &auto_manage_check));
+    checks.push(with_db("upload_queue", &query_audit_queue_depth));
     checks.push(match &socket {
         Some(s) => {
             let status = probe_oauth_listener_port(s.as_str()).await;
@@ -796,27 +815,35 @@ pub(crate) async fn collect(registry: &str) -> DoctorReport {
         }
         None => fail_folder("sign_in_helper"),
     });
-    let running = app
-        .as_ref()
-        .and_then(|a| open_db(&a.state.db_path))
-        .and_then(|c| meta_value(&c, "meta", "daemon_version"));
+    let running = db_ok.and_then(|d| d.meta("daemon_version"));
     checks.push(version_check(bundled, running.as_deref()));
-    checks.extend(claude_code_checks(&masked_home));
-    checks.push(match &app {
-        Some(a) if a.state.db_path.exists() => check("state_db", CheckStatus::Ok, "present"),
-        Some(_) => check("state_db", CheckStatus::Fail, "missing"),
+    checks.extend(claude_code_checks(&home_path));
+    checks.push(match &db {
+        Some(Ok(_)) => check("state_db", CheckStatus::Ok, "present"),
+        Some(Err(why)) => check("state_db", CheckStatus::Fail, why.clone()),
         None => fail_folder("state_db"),
     });
-    checks.push(match &app {
-        Some(a) => restore_backups_check(&a.state, &masked_home),
-        None => fail_folder("restore_backups"),
+    checks.push(match root {
+        Some(r) if r.is_dir() => restore_backups_check(r, &home_path),
+        _ => fail_folder("restore_backups"),
     });
 
+    // No home path in anything the app or a log shows.
+    for c in &mut checks {
+        c.detail = crate::status::mask_home(&home_path, &c.detail);
+    }
+    let masked = |p: Option<String>| match p {
+        Some(p) => crate::status::mask_home(&home_path, &p),
+        None => "(unavailable)".to_string(),
+    };
     DoctorReport {
         schema: 1,
         command: "doctor",
         runner_version: bundled.to_string(),
         registry: registry.to_string(),
+        state_dir: masked(root.map(|r| r.to_string())),
+        state_db: masked(root.map(|r| r.join("state.db").to_string())),
+        socket: masked(socket.map(|s| s.to_string())),
         checks,
     }
 }
@@ -838,11 +865,6 @@ pub(crate) async fn run(registry: &str, json: bool) -> anyhow::Result<i32> {
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        if let Ok(app) = scenery_core::app::SceneryApp::bootstrap() {
-            println!("State directory: {}", app.state.root_dir);
-            println!("State database:  {}", app.state.db_path);
-            println!("Socket path:     {}", app.state.socket_path());
-        }
         print!("{}", render_text(&report));
     }
     Ok(0)

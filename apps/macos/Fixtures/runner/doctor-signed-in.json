@@ -1,7 +1,7 @@
 {
   "checks": [
     {
-      "detail": "not running",
+      "detail": "not running (path must be shorter than SUN_LEN)",
       "id": "daemon_running",
       "status": "fail"
     },
@@ -31,9 +31,9 @@
       "status": "warn"
     },
     {
-      "detail": "not registered; run `scenery auth login` to enable sync",
+      "detail": "not registered; run `scenery auth login` to enable live updates",
       "id": "live_updates",
-      "status": "warn"
+      "status": "fail"
     },
     {
       "detail": "never",
@@ -84,5 +84,8 @@
   "command": "doctor",
   "registry": "http://127.0.0.1:9",
   "runner_version": "0.0.0-fixture",
-  "schema": 1
+  "schema": 1,
+  "socket": "~/Library/Application Support/Scenery/agent.sock",
+  "state_db": "~/Library/Application Support/Scenery/state.db",
+  "state_dir": "~/Library/Application Support/Scenery"
 }

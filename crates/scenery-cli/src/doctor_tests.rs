@@ -35,6 +35,9 @@ fn report(checks: Vec<Check>) -> DoctorReport {
         command: "doctor",
         runner_version: "2.8.3".into(),
         registry: "https://dev.scenery.dev".into(),
+        state_dir: "~/Library/Application Support/Scenery".into(),
+        state_db: "~/Library/Application Support/Scenery/state.db".into(),
+        socket: "~/Library/Application Support/Scenery/agent.sock".into(),
         checks,
     }
 }
@@ -87,11 +90,32 @@ fn text_is_rendered_from_the_report() {
     assert_eq!(line("Daemon status:"), "Daemon status:   running");
     assert_eq!(line("Last sync:"), "Last sync:       never  (warning)");
     assert_eq!(line("state.db:"), "state.db:        missing  (problem)");
-    assert!(text.contains("Scenery runner version: 2.8.3"), "{text}");
-    assert!(
-        text.contains("Registry URL: https://dev.scenery.dev"),
+    let header: Vec<&str> = text.lines().take(5).collect();
+    assert_eq!(
+        header,
+        [
+            "Scenery runner version: 2.8.3",
+            "State directory: ~/Library/Application Support/Scenery",
+            "State database:  ~/Library/Application Support/Scenery/state.db",
+            "Socket path:     ~/Library/Application Support/Scenery/agent.sock",
+            "Registry URL: https://dev.scenery.dev",
+        ],
         "{text}"
     );
+}
+
+#[test]
+fn long_labels_always_keep_a_space_before_the_detail() {
+    let r = report(vec![
+        check("claude_code_port", CheckStatus::Ok, "port 39140 is free"),
+        check("claude_code_config", CheckStatus::Ok, "private"),
+    ]);
+    let text = render_text(&r);
+    assert!(
+        text.contains("Claude Code callback port: port 39140 is free\n"),
+        "{text}"
+    );
+    assert!(text.contains("Claude Code config: private\n"), "{text}");
 }
 
 #[test]
@@ -136,23 +160,69 @@ fn lsof_output_parsing() {
     assert_eq!(parse_lsof_output_command_name(""), None);
 }
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+fn utf8(p: std::path::PathBuf) -> camino::Utf8PathBuf {
+    camino::Utf8PathBuf::from_path_buf(p).unwrap()
+}
+
+fn get<'a>(r: &'a DoctorReport, id: &str) -> &'a Check {
+    r.checks
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("no check {id}"))
+}
+
+fn sql(state: &scenery_core::state::AppState, stmt: &str) {
+    rusqlite::Connection::open(&state.db_path)
+        .unwrap()
+        .execute_batch(stmt)
+        .unwrap();
+}
+
+const DEAD: &str = "http://127.0.0.1:9";
+
+/// Every path under `dir` with its size, sorted.
+fn listing(dir: &std::path::Path) -> Vec<(String, u64)> {
+    fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, u64)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let m = std::fs::symlink_metadata(e.path()).unwrap();
+            let rel = e.path().strip_prefix(base).unwrap().display().to_string();
+            out.push((rel, m.len()));
+            if m.is_dir() {
+                walk(base, &e.path(), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
 #[test]
-fn held_skills_and_auto_manage_and_backups() {
+fn auto_manage_and_held_skills_and_backups() {
     use scenery_core::state::{AppState, AutoManagePolicy};
     use scenery_daemon::managed_paths::auto_manage::{record_attempt, AttemptStatus};
 
     let tmp = tempfile::tempdir().unwrap();
-    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
-    let state = AppState::bootstrap_in(root).unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
     let home = tmp.path().join("home");
 
-    let a = auto_manage_check(&state);
+    let db = Db::open(&root).unwrap();
+    let a = auto_manage_check(&db);
     assert_eq!(a.id, "auto_manage");
     assert_eq!(a.status, CheckStatus::Warn);
     assert!(a.detail.contains("waiting for the server"), "{}", a.detail);
-    assert_eq!(held_skills_check(&state, None).status, CheckStatus::Ok);
-    assert_eq!(held_skills_check(&state, None).detail, "none");
-    let b = restore_backups_check(&state, &home);
+    assert_eq!(held_skills_check(&db, None).detail, "none");
+    let b = restore_backups_check(&root, &home);
     assert_eq!((b.status, b.detail.as_str()), (CheckStatus::Ok, "none"));
 
     state
@@ -175,32 +245,34 @@ fn held_skills_and_auto_manage_and_backups() {
             reason,
         );
     }
-    let backups = state.root_dir.join("restore-backups/t1/adopted/x");
+    let backups = root.join("restore-backups/t1/adopted/x");
     std::fs::create_dir_all(backups.as_std_path()).unwrap();
     std::fs::write(backups.join("SKILL.md").as_std_path(), vec![b'x'; 2048]).unwrap();
 
-    let a = auto_manage_check(&state);
+    let db = Db::open(&root).unwrap();
+    let a = auto_manage_check(&db);
     assert_eq!(a.status, CheckStatus::Ok);
     assert!(a.detail.starts_with("on;"), "{}", a.detail);
-    let h = held_skills_check(&state, None);
+    let h = held_skills_check(&db, None);
     assert_eq!(h.status, CheckStatus::Warn);
-    assert!(
-        h.detail.contains("HELD (not uploaded, not changed): leaky"),
-        "{}",
-        h.detail
-    );
-    assert!(h.detail.contains("secrets_detected"), "{}", h.detail);
-    assert!(
-        h.detail
-            .contains("BLOCKED by the backend (not changed): bad"),
-        "{}",
-        h.detail
-    );
-    assert!(h.detail.contains("scan_rejected"), "{}", h.detail);
+    for want in [
+        "HELD (not uploaded, not changed): leaky",
+        "secrets_detected",
+        "BLOCKED by the backend (not changed): bad",
+        "scan_rejected",
+    ] {
+        assert!(h.detail.contains(want), "{want}: {}", h.detail);
+    }
     assert!(!h.detail.contains("fine"), "{}", h.detail);
-    let b = restore_backups_check(&state, &home);
+    let b = restore_backups_check(&root, &home);
     assert_eq!(b.status, CheckStatus::Ok);
     assert!(b.detail.contains("MB in "), "{}", b.detail);
+    assert!(
+        b.detail
+            .contains("(originals of converted skills; not pruned automatically)"),
+        "{}",
+        b.detail
+    );
 }
 
 #[test]
@@ -211,8 +283,8 @@ fn held_skills_lists_handed_over_skills_whose_folder_is_gone() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(home.join(".agents/skills/here")).unwrap();
-    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
-    let state = AppState::bootstrap_in(root).unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
     let conn = rusqlite::Connection::open(&state.db_path).unwrap();
     for slug in ["gone", "here"] {
         local_state::upsert(
@@ -235,7 +307,9 @@ fn held_skills_lists_handed_over_skills_whose_folder_is_gone() {
         )
         .unwrap();
     }
-    let h = held_skills_check(&state, Some(&home));
+    drop(conn);
+    let db = Db::open(&root).unwrap();
+    let h = held_skills_check(&db, Some(&home));
     assert_eq!(h.status, CheckStatus::Warn);
     assert!(
         h.detail.contains("deleted on this Mac: gone"),
@@ -247,4 +321,139 @@ fn held_skills_lists_handed_over_skills_whose_folder_is_gone() {
         "{}",
         h.detail
     );
+}
+
+#[test]
+fn no_detail_carries_the_home_path() {
+    use scenery_core::state::AppState;
+    use scenery_daemon::managed_paths::auto_manage::{record_attempt, AttemptStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let held = home.join(".claude/skills/leaky");
+    record_attempt(
+        &state,
+        "leaky",
+        &held.display().to_string(),
+        "h",
+        AttemptStatus::Held,
+        Some(&format!("secret in {}/x", home.display())),
+    );
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(
+        !json.contains(&home.display().to_string()),
+        "home path leaked: {json}"
+    );
+    let h = get(&r, "skills_held");
+    assert!(h.detail.contains("~/.claude/skills/leaky"), "{}", h.detail);
+    assert!(h.detail.contains("secret in ~/x"), "{}", h.detail);
+    assert_eq!(r.state_dir, "~/data");
+    assert_eq!(r.state_db, "~/data/state.db");
+}
+
+#[test]
+fn doctor_writes_nothing_when_there_is_no_scenery_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join("Library/Application Support")).unwrap();
+    let root = utf8(home.join("Library/Application Support/Scenery"));
+    let before = listing(&home);
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    assert_eq!(listing(&home), before, "doctor wrote something");
+    assert!(!root.exists());
+
+    // What fails because there is no data folder, and what still runs.
+    for id in [
+        "signed_in",
+        "device_active",
+        "live_updates",
+        "last_sync",
+        "tools_in_sync",
+        "skills_held",
+        "auto_manage",
+        "upload_queue",
+        "restore_backups",
+    ] {
+        let c = get(&r, id);
+        assert_eq!(c.status, CheckStatus::Fail, "{id}");
+        assert_eq!(c.detail, "could not open Scenery's data folder", "{id}");
+    }
+    let db = get(&r, "state_db");
+    assert_eq!(
+        (db.status, db.detail.as_str()),
+        (CheckStatus::Fail, "missing")
+    );
+    let daemon = get(&r, "daemon_running");
+    assert_eq!(daemon.status, CheckStatus::Fail);
+    assert!(
+        daemon.detail.starts_with("not running"),
+        "{}",
+        daemon.detail
+    );
+    assert_eq!(get(&r, "service_installed").status, CheckStatus::Fail);
+    assert_eq!(get(&r, "server_reachable").detail, "could not connect");
+    assert_eq!(get(&r, "scan_service").status, CheckStatus::Warn);
+    assert_eq!(get(&r, "sign_in_helper").status, CheckStatus::Warn);
+    assert_eq!(get(&r, "version_match").status, CheckStatus::Warn);
+}
+
+#[test]
+fn live_updates_fails_when_not_registered_and_warns_when_degraded() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let live = |root: &camino::Utf8Path| query_sync_status(&Db::open(root).unwrap());
+
+    let c = live(&root);
+    assert_eq!(c.status, CheckStatus::Fail, "{}", c.detail);
+    assert!(c.detail.contains("not registered"), "{}", c.detail);
+
+    sql(
+        &state,
+        "INSERT INTO sync_state (key, value) VALUES ('device_id', 'dev-1');
+         INSERT INTO sync_state (key, value) VALUES ('last_event_id', 'ev-9');",
+    );
+    let c = live(&root);
+    assert_eq!(c.status, CheckStatus::Ok);
+    assert!(
+        !c.detail.contains("ev-9") && !c.detail.contains("dev-1"),
+        "{}",
+        c.detail
+    );
+
+    let key = scenery_daemon::sync::sse_client::SSE_DEGRADED_KEY;
+    sql(
+        &state,
+        &format!("INSERT INTO sync_state (key, value) VALUES ('{key}', '2026-12-08T00:00:00Z');"),
+    );
+    let c = live(&root);
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert!(
+        c.detail.contains("since 2026-12-08T00:00:00Z"),
+        "{}",
+        c.detail
+    );
+    for jargon in ["401", "token", "event id"] {
+        assert!(!c.detail.contains(jargon), "{jargon}: {}", c.detail);
+    }
+}
+
+#[test]
+fn state_db_detail_names_why_it_could_not_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    std::fs::create_dir_all(root.as_std_path()).unwrap();
+    std::fs::write(
+        root.join("state.db").as_std_path(),
+        b"not a database at all",
+    )
+    .unwrap();
+    let r = block_on(collect_in(DEAD, Some(tmp.path()), Some(&root)));
+    let c = get(&r, "state_db");
+    assert_eq!(c.status, CheckStatus::Fail);
+    assert!(c.detail.starts_with("could not be read ("), "{}", c.detail);
 }
