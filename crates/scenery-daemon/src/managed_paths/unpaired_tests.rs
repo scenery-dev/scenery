@@ -26,17 +26,36 @@ pub(super) struct Env {
 
 impl Env {
     pub(super) fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// As [`Env::new`], with the data folder under the home as on macOS
+    /// (`<home>/Library/Application Support/Scenery`).
+    pub(super) fn new_data_under_home() -> Self {
+        Self::build(true)
+    }
+
+    fn build(data_under_home: bool) -> Self {
         let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
+        let mut home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
+        if data_under_home {
+            // /var is a symlink to /private/var on macOS; a real home is not.
+            home = fs::canonicalize(&home).unwrap();
+        }
         let prev_home = std::env::var_os("HOME");
         let prev_killswitch = std::env::var_os("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         let prev_extra_roots = std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS");
         std::env::set_var("HOME", &home);
         std::env::remove_var("SCENERY_DISABLE_FILESYSTEM_RECONCILER");
         std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
-        let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+        let data = if data_under_home {
+            home.join("Library/Application Support/Scenery")
+        } else {
+            tmp.path().join("data")
+        };
+        let root = camino::Utf8PathBuf::from_path_buf(data).unwrap();
         let state = AppState::bootstrap_in(root).unwrap();
         Self {
             _tmp: tmp,

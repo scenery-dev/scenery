@@ -175,6 +175,95 @@ mod tracked_free_mode {
     }
 
     #[test]
+    fn turned_off_path_is_masked_to_home_when_the_data_folder_is_under_it() {
+        let env = Env::new_data_under_home();
+        free_mode_skill(&env, "alpha");
+        let r = local::disable_skill(&env.state, &env.home, "skill:shared:alpha");
+        assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+
+        let items = collect_discoveries_in(&env.conn(), &roots(&env));
+        let masked = masked_for_upload(&items);
+        let skills: Vec<_> = masked.iter().filter(|i| i.kind == "skill").collect();
+        assert_eq!(skills.len(), 1);
+        assert!(
+            skills[0].source_path.starts_with("~/"),
+            "{}",
+            skills[0].source_path
+        );
+        let wire = serde_json::to_string(&masked).unwrap();
+        assert!(
+            !wire.contains(env.home.to_string_lossy().as_ref()),
+            "{wire}"
+        );
+    }
+
+    #[test]
+    fn turned_off_linked_repo_skill_keeps_its_source() {
+        let env = Env::new();
+        market_skill(&env, "mk");
+        let r = local::disable_skill(&env.state, &env.home, "skill:shared:mk");
+        assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+
+        let items = collect_discoveries_in(&env.conn(), &roots(&env));
+        let skills: Vec<_> = items.iter().filter(|i| i.kind == "skill").collect();
+        assert_eq!(skills.len(), 1, "{skills:?}");
+        let d = skills[0].detail.as_ref().unwrap();
+        assert_eq!(d["tracked_reason"], "turned_off");
+        assert_eq!(d["source_repo"], "o/r");
+        assert_eq!(d["source_commit"], COMMIT);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_hold_answer_for_a_turned_off_skill_records_nothing() {
+        let env = Env::new_data_under_home();
+        let mut server = mockito::Server::new_async().await;
+        env.sign_in(&server.url());
+        free_mode_skill(&env, "alpha");
+        let r = local::disable_skill(&env.state, &env.home, "skill:shared:alpha");
+        assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+        let path = env
+            .state
+            .root_dir
+            .as_std_path()
+            .join("disabled/alpha")
+            .to_string_lossy()
+            .into_owned();
+        let masked = scenery_core::path_mask::mask_user_paths(&path);
+        let post = server
+            .mock("POST", "/portal/managed-paths/discoveries")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "accepted": [], "deduped": [],
+                    "directives": [{"discovery_id": "d", "source_path": masked,
+                                    "action": "hold", "reason": "suspicious"}],
+                    "policy": {"auto_manage_skills": true, "auto_submit_mcp": true}
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create();
+
+        let state =
+            std::sync::Arc::new(AppState::bootstrap_in(env.state.root_dir.clone()).unwrap());
+        run_once(state, server.url()).await.unwrap();
+
+        post.assert();
+        let conn = env.conn();
+        let attempts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM auto_manage_attempts", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let tracked: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracked_skills", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((attempts, tracked), (0, 0));
+    }
+
+    #[test]
     fn own_free_mode_skill_is_still_skipped_here() {
         let env = Env::new();
         free_mode_skill(&env, "mine");

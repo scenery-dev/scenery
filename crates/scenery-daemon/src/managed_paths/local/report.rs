@@ -61,7 +61,7 @@ pub fn tracked_free_mode_skills(
                     slug: row.slug.clone(),
                     path: root.join("disabled").join(&row.slug),
                     reason: TRACK_TURNED_OFF,
-                    source: None,
+                    source: market_of(row).map(|m| (m.repo, m.commit)),
                 });
             }
             _ => {}
