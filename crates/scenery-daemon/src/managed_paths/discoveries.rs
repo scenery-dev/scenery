@@ -908,6 +908,7 @@ pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
                 .unwrap_or_default();
             let mut detail = serde_json::json!({
                 "source": "claude-code",
+                "client_name": "claude-code",
                 "name": p.name,
                 "install_path": install,
             });

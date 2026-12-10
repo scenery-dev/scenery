@@ -414,6 +414,7 @@ mod installed_plugins {
             let alpha = items.iter().find(|i| i.slug == "alpha@acme").unwrap();
             let d = alpha.detail.as_ref().unwrap();
             assert_eq!(d["source"], "claude-code");
+            assert_eq!(d["client_name"], "claude-code");
             assert!(d.get("tracked_reason").is_none());
             let beta = items.iter().find(|i| i.slug == "beta@scn-linked").unwrap();
             assert_eq!(
