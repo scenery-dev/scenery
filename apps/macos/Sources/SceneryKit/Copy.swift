@@ -36,6 +36,7 @@ public enum CopyKey: String, CaseIterable {
     // Adoption report, enable-failing confirm, manage
     case setupManagedOne, setupManagedMany, setupNone, setupCheckedOnly
     case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
+    case attentionNeedsChoice, attentionTurnedOff, attentionMore
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
@@ -269,6 +270,9 @@ public enum Copy {
         case .setupNeedsChoiceOne: return "1 needs your choice."
         case .setupNeedsChoiceMany: return "%d need your choice."
         case .openSettings: return "Open Settings"
+        case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to manage):"
+        case .attentionTurnedOff: return "Turned off by the check (open it to see why):"
+        case .attentionMore: return "and %d more on the Skills page"
         case .sidebarSettings: return "Settings"
         case .menuSettings: return "Settings\u{2026}"
         case .settingsSetupTitle: return "Your setup"

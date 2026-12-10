@@ -174,6 +174,12 @@ struct AdoptionTests {
         // The user's own Manage shows the sheet as before.
         await m.perform(.manage, on: c)
         #expect(m.pendingConflict?.candidates == c)
+        // The notice and Settings name the tool, and the name opens its page from anywhere.
+        #expect(m.adoptionAttention?.needsChoice.map(\.name) == ["n"])
+        #expect(m.setupAttention?.needsChoice.map(\.name) == ["n"] && m.setupAttention?.turnedOff.isEmpty == true)
+        m.selectSidebar(.settings)
+        m.reviewTool(try #require(m.setupAttention?.needsChoice.first?.id))
+        #expect(!m.settingsShowing && m.detail != nil)
     }
 
     @Test func an_accepted_failing_tool_stays_on_until_its_content_changes() async throws {

@@ -35,4 +35,29 @@ public enum SetupSummary {
                        turnedOff: count { $0.state == .disabled && !$0.check.findings.isEmpty },
                        needsChoice: count { $0.state == .unmanaged })
     }
+
+    /// The tools behind the counts, by name, so the notice and Settings can link to each one's page.
+    public static func attention(_ report: AdoptionReport) -> SetupAttention {
+        SetupAttention(needsChoice: report.needsChoice, turnedOff: report.turnedOff)
+    }
+
+    /// The same from the saved scan, with the filters `message(_ inventory:)` counts by.
+    public static func attention(_ inventory: Inventory) -> SetupAttention {
+        let skills = ResultsSections.visible(inventory).items.filter { $0.kind == .skill }
+        func tools(_ keep: (InventoryItem) -> Bool) -> [ReportTool] {
+            ResultsSections.groups(skills.filter(keep)).map { ReportTool(ids: $0.map(\.id), name: $0[0].name) }
+        }
+        return SetupAttention(needsChoice: tools { $0.state == .unmanaged },
+                              turnedOff: tools { $0.state == .disabled && !$0.check.findings.isEmpty })
+    }
+}
+
+/// The tools that want a look from the user: copies that differ (a choice to make) and tools the check turned off.
+public struct SetupAttention: Equatable {
+    public var needsChoice: [ReportTool]
+    public var turnedOff: [ReportTool]
+    public var isEmpty: Bool { needsChoice.isEmpty && turnedOff.isEmpty }
+
+    /// How many names a list shows before "and N more".
+    public static let shown = 5
 }

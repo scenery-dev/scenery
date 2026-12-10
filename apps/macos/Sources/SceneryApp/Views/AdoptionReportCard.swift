@@ -7,17 +7,22 @@ struct AdoptionReportCard: View {
 
     var body: some View {
         if let message = model.adoptionNotice {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(message)
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(Copy.text(.openSettings)) { model.selectSidebar(.settings) }
-                    .buttonStyle(.link)
-                    .font(Theme.Font.small)
-                Spacer(minLength: 12)
-                Button(Copy.text(.dismiss)) { model.dismissAdoptionReport() }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(message)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(Copy.text(.openSettings)) { model.selectSidebar(.settings) }
+                        .buttonStyle(.link)
+                        .font(Theme.Font.small)
+                    Spacer(minLength: 12)
+                    Button(Copy.text(.dismiss)) { model.dismissAdoptionReport() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                }
+                if let attention = model.adoptionAttention {
+                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .scnNotice(tone: .blue)

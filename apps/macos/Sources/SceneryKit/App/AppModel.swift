@@ -843,6 +843,19 @@ public final class AppModel: ObservableObject {
     /// The notice after a run: the same short message as Settings, from the run's own report.
     public var adoptionNotice: String? { adoptionReportToShow.map(SetupSummary.message) }
 
+    /// The tools the notice names, each a link to its page.
+    public var adoptionAttention: SetupAttention? { adoptionReportToShow.map(SetupSummary.attention) }
+
+    /// The same for the Settings page, from the saved scan.
+    public var setupAttention: SetupAttention? { saved.map { SetupSummary.attention($0.snapshot.inventory) } }
+
+    /// From the notice or Settings: the tool's own page, on the results screen.
+    public func reviewTool(_ id: String) {
+        guard !isBusy else { return }
+        selectSidebar(.category(.all))
+        showDetail(id)
+    }
+
     /// The Settings page's message, from the saved scan (it survives dismissing the notice and a relaunch).
     public var setupMessage: String? { saved.map { SetupSummary.message($0.snapshot.inventory) } }
 

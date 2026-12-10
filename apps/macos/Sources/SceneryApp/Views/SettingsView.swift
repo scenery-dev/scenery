@@ -20,6 +20,9 @@ struct SettingsView: View {
                     Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let attention = model.setupAttention {
+                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool)
+                }
                 if let path = model.backupFolderPath {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
