@@ -71,11 +71,42 @@ needs the user, as they do now, with paid-mode wording. The status screen's
 item's server id; an item with no server id links to the portal's own-tools
 page.
 
-## Depends on
+## Menu bar item (Teams only)
 
-The onboarding run on 2026-12-09 found that skills the free app already
-manages are not sent to the server after sign-in (16 on the Mac, 1 in the
-portal). "See" is meaningless until that is fixed, so it is the first task.
+Added 2026-12-09 at the owner's request; scope "Teams only" is the owner's.
+
+- A small Scenery mark in the menu bar while signed in to Teams, with a dot
+  when something needs the user.
+- The menu: a status line (last sync, or what is wrong); a "Needs you" list,
+  one line per item (differing copies, held skill, turned off by the check,
+  sign-in expired); Sync now; Open Scenery; Open the portal; Quit.
+- Clicking an item opens the window on that item's page. Nothing is decided
+  in the menu itself.
+- Closing the window leaves the icon. The app starts at login once signed in
+  to Teams, and stops doing so on sign out or Restore.
+- No timer in the app: the menu reads the runner's state when opened, and the
+  dot follows the runner's change notifications.
+- Free mode has no menu bar item and nothing running in the background.
+
+This reverses the runner-controls design's "no menu-bar item" call for Teams
+mode only: the runner is always running there anyway.
+
+## Depends on: sync correctness (first plan)
+
+The onboarding run on 2026-12-09 and its root-cause pass found that what the
+portal knows about a Mac is incomplete. "See" is meaningless until these are
+fixed, so they are built first, as their own plan:
+
+1. Own skills managed in free mode are handed over only on the runner's
+   second start (the policy is fetched after the hand-over in the same tick).
+2. Skills installed from a linked repository in free mode are never reported.
+3. A skill turned off by the check is never reported.
+4. Plugins are not in the regular scan; only a one-time first-run pass sees
+   them, and it skips cache-only installs.
+5. With two differing copies, the runner manages the copy in the shared
+   folder and holds only the other; it must hold both.
+6. Revocations stored platform-wide before organisations existed still go to
+   every organisation.
 
 ## Calls made here (overrule any of them)
 
@@ -83,6 +114,8 @@ portal). "See" is meaningless until that is fixed, so it is the first task.
 - Differing copies are held for the user instead of the runner choosing.
 - No in-app catalog for now.
 - Remove (uninstall) of an own skill is done in the portal, not the app.
+- Linked-repository skills and skills turned off by the check are reported
+  to the server as seen-on-device (tracked), not uploaded as the user's own.
 
 ## Left to the builder
 
