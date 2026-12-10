@@ -429,7 +429,7 @@ fn renaming_the_frontmatter_is_seen_on_the_next_classification_despite_the_memo(
 
 #[test]
 fn free_mode_report_reasons_are_track_and_report_only() {
-    for reason in ["linked_repo", "turned_off_by_check"] {
+    for reason in ["linked_repo", "turned_off"] {
         let t = Treatment::Track(reason.into());
         assert!(t.is_report_only());
         let d = t.detail().unwrap();

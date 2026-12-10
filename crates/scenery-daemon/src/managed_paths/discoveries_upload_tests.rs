@@ -143,7 +143,7 @@ mod tracked_free_mode {
     }
 
     #[test]
-    fn skill_turned_off_by_check_is_reported_tracked() {
+    fn turned_off_skill_is_reported_tracked() {
         let env = Env::new();
         free_mode_skill(&env, "alpha");
         let r = local::disable_skill(&env.state, &env.home, "skill:shared:alpha");
@@ -161,7 +161,7 @@ mod tracked_free_mode {
         assert_eq!(skills.len(), 1, "{skills:?}");
         let d = skills[0].detail.as_ref().unwrap();
         assert_eq!(d["treatment"], "track");
-        assert_eq!(d["tracked_reason"], "turned_off_by_check");
+        assert_eq!(d["tracked_reason"], "turned_off");
         assert!(
             skills[0].source_path.ends_with("disabled/alpha"),
             "{}",

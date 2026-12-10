@@ -4,7 +4,7 @@
 //! reported as tracked, never converted. Read-only: nothing here writes.
 
 use super::record::market_of;
-use crate::managed_paths::foreign::{TRACK_LINKED_REPO, TRACK_TURNED_OFF_BY_CHECK};
+use crate::managed_paths::foreign::{TRACK_LINKED_REPO, TRACK_TURNED_OFF};
 use rusqlite::Connection;
 use scenery_core::local_state;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ pub struct TrackedFreeSkill {
     /// skill, `<data>/disabled/<slug>` (where free mode set it aside) for a
     /// turned-off one.
     pub path: PathBuf,
-    /// `linked_repo` or `turned_off_by_check`.
+    /// `linked_repo` or `turned_off`.
     pub reason: &'static str,
     /// `owner/repo` and commit, for a linked-repo skill.
     pub source: Option<(String, String)>,
@@ -60,7 +60,7 @@ pub fn tracked_free_mode_skills(
                 out.push(TrackedFreeSkill {
                     slug: row.slug.clone(),
                     path: root.join("disabled").join(&row.slug),
-                    reason: TRACK_TURNED_OFF_BY_CHECK,
+                    reason: TRACK_TURNED_OFF,
                     source: None,
                 });
             }

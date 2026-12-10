@@ -45,7 +45,7 @@ pub const FOREIGN_MARKERS: &[&str] = &[".aws-skill-metadata"];
 pub const TRACK_LINKED_REPO: &str = "linked_repo";
 /// `tracked_reason` of a free-mode skill the basic check turned off: reported
 /// as seen on this device, never uploaded or converted.
-pub const TRACK_TURNED_OFF_BY_CHECK: &str = "turned_off_by_check";
+pub const TRACK_TURNED_OFF: &str = "turned_off";
 
 /// What to do with a discovered skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,11 +63,11 @@ impl Treatment {
     }
 
     /// A free-mode skill that is only reported (see [`TRACK_LINKED_REPO`],
-    /// [`TRACK_TURNED_OFF_BY_CHECK`]): the backend's `track` directive for it
+    /// [`TRACK_TURNED_OFF`]): the backend's `track` directive for it
     /// must not upload, record or touch anything on disk.
     pub fn is_report_only(&self) -> bool {
         matches!(self, Treatment::Track(r)
-            if r == TRACK_LINKED_REPO || r == TRACK_TURNED_OFF_BY_CHECK)
+            if r == TRACK_LINKED_REPO || r == TRACK_TURNED_OFF)
     }
 
     /// The `detail` object the discovery report carries for this treatment.
