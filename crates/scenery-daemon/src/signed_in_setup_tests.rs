@@ -325,13 +325,14 @@ impl scenery_core::auth::KeychainBackend for StaleKeychain {
             Some(s) => KeychainRead::Found(s),
         }
     }
-    fn write(&self, _: &str, blob: &str) -> bool {
+    fn write(&self, _: &str, blob: &str) -> scenery_core::auth::KeychainWrite {
+        use scenery_core::auth::KeychainWrite;
         let mut item = self.item.lock().unwrap();
         if item.as_deref() == Some("stale") {
-            return false;
+            return KeychainWrite::Refused;
         }
         *item = Some(blob.to_string());
-        true
+        KeychainWrite::Stored
     }
     fn delete(&self, _: &str) {
         *self.item.lock().unwrap() = None;
@@ -413,5 +414,60 @@ async fn auth_reload_retries_a_refused_keychain_read_once() {
     .await;
     assert_eq!(resp.result.unwrap()["sync_active"], true);
     assert_eq!(kc.reads.load(Ordering::SeqCst), 2);
+    scenery_core::auth::set_test_keychain(&url, None);
+}
+
+/// A locked login keychain is temporary: sync does not start, nothing is
+/// remembered, and the next start attempt after unlocking succeeds.
+#[tokio::test]
+async fn locked_keychain_does_not_start_sync_but_retries_when_unlocked() {
+    use scenery_core::auth::KeychainRead;
+    struct Locked {
+        unlocked: std::sync::atomic::AtomicBool,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+    impl scenery_core::auth::KeychainBackend for Locked {
+        fn read(&self, _: &str) -> KeychainRead {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.unlocked.load(Ordering::SeqCst) {
+                KeychainRead::Found(r#"{"access_token":"tok-1","refresh_token":"ref-1"}"#.into())
+            } else {
+                KeychainRead::Locked
+            }
+        }
+        fn write(&self, _: &str, _: &str) -> scenery_core::auth::KeychainWrite {
+            scenery_core::auth::KeychainWrite::Locked
+        }
+        fn delete(&self, _: &str) {}
+    }
+    let env = Signin::new().await;
+    let url = env.server.url();
+    let kc = Arc::new(Locked {
+        unlocked: Default::default(),
+        reads: Default::default(),
+    });
+    scenery_core::auth::set_test_keychain(&url, Some(kc.clone()));
+    rusqlite::Connection::open(&env.state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [&url],
+        )
+        .unwrap();
+
+    assert!(!env.controller.ensure_started().await);
+    assert!(!env.controller.ensure_started().await);
+    assert_eq!(
+        kc.reads.load(Ordering::SeqCst),
+        2,
+        "locked is asked again, not cached"
+    );
+    assert_eq!(env.state.get_sync_state("device_id").unwrap(), None);
+
+    kc.unlocked.store(true, Ordering::SeqCst);
+    assert!(
+        env.controller.ensure_started().await,
+        "starts once readable"
+    );
     scenery_core::auth::set_test_keychain(&url, None);
 }

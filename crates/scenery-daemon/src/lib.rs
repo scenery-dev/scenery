@@ -1614,11 +1614,21 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
                         }
                     }
                     Err(e) => {
-                        warn!(
-                            error = %e,
-                            registry_url = %row.registry_url,
-                            "refresh_one_tick: failed to save rotated token"
-                        );
+                        // The keychain would not take the rotated tokens.
+                        // They are kept in memory by `save_tokens` (which
+                        // logged once and retries the save on every read),
+                        // so the daemon keeps working with them.
+                        if scenery_core::auth::is_keychain_save_failed(&e) {
+                            if is_primary {
+                                current = Some(new_tokens.access_token.clone());
+                            }
+                        } else {
+                            warn!(
+                                error = %e,
+                                registry_url = %row.registry_url,
+                                "refresh_one_tick: failed to save rotated token"
+                            );
+                        }
                     }
                 }
             }

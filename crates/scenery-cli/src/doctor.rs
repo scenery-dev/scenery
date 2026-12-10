@@ -819,34 +819,46 @@ fn signed_in_check(db: &Db) -> Check {
         );
     }
     match registry {
-        Some(r) if sign_in_unreadable(&r) => check(
-            "signed_in",
-            CheckStatus::Warn,
-            "sign-in can't be read on this Mac; sign in again",
-        ),
-        Some(r) => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
+        Some(r) => match sign_in_access(&r) {
+            KeychainAccess::Refused => check(
+                "signed_in",
+                CheckStatus::Warn,
+                "sign-in can't be read on this Mac; sign in again",
+            ),
+            KeychainAccess::Locked => check(
+                "signed_in",
+                CheckStatus::Warn,
+                "the Mac's keychain is locked; sync resumes when it is unlocked",
+            ),
+            KeychainAccess::Readable => {
+                check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
+            }
+        },
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
     }
 }
 
-/// Whether the saved sign-in for `registry` exists but macOS won't let this
-/// build read it without a prompt (a fresh, no-UI keychain probe).
+use scenery_core::auth::KeychainAccess;
+
+/// Whether the saved sign-in for `registry` can be read: a fresh, no-UI
+/// keychain probe.
 #[cfg(not(test))]
-fn sign_in_unreadable(registry: &str) -> bool {
-    scenery_core::auth::probe_keychain_refused(registry)
+fn sign_in_access(registry: &str) -> KeychainAccess {
+    scenery_core::auth::probe_keychain_access(registry)
 }
 
-/// Tests never touch a keychain: registries listed here read as refused.
+/// Tests never touch a keychain: registries listed here read as given.
 #[cfg(test)]
-pub(crate) static TEST_UNREADABLE_SIGN_INS: std::sync::Mutex<Vec<String>> =
+pub(crate) static TEST_SIGN_IN_ACCESS: std::sync::Mutex<Vec<(String, KeychainAccess)>> =
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-fn sign_in_unreadable(registry: &str) -> bool {
-    TEST_UNREADABLE_SIGN_INS
+fn sign_in_access(registry: &str) -> KeychainAccess {
+    TEST_SIGN_IN_ACCESS
         .lock()
-        .map(|v| v.iter().any(|r| r == registry))
-        .unwrap_or(false)
+        .ok()
+        .and_then(|v| v.iter().find(|(r, _)| r == registry).map(|(_, a)| *a))
+        .unwrap_or(KeychainAccess::Readable)
 }
 
 fn device_active_check(db: &Db) -> Check {

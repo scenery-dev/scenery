@@ -476,3 +476,103 @@ fn refresh_one_tick_clears_session_on_user_revoked() {
         .is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A keychain that reads fine but, once `broken`, refuses writes and deletes
+/// (the item belongs to a differently signed build).
+struct FlakyKeychain {
+    item: std::sync::Mutex<Option<String>>,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl scenery_core::auth::KeychainBackend for FlakyKeychain {
+    fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
+        match self.item.lock().unwrap().clone() {
+            Some(s) => scenery_core::auth::KeychainRead::Found(s),
+            None => scenery_core::auth::KeychainRead::NotFound,
+        }
+    }
+    fn write(&self, _: &str, blob: &str) -> scenery_core::auth::KeychainWrite {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return scenery_core::auth::KeychainWrite::Refused;
+        }
+        *self.item.lock().unwrap() = Some(blob.to_string());
+        scenery_core::auth::KeychainWrite::Stored
+    }
+    fn delete(&self, _: &str) {
+        if !self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            *self.item.lock().unwrap() = None;
+        }
+    }
+}
+
+/// When the keychain won't take the rotated tokens the daemon keeps working
+/// with them in memory (no second refresh, nothing written to a file), and
+/// saves them on a later attempt once the keychain allows it.
+#[test]
+fn refresh_keeps_rotated_tokens_in_memory_when_the_save_fails_and_saves_later() {
+    use std::sync::atomic::Ordering;
+    let root = temp_root("save-fails");
+    let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let rotated_access = make_jwt_with_exp(now + 3600);
+
+    let mut server = Server::new();
+    let registry_url = server.url();
+    let refresh = server
+        .mock("POST", "/portal/auth/refresh")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(format!(
+            r#"{{"access_token":"{rotated_access}","refresh_token":"rotated_ref","token_type":"bearer"}}"#
+        ))
+        .expect(1)
+        .create();
+    let kc = std::sync::Arc::new(FlakyKeychain {
+        item: Default::default(),
+        broken: Default::default(),
+    });
+    scenery_core::auth::set_test_keychain(&registry_url, Some(kc.clone()));
+    save_tokens(
+        &state,
+        &registry_url,
+        &make_jwt_with_exp(now + 60),
+        "old_refresh",
+    )
+    .unwrap();
+    kc.broken.store(true, Ordering::SeqCst);
+
+    let current = crate::refresh_tick(&state, &registry_url).unwrap();
+    assert_eq!(current.as_deref(), Some(rotated_access.as_str()));
+    // Next tick: still working from memory, no second refresh call.
+    let current = crate::refresh_tick(&state, &registry_url).unwrap();
+    assert_eq!(current.as_deref(), Some(rotated_access.as_str()));
+    let loaded = load_tokens(&state, &registry_url).unwrap().unwrap();
+    assert_eq!(loaded.refresh_token, "rotated_ref");
+    assert!(
+        !kc.item
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains("rotated_ref"),
+        "not saved yet"
+    );
+
+    kc.broken.store(false, Ordering::SeqCst);
+    crate::refresh_tick(&state, &registry_url).unwrap();
+    assert!(
+        kc.item
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains("rotated_ref"),
+        "saved on a later attempt"
+    );
+    refresh.assert();
+    scenery_core::auth::set_test_keychain(&registry_url, None);
+    let _ = std::fs::remove_dir_all(&root);
+}

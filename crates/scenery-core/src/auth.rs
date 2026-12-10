@@ -642,6 +642,9 @@ enum KeychainProbe {
     /// binary read it (it was created by a differently signed build), or the
     /// user denied it. Never retried in a loop; see [`KeychainAccessRefused`].
     Refused,
+    /// The login keychain is locked. Temporary: no refusal is remembered, the
+    /// next read tries again (silently, there is no UI).
+    Locked,
     /// Keychain is unavailable on this system (headless, no D-Bus, etc.).
     Unavailable,
 }
@@ -651,6 +654,21 @@ pub enum KeychainRead {
     Found(String),
     NotFound,
     Refused,
+    Locked,
+    Unavailable,
+}
+
+/// What a keychain write produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainWrite {
+    Stored,
+    /// An item exists that this build may not update (or macOS would have
+    /// needed UI).
+    Refused,
+    /// The login keychain is locked.
+    Locked,
+    /// No usable keychain (headless and the like): the secrets file is the
+    /// store.
     Unavailable,
 }
 
@@ -660,8 +678,8 @@ pub enum KeychainRead {
 pub trait KeychainBackend: Send + Sync {
     /// Read the secret for `registry_url`. Must never show UI.
     fn read(&self, registry_url: &str) -> KeychainRead;
-    /// Store the secret. `true` when stored.
-    fn write(&self, registry_url: &str, blob: &str) -> bool;
+    /// Store the secret. Must never show UI.
+    fn write(&self, registry_url: &str, blob: &str) -> KeychainWrite;
     /// Delete the item without needing read access to it.
     fn delete(&self, registry_url: &str);
 }
@@ -682,6 +700,45 @@ impl std::fmt::Display for KeychainAccessRefused {
 }
 
 impl std::error::Error for KeychainAccessRefused {}
+
+/// The login keychain is locked, so the saved sign-in can't be read right
+/// now. Temporary; the runner does not ask the user to sign in again.
+#[derive(Debug)]
+pub struct KeychainLocked;
+
+impl std::fmt::Display for KeychainLocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the Mac's keychain is locked")
+    }
+}
+
+impl std::error::Error for KeychainLocked {}
+
+/// The new sign-in could not be written to the keychain (refused or locked)
+/// and is deliberately not written anywhere else.
+#[derive(Debug)]
+pub struct KeychainSaveFailed;
+
+impl std::fmt::Display for KeychainSaveFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Scenery could not save the sign-in to the keychain on this Mac"
+        )
+    }
+}
+
+impl std::error::Error for KeychainSaveFailed {}
+
+/// Whether `err` is (or wraps) a [`KeychainLocked`].
+pub fn is_keychain_locked(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<KeychainLocked>().is_some()
+}
+
+/// Whether `err` is (or wraps) a [`KeychainSaveFailed`].
+pub fn is_keychain_save_failed(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<KeychainSaveFailed>().is_some()
+}
 
 /// Whether `err` is (or wraps) a [`KeychainAccessRefused`].
 pub fn is_keychain_refused(err: &anyhow::Error) -> bool {
@@ -753,6 +810,24 @@ pub fn disable_keychain_prompts() {
     }
 }
 
+/// Whether the default (login) keychain is locked, per
+/// `SecKeychainGetStatus(NULL, ..)` (NULL means the default keychain). Any
+/// failure to ask counts as not locked.
+#[cfg(target_os = "macos")]
+fn default_keychain_locked() -> bool {
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecKeychainGetStatus(keychain: *const std::ffi::c_void, status: *mut u32) -> i32;
+    }
+    // kSecUnlockStateStatus: set while the keychain is unlocked.
+    const UNLOCK_STATE: u32 = 1;
+    let mut status: u32 = 0;
+    // SAFETY: a NULL keychain selects the default one; `status` is a valid
+    // out pointer for the duration of the call.
+    let rc = unsafe { SecKeychainGetStatus(std::ptr::null(), &mut status) };
+    rc == 0 && status & UNLOCK_STATE == 0
+}
+
 /// The OS keychain. Reads and deletes go through `security-framework`
 /// directly on macOS (keyring cannot tell a refused read from other errors,
 /// and its delete reads the item first); writes go through `keyring`.
@@ -768,13 +843,23 @@ impl KeychainBackend for SystemKeychain {
             // errSecItemNotFound, errSecInteractionNotAllowed, errSecAuthFailed,
             // errSecUserCanceled.
             const NOT_FOUND: i32 = -25300;
-            const REFUSED: [i32; 3] = [-25308, -25293, -128];
+            const INTERACTION_NOT_ALLOWED: i32 = -25308;
+            const REFUSED: [i32; 2] = [-25293, -128];
             match find_generic_password(None, KEYRING_SERVICE, &keyring_account(registry_url)) {
                 Ok((password, _item)) => match String::from_utf8(password.to_owned()) {
                     Ok(s) => KeychainRead::Found(s),
                     Err(_) => KeychainRead::NotFound,
                 },
                 Err(e) if e.code() == NOT_FOUND => KeychainRead::NotFound,
+                // -25308 is both "an ACL prompt was suppressed" and "the
+                // keychain is locked": tell them apart.
+                Err(e) if e.code() == INTERACTION_NOT_ALLOWED => {
+                    if default_keychain_locked() {
+                        KeychainRead::Locked
+                    } else {
+                        KeychainRead::Refused
+                    }
+                }
                 Err(e) if REFUSED.contains(&e.code()) => KeychainRead::Refused,
                 Err(e) => {
                     debug!(error = %e, "keychain read failed; falling back to the secrets file");
@@ -796,15 +881,21 @@ impl KeychainBackend for SystemKeychain {
         }
     }
 
-    fn write(&self, registry_url: &str, blob: &str) -> bool {
+    fn write(&self, registry_url: &str, blob: &str) -> KeychainWrite {
         let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) else {
-            return false;
+            return KeychainWrite::Unavailable;
         };
         match entry.set_password(blob) {
-            Ok(()) => true,
+            Ok(()) => KeychainWrite::Stored,
             Err(e) => {
                 debug!(error = %e, "keychain set_password failed");
-                false
+                // Why it failed: an item we can't read or update, a locked
+                // keychain, or no usable keychain at all.
+                match self.read(registry_url) {
+                    KeychainRead::Refused => KeychainWrite::Refused,
+                    KeychainRead::Locked => KeychainWrite::Locked,
+                    _ => KeychainWrite::Unavailable,
+                }
             }
         }
     }
@@ -843,26 +934,34 @@ fn keychain_get(registry_url: &str) -> KeychainProbe {
         },
         KeychainRead::NotFound => KeychainProbe::NotFound,
         KeychainRead::Refused => KeychainProbe::Refused,
+        KeychainRead::Locked => KeychainProbe::Locked,
         KeychainRead::Unavailable => KeychainProbe::Unavailable,
     }
 }
 
-/// Try to write the secrets to the OS keychain. Returns Ok(true) on success,
-/// Ok(false) when the keychain isn't usable (caller should fall back to
-/// the secrets file), or Err on a programming error. An existing item this
-/// build cannot update (a stale one from a differently signed build) is
-/// deleted and the write retried, so the new item belongs to this binary.
-fn keychain_set(registry_url: &str, access_token: &str, refresh_token: &str) -> Result<bool> {
+/// Write the secrets to the OS keychain. An existing item this build cannot
+/// update (a stale one from a differently signed build) is deleted and the
+/// write retried, so the new item belongs to this binary. `Unavailable` means
+/// there is no usable keychain and the caller may use the secrets file;
+/// `Refused`/`Locked` mean the keychain is the store but it did not take the
+/// write, and nothing may be written elsewhere.
+fn keychain_store(
+    registry_url: &str,
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<KeychainWrite> {
     let Some(kc) = keychain_for(registry_url) else {
-        return Ok(false);
+        return Ok(KeychainWrite::Unavailable);
     };
     let blob = serde_json::to_string(&KeychainBlob {
         access_token,
         refresh_token,
     })
     .context("failed to serialize keychain blob")?;
-    if kc.write(registry_url, &blob) {
-        return Ok(true);
+    match kc.write(registry_url, &blob) {
+        KeychainWrite::Stored => return Ok(KeychainWrite::Stored),
+        KeychainWrite::Unavailable => return Ok(KeychainWrite::Unavailable),
+        KeychainWrite::Refused | KeychainWrite::Locked => {}
     }
     kc.delete(registry_url);
     Ok(kc.write(registry_url, &blob))
@@ -874,10 +973,24 @@ fn keychain_delete(registry_url: &str) {
     }
 }
 
-/// Whether reading the keychain item for `registry_url` is refused right now
-/// (a fresh probe, not the cached result). For `scenery doctor`.
-pub fn probe_keychain_refused(registry_url: &str) -> bool {
-    matches!(keychain_get(registry_url), KeychainProbe::Refused)
+/// Whether the saved sign-in can be read right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainAccess {
+    Readable,
+    /// The item exists but this build may not read it.
+    Refused,
+    /// The login keychain is locked.
+    Locked,
+}
+
+/// A fresh, no-UI probe of the keychain item for `registry_url` (not the
+/// cached result). For `scenery doctor`.
+pub fn probe_keychain_access(registry_url: &str) -> KeychainAccess {
+    match keychain_get(registry_url) {
+        KeychainProbe::Refused => KeychainAccess::Refused,
+        KeychainProbe::Locked => KeychainAccess::Locked,
+        _ => KeychainAccess::Readable,
+    }
 }
 
 /// Secrets-store file name for a registry's tokens. Hashed, so any URL makes
@@ -968,6 +1081,11 @@ fn secrets_get_memo(
     let Some(saved_at) = saved_at else {
         return secrets_get(state, registry_url);
     };
+    // Tokens held in memory after a failed save are read (and the save
+    // retried) every time, never memoised.
+    if pending_get(state, registry_url).is_some() {
+        return secrets_get(state, registry_url);
+    }
     let key = memo_key(state, registry_url);
     if let Ok(m) = secrets_memo().lock() {
         if let Some(e) = m.get(&key) {
@@ -997,14 +1115,27 @@ fn secrets_get_memo(
     Ok(fresh)
 }
 
-/// A registry's secrets: the keychain's copy when it has one, else the
-/// secrets file's. When the keychain refuses the read (see
-/// [`KeychainAccessRefused`]) and the file has nothing either, that is an
-/// error, remembered for the process so it is not retried.
+/// A registry's secrets. Order: (1) tokens held in memory because a save
+/// failed (each read retries that save); (2) the keychain, unless a refusal
+/// is remembered; (3) the secrets file. The file therefore wins over a
+/// keychain item that is unreadable (refused or locked), and a readable
+/// keychain item wins over the file (a successful keychain save deletes the
+/// file, and a file save deletes the keychain item, so they never disagree).
+/// With nothing in the file, a refusal is an error ([`KeychainAccessRefused`],
+/// remembered for the process so it is not retried, one WARN) and a locked
+/// keychain is an error ([`KeychainLocked`], not remembered).
 fn secrets_get(state: &AppState, registry_url: &str) -> Result<Option<OwnedKeychainBlob>> {
+    if let Some(blob) = pending_get(state, registry_url) {
+        if store_secrets(state, registry_url, &blob.access_token, &blob.refresh_token).is_ok() {
+            pending_remove(state, registry_url);
+            forget_secrets(state, registry_url);
+        }
+        return Ok(Some(blob));
+    }
     let key = memo_key(state, registry_url);
     let already_refused = refusals().lock().map(|r| r.contains(&key)).unwrap_or(false);
     let mut refused = already_refused;
+    let mut locked = false;
     if !already_refused {
         match keychain_get(registry_url) {
             KeychainProbe::Found(blob) => return Ok(Some(blob)),
@@ -1022,6 +1153,7 @@ fn secrets_get(state: &AppState, registry_url: &str) -> Result<Option<OwnedKeych
                     );
                 }
             }
+            KeychainProbe::Locked => locked = true,
             KeychainProbe::NotFound | KeychainProbe::Unavailable => {}
         }
     }
@@ -1035,12 +1167,71 @@ fn secrets_get(state: &AppState, registry_url: &str) -> Result<Option<OwnedKeych
             serde_json::from_str(&j).context("auth tokens file is not valid JSON")?,
         )),
         None if refused => Err(KeychainAccessRefused.into()),
+        None if locked => Err(KeychainLocked.into()),
         None => Ok(None),
     }
 }
 
-/// Store a registry's secrets in the keychain, or the secrets file when the
-/// keychain isn't usable.
+/// Tokens that could not be saved (refused or locked keychain), kept in
+/// memory so the process keeps working with them; every read retries the
+/// save. Keyed like the memo. Never written to a file.
+fn pending_saves(
+) -> &'static std::sync::Mutex<std::collections::HashMap<(String, String), OwnedKeychainBlob>> {
+    static P: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), OwnedKeychainBlob>>,
+    > = std::sync::OnceLock::new();
+    P.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn pending_get(state: &AppState, registry_url: &str) -> Option<OwnedKeychainBlob> {
+    pending_saves()
+        .lock()
+        .ok()
+        .and_then(|p| p.get(&memo_key(state, registry_url)).cloned())
+}
+
+fn pending_remove(state: &AppState, registry_url: &str) {
+    if let Ok(mut p) = pending_saves().lock() {
+        p.remove(&memo_key(state, registry_url));
+    }
+}
+
+/// Put the secrets in their store: the keychain, or the secrets file only
+/// when there is no usable keychain. A keychain that refuses or is locked
+/// fails with [`KeychainSaveFailed`] and nothing is written to the file (a
+/// stale keychain item could otherwise shadow it).
+fn store_secrets(
+    state: &AppState,
+    registry_url: &str,
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<()> {
+    let root = state.root_dir.as_std_path();
+    let name = token_secret_name(registry_url);
+    match keychain_store(registry_url, access_token, refresh_token)? {
+        KeychainWrite::Stored => {
+            // A file copy from a time the keychain was unusable is now stale.
+            let _ = secret_file::remove(root, &name);
+            Ok(())
+        }
+        KeychainWrite::Refused | KeychainWrite::Locked => Err(KeychainSaveFailed.into()),
+        KeychainWrite::Unavailable => {
+            let blob = serde_json::to_string(&KeychainBlob {
+                access_token,
+                refresh_token,
+            })
+            .context("failed to serialize auth tokens")?;
+            secret_file::write(root, &name, &blob)
+                .context("failed to write auth tokens to the secrets store")?;
+            // Never leave an older keychain copy to shadow the file.
+            keychain_delete(registry_url);
+            Ok(())
+        }
+    }
+}
+
+/// [`store_secrets`], remembering the tokens in memory when the keychain
+/// would not take them (one WARN), so the caller can keep working.
 fn secrets_set(
     state: &AppState,
     registry_url: &str,
@@ -1048,20 +1239,36 @@ fn secrets_set(
     refresh_token: &str,
 ) -> Result<()> {
     forget_secrets(state, registry_url);
-    let root = state.root_dir.as_std_path();
-    let name = token_secret_name(registry_url);
-    if keychain_set(registry_url, access_token, refresh_token)? {
-        // A file copy from a time the keychain was unusable is now stale.
-        let _ = secret_file::remove(root, &name);
-        return Ok(());
+    match store_secrets(state, registry_url, access_token, refresh_token) {
+        Ok(()) => {
+            pending_remove(state, registry_url);
+            Ok(())
+        }
+        Err(e) if is_keychain_save_failed(&e) => {
+            let first = pending_saves()
+                .lock()
+                .map(|mut p| {
+                    p.insert(
+                        memo_key(state, registry_url),
+                        OwnedKeychainBlob {
+                            access_token: access_token.to_string(),
+                            refresh_token: refresh_token.to_string(),
+                        },
+                    )
+                    .is_none()
+                })
+                .unwrap_or(false);
+            if first {
+                warn!(
+                    registry_url,
+                    "could not save the sign-in to the keychain; keeping it in memory and \
+                     retrying"
+                );
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
     }
-    let blob = serde_json::to_string(&KeychainBlob {
-        access_token,
-        refresh_token,
-    })
-    .context("failed to serialize auth tokens")?;
-    secret_file::write(root, &name, &blob)
-        .context("failed to write auth tokens to the secrets store")
 }
 
 /// Write secrets to the keychain (when available) or the secrets file, and
@@ -1139,13 +1346,13 @@ type SqliteAuthRow = (
 /// that must tell that apart use [`load_tokens_strict`].
 pub fn load_tokens(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
     match load_tokens_strict(state, registry_url) {
-        Err(e) if is_keychain_refused(&e) => Ok(None),
+        Err(e) if is_keychain_refused(&e) || is_keychain_locked(&e) => Ok(None),
         other => other,
     }
 }
 
-/// [`load_tokens`], but a refused keychain read is an `Err` that
-/// [`is_keychain_refused`] recognises.
+/// [`load_tokens`], but a refused or locked keychain read is an `Err` that
+/// [`is_keychain_refused`] / [`is_keychain_locked`] recognises.
 pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
     let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
     let row_query = |with_saved_at: bool| {
@@ -1179,17 +1386,30 @@ pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option
     drop(conn);
 
     let saved_at = sqlite_row.as_ref().and_then(|r| r.5.clone());
-    let (access_token, refresh_token) =
-        match secrets_get_memo(state, registry_url, saved_at.as_deref())? {
-            Some(blob) => (blob.access_token, blob.refresh_token),
-            // Not moved out of state.db yet (the move retries on every start).
-            None => match &sqlite_row {
-                Some(row) if !row.0.is_empty() && !row.1.is_empty() => {
-                    (row.0.clone(), row.1.clone())
-                }
-                _ => return Ok(None),
-            },
-        };
+    let legacy = |row: &Option<SqliteAuthRow>| match row {
+        Some(r) if !r.0.is_empty() && !r.1.is_empty() => Some((r.0.clone(), r.1.clone())),
+        _ => None,
+    };
+    let secrets = match secrets_get_memo(state, registry_url, saved_at.as_deref()) {
+        Ok(s) => s,
+        // Tokens an older build left in state.db (not moved yet because the
+        // keychain would not take them) still count.
+        Err(e)
+            if (is_keychain_refused(&e) || is_keychain_locked(&e))
+                && legacy(&sqlite_row).is_some() =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let (access_token, refresh_token) = match secrets {
+        Some(blob) => (blob.access_token, blob.refresh_token),
+        // Not moved out of state.db yet (the move retries on every start).
+        None => match &sqlite_row {
+            Some(row) if !row.0.is_empty() && !row.1.is_empty() => (row.0.clone(), row.1.clone()),
+            _ => return Ok(None),
+        },
+    };
 
     let meta = sqlite_row.unwrap_or((String::new(), String::new(), 0, None, None, None));
     Ok(Some(StoredTokens {
@@ -1219,24 +1439,40 @@ pub fn move_legacy_secrets(state: &AppState) -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
     drop(stmt);
 
+    // A row's legacy columns are blanked only once its tokens are verifiably
+    // saved in the secrets store; otherwise they stay for the next start.
+    let mut unsaved = 0usize;
     for (registry_url, access_token, refresh_token) in rows {
-        match secrets_get(state, &registry_url) {
-            Ok(None) => secrets_set(state, &registry_url, &access_token, &refresh_token)?,
-            Ok(Some(_)) => {}
-            // An item exists that this build can't read: leave it be.
-            Err(e) if is_keychain_refused(&e) => {}
+        let saved = match secrets_get(state, &registry_url) {
+            Ok(Some(_)) => true,
+            // Nothing stored, or an item this build can't read (a stale one
+            // that `secrets_set` replaces): save these tokens.
+            Ok(None) => secrets_set(state, &registry_url, &access_token, &refresh_token).is_ok(),
+            Err(e) if is_keychain_refused(&e) || is_keychain_locked(&e) => {
+                secrets_set(state, &registry_url, &access_token, &refresh_token).is_ok()
+            }
             Err(e) => return Err(e),
+        };
+        if saved {
+            conn.execute(
+                "UPDATE auth_tokens SET access_token = '', refresh_token = ''
+                 WHERE registry_url = ?1",
+                params![registry_url],
+            )
+            .context("failed to blank legacy token columns")?;
+            info!(registry_url, "moved auth tokens out of state.db");
+        } else {
+            unsaved += 1;
+            warn!(
+                registry_url,
+                "could not move the saved sign-in out of state.db yet; will retry on next start"
+            );
         }
-        info!(registry_url, "moved auth tokens out of state.db");
     }
     state.move_legacy_local_mcp_key()?;
-
-    conn.execute(
-        "UPDATE auth_tokens SET access_token = '', refresh_token = ''
-         WHERE access_token != '' OR refresh_token != ''",
-        [],
-    )
-    .context("failed to blank legacy token columns")?;
+    if unsaved > 0 {
+        anyhow::bail!("{unsaved} sign-in(s) could not be saved to the keychain yet");
+    }
     conn.execute_batch("VACUUM")
         .context("failed to vacuum state.db")?;
     Ok(())
@@ -1271,6 +1507,7 @@ pub fn load_all_tokens(state: &AppState) -> Result<Vec<StoredTokens>> {
 /// secrets file and the SQLite row.
 pub fn clear_tokens(state: &AppState, registry_url: &str) -> Result<()> {
     forget_secrets(state, registry_url);
+    pending_remove(state, registry_url);
     keychain_delete(registry_url);
     secret_file::remove(
         state.root_dir.as_std_path(),
@@ -2028,23 +2265,35 @@ mod tests {
         assert!(!is_user_revoked_body("not json"));
     }
 
-    /// A fake OS keychain. `refuse_reads` models an item a differently
-    /// signed build created: reads and updates are refused until it is deleted.
+    /// A fake OS keychain. A `stale` item is one a differently signed build
+    /// created: reads and updates are refused until it is deleted. `locked`
+    /// models a locked login keychain; `delete_ok = false` a delete that
+    /// does nothing.
     struct FakeKeychain {
         item: std::sync::Mutex<Option<String>>,
         stale: std::sync::atomic::AtomicBool,
+        locked: std::sync::atomic::AtomicBool,
+        delete_ok: std::sync::atomic::AtomicBool,
         reads: std::sync::atomic::AtomicUsize,
         deletes: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeKeychain {
-        fn stale_item() -> std::sync::Arc<Self> {
+        fn new(item: Option<&str>, stale: bool) -> std::sync::Arc<Self> {
             std::sync::Arc::new(FakeKeychain {
-                item: std::sync::Mutex::new(Some("{}".into())),
-                stale: std::sync::atomic::AtomicBool::new(true),
+                item: std::sync::Mutex::new(item.map(str::to_string)),
+                stale: std::sync::atomic::AtomicBool::new(stale),
+                locked: Default::default(),
+                delete_ok: std::sync::atomic::AtomicBool::new(true),
                 reads: Default::default(),
                 deletes: Default::default(),
             })
+        }
+        fn stale_item() -> std::sync::Arc<Self> {
+            Self::new(Some("{}"), true)
+        }
+        fn set(&self, flag: &std::sync::atomic::AtomicBool, v: bool) {
+            flag.store(v, std::sync::atomic::Ordering::SeqCst);
         }
         fn reads(&self) -> usize {
             self.reads.load(std::sync::atomic::Ordering::SeqCst)
@@ -2055,32 +2304,43 @@ mod tests {
         fn has_item(&self) -> bool {
             self.item.lock().unwrap().is_some()
         }
+        fn is(&self, flag: &std::sync::atomic::AtomicBool) -> bool {
+            flag.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     impl KeychainBackend for FakeKeychain {
         fn read(&self, _: &str) -> KeychainRead {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if self.item.lock().unwrap().is_none() {
-                return KeychainRead::NotFound;
+            if self.is(&self.locked) {
+                return KeychainRead::Locked;
             }
-            if self.stale.load(std::sync::atomic::Ordering::SeqCst) {
+            let Some(item) = self.item.lock().unwrap().clone() else {
+                return KeychainRead::NotFound;
+            };
+            if self.is(&self.stale) {
                 return KeychainRead::Refused;
             }
-            KeychainRead::Found(self.item.lock().unwrap().clone().unwrap())
+            KeychainRead::Found(item)
         }
-        fn write(&self, _: &str, blob: &str) -> bool {
+        fn write(&self, _: &str, blob: &str) -> KeychainWrite {
+            if self.is(&self.locked) {
+                return KeychainWrite::Locked;
+            }
             let mut item = self.item.lock().unwrap();
-            if item.is_some() && self.stale.load(std::sync::atomic::Ordering::SeqCst) {
-                return false; // cannot update an item this build does not own
+            if item.is_some() && self.is(&self.stale) {
+                return KeychainWrite::Refused; // item this build does not own
             }
             *item = Some(blob.to_string());
-            true
+            KeychainWrite::Stored
         }
         fn delete(&self, _: &str) {
             self.deletes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *self.item.lock().unwrap() = None;
-            self.stale.store(false, std::sync::atomic::Ordering::SeqCst);
+            if self.is(&self.delete_ok) {
+                *self.item.lock().unwrap() = None;
+                self.stale.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 
@@ -2164,6 +2424,204 @@ mod tests {
 
         assert!(!kc.has_item());
         assert!(!keychain_access_refused(&state, url));
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The doctor probe tells a locked keychain from a refused item.
+    #[test]
+    fn probe_distinguishes_locked_from_refused() {
+        let url = "https://probe.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        assert_eq!(probe_keychain_access(url), KeychainAccess::Refused);
+        kc.set(&kc.locked, true);
+        assert_eq!(probe_keychain_access(url), KeychainAccess::Locked);
+        kc.set(&kc.locked, false);
+        kc.set(&kc.stale, false);
+        assert_eq!(probe_keychain_access(url), KeychainAccess::Readable);
+        set_test_keychain(url, None);
+    }
+
+    fn secrets_file_exists(state: &AppState, url: &str) -> bool {
+        secret_file::read(state.root_dir.as_std_path(), &token_secret_name(url))
+            .unwrap()
+            .is_some()
+    }
+
+    /// A refused write whose delete also fails is an error, and the tokens
+    /// are NOT written to the secrets file (a stale keychain item could
+    /// shadow it later).
+    #[test]
+    fn refused_write_with_failed_delete_errors_and_writes_no_file() {
+        let url = "https://nofile-save.example";
+        let kc = FakeKeychain::stale_item();
+        kc.set(&kc.delete_ok, false);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("nofile-save");
+        let state = state_with_row(&root, url);
+
+        let err = save_tokens(&state, url, "new-acc", "new-ref").unwrap_err();
+
+        assert!(is_keychain_save_failed(&err), "{err:#}");
+        assert_eq!(
+            err.to_string(),
+            "Scenery could not save the sign-in to the keychain on this Mac"
+        );
+        assert!(!secrets_file_exists(&state, url), "no plaintext fallback");
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Tokens whose save failed stay usable in memory; every read retries
+    /// the save, and once it works they are in the keychain.
+    #[test]
+    fn failed_save_keeps_tokens_in_memory_and_saves_on_a_later_read() {
+        let url = "https://pending-save.example";
+        let kc = FakeKeychain::stale_item();
+        kc.set(&kc.delete_ok, false);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("pending-save");
+        let state = state_with_row(&root, url);
+        assert!(save_tokens(&state, url, "new-acc", "new-ref").is_err());
+
+        let t = load_tokens(&state, url).unwrap().expect("in-memory tokens");
+        assert_eq!(
+            (t.access_token.as_str(), t.refresh_token.as_str()),
+            ("new-acc", "new-ref")
+        );
+        assert!(!secrets_file_exists(&state, url));
+
+        kc.set(&kc.delete_ok, true); // the keychain works again
+        let t = load_tokens(&state, url).unwrap().expect("tokens");
+        assert_eq!(t.access_token, "new-acc");
+        assert!(kc
+            .item
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains("new-acc"));
+        assert!(
+            pending_get(&state, url).is_none(),
+            "saved, so no longer pending"
+        );
+
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Tokens in the secrets file win over a keychain item that can't be read.
+    #[test]
+    fn file_tokens_win_over_an_unreadable_keychain_item() {
+        let url = "https://file-wins.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("file-wins");
+        let state = state_with_row(&root, url);
+        secret_file::write(
+            state.root_dir.as_std_path(),
+            &token_secret_name(url),
+            r#"{"access_token":"file-acc","refresh_token":"file-ref"}"#,
+        )
+        .unwrap();
+
+        let t = load_tokens_strict(&state, url)
+            .unwrap()
+            .expect("file tokens");
+
+        assert_eq!(t.access_token, "file-acc");
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A locked keychain is temporary: nothing is remembered, every load
+    /// asks again, and the sign-in is picked up once it is unlocked.
+    #[test]
+    fn locked_keychain_is_not_cached_and_recovers_when_unlocked() {
+        let url = "https://locked.example";
+        let kc = FakeKeychain::new(
+            Some(r#"{"access_token":"acc","refresh_token":"ref"}"#),
+            false,
+        );
+        kc.set(&kc.locked, true);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("locked");
+        let state = state_with_row(&root, url);
+
+        assert!(load_tokens(&state, url).unwrap().is_none());
+        assert!(load_tokens(&state, url).unwrap().is_none());
+        assert_eq!(kc.reads(), 2, "locked is not cached: two loads, two reads");
+        assert!(!keychain_access_refused(&state, url));
+        let err = load_tokens_strict(&state, url).err().expect("locked");
+        assert!(is_keychain_locked(&err), "{err:#}");
+        assert!(!is_keychain_refused(&err));
+
+        kc.set(&kc.locked, false);
+        assert_eq!(
+            load_tokens(&state, url).unwrap().unwrap().access_token,
+            "acc"
+        );
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn plant_legacy_tokens(state: &AppState, url: &str) {
+        let conn = Connection::open(&state.db_path).unwrap();
+        conn.execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token)
+             VALUES (?1, 'LEGACYACC-77a1', 'LEGACYREF-77a1')",
+            [url],
+        )
+        .unwrap();
+    }
+
+    /// Moving legacy tokens out of state.db with a refused keychain read
+    /// replaces the stale item, so the tokens end up readable and gone from
+    /// the database.
+    #[test]
+    fn move_legacy_replaces_a_refused_item_and_loses_nothing() {
+        let url = "https://legacy-replace.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("legacy-replace");
+        let state = AppState::bootstrap_in(root.clone()).unwrap();
+        plant_legacy_tokens(&state, url);
+
+        move_legacy_secrets(&state).unwrap();
+
+        assert_eq!(
+            load_tokens(&state, url).unwrap().unwrap().access_token,
+            "LEGACYACC-77a1"
+        );
+        assert!(!db_contains(&state, b"77a1"));
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// If the stale item can't be replaced either, the legacy columns stay
+    /// (tokens are still loadable) and the move is retried at next start.
+    #[test]
+    fn move_legacy_keeps_the_columns_when_the_save_fails() {
+        let url = "https://legacy-keep.example";
+        let kc = FakeKeychain::stale_item();
+        kc.set(&kc.delete_ok, false);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("legacy-keep");
+        let state = AppState::bootstrap_in(root.clone()).unwrap();
+        plant_legacy_tokens(&state, url);
+
+        assert!(
+            move_legacy_secrets(&state).is_err(),
+            "retried at next start"
+        );
+
+        assert!(db_contains(&state, b"77a1"), "legacy columns must stay");
+        assert!(!secrets_file_exists(&state, url));
+        assert_eq!(
+            load_tokens(&state, url).unwrap().unwrap().access_token,
+            "LEGACYACC-77a1"
+        );
         set_test_keychain(url, None);
         let _ = std::fs::remove_dir_all(&root);
     }

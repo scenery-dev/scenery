@@ -788,6 +788,16 @@ fn path_with_local_bin(
     std::env::join_paths(entries).ok()
 }
 
+/// Add `context` to a failed token save, except when the keychain refused or
+/// is locked: then the plain "Scenery could not save the sign-in to the
+/// keychain on this Mac" is the whole message.
+fn with_save_context(res: Result<()>, context: &str) -> Result<()> {
+    match res {
+        Err(e) if scenery_core::auth::is_keychain_save_failed(&e) => Err(e),
+        other => other.context(context.to_string()),
+    }
+}
+
 fn main() {
     apply_pkg_registry_url();
     let cli = Cli::parse();
@@ -4444,13 +4454,15 @@ async fn cmd_auth_login(registry_url: &str) -> Result<()> {
 
     // ── Step 7: save tokens and print identity ────────────────────────────────
 
-    save_tokens(
-        &state,
-        registry_url,
-        &tokens.access_token,
-        &tokens.refresh_token,
-    )
-    .context("failed to save auth tokens")?;
+    with_save_context(
+        save_tokens(
+            &state,
+            registry_url,
+            &tokens.access_token,
+            &tokens.refresh_token,
+        ),
+        "failed to save auth tokens",
+    )?;
     note_pairing(&state, registry_url, None);
 
     match client.me(&tokens.access_token) {
@@ -4549,8 +4561,26 @@ struct SignOutReport {
 /// is not per registry, so `auth logout` clears it only when no session row
 /// is left for any registry; `uninstall` passes `false` and always clears it.
 async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) -> Result<i32> {
+    let (code, report) = run_auth_logout(registry_url, json, shared_device).await?;
+    if let Some(r) = report {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        } else {
+            println!("{}", r.message);
+        }
+    }
+    Ok(code)
+}
+
+/// [`cmd_auth_logout`] without the printing: the exit code and the report to
+/// print (`None` when the command printed its own error, as for root).
+async fn run_auth_logout(
+    registry_url: &str,
+    json: bool,
+    shared_device: bool,
+) -> Result<(i32, Option<SignOutReport>)> {
     use scenery_core::{
-        auth::{clear_tokens, load_tokens},
+        auth::{clear_tokens, load_tokens_strict},
         state::AppState,
     };
 
@@ -4563,17 +4593,9 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
         } else {
             eprintln!("Run `scenery auth logout` as your own user, not as root.");
         }
-        return Ok(2);
+        return Ok((2, None));
     }
 
-    let print = |r: &SignOutReport| -> Result<()> {
-        if json {
-            println!("{}", serde_json::to_string_pretty(r)?);
-        } else {
-            println!("{}", r.message);
-        }
-        Ok(())
-    };
     let mut report = SignOutReport {
         schema: 1,
         command: "sign_out",
@@ -4583,15 +4605,15 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
         registry: registry_url.to_string(),
         message: format!("Not signed in to {registry_url}."),
     };
-    let unreadable = |mut r: SignOutReport, e: anyhow::Error| -> Result<i32> {
-        if json {
-            r.message = "Scenery could not read its data on this Mac.".to_string();
-            println!("{}", serde_json::to_string_pretty(&r)?);
-            Ok(1)
-        } else {
-            Err(e)
-        }
-    };
+    let unreadable =
+        |mut r: SignOutReport, e: anyhow::Error| -> Result<(i32, Option<SignOutReport>)> {
+            if json {
+                r.message = "Scenery could not read its data on this Mac.".to_string();
+                Ok((1, Some(r)))
+            } else {
+                Err(e)
+            }
+        };
 
     let state = match AppState::bootstrap().context("failed to bootstrap state") {
         Ok(s) => s,
@@ -4608,9 +4630,20 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
         "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
         &[registry_url],
     ) > 0;
-    let has_tokens = match load_tokens(&state, registry_url).context("failed to load auth tokens") {
+    // A saved sign-in macOS won't let this build read (refused, or the
+    // keychain is locked) can't be revoked on the server, but it can still be
+    // cleared locally; `sign_in_unreadable` is said in the message.
+    let mut sign_in_unreadable = false;
+    let has_tokens = match load_tokens_strict(&state, registry_url) {
         Ok(t) => t.is_some(),
-        Err(e) => return unreadable(report, e),
+        Err(e)
+            if scenery_core::auth::is_keychain_refused(&e)
+                || scenery_core::auth::is_keychain_locked(&e) =>
+        {
+            sign_in_unreadable = true;
+            false
+        }
+        Err(e) => return unreadable(report, e.context("failed to load auth tokens")),
     };
     // Whether the device session may be cleared: always for the legacy
     // callers, else only when another registry still holds a session.
@@ -4626,19 +4659,14 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
         // Leftover device state is dropped unless another registry is
         // still signed in on this Mac.
         clear_device(&state);
-        print(&report)?;
-        return Ok(0);
+        return Ok((0, Some(report)));
     }
     report.session_revoked = revoke_session(&state, registry_url, "family").await;
-    // `load_tokens` above reported "no tokens" for an item macOS refused to
-    // let this build read. Skipping the server-side revoke and clearing local
-    // state (including deleting the item, which needs no read) is the
-    // sign-out; say so.
-    let unreadable_sign_in = scenery_core::auth::keychain_access_refused(&state, registry_url);
+    // With an unreadable sign-in the revoke above was skipped; clearing local
+    // state (including deleting the item, which needs no read) is the sign-out.
     if clear_tokens(&state, registry_url).is_err() {
         report.message = format!("Could not sign out of {registry_url}.");
-        print(&report)?;
-        return Ok(1);
+        return Ok((1, Some(report)));
     }
     report.signed_out = true;
     // M6: also clear device_id/device_uuid/mcp_user_id — otherwise a
@@ -4653,7 +4681,7 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
     let socket_path = state.socket_path();
     report.daemon_notified =
         daemon_auth_reload(socket_path.as_str()).await != DaemonReload::DaemonDown;
-    report.message = if unreadable_sign_in {
+    report.message = if sign_in_unreadable {
         format!(
             "Logged out from {registry_url}. The saved sign-in could not be read on this Mac, \
              so the server session was not revoked."
@@ -4661,8 +4689,7 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
     } else {
         format!("Logged out from {registry_url}.")
     };
-    print(&report)?;
-    Ok(0)
+    Ok((0, Some(report)))
 }
 
 /// Best-effort server-side revoke of the stored session for `registry_url`
@@ -4860,8 +4887,10 @@ async fn cmd_auth_token(registry_url: &str) -> Result<()> {
         .context("validation task panicked")?
         .context("token validation failed — check that the token is valid and not revoked")?;
 
-    save_tokens(&state, registry_url, token, token)
-        .context("failed to save token to local state")?;
+    with_save_context(
+        save_tokens(&state, registry_url, token, token),
+        "failed to save token to local state",
+    )?;
     note_pairing(&state, registry_url, None);
     if let Err(e) = scenery_core::auth::remember_identity(&state, registry_url, &user) {
         eprintln!("warning: could not cache your identity: {e:#}");
@@ -4973,13 +5002,15 @@ async fn cmd_auth_pair(code: Option<&str>, registry_url: &str) -> Result<()> {
     let pair: PairResponse =
         serde_json::from_str(&body_text).context("unexpected response format from registry")?;
 
-    save_tokens(
-        &state,
-        registry_url,
-        &pair.access_token,
-        &pair.refresh_token,
-    )
-    .context("failed to save auth token")?;
+    with_save_context(
+        save_tokens(
+            &state,
+            registry_url,
+            &pair.access_token,
+            &pair.refresh_token,
+        ),
+        "failed to save auth token",
+    )?;
     note_pairing(&state, registry_url, pair.org_id.as_deref());
     // Who paired, for `scenery status` (best effort; a failure leaves the
     // cache cleared, never an earlier sign-in's identity).

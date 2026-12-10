@@ -2009,8 +2009,11 @@ mod tests {
     }
 
     /// A keychain item this build may not read: reads refused until deleted.
+    /// With `unavailable_writes`, saves go to the secrets file instead (as on
+    /// a headless Mac), so a later refused read still finds the tokens there.
     struct RefusedKeychain {
         deleted: std::sync::atomic::AtomicBool,
+        unavailable_writes: bool,
     }
 
     impl scenery_core::auth::KeychainBackend for RefusedKeychain {
@@ -2021,8 +2024,12 @@ mod tests {
                 scenery_core::auth::KeychainRead::Refused
             }
         }
-        fn write(&self, _: &str, _: &str) -> bool {
-            false
+        fn write(&self, _: &str, _: &str) -> scenery_core::auth::KeychainWrite {
+            if self.unavailable_writes {
+                scenery_core::auth::KeychainWrite::Unavailable
+            } else {
+                scenery_core::auth::KeychainWrite::Refused
+            }
         }
         fn delete(&self, _: &str) {
             self.deleted
@@ -2030,40 +2037,34 @@ mod tests {
         }
     }
 
-    /// `auth logout` completes when the saved sign-in can't be read: it skips
-    /// the server revoke (no network here: the URL is unroutable), clears the
-    /// local session, deletes the keychain item and exits 0.
+    /// Run `auth logout --json` in a fresh HOME against `url` with `kc` as
+    /// its keychain; returns the exit code, the report, whether the item was
+    /// deleted and how many local session rows remain. `prepare` runs first
+    /// with the state.
     #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn auth_logout_completes_when_the_keychain_item_is_unreadable() {
+    async fn logout_with_keychain(
+        label: &str,
+        url: &str,
+        kc: std::sync::Arc<RefusedKeychain>,
+        prepare: impl FnOnce(&AppState) -> anyhow::Result<()>,
+    ) -> (i32, crate::SignOutReport, bool, i64) {
         let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = temp_dir("auth-logout-refused");
+        let tmp = temp_dir(label);
         let original = std::env::var_os("HOME");
         std::env::set_var("HOME", &tmp);
-        let url = "https://refused-logout.example.invalid";
-        let kc = std::sync::Arc::new(RefusedKeychain {
-            deleted: std::sync::atomic::AtomicBool::new(false),
-        });
         scenery_core::auth::set_test_keychain(url, Some(kc.clone()));
 
-        let outcome: anyhow::Result<(i32, i64, bool)> = async {
+        let outcome: anyhow::Result<(i32, crate::SignOutReport, i64)> = async {
             let state = AppState::bootstrap()?;
             state.set_sync_state("device_id", "id-1")?;
-            rusqlite::Connection::open(&state.db_path)?.execute(
-                "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
-                [url],
-            )?;
-            let code = crate::cmd_auth_logout(url, true, false).await?;
+            prepare(&state)?;
+            let (code, report) = crate::run_auth_logout(url, true, false).await?;
             let rows: i64 = rusqlite::Connection::open(&state.db_path)?.query_row(
                 "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
                 [url],
                 |r| r.get(0),
             )?;
-            Ok((
-                code,
-                rows,
-                kc.deleted.load(std::sync::atomic::Ordering::SeqCst),
-            ))
+            Ok((code, report.expect("a report"), rows))
         }
         .await;
 
@@ -2073,14 +2074,79 @@ mod tests {
             None => std::env::remove_var("HOME"),
         }
         let _ = fs::remove_dir_all(&tmp);
+        let (code, report, rows) = outcome.expect("test body should succeed");
+        let deleted = kc.deleted.load(std::sync::atomic::Ordering::SeqCst);
+        (code, report, deleted, rows)
+    }
 
-        let (code, rows, item_deleted) = outcome.expect("test body should succeed");
+    /// `auth logout` completes when the saved sign-in can't be read: signed
+    /// out, the server revoke skipped (`session_revoked: false`), the local
+    /// session cleared, the keychain item deleted, exit 0.
+    #[tokio::test]
+    async fn auth_logout_completes_when_the_keychain_item_is_unreadable() {
+        let url = "https://refused-logout.example.invalid";
+        let kc = std::sync::Arc::new(RefusedKeychain {
+            deleted: Default::default(),
+            unavailable_writes: false,
+        });
+        let (code, report, item_deleted, rows) =
+            logout_with_keychain("auth-logout-refused", url, kc, |state| {
+                rusqlite::Connection::open(&state.db_path)?.execute(
+                    "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+                    [url],
+                )?;
+                Ok(())
+            })
+            .await;
+
         assert_eq!(code, 0);
+        assert!(report.signed_out);
+        assert!(!report.session_revoked);
+        assert_eq!(
+            report.message,
+            format!(
+                "Logged out from {url}. The saved sign-in could not be read on this Mac, \
+                 so the server session was not revoked."
+            )
+        );
         assert_eq!(rows, 0, "the local session row must be cleared");
         assert!(
             item_deleted,
             "the unreadable keychain item must still be deleted"
         );
+    }
+
+    /// When the tokens load (here from the secrets file, the keychain item
+    /// being unreadable) the revoke runs and the normal message is printed.
+    #[tokio::test]
+    async fn auth_logout_revokes_when_the_tokens_load_from_the_file() {
+        let mut server = mockito::Server::new_async().await;
+        let revoke = server
+            .mock("POST", "/portal/auth/revoke")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let url = server.url();
+        let kc = std::sync::Arc::new(RefusedKeychain {
+            deleted: Default::default(),
+            unavailable_writes: true,
+        });
+        let url_for_save = url.clone();
+        let (code, report, _deleted, rows) =
+            logout_with_keychain("auth-logout-file", &url, kc, move |state| {
+                scenery_core::auth::save_tokens(state, &url_for_save, "acc", "ref")
+            })
+            .await;
+
+        assert_eq!(code, 0);
+        assert!(report.signed_out);
+        assert!(report.session_revoked);
+        assert_eq!(report.message, format!("Logged out from {url}."));
+        assert_eq!(rows, 0);
+        revoke.assert_async().await;
     }
 
     pub(super) fn brokered_row(

@@ -488,8 +488,7 @@ fn a_failed_read_is_not_the_same_as_an_absent_row() {
     assert!(matches!(db.read(|_| Ok(7_i64)), Ok(Some(7))));
 }
 
-#[test]
-fn an_unreadable_sign_in_warns_in_plain_words() {
+fn signed_in_detail_with(registry: &str, access: scenery_core::auth::KeychainAccess) -> Check {
     use scenery_core::state::AppState;
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -497,17 +496,40 @@ fn an_unreadable_sign_in_warns_in_plain_words() {
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     sql(
         &state,
-        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://unreadable.example', '', '');",
+        &format!(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('{registry}', '', '');"
+        ),
     );
-    TEST_UNREADABLE_SIGN_INS
+    TEST_SIGN_IN_ACCESS
         .lock()
         .unwrap()
-        .push("https://unreadable.example".to_string());
-
+        .push((registry.to_string(), access));
     let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
-    let c = get(&r, "signed_in");
+    get(&r, "signed_in").clone()
+}
+
+#[test]
+fn an_unreadable_sign_in_warns_in_plain_words() {
+    let c = signed_in_detail_with(
+        "https://unreadable.example",
+        scenery_core::auth::KeychainAccess::Refused,
+    );
     assert_eq!(c.status, CheckStatus::Warn);
     assert_eq!(c.detail, "sign-in can't be read on this Mac; sign in again");
+    assert!(c.hint.is_none());
+}
+
+#[test]
+fn a_locked_keychain_warns_without_asking_to_sign_in_again() {
+    let c = signed_in_detail_with(
+        "https://locked.example",
+        scenery_core::auth::KeychainAccess::Locked,
+    );
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(
+        c.detail,
+        "the Mac's keychain is locked; sync resumes when it is unlocked"
+    );
     assert!(c.hint.is_none());
 }
 
