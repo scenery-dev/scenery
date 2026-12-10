@@ -58,10 +58,27 @@ struct CatalogView: View {
                     .foregroundColor(Theme.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(sourceLine)
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
-                    .lineLimit(1)
+                HStack(spacing: 10) {
+                    Text(sourceLine)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                    if source.webURL != nil {
+                        Button { ExternalLinks.openRepository(source) } label: {
+                            HStack(spacing: 3) {
+                                Text(Copy.text(.viewOnGitHub))
+                                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                                    .accessibilityHidden(true)
+                            }
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.accent)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(.isLink)
+                        .help(source.url)
+                    }
+                }
             }
             Spacer(minLength: 12)
             if model.isBusy { ProgressView().controlSize(.small) }

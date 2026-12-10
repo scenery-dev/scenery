@@ -101,6 +101,9 @@ struct SidebarView: View {
         .accessibilityLabel("\(source.id), \(count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count))")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
+            if source.webURL != nil {
+                Button(Copy.text(.viewOnGitHub)) { ExternalLinks.openRepository(source) }
+            }
             Button(Copy.text(.refreshRepository)) { Task { await model.refreshRepository(source.id) } }
                 .disabled(model.isBusy)
             Button(Copy.text(.removeRepositoryMenu)) { model.requestRemoveRepository(source.id) }

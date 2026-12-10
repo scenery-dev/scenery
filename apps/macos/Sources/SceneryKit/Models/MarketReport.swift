@@ -37,6 +37,15 @@ public struct MarketSource: Codable, Equatable, Identifiable {
 
     /// `fetchedAt` as a date; nil when it does not parse.
     public var fetchedDate: Date? { RunnerJSON.parseDate(fetchedAt) }
+
+    /// The repository's page on GitHub, for the "View on GitHub" link. Nil unless `url` is a plain
+    /// `https://github.com/...` address: the app opens nothing else from a runner report.
+    public var webURL: URL? {
+        guard let parsed = URLComponents(string: url), parsed.scheme == "https", parsed.host == "github.com",
+              parsed.user == nil, parsed.password == nil, parsed.port == nil,
+              parsed.path.count > 1 else { return nil }
+        return parsed.url
+    }
 }
 
 /// A skill or plugin in a linked repository. `id` is `market:<owner>/<repo>:<kind>:<path or name>`.

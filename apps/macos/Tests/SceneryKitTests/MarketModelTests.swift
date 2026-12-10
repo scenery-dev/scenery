@@ -55,6 +55,19 @@ struct MarketModelTests {
         #expect(names == ["last-inventory.json", "market-list.json"])
     }
 
+    @Test func repository_link_opens_only_plain_github_addresses() {
+        func source(_ url: String) -> MarketSource {
+            MarketSource(id: repo, url: url, commit: "abc", fetchedAt: "", truncated: false,
+                         skillsFound: 0, pluginsFound: 0, warnings: [], items: [])
+        }
+        #expect(source("https://github.com/\(repo)").webURL?.absoluteString == "https://github.com/\(repo)")
+        for bad in ["http://github.com/a/b", "https://github.com.evil.test/a/b", "https://user@github.com/a/b",
+                    "https://github.com:8443/a/b", "https://github.com/", "file:///etc/passwd", "x-app://github.com/a",
+                    "", "not a url"] {
+            #expect(source(bad).webURL == nil, "\(bad)")
+        }
+    }
+
     @Test func marketplace_hidden_with_full_runner() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let h = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .brew)))

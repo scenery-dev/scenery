@@ -82,7 +82,7 @@ public enum CopyKey: String, CaseIterable {
 
     // Marketplace
     case sidebarMarketplace, addRepository, addRepositoryTitle, addRepositoryHint, addRepositoryPlaceholder
-    case addRepositoryButton, addRepositoryProgress, refreshRepository, removeRepository
+    case addRepositoryButton, addRepositoryProgress, refreshRepository, removeRepository, viewOnGitHub
     case removeRepositoryTitle, removeRepositoryBody
     case catalogInstall, catalogInstalled, catalogUpdate, catalogNotSupported, catalogNameTaken, catalogInstallMany
     case catalogKindSkill, catalogKindPlugin, catalogRepoLine, catalogFetchedAt
@@ -457,6 +457,7 @@ public enum Copy {
         case .addRepositoryButton: return "Add"
         case .addRepositoryProgress: return "Downloading %@…"
         case .refreshRepository: return "Refresh Repository"
+        case .viewOnGitHub: return "View on GitHub"
         case .removeRepository: return "Remove Repository"
         case .removeRepositoryTitle: return "Remove %@?"
         case .removeRepositoryBody:

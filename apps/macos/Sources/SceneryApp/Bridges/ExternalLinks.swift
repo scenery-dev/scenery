@@ -2,7 +2,7 @@ import AppKit
 import SceneryKit
 
 /// The only places the app asks macOS to open something: the report file,
-/// a Finder window, and the Scenery site link.
+/// a Finder window, a linked repository on GitHub, and the Scenery site link.
 enum ExternalLinks {
     static func openReport(_ file: URL) {
         NSWorkspace.shared.open(file)
@@ -10,6 +10,11 @@ enum ExternalLinks {
 
     static func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// A linked repository's page on GitHub (`MarketSource.webURL` has already checked the address).
+    static func openRepository(_ source: MarketSource) {
+        if let url = source.webURL { NSWorkspace.shared.open(url) }
     }
 
     static func openScenerySite() {
