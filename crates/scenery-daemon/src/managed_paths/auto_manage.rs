@@ -422,6 +422,16 @@ async fn process_directives(
                     .unwrap_or_else(|| "held_by_backend".into());
                 note_held(&ctx.state, item, &reported_hash, &reason);
             }
+            // A free-mode skill reported only as seen (linked repo, turned off)
+            // is never uploaded, recorded or touched, whatever the answer.
+            "manage" | "track"
+                if item
+                    .local
+                    .as_ref()
+                    .is_some_and(|l| l.treatment.is_report_only()) =>
+            {
+                summary.skipped += 1;
+            }
             "manage" | "track" => {
                 let wants_track = d.action == "track";
                 if !wants_track && conversions >= MAX_CONVERSIONS_PER_TICK

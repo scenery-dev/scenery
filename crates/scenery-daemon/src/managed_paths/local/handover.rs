@@ -363,6 +363,7 @@ fn prepare(state: &Arc<AppState>, registry_url: &str) -> Prep {
         .into_iter()
         .filter(|r| is_skill_row(r, "managed"))
         // A skill from a linked repo stays free-mode: it is not the user's own.
+        // Discoveries reports it as tracked (`linked_repo`), never converted.
         .filter(|r| super::record::market_of(r).is_none())
         .filter(|r| parse_record(r.prev_value.as_deref()).map_or(true, |rec| rec.op.is_none()))
         .filter(|r| due(state, &r.slug, &canonical_path(&home, &r.slug)))

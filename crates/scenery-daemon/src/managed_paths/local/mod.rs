@@ -81,6 +81,7 @@ mod plugins;
 mod record;
 mod recover;
 mod remove;
+mod report;
 mod restore;
 mod synced;
 mod toggle;
@@ -110,6 +111,7 @@ pub use market_plugin::{
 use paths::mask;
 pub use record::MarketProvenance;
 use recover::recover_pending_locked;
+pub use report::{tracked_free_mode_skills, TrackedFreeSkill};
 use rusqlite::Connection;
 use scenery_core::state::AppState;
 use serde::Serialize;

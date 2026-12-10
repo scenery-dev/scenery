@@ -687,7 +687,52 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
         }
     }
 
+    items.extend(free_mode_tracked_items(conn));
     items
+}
+
+/// Free-mode skills the hand-over never takes, reported as tracked ("seen on
+/// this device"): ones installed from a linked repository and ones turned
+/// off. Read-only; the local verdict is `Track`, so nothing converts, uploads
+/// or moves them (see `Treatment::is_report_only`). A skill with no readable
+/// `SKILL.md` is left out.
+fn free_mode_tracked_items(conn: &Connection) -> Vec<DiscoveryItem> {
+    let data_root = conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| Path::new(p).parent());
+    let mut out = Vec::new();
+    for skill in super::local::tracked_free_mode_skills(conn, data_root) {
+        let Ok(hash) =
+            scenery_core::skill_tree_cache::sha256_file_cached(&skill.path.join("SKILL.md"))
+        else {
+            continue;
+        };
+        let treatment = Treatment::Track(skill.reason.to_string());
+        let mut detail = treatment.detail();
+        if let (Some(serde_json::Value::Object(map)), Some((repo, commit))) =
+            (detail.as_mut(), skill.source.as_ref())
+        {
+            map.insert("source_repo".into(), repo.clone().into());
+            map.insert("source_commit".into(), commit.clone().into());
+        }
+        let tree_hash = scenery_core::skill_tree::survey(&skill.path)
+            .map(|s| s.tree_hash)
+            .unwrap_or_default();
+        out.push(DiscoveryItem {
+            kind: "skill".into(),
+            slug: skill.slug,
+            source_path: skill.path.to_string_lossy().into_owned(),
+            canonical_hash: hash,
+            detail,
+            local: Some(LocalSkillInfo {
+                treatment,
+                tree_hash,
+                recently_modified: false,
+            }),
+        });
+    }
+    out
 }
 
 /// The `~/.agents/skills/<slug>` path (raw and canonical) of every free-mode

@@ -426,3 +426,16 @@ fn renaming_the_frontmatter_is_seen_on_the_next_classification_despite_the_memo(
         Treatment::Track("name_differs_from_folder".into())
     );
 }
+
+#[test]
+fn free_mode_report_reasons_are_track_and_report_only() {
+    for reason in ["linked_repo", "turned_off_by_check"] {
+        let t = Treatment::Track(reason.into());
+        assert!(t.is_report_only());
+        let d = t.detail().unwrap();
+        assert_eq!(d["treatment"], "track");
+        assert_eq!(d["tracked_reason"], reason);
+    }
+    assert!(!Treatment::Track("foreign_installer".into()).is_report_only());
+    assert!(!Treatment::Convert.is_report_only());
+}

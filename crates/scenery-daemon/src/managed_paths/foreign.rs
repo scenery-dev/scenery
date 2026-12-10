@@ -40,6 +40,13 @@ pub const QUIESCENCE: Duration = Duration::from_secs(10 * 60);
 /// real install; see the release notes).
 pub const FOREIGN_MARKERS: &[&str] = &[".aws-skill-metadata"];
 
+/// `tracked_reason` of a skill installed from a linked GitHub repository in
+/// free mode: reported as seen on this device, never uploaded or converted.
+pub const TRACK_LINKED_REPO: &str = "linked_repo";
+/// `tracked_reason` of a free-mode skill the basic check turned off: reported
+/// as seen on this device, never uploaded or converted.
+pub const TRACK_TURNED_OFF_BY_CHECK: &str = "turned_off_by_check";
+
 /// What to do with a discovered skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Treatment {
@@ -53,6 +60,14 @@ pub enum Treatment {
 impl Treatment {
     pub fn is_convert(&self) -> bool {
         matches!(self, Treatment::Convert)
+    }
+
+    /// A free-mode skill that is only reported (see [`TRACK_LINKED_REPO`],
+    /// [`TRACK_TURNED_OFF_BY_CHECK`]): the backend's `track` directive for it
+    /// must not upload, record or touch anything on disk.
+    pub fn is_report_only(&self) -> bool {
+        matches!(self, Treatment::Track(r)
+            if r == TRACK_LINKED_REPO || r == TRACK_TURNED_OFF_BY_CHECK)
     }
 
     /// The `detail` object the discovery report carries for this treatment.

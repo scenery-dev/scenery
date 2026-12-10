@@ -38,3 +38,217 @@ fn uploaded_discoveries_carry_no_local_user_name() {
     // The caller's items stay absolute for local use.
     assert_eq!(items[0].source_path, skill);
 }
+
+// ── Free-mode skills the hand-over never takes are reported as tracked ───────
+
+mod tracked_free_mode {
+    use super::*;
+    use crate::managed_paths::local::{self, LocalOutcome, MarketInstallRequest};
+    use crate::managed_paths::unpaired_tests::{free_mode_skill, Env};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// Every entry under `root`: kind, mode and bytes or link target.
+    fn tree(root: &Path) -> BTreeMap<String, String> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().to_string();
+                let m = std::fs::symlink_metadata(&p).unwrap();
+                if m.file_type().is_symlink() {
+                    out.insert(rel, format!("link {:?}", std::fs::read_link(&p).unwrap()));
+                } else if m.is_dir() {
+                    out.insert(rel, "dir".into());
+                    walk(base, &p, out);
+                } else {
+                    out.insert(rel, format!("file {:?}", std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    fn market_skill(env: &Env, slug: &str) {
+        let snap = env.state.root_dir.as_std_path().join("snap").join(slug);
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(
+            snap.join("SKILL.md"),
+            format!("---\nname: {slug}\ndescription: \"Use when testing\"\n---\n\nbody\n"),
+        )
+        .unwrap();
+        let hash = scenery_core::skill_tree::survey(&snap).unwrap().tree_hash;
+        let item_id = format!("market:o/r:skill:{slug}");
+        let r = local::install_market_skill(
+            &env.state,
+            &env.home,
+            &MarketInstallRequest {
+                item_id: &item_id,
+                repo: "o/r",
+                commit: COMMIT,
+                install_name: slug,
+                staged_from: &snap,
+                expected_hash: &hash,
+                accept_findings: false,
+                part_of: None,
+            },
+        );
+        assert_eq!(
+            r.result,
+            crate::market::MarketOutcome::Installed,
+            "{}",
+            r.message
+        );
+    }
+
+    fn roots(env: &Env) -> Vec<std::path::PathBuf> {
+        vec![
+            env.home.join(".agents/skills"),
+            env.home.join(".claude/skills"),
+        ]
+    }
+
+    #[test]
+    fn linked_repo_skill_is_reported_tracked() {
+        let env = Env::new();
+        market_skill(&env, "mk");
+        let conn = env.conn();
+        let before = tree(&env.home);
+
+        let items = collect_discoveries_in(&conn, &roots(&env));
+
+        assert_eq!(tree(&env.home), before, "nothing on disk may change");
+        let skills: Vec<_> = items.iter().filter(|i| i.kind == "skill").collect();
+        assert_eq!(skills.len(), 1, "{skills:?}");
+        let item = skills[0];
+        assert_eq!(item.slug, "mk");
+        let d = item.detail.as_ref().unwrap();
+        assert_eq!(d["treatment"], "track");
+        assert_eq!(d["tracked_reason"], "linked_repo");
+        assert_eq!(d["source_repo"], "o/r");
+        assert_eq!(d["source_commit"], COMMIT);
+        assert!(item.local.as_ref().unwrap().treatment.is_report_only());
+        let wire = serde_json::to_string(&masked_for_upload(&items)).unwrap();
+        assert!(
+            !wire.contains(env.home.to_string_lossy().as_ref()),
+            "{wire}"
+        );
+        assert!(wire.contains("~/.agents/skills/mk"), "{wire}");
+    }
+
+    #[test]
+    fn skill_turned_off_by_check_is_reported_tracked() {
+        let env = Env::new();
+        free_mode_skill(&env, "alpha");
+        let r = local::disable_skill(&env.state, &env.home, "skill:shared:alpha");
+        assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+        let conn = env.conn();
+        let before = tree(&env.home);
+        let data = env.state.root_dir.as_std_path().join("disabled");
+        let data_before = tree(&data);
+
+        let items = collect_discoveries_in(&conn, &roots(&env));
+
+        assert_eq!(tree(&env.home), before, "nothing on disk may change");
+        assert_eq!(tree(&data), data_before, "the set-aside copy is untouched");
+        let skills: Vec<_> = items.iter().filter(|i| i.kind == "skill").collect();
+        assert_eq!(skills.len(), 1, "{skills:?}");
+        let d = skills[0].detail.as_ref().unwrap();
+        assert_eq!(d["treatment"], "track");
+        assert_eq!(d["tracked_reason"], "turned_off_by_check");
+        assert!(
+            skills[0].source_path.ends_with("disabled/alpha"),
+            "{}",
+            skills[0].source_path
+        );
+        let wire = serde_json::to_string(&masked_for_upload(&items)).unwrap();
+        assert!(
+            !wire.contains(env.home.to_string_lossy().as_ref()),
+            "{wire}"
+        );
+    }
+
+    #[test]
+    fn own_free_mode_skill_is_still_skipped_here() {
+        let env = Env::new();
+        free_mode_skill(&env, "mine");
+        let items = collect_discoveries_in(&env.conn(), &roots(&env));
+        assert!(items.iter().all(|i| i.kind != "skill"), "{items:?}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn fifty_linked_repo_skills_go_in_one_batch() {
+        let env = Env::new();
+        let mut server = mockito::Server::new_async().await;
+        env.sign_in(&server.url());
+        let slugs: Vec<String> = (0..50).map(|i| format!("mk{i:02}")).collect();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+        for s in &slugs {
+            market_skill(&env, s);
+            // Settled, so only the report-only rule keeps a `track` answer from acting.
+            let dir = env.home.join(".agents/skills").join(s);
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                std::fs::File::open(e.path())
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+            std::fs::File::open(&dir)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let before = tree(&env.home);
+        let directives: Vec<_> = slugs
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "discovery_id": s,
+                    "source_path": format!("~/.agents/skills/{s}"),
+                    "action": "track",
+                    "reason": "tracked",
+                })
+            })
+            .collect();
+        let post = server
+            .mock("POST", "/portal/managed-paths/discoveries")
+            .match_request(|req| {
+                let v: serde_json::Value = serde_json::from_slice(&req.body().unwrap()).unwrap();
+                let items = v["items"].as_array().unwrap();
+                items.len() == 50
+                    && items
+                        .iter()
+                        .all(|i| i["detail"]["tracked_reason"] == "linked_repo")
+            })
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "accepted": [], "deduped": [], "directives": directives,
+                    "policy": {"auto_manage_skills": true, "auto_submit_mcp": true}
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create();
+        let upload = server
+            .mock("POST", "/runner/skills/auto-manage")
+            .expect(0)
+            .create();
+
+        let state =
+            std::sync::Arc::new(AppState::bootstrap_in(env.state.root_dir.clone()).unwrap());
+        run_once(state, server.url()).await.unwrap();
+
+        post.assert();
+        upload.assert();
+        assert_eq!(tree(&env.home), before, "nothing on disk may change");
+    }
+}
