@@ -91,7 +91,8 @@ pub(crate) mod toml_block;
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
 use anyhow::Result;
 pub use handover::{
-    is_handover_version, run_handover_tick, HandoverSummary, HANDOVER_VERSION_KEY_PREFIX,
+    has_handover_work, is_handover_version, run_handover_tick, HandoverSummary,
+    HANDOVER_VERSION_KEY_PREFIX,
 };
 use lock::try_lock_commands;
 use manage::manage_skill_with;

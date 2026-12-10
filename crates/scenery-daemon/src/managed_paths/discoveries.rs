@@ -314,7 +314,14 @@ pub async fn run_once_with(
         .unwrap_or_default()
     };
 
-    if items.is_empty() {
+    // Nothing discoverable, no cached policy and a hand-over waiting (a Mac
+    // whose only skills are the user's own free-mode ones): still POST, with
+    // an empty batch, because the response carries the policy the hand-over
+    // needs. Still one network call per tick; a tick with no hand-over work
+    // makes none. If the POST cannot happen (no token) or fails, the
+    // hand-over waits for a later tick.
+    let need_policy = !handed_over_early && super::local::has_handover_work(&state);
+    if items.is_empty() && !need_policy {
         debug!("discoveries: no new items found");
         return Ok(0);
     }
@@ -337,7 +344,7 @@ pub async fn run_once_with(
         scenery_core::auth::decode_jwt_sub(&token).as_deref(),
     );
     let now = scenery_core::timefmt::now_unix();
-    if !upload_due(&state, &fingerprint, now) {
+    if !need_policy && !upload_due(&state, &fingerprint, now) {
         debug!(
             count = items.len(),
             "discoveries: unchanged since the last upload — not re-sent"
