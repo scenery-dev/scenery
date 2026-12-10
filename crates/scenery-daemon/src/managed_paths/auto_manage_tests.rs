@@ -1795,3 +1795,31 @@ async fn recreating_the_folder_after_uninstall_is_managed_again() {
     assert!(!own.expect("own").local_edits);
     assert!(!dir.exists());
 }
+
+#[tokio::test]
+async fn release_only_touches_items_present_in_this_scan() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    tick(&mut env, &[&a, &c]).await;
+    assert_eq!(held_rows(&env), 2);
+    // This scan has only the canonical copy, and no longer holds it: its row
+    // is released; the other copy is absent from the scan, so its row stays.
+    let mut items: Vec<DiscoveryItem> = env
+        .scan()
+        .into_iter()
+        .filter(|i| Path::new(&i.source_path) == a)
+        .collect();
+    assert_eq!(items.len(), 1);
+    items[0].local.as_mut().unwrap().treatment = Treatment::Convert;
+    note_local_holds(&env.state, &items);
+    let att = attention_list(&env.state);
+    assert!(
+        att.iter()
+            .any(|r| Path::new(&r.source_path) == c && r.status == "held"),
+        "{att:?}"
+    );
+    assert!(
+        att.iter().all(|r| Path::new(&r.source_path) != a),
+        "{att:?}"
+    );
+}

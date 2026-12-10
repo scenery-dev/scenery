@@ -325,14 +325,24 @@ pub async fn run_once_with(
     // needs. Still one network call per tick; a tick with no hand-over work
     // makes none. If the POST cannot happen (no token) or fails, the
     // hand-over waits for a later tick.
-    let need_policy = !handed_over_early && super::local::has_handover_work(&state);
+    // SQLite work: off the async thread.
+    let (items, need_policy) = {
+        let st = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || {
+            let need = !handed_over_early && super::local::has_handover_work(&st);
+            if !items.is_empty() || need {
+                // Held skills are surfaced to the user whatever the backend says.
+                super::auto_manage::note_local_holds(&st, &items);
+            }
+            (items, need)
+        })
+        .await
+        .unwrap_or_default()
+    };
     if items.is_empty() && !need_policy {
         debug!("discoveries: no new items found");
         return Ok(0);
     }
-
-    // Held skills are surfaced to the user whatever the backend says.
-    super::auto_manage::note_local_holds(&state, &items);
 
     // ONE token read per tick (the OS keychain is read once, not once per
     // skill); the same token serves the upload and every auto-manage call.

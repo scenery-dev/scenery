@@ -537,6 +537,54 @@ fn record_skip(state: &AppState, item: &DiscoveryItem, hash: &str, reason: Optio
     }
 }
 
+/// Drop `held`/`slug_collision` rows whose item is in THIS scan and is no
+/// longer held for it. One connection and one SELECT per tick; a single DELETE
+/// only when something is actually released.
+fn release_ended_collisions(state: &AppState, items: &[DiscoveryItem]) {
+    let Ok(conn) = open(state) else {
+        return;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT slug, source_path FROM auto_manage_attempts \
+         WHERE status = 'held' AND reason = 'slug_collision'",
+    ) else {
+        return;
+    };
+    let held: std::collections::HashSet<(String, String)> =
+        match stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))) {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => return,
+        };
+    drop(stmt);
+    if held.is_empty() {
+        return;
+    }
+    let mut release: Vec<&DiscoveryItem> = Vec::new();
+    for item in items.iter().filter(|i| i.kind == "skill") {
+        let still_colliding = item
+            .local
+            .as_ref()
+            .is_some_and(|l| l.treatment == Treatment::Hold("slug_collision".into()));
+        if !still_colliding && held.contains(&(item.slug.clone(), item.source_path.clone())) {
+            release.push(item);
+        }
+    }
+    if release.is_empty() {
+        return;
+    }
+    let values = vec!["(?,?)"; release.len()].join(",");
+    let sql = format!(
+        "DELETE FROM auto_manage_attempts \
+         WHERE status = 'held' AND reason = 'slug_collision' \
+           AND (slug, source_path) IN (VALUES {values})"
+    );
+    let params: Vec<&str> = release
+        .iter()
+        .flat_map(|i| [i.slug.as_str(), i.source_path.as_str()])
+        .collect();
+    let _ = conn.execute(&sql, rusqlite::params_from_iter(params));
+}
+
 /// Tell the user about every skill the LOCAL classifier holds, whatever the
 /// backend answers (an older backend sends no directives at all), and forget
 /// held/blocked/failed rows whose skill is gone from disk. A held skill must
@@ -546,22 +594,7 @@ pub fn note_local_holds(state: &AppState, items: &[DiscoveryItem]) {
     // it (the user deleted a copy or made the two identical): drop the row now,
     // so the skill is acted on this tick instead of waiting out the terminal
     // retry window. Other hold reasons are left to their own rules.
-    for item in items.iter().filter(|i| i.kind == "skill") {
-        let still_colliding = item
-            .local
-            .as_ref()
-            .is_some_and(|l| l.treatment == Treatment::Hold("slug_collision".into()));
-        if !still_colliding {
-            if let Ok(conn) = open(state) {
-                let _ = conn.execute(
-                    "DELETE FROM auto_manage_attempts \
-                     WHERE slug = ?1 AND source_path = ?2 \
-                       AND status = 'held' AND reason = 'slug_collision'",
-                    [&item.slug, &item.source_path],
-                );
-            }
-        }
-    }
+    release_ended_collisions(state, items);
     for item in items.iter().filter(|i| i.kind == "skill") {
         if let Some(local) = &item.local {
             if let Treatment::Hold(reason) = &local.treatment {
