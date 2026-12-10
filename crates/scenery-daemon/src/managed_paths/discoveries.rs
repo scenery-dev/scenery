@@ -308,7 +308,12 @@ pub async fn run_once_with(
             super::tracked::reconcile(&state_for_scan);
             let roots = extra_roots();
             let clients = scenery_mcp::setup::detect_ai_clients();
-            collect_all_discoveries(&roots, &clients, &state_for_scan, &registry_url_for_scan)
+            let mut items =
+                collect_all_discoveries(&roots, &clients, &state_for_scan, &registry_url_for_scan);
+            if let Some(home) = dirs::home_dir() {
+                items.extend(installed_plugin_items(&home));
+            }
+            items
         })
         .await
         .unwrap_or_default()
@@ -867,6 +872,64 @@ pub fn collect_all_discoveries(
             .map(mcp_item_to_discovery_item),
     );
     items
+}
+
+/// Installed Claude Code plugins as report-only discovery items: one per
+/// `<name>@<marketplace>` in `installed_plugins.json` (never one per cached
+/// version folder), none for Anthropic's own marketplace. Read only and
+/// cheap: no plugin tree is walked. The backend stores `kind="plugin"` rows
+/// and returns no directive for them; the runner acts on none (directives
+/// are matched against skill items only). A plugin from Scenery's own
+/// linked-repository marketplace (`scn-*`) carries
+/// `tracked_reason = "linked_repo"`. `source_path` is a stable, `~`-maskable
+/// key (it does not change when the plugin updates its version folder).
+pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
+    let plugins = match super::inventory_plugins::claude_code_installed(home) {
+        Ok(p) => p,
+        Err(e) => {
+            debug!(reason = %e, "discoveries: cannot read installed Claude Code plugins");
+            return Vec::new();
+        }
+    };
+    let mask = |s: &str| scenery_core::path_mask::mask_user_paths_in(s, Some(home));
+    let list = mask(
+        &home
+            .join(".claude/plugins/installed_plugins.json")
+            .to_string_lossy(),
+    );
+    plugins
+        .into_iter()
+        .filter(|p| !p.is_official())
+        .map(|p| {
+            let install = p
+                .dir
+                .as_deref()
+                .map(|d| mask(&d.to_string_lossy()))
+                .unwrap_or_default();
+            let mut detail = serde_json::json!({
+                "source": "claude-code",
+                "name": p.name,
+                "install_path": install,
+            });
+            if let Some(m) = &p.marketplace {
+                detail["marketplace"] = m.clone().into();
+                if m.starts_with("scn-") {
+                    detail["tracked_reason"] = "linked_repo".into();
+                }
+            }
+            if let Some(e) = p.enabled {
+                detail["enabled"] = e.into();
+            }
+            DiscoveryItem {
+                kind: "plugin".into(),
+                source_path: format!("{list}#{}", p.key),
+                canonical_hash: hex::encode(Sha256::digest(install.as_bytes())),
+                slug: p.key,
+                detail: Some(detail),
+                local: None,
+            }
+        })
+        .collect()
 }
 
 /// Map an already-redacted [`mcp_discovery::McpDiscoveryItem`] onto the

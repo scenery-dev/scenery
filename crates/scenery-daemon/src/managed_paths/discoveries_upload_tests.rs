@@ -341,3 +341,110 @@ mod tracked_free_mode {
         assert_eq!(tree(&env.home), before, "nothing on disk may change");
     }
 }
+
+// ── Installed Claude Code plugins are reported each tick ─────────────────────
+
+mod installed_plugins {
+    use super::*;
+    use std::path::Path;
+
+    fn write(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A home with the given `installed_plugins.json` keys, each installed
+    /// under `plugins/cache/<mkt>/<name>/<ver>/`.
+    fn home_with(keys: &[&str]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let mut plugins = serde_json::Map::new();
+        for key in keys {
+            let (name, mkt) = key.rsplit_once('@').unwrap();
+            let dir = home.join(format!(".claude/plugins/cache/{mkt}/{name}/1.0.0"));
+            write(&dir.join(".claude-plugin/plugin.json"), "{}");
+            // An older cached version folder that is not the install.
+            write(
+                &home.join(format!(".claude/plugins/cache/{mkt}/{name}/0.9.0/x")),
+                "old",
+            );
+            plugins.insert(
+                (*key).into(),
+                serde_json::json!([{"scope": "user", "installPath": dir, "version": "1.0.0"}]),
+            );
+        }
+        write(
+            &home.join(".claude/plugins/installed_plugins.json"),
+            &serde_json::json!({"version": 2, "plugins": plugins}).to_string(),
+        );
+        tmp
+    }
+
+    fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut es: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+            es.sort_by_key(|e| e.path());
+            for e in es {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push((p.to_string_lossy().into(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        walk(root, &mut v);
+        v
+    }
+
+    #[test]
+    fn installed_plugins_are_reported_each_tick() {
+        let tmp = home_with(&["alpha@acme", "beta@scn-linked"]);
+        let before = snapshot(tmp.path());
+
+        for _ in 0..2 {
+            let items = installed_plugin_items(tmp.path());
+            assert_eq!(items.len(), 2, "{items:?}");
+            assert!(items.iter().all(|i| i.kind == "plugin"));
+            assert!(items.iter().all(|i| i.local.is_none()));
+            let mut slugs: Vec<_> = items.iter().map(|i| i.slug.as_str()).collect();
+            slugs.sort();
+            assert_eq!(slugs, ["alpha@acme", "beta@scn-linked"]);
+            let alpha = items.iter().find(|i| i.slug == "alpha@acme").unwrap();
+            let d = alpha.detail.as_ref().unwrap();
+            assert_eq!(d["source"], "claude-code");
+            assert!(d.get("tracked_reason").is_none());
+            let beta = items.iter().find(|i| i.slug == "beta@scn-linked").unwrap();
+            assert_eq!(
+                beta.detail.as_ref().unwrap()["tracked_reason"],
+                "linked_repo"
+            );
+
+            let wire = serde_json::to_string(&masked_for_upload(&items)).unwrap();
+            assert!(
+                !wire.contains(tmp.path().to_string_lossy().as_ref()),
+                "home leaked: {wire}"
+            );
+            assert!(wire.contains("~/.claude/plugins"), "{wire}");
+        }
+        assert_eq!(snapshot(tmp.path()), before, "nothing on disk may change");
+    }
+
+    #[test]
+    fn anthropic_official_plugins_are_not_reported() {
+        let tmp = home_with(&["x@claude-plugins-official", "y@claude-plugins-official"]);
+        assert!(installed_plugin_items(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn missing_or_malformed_plugin_list_reports_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(installed_plugin_items(tmp.path()).is_empty());
+        write(
+            &tmp.path().join(".claude/plugins/installed_plugins.json"),
+            "{nope",
+        );
+        assert!(installed_plugin_items(tmp.path()).is_empty());
+    }
+}

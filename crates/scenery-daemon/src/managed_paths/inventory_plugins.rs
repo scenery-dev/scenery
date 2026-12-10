@@ -114,7 +114,28 @@ fn dir_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
+/// One Claude Code plugin as `installed_plugins.json` records it.
+pub struct InstalledClaudePlugin {
+    /// `<name>@<marketplace>` as keyed in the file.
+    pub key: String,
+    pub name: String,
+    pub marketplace: Option<String>,
+    /// The recorded install path, unresolved (may be absent or relative).
+    pub dir: Option<PathBuf>,
+    /// `enabledPlugins[key]` from `settings.json`, when present.
+    pub enabled: Option<bool>,
+}
+
+impl InstalledClaudePlugin {
+    /// Anthropic's own marketplace: never reported, never touched.
+    pub fn is_official(&self) -> bool {
+        self.marketplace.as_deref() == Some(CLAUDE_OFFICIAL_MARKETPLACE)
+    }
+}
+
+/// The installed Claude Code plugins, one per `installed_plugins.json` key,
+/// without walking or hashing any plugin tree. Read only.
+pub fn claude_code_installed(home: &Path) -> Result<Vec<InstalledClaudePlugin>, String> {
     let claude = home.join(".claude");
     let installed_path = claude.join("plugins/installed_plugins.json");
     let Some(text) = read_optional(&installed_path)? else {
@@ -154,26 +175,41 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
             .and_then(|p| p.as_str())
             .map(PathBuf::from);
         let (name, marketplace) = match key.rsplit_once('@') {
-            Some((n, m)) => (n, Some(m)),
-            None => (key.as_str(), None),
+            Some((n, m)) => (n.to_string(), Some(m.to_string())),
+            None => (key.clone(), None),
         };
-        out.push(item(
-            home,
-            Plugin {
-                client: "claude-code",
-                name,
-                marketplace,
-                dir: dir.as_deref(),
-                enabled: enabled
-                    .as_ref()
-                    .and_then(|m| m.get(key))
-                    .and_then(|v| v.as_bool()),
-                // Protected by marketplace name only, never by install path.
-                protected: marketplace == Some(CLAUDE_OFFICIAL_MARKETPLACE),
-            },
-        ));
+        out.push(InstalledClaudePlugin {
+            key: key.clone(),
+            name,
+            marketplace,
+            dir,
+            enabled: enabled
+                .as_ref()
+                .and_then(|m| m.get(key))
+                .and_then(|v| v.as_bool()),
+        });
     }
     Ok(out)
+}
+
+fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
+    Ok(claude_code_installed(home)?
+        .into_iter()
+        .map(|p| {
+            item(
+                home,
+                Plugin {
+                    client: "claude-code",
+                    name: &p.name,
+                    marketplace: p.marketplace.as_deref(),
+                    dir: p.dir.as_deref(),
+                    enabled: p.enabled,
+                    // Protected by marketplace name only, never by install path.
+                    protected: p.is_official(),
+                },
+            )
+        })
+        .collect())
 }
 
 fn codex(home: &Path) -> Result<Vec<InventoryItem>, String> {
