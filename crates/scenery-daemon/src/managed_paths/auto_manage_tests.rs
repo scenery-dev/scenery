@@ -296,6 +296,115 @@ async fn converts_a_canonical_skill_in_place_with_provenance_backup_and_links() 
     assert_eq!(audits, 1);
 }
 
+/// Same name, different content in `~/.agents/skills` and `~/.claude/skills`,
+/// neither managed: the user must choose, so both are held and nothing moves.
+#[tokio::test]
+async fn differing_copies_hold_the_canonical_copy_too() {
+    let mut env = Env::new().await;
+    let a = env.user_skill(&env.agents(), "notes");
+    let c = env.user_skill(&env.claude(), "notes");
+    fs::write(
+        c.join("SKILL.md"),
+        "---\nname: notes\ndescription: other\n---\nDIFFERENT\n",
+    )
+    .unwrap();
+    let (snap_a, snap_c) = (snapshot(&a), snapshot(&c));
+    let (agents_ls, claude_ls) = (dir_names(&env.agents()), dir_names(&env.claude()));
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 0);
+
+    let items = env.scan();
+    let s = process_response(
+        &env.ctx(true),
+        response(vec![directive(&a, "manage"), directive(&c, "manage")]),
+        &items,
+    )
+    .await;
+    m.assert();
+    assert_eq!(s.held, 2, "{s:?}");
+    assert_eq!(s.managed, 0, "{s:?}");
+
+    let att = attention_list(&env.state);
+    assert_eq!(att.len(), 2, "{att:?}");
+    for row in &att {
+        assert_eq!(row.slug, "notes");
+        assert_eq!(row.status, "held");
+        assert_eq!(row.reason.as_deref(), Some("slug_collision"));
+    }
+    let mut paths: Vec<_> = att.iter().map(|r| r.source_path.clone()).collect();
+    paths.sort();
+    let mut want = vec![
+        a.to_string_lossy().to_string(),
+        c.to_string_lossy().to_string(),
+    ];
+    want.sort();
+    assert_eq!(paths, want);
+
+    assert_eq!(snapshot(&a), snap_a);
+    assert_eq!(snapshot(&c), snap_c);
+    assert_eq!(dir_names(&env.agents()), agents_ls);
+    assert_eq!(dir_names(&env.claude()), claude_ls);
+    assert!(!a.join(".scenery-managed.json").exists());
+    assert!(!c.join(".scenery-managed.json").exists());
+    assert!(!fs::symlink_metadata(&a).unwrap().file_type().is_symlink());
+    assert!(!fs::symlink_metadata(&c).unwrap().file_type().is_symlink());
+}
+
+/// Byte-identical copies are not a conflict: the canonical one is converted
+/// as before and the stray one is held.
+#[tokio::test]
+async fn identical_copies_are_not_held() {
+    let env = Env::new().await;
+    let a = env.user_skill(&env.agents(), "notes");
+    env.user_skill(&env.claude(), "notes");
+    let items = env.scan();
+    let canonical = items
+        .iter()
+        .find(|i| Path::new(&i.source_path) == a)
+        .unwrap();
+    assert_eq!(
+        canonical.local.as_ref().unwrap().treatment,
+        Treatment::Convert
+    );
+}
+
+/// A canonical copy that is already managed is not an unresolved conflict; a
+/// stray differing copy is held alone, as before.
+#[tokio::test]
+async fn managed_canonical_copy_is_not_held_by_a_stray_copy() {
+    let mut env = Env::new().await;
+    let a = env.user_skill(&env.agents(), "notes");
+    env.seed_registry_version("notes", "0.1.0");
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
+    let items = env.scan();
+    let s = process_response(
+        &env.ctx(true),
+        response(vec![directive(&a, "manage")]),
+        &items,
+    )
+    .await;
+    m.assert();
+    assert_eq!(s.managed, 1, "{s:?}");
+
+    // A differing stray copy appears afterwards (replacing Scenery's link).
+    let link = env.claude().join("notes");
+    if fs::symlink_metadata(&link).is_ok() {
+        let _ = fs::remove_file(&link).or_else(|_| fs::remove_dir_all(&link));
+    }
+    let c = env.user_skill(&env.claude(), "notes");
+    fs::write(
+        c.join("SKILL.md"),
+        "---\nname: notes\ndescription: other\n---\nSTRAY\n",
+    )
+    .unwrap();
+    let items = env.scan();
+    assert_eq!(items.len(), 1, "only the stray copy is reported");
+    assert_eq!(Path::new(&items[0].source_path), c);
+    assert_eq!(
+        items[0].local.as_ref().unwrap().treatment,
+        Treatment::Hold("slug_collision".into())
+    );
+}
+
 #[tokio::test]
 async fn a_noncanonical_root_is_taken_over_after_backup() {
     let mut env = Env::new().await;

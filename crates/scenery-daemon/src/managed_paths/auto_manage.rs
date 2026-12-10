@@ -655,6 +655,15 @@ async fn act_on(ctx: &TickCtx, item: &DiscoveryItem, d: &Directive, wants_track:
         debug!(slug, "auto-manage: source is gone — nothing to do");
         return Acted::Skipped;
     }
+    // The scan held this copy because a different skill of the same name sits
+    // elsewhere and the user must choose. The per-skill classifier above cannot
+    // see the other copy from the canonical folder, so the scan's hold stands.
+    if !matches!(cls.treatment, Treatment::Hold(_))
+        && local_hold(item).as_deref() == Some("slug_collision")
+    {
+        note_held(state, item, &cls.tree_hash, "slug_collision");
+        return Acted::Held;
+    }
     // The tree changed since it was reported: the user is working on it.
     if !reported_hash.is_empty() && cls.tree_hash != reported_hash {
         debug!(

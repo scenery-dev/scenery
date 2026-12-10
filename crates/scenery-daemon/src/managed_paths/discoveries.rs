@@ -687,8 +687,52 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
         }
     }
 
+    hold_canonical_copies_that_differ(&mut items, classify_ctx.canonical_root.as_deref());
+
     items.extend(free_mode_tracked_items(conn));
     items
+}
+
+/// A stray copy held as `slug_collision` means a different skill of the same
+/// name sits in the canonical root. When that canonical copy is also an
+/// unmanaged item here (managed ones were skipped above), the user has two
+/// competing versions and must choose: hold the canonical copy too, so neither
+/// is converted or uploaded. Identical copies (same tree hash) are not a
+/// conflict and keep the canonical copy's own treatment.
+fn hold_canonical_copies_that_differ(items: &mut [DiscoveryItem], canonical_root: Option<&Path>) {
+    let Some(root) = canonical_root else {
+        return;
+    };
+    let mut conflicted: Vec<usize> = Vec::new();
+    for item in items.iter() {
+        let Some(local) = item.local.as_ref() else {
+            continue;
+        };
+        if item.kind != "skill" || local.treatment != Treatment::Hold("slug_collision".into()) {
+            continue;
+        }
+        let folded = foreign::fold_slug(&item.slug);
+        for (j, other) in items.iter().enumerate() {
+            let Some(ol) = other.local.as_ref() else {
+                continue;
+            };
+            let is_canonical = other.kind == "skill"
+                && Path::new(&other.source_path).parent() == Some(root)
+                && foreign::fold_slug(&other.slug) == folded;
+            if is_canonical
+                && !matches!(ol.treatment, Treatment::Hold(_))
+                && ol.tree_hash != local.tree_hash
+            {
+                conflicted.push(j);
+            }
+        }
+    }
+    for j in conflicted {
+        if let Some(local) = items[j].local.as_mut() {
+            local.treatment = Treatment::Hold("slug_collision".into());
+            items[j].detail = local.treatment.detail();
+        }
+    }
 }
 
 /// Free-mode skills the hand-over never takes, reported as tracked ("seen on
