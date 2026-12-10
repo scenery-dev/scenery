@@ -314,6 +314,50 @@ fn rich(dir: &Path) {
 
 fn plain(_: &Path) {}
 
+/// A fresh sign-in has no cached policy: the first discoveries POST brings it,
+/// and the hand-over of that same tick must see it.
+#[tokio::test]
+async fn first_tick_hands_over_free_mode_skills() {
+    let mut env = Env::new().await;
+    scenery_core::auth::save_tokens(&env.state, &env.url(), "tok", "refresh").unwrap();
+    env.state.set_sync_state("device_id", "dev-1").unwrap();
+    for slug in ["a", "b"] {
+        env.free_mode(slug, plain);
+        env.seed_registry_version(slug, "1.0.0");
+    }
+    assert!(env.state.cached_auto_manage_policy().is_none());
+    // Something discoverable, so the tick uploads (free-mode rows are not).
+    let extra = env.claude("extra");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("SKILL.md"), "---\nname: extra\n---\nbody\n").unwrap();
+    age(&extra);
+    let post = env
+        .server
+        .mock("POST", "/portal/managed-paths/discoveries")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            serde_json::json!({
+                "accepted": [], "deduped": [], "directives": [],
+                "policy": {"auto_manage_skills": true, "auto_submit_mcp": true}
+            })
+            .to_string(),
+        )
+        .create();
+    let reg = env.register(false).expect(2).create();
+
+    let client = reqwest::Client::new();
+    crate::managed_paths::discoveries::run_once_with(Arc::clone(&env.state), env.url(), &client)
+        .await
+        .unwrap();
+
+    post.assert();
+    reg.assert();
+    for slug in ["a", "b"] {
+        assert_eq!(env.row(slug).state, "synced", "{slug}");
+    }
+}
+
 #[tokio::test]
 async fn hands_over_without_touching_files() {
     let mut env = Env::new().await;

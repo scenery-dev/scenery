@@ -281,8 +281,13 @@ pub async fn run_once_with(
     // First sign-in setup (built-in skill, migration) finishes first.
     let _setup_done = super::setup_gate().read().await;
     // Free-mode skills become the user's own private skills (a no-op with no
-    // free-mode data). Runs even when nothing new is discovered.
-    super::local::run_handover_tick(&state, &registry_url).await;
+    // free-mode data). Runs even when nothing new is discovered. With no
+    // cached policy yet (first tick after sign-in) it waits for this tick's
+    // POST, which caches the policy; see below.
+    let handed_over_early = state.cached_auto_manage_policy().is_some();
+    if handed_over_early {
+        super::local::run_handover_tick(&state, &registry_url).await;
+    }
 
     // The daemon runs on a current-thread Tokio executor (see the
     // spawn_blocking discipline doc at the top of `lib.rs`) — any blocking
@@ -371,6 +376,11 @@ pub async fn run_once_with(
             true
         }
     };
+    // The POST has cached the policy: hand over now what the tick began
+    // without it.
+    if !handed_over_early {
+        super::local::run_handover_tick(&state, &registry_url).await;
+    }
     if settled {
         let retry_at = super::auto_manage::earliest_failed_retry(&state);
         record_upload(&state, &fingerprint, now, retry_at);
