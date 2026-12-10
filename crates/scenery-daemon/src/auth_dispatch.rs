@@ -162,6 +162,9 @@ pub async fn handle_reload(
     id: Option<serde_json::Value>,
     sync_controller: Arc<SyncController>,
 ) -> JsonRpcResponse {
+    // A new sign-in (or a changed keychain item) may have fixed a refused
+    // keychain read: allow one more attempt.
+    scenery_core::auth::forget_keychain_refusals();
     let active = sync_controller.ensure_started().await;
     debug!(sync_active = active, "auth/reload processed");
     JsonRpcResponse::success(id, serde_json::json!({ "sync_active": active }))

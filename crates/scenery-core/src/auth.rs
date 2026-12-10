@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 // ── Wire types ───────────────────────────────────────────────────────────────
 
@@ -633,105 +633,252 @@ struct OwnedKeychainBlob {
 }
 
 /// Result of probing the OS keychain for an entry.
-//
-// On Linux the `keyring` crate is not linked and `keychain_get` always returns
-// `Unavailable`, so `Found`/`NotFound` are never constructed there. Scope the
-// dead-code allowance to non-macOS/Windows so those platforms stay strict.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 enum KeychainProbe {
     /// Keychain returned a value successfully.
     Found(OwnedKeychainBlob),
     /// Keychain is available but has no entry for this registry.
     NotFound,
+    /// The item exists but macOS would have needed to show UI to let this
+    /// binary read it (it was created by a differently signed build), or the
+    /// user denied it. Never retried in a loop; see [`KeychainAccessRefused`].
+    Refused,
     /// Keychain is unavailable on this system (headless, no D-Bus, etc.).
     Unavailable,
 }
 
-// On macOS and Windows we link the `keyring` crate and use the OS-native
-// keystore. On Linux the crate is intentionally not pulled in (would force
-// a libdbus dep on the binary) — every call below returns Unavailable so
-// the secrets file is used: 0600 in a 0700 directory, which matches what
-// `gh`, `gcloud`, `kubectl` and Claude Code do on Linux.
+/// What a keychain read produced, before the JSON is parsed.
+pub enum KeychainRead {
+    Found(String),
+    NotFound,
+    Refused,
+    Unavailable,
+}
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn keychain_get(registry_url: &str) -> KeychainProbe {
-    if keychain_disabled() {
-        return KeychainProbe::Unavailable;
+/// The OS keychain, as far as the token store needs it. The real one is
+/// [`SystemKeychain`]; tests register a fake with [`set_test_keychain`] so
+/// no test touches a real keychain.
+pub trait KeychainBackend: Send + Sync {
+    /// Read the secret for `registry_url`. Must never show UI.
+    fn read(&self, registry_url: &str) -> KeychainRead;
+    /// Store the secret. `true` when stored.
+    fn write(&self, registry_url: &str, blob: &str) -> bool;
+    /// Delete the item without needing read access to it.
+    fn delete(&self, registry_url: &str);
+}
+
+/// A sign-in exists in the keychain but this build is not allowed to read it
+/// without macOS showing a prompt. The runner treats the registry as not
+/// signed in until the user signs in again.
+#[derive(Debug)]
+pub struct KeychainAccessRefused;
+
+impl std::fmt::Display for KeychainAccessRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "keychain access refused: the saved sign-in can't be read on this Mac"
+        )
     }
-    let entry = match keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) {
-        Ok(e) => e,
-        Err(e) => {
-            debug!(error = %e, "keychain entry constructor failed — treating as unavailable");
-            return KeychainProbe::Unavailable;
-        }
-    };
-    match entry.get_password() {
-        Ok(json) => match serde_json::from_str::<OwnedKeychainBlob>(&json) {
-            Ok(blob) => KeychainProbe::Found(blob),
-            Err(e) => {
-                debug!(error = %e, "keychain entry present but not JSON we wrote — treating as not found");
-                KeychainProbe::NotFound
+}
+
+impl std::error::Error for KeychainAccessRefused {}
+
+/// Whether `err` is (or wraps) a [`KeychainAccessRefused`].
+pub fn is_keychain_refused(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<KeychainAccessRefused>().is_some()
+}
+
+type TestKeychains =
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<dyn KeychainBackend>>>;
+
+fn test_keychains() -> &'static TestKeychains {
+    static T: std::sync::OnceLock<TestKeychains> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Test seam: use `backend` instead of the OS keychain for `registry_url`
+/// (other registries are unaffected, so parallel tests don't collide).
+/// Pass `None` to remove it. Not for production code.
+#[doc(hidden)]
+pub fn set_test_keychain(registry_url: &str, backend: Option<std::sync::Arc<dyn KeychainBackend>>) {
+    if let Ok(mut m) = test_keychains().lock() {
+        match backend {
+            Some(b) => {
+                m.insert(registry_url.to_string(), b);
             }
-        },
-        Err(keyring::Error::NoEntry) => KeychainProbe::NotFound,
-        Err(e) => {
-            debug!(error = %e, "keychain get_password failed — falling back to the secrets file");
-            KeychainProbe::Unavailable
+            None => {
+                m.remove(registry_url);
+            }
         }
     }
 }
 
+/// The keychain to use for `registry_url`: a registered test fake, else the
+/// OS keychain unless it is disabled or the platform has none.
+fn keychain_for(registry_url: &str) -> Option<std::sync::Arc<dyn KeychainBackend>> {
+    if let Ok(m) = test_keychains().lock() {
+        if let Some(b) = m.get(registry_url) {
+            return Some(b.clone());
+        }
+    }
+    if keychain_disabled() {
+        return None;
+    }
+    system_keychain()
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn system_keychain() -> Option<std::sync::Arc<dyn KeychainBackend>> {
+    Some(std::sync::Arc::new(SystemKeychain))
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn keychain_get(_registry_url: &str) -> KeychainProbe {
-    KeychainProbe::Unavailable
+fn system_keychain() -> Option<std::sync::Arc<dyn KeychainBackend>> {
+    None
+}
+
+/// Make every keychain access in this process fail instead of showing UI.
+/// Call once at process start (the runner's `main`); the guard lives for the
+/// rest of the process. A no-op off macOS.
+pub fn disable_keychain_prompts() {
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
+        static LOCK: std::sync::OnceLock<KeychainUserInteractionLock> = std::sync::OnceLock::new();
+        if let Ok(lock) = SecKeychain::disable_user_interaction() {
+            let _ = LOCK.set(lock);
+        } else {
+            warn!("could not turn off keychain prompts for this process");
+        }
+    }
+}
+
+/// The OS keychain. Reads and deletes go through `security-framework`
+/// directly on macOS (keyring cannot tell a refused read from other errors,
+/// and its delete reads the item first); writes go through `keyring`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct SystemKeychain;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl KeychainBackend for SystemKeychain {
+    fn read(&self, registry_url: &str) -> KeychainRead {
+        #[cfg(target_os = "macos")]
+        {
+            use security_framework::os::macos::passwords::find_generic_password;
+            // errSecItemNotFound, errSecInteractionNotAllowed, errSecAuthFailed,
+            // errSecUserCanceled.
+            const NOT_FOUND: i32 = -25300;
+            const REFUSED: [i32; 3] = [-25308, -25293, -128];
+            match find_generic_password(None, KEYRING_SERVICE, &keyring_account(registry_url)) {
+                Ok((password, _item)) => match String::from_utf8(password.to_owned()) {
+                    Ok(s) => KeychainRead::Found(s),
+                    Err(_) => KeychainRead::NotFound,
+                },
+                Err(e) if e.code() == NOT_FOUND => KeychainRead::NotFound,
+                Err(e) if REFUSED.contains(&e.code()) => KeychainRead::Refused,
+                Err(e) => {
+                    debug!(error = %e, "keychain read failed; falling back to the secrets file");
+                    KeychainRead::Unavailable
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let entry = match keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) {
+                Ok(e) => e,
+                Err(_) => return KeychainRead::Unavailable,
+            };
+            match entry.get_password() {
+                Ok(s) => KeychainRead::Found(s),
+                Err(keyring::Error::NoEntry) => KeychainRead::NotFound,
+                Err(_) => KeychainRead::Unavailable,
+            }
+        }
+    }
+
+    fn write(&self, registry_url: &str, blob: &str) -> bool {
+        let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) else {
+            return false;
+        };
+        match entry.set_password(blob) {
+            Ok(()) => true,
+            Err(e) => {
+                debug!(error = %e, "keychain set_password failed");
+                false
+            }
+        }
+    }
+
+    fn delete(&self, registry_url: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            // SecItemDelete: no read of the item, so no prompt for an item a
+            // differently signed build created.
+            let _ = security_framework::passwords::delete_generic_password(
+                KEYRING_SERVICE,
+                &keyring_account(registry_url),
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url))
+            {
+                let _ = entry.delete_credential();
+            }
+        }
+    }
+}
+
+fn keychain_get(registry_url: &str) -> KeychainProbe {
+    let Some(kc) = keychain_for(registry_url) else {
+        return KeychainProbe::Unavailable;
+    };
+    match kc.read(registry_url) {
+        KeychainRead::Found(json) => match serde_json::from_str::<OwnedKeychainBlob>(&json) {
+            Ok(blob) => KeychainProbe::Found(blob),
+            Err(e) => {
+                debug!(error = %e, "keychain entry present but not JSON we wrote; treating as not found");
+                KeychainProbe::NotFound
+            }
+        },
+        KeychainRead::NotFound => KeychainProbe::NotFound,
+        KeychainRead::Refused => KeychainProbe::Refused,
+        KeychainRead::Unavailable => KeychainProbe::Unavailable,
+    }
 }
 
 /// Try to write the secrets to the OS keychain. Returns Ok(true) on success,
 /// Ok(false) when the keychain isn't usable (caller should fall back to
-/// the secrets file), or Err on a programming error.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// the secrets file), or Err on a programming error. An existing item this
+/// build cannot update (a stale one from a differently signed build) is
+/// deleted and the write retried, so the new item belongs to this binary.
 fn keychain_set(registry_url: &str, access_token: &str, refresh_token: &str) -> Result<bool> {
-    if keychain_disabled() {
+    let Some(kc) = keychain_for(registry_url) else {
         return Ok(false);
-    }
-    let entry = match keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) {
-        Ok(e) => e,
-        Err(e) => {
-            debug!(error = %e, "keychain entry constructor failed; will store in the secrets file");
-            return Ok(false);
-        }
     };
     let blob = serde_json::to_string(&KeychainBlob {
         access_token,
         refresh_token,
     })
     .context("failed to serialize keychain blob")?;
-    match entry.set_password(&blob) {
-        Ok(()) => Ok(true),
-        Err(e) => {
-            debug!(error = %e, "keychain set_password failed; will store in the secrets file");
-            Ok(false)
-        }
+    if kc.write(registry_url, &blob) {
+        return Ok(true);
     }
+    kc.delete(registry_url);
+    Ok(kc.write(registry_url, &blob))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn keychain_set(_registry_url: &str, _access_token: &str, _refresh_token: &str) -> Result<bool> {
-    Ok(false)
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn keychain_delete(registry_url: &str) {
-    if keychain_disabled() {
-        return;
-    }
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) {
-        let _ = entry.delete_credential();
+    if let Some(kc) = keychain_for(registry_url) {
+        kc.delete(registry_url);
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn keychain_delete(_registry_url: &str) {}
+/// Whether reading the keychain item for `registry_url` is refused right now
+/// (a fresh probe, not the cached result). For `scenery doctor`.
+pub fn probe_keychain_refused(registry_url: &str) -> bool {
+    matches!(keychain_get(registry_url), KeychainProbe::Refused)
+}
 
 /// Secrets-store file name for a registry's tokens. Hashed, so any URL makes
 /// a safe file name.
@@ -773,6 +920,41 @@ fn memo_key(state: &AppState, registry_url: &str) -> (String, String) {
 fn forget_secrets(state: &AppState, registry_url: &str) {
     if let Ok(mut m) = secrets_memo().lock() {
         m.remove(&memo_key(state, registry_url));
+    }
+    forget_refusal(state, registry_url);
+}
+
+/// Registries whose keychain item this process was refused a read of, so the
+/// read is not repeated (every repeat risks a prompt and a loop). Cleared by
+/// a save or clear of that registry's tokens and by
+/// [`forget_keychain_refusals`] (the "new sign-in" signal).
+fn refusals() -> &'static std::sync::Mutex<std::collections::HashSet<(String, String)>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> =
+        std::sync::OnceLock::new();
+    R.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn forget_refusal(state: &AppState, registry_url: &str) {
+    if let Ok(mut r) = refusals().lock() {
+        r.remove(&memo_key(state, registry_url));
+    }
+}
+
+/// Whether this process was refused the keychain read for `registry_url`
+/// (and has not been told of a new sign-in since).
+pub fn keychain_access_refused(state: &AppState, registry_url: &str) -> bool {
+    refusals()
+        .lock()
+        .map(|r| r.contains(&memo_key(state, registry_url)))
+        .unwrap_or(false)
+}
+
+/// Forget every cached "keychain access refused", so the next read tries
+/// once more. The daemon calls this when the app or CLI signals a new sign-in
+/// (`auth/reload`).
+pub fn forget_keychain_refusals() {
+    if let Ok(mut r) = refusals().lock() {
+        r.clear();
     }
 }
 
@@ -816,18 +998,45 @@ fn secrets_get_memo(
 }
 
 /// A registry's secrets: the keychain's copy when it has one, else the
-/// secrets file's.
+/// secrets file's. When the keychain refuses the read (see
+/// [`KeychainAccessRefused`]) and the file has nothing either, that is an
+/// error, remembered for the process so it is not retried.
 fn secrets_get(state: &AppState, registry_url: &str) -> Result<Option<OwnedKeychainBlob>> {
-    if let KeychainProbe::Found(blob) = keychain_get(registry_url) {
-        return Ok(Some(blob));
+    let key = memo_key(state, registry_url);
+    let already_refused = refusals().lock().map(|r| r.contains(&key)).unwrap_or(false);
+    let mut refused = already_refused;
+    if !already_refused {
+        match keychain_get(registry_url) {
+            KeychainProbe::Found(blob) => return Ok(Some(blob)),
+            KeychainProbe::Refused => {
+                refused = true;
+                let first = refusals()
+                    .lock()
+                    .map(|mut r| r.insert(key))
+                    .unwrap_or(false);
+                if first {
+                    warn!(
+                        registry_url,
+                        "the saved sign-in in the keychain can't be read without a prompt; \
+                         treating this Mac as signed out until you sign in again"
+                    );
+                }
+            }
+            KeychainProbe::NotFound | KeychainProbe::Unavailable => {}
+        }
     }
     let json = secret_file::read(
         state.root_dir.as_std_path(),
         &token_secret_name(registry_url),
     )
     .context("failed to read auth tokens from the secrets store")?;
-    json.map(|j| serde_json::from_str(&j).context("auth tokens file is not valid JSON"))
-        .transpose()
+    match json {
+        Some(j) => Ok(Some(
+            serde_json::from_str(&j).context("auth tokens file is not valid JSON")?,
+        )),
+        None if refused => Err(KeychainAccessRefused.into()),
+        None => Ok(None),
+    }
 }
 
 /// Store a registry's secrets in the keychain, or the secrets file when the
@@ -925,8 +1134,19 @@ type SqliteAuthRow = (
 );
 
 /// Load tokens for a single registry: secrets from the keychain or secrets
-/// file, backoff state from SQLite.
+/// file, backoff state from SQLite. A keychain item this build may not read
+/// counts as not signed in (`Ok(None)`, logged once per process); callers
+/// that must tell that apart use [`load_tokens_strict`].
 pub fn load_tokens(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
+    match load_tokens_strict(state, registry_url) {
+        Err(e) if is_keychain_refused(&e) => Ok(None),
+        other => other,
+    }
+}
+
+/// [`load_tokens`], but a refused keychain read is an `Err` that
+/// [`is_keychain_refused`] recognises.
+pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
     let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
     let row_query = |with_saved_at: bool| {
         let sql = format!(
@@ -1000,8 +1220,12 @@ pub fn move_legacy_secrets(state: &AppState) -> Result<()> {
     drop(stmt);
 
     for (registry_url, access_token, refresh_token) in rows {
-        if secrets_get(state, &registry_url)?.is_none() {
-            secrets_set(state, &registry_url, &access_token, &refresh_token)?;
+        match secrets_get(state, &registry_url) {
+            Ok(None) => secrets_set(state, &registry_url, &access_token, &refresh_token)?,
+            Ok(Some(_)) => {}
+            // An item exists that this build can't read: leave it be.
+            Err(e) if is_keychain_refused(&e) => {}
+            Err(e) => return Err(e),
         }
         info!(registry_url, "moved auth tokens out of state.db");
     }
@@ -1802,6 +2026,146 @@ mod tests {
         ));
         assert!(!is_user_revoked_body(r#"{"detail":"nope"}"#));
         assert!(!is_user_revoked_body("not json"));
+    }
+
+    /// A fake OS keychain. `refuse_reads` models an item a differently
+    /// signed build created: reads and updates are refused until it is deleted.
+    struct FakeKeychain {
+        item: std::sync::Mutex<Option<String>>,
+        stale: std::sync::atomic::AtomicBool,
+        reads: std::sync::atomic::AtomicUsize,
+        deletes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeKeychain {
+        fn stale_item() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(FakeKeychain {
+                item: std::sync::Mutex::new(Some("{}".into())),
+                stale: std::sync::atomic::AtomicBool::new(true),
+                reads: Default::default(),
+                deletes: Default::default(),
+            })
+        }
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn deletes(&self) -> usize {
+            self.deletes.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn has_item(&self) -> bool {
+            self.item.lock().unwrap().is_some()
+        }
+    }
+
+    impl KeychainBackend for FakeKeychain {
+        fn read(&self, _: &str) -> KeychainRead {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.item.lock().unwrap().is_none() {
+                return KeychainRead::NotFound;
+            }
+            if self.stale.load(std::sync::atomic::Ordering::SeqCst) {
+                return KeychainRead::Refused;
+            }
+            KeychainRead::Found(self.item.lock().unwrap().clone().unwrap())
+        }
+        fn write(&self, _: &str, blob: &str) -> bool {
+            let mut item = self.item.lock().unwrap();
+            if item.is_some() && self.stale.load(std::sync::atomic::Ordering::SeqCst) {
+                return false; // cannot update an item this build does not own
+            }
+            *item = Some(blob.to_string());
+            true
+        }
+        fn delete(&self, _: &str) {
+            self.deletes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.item.lock().unwrap() = None;
+            self.stale.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn state_with_row(root: &Utf8PathBuf, url: &str) -> AppState {
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let conn = Connection::open(&state.db_path).unwrap();
+        conn.execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [url],
+        )
+        .unwrap();
+        state
+    }
+
+    /// A refused read is "not signed in" and is attempted once, not on every
+    /// tick; the strict reader still tells the two apart.
+    #[test]
+    fn refused_keychain_read_is_not_signed_in_and_is_not_retried() {
+        let url = "https://refused-read.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("refused-read");
+        let state = state_with_row(&root, url);
+
+        for _ in 0..5 {
+            assert!(load_tokens(&state, url).unwrap().is_none());
+        }
+        assert_eq!(
+            kc.reads(),
+            1,
+            "the keychain must be read once, not per tick"
+        );
+        assert!(keychain_access_refused(&state, url));
+        let err = load_tokens_strict(&state, url).err().expect("refused");
+        assert!(is_keychain_refused(&err), "{err:#}");
+        assert!(load_all_tokens(&state).unwrap().is_empty());
+        assert_eq!(kc.reads(), 1);
+
+        // A new sign-in signal clears the cached refusal: one new attempt.
+        forget_keychain_refusals();
+        assert!(load_tokens(&state, url).unwrap().is_none());
+        assert_eq!(kc.reads(), 2);
+
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Signing in over a stale unreadable item deletes it first, so the new
+    /// item belongs to this binary and reads back.
+    #[test]
+    fn save_tokens_replaces_a_stale_unreadable_item() {
+        let url = "https://stale-save.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("stale-save");
+        let state = state_with_row(&root, url);
+        assert!(load_tokens(&state, url).unwrap().is_none()); // refused, cached
+
+        save_tokens(&state, url, "new-acc", "new-ref").unwrap();
+
+        assert_eq!(kc.deletes(), 1);
+        let t = load_tokens(&state, url).unwrap().expect("signed in again");
+        assert_eq!(t.access_token, "new-acc");
+        assert!(!keychain_access_refused(&state, url));
+
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Clearing tokens deletes the item even though it cannot be read.
+    #[test]
+    fn clear_tokens_deletes_an_unreadable_item() {
+        let url = "https://stale-clear.example";
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("stale-clear");
+        let state = state_with_row(&root, url);
+        assert!(load_tokens(&state, url).unwrap().is_none());
+
+        clear_tokens(&state, url).unwrap();
+
+        assert!(!kc.has_item());
+        assert!(!keychain_access_refused(&state, url));
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `me()` maps a 403 user_revoked to the typed error, and

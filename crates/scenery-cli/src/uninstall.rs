@@ -2008,6 +2008,81 @@ mod tests {
         assert_eq!(mcp_user_id, None);
     }
 
+    /// A keychain item this build may not read: reads refused until deleted.
+    struct RefusedKeychain {
+        deleted: std::sync::atomic::AtomicBool,
+    }
+
+    impl scenery_core::auth::KeychainBackend for RefusedKeychain {
+        fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
+            if self.deleted.load(std::sync::atomic::Ordering::SeqCst) {
+                scenery_core::auth::KeychainRead::NotFound
+            } else {
+                scenery_core::auth::KeychainRead::Refused
+            }
+        }
+        fn write(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn delete(&self, _: &str) {
+            self.deleted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// `auth logout` completes when the saved sign-in can't be read: it skips
+    /// the server revoke (no network here: the URL is unroutable), clears the
+    /// local session, deletes the keychain item and exits 0.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn auth_logout_completes_when_the_keychain_item_is_unreadable() {
+        let _guard = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = temp_dir("auth-logout-refused");
+        let original = std::env::var_os("HOME");
+        std::env::set_var("HOME", &tmp);
+        let url = "https://refused-logout.example.invalid";
+        let kc = std::sync::Arc::new(RefusedKeychain {
+            deleted: std::sync::atomic::AtomicBool::new(false),
+        });
+        scenery_core::auth::set_test_keychain(url, Some(kc.clone()));
+
+        let outcome: anyhow::Result<(i32, i64, bool)> = async {
+            let state = AppState::bootstrap()?;
+            state.set_sync_state("device_id", "id-1")?;
+            rusqlite::Connection::open(&state.db_path)?.execute(
+                "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+                [url],
+            )?;
+            let code = crate::cmd_auth_logout(url, true, false).await?;
+            let rows: i64 = rusqlite::Connection::open(&state.db_path)?.query_row(
+                "SELECT COUNT(*) FROM auth_tokens WHERE registry_url = ?1",
+                [url],
+                |r| r.get(0),
+            )?;
+            Ok((
+                code,
+                rows,
+                kc.deleted.load(std::sync::atomic::Ordering::SeqCst),
+            ))
+        }
+        .await;
+
+        scenery_core::auth::set_test_keychain(url, None);
+        match original {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = fs::remove_dir_all(&tmp);
+
+        let (code, rows, item_deleted) = outcome.expect("test body should succeed");
+        assert_eq!(code, 0);
+        assert_eq!(rows, 0, "the local session row must be cleared");
+        assert!(
+            item_deleted,
+            "the unreadable keychain item must still be deleted"
+        );
+    }
+
     pub(super) fn brokered_row(
         mcp_server_id: &str,
         installation_id: &str,

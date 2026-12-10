@@ -819,9 +819,34 @@ fn signed_in_check(db: &Db) -> Check {
         );
     }
     match registry {
+        Some(r) if sign_in_unreadable(&r) => check(
+            "signed_in",
+            CheckStatus::Warn,
+            "sign-in can't be read on this Mac; sign in again",
+        ),
         Some(r) => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
     }
+}
+
+/// Whether the saved sign-in for `registry` exists but macOS won't let this
+/// build read it without a prompt (a fresh, no-UI keychain probe).
+#[cfg(not(test))]
+fn sign_in_unreadable(registry: &str) -> bool {
+    scenery_core::auth::probe_keychain_refused(registry)
+}
+
+/// Tests never touch a keychain: registries listed here read as refused.
+#[cfg(test)]
+pub(crate) static TEST_UNREADABLE_SIGN_INS: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn sign_in_unreadable(registry: &str) -> bool {
+    TEST_UNREADABLE_SIGN_INS
+        .lock()
+        .map(|v| v.iter().any(|r| r == registry))
+        .unwrap_or(false)
 }
 
 fn device_active_check(db: &Db) -> Check {

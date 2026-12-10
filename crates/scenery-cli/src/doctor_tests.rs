@@ -489,6 +489,29 @@ fn a_failed_read_is_not_the_same_as_an_absent_row() {
 }
 
 #[test]
+fn an_unreadable_sign_in_warns_in_plain_words() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    sql(
+        &state,
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://unreadable.example', '', '');",
+    );
+    TEST_UNREADABLE_SIGN_INS
+        .lock()
+        .unwrap()
+        .push("https://unreadable.example".to_string());
+
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    let c = get(&r, "signed_in");
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(c.detail, "sign-in can't be read on this Mac; sign in again");
+    assert!(c.hint.is_none());
+}
+
+#[test]
 fn a_locked_database_warns_and_never_says_signed_out() {
     use scenery_core::state::AppState;
     let tmp = tempfile::tempdir().unwrap();

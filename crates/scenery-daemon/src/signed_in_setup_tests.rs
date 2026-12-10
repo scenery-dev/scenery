@@ -307,3 +307,111 @@ fn daemon_start_records_its_version() {
         Some(scenery_core::http::RUNNER_VERSION)
     );
 }
+
+/// A keychain item this build may not read (a differently signed build made
+/// it): reads are refused until the item is deleted.
+struct StaleKeychain {
+    item: std::sync::Mutex<Option<String>>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl scenery_core::auth::KeychainBackend for StaleKeychain {
+    fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
+        use scenery_core::auth::KeychainRead;
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        match self.item.lock().unwrap().clone() {
+            None => KeychainRead::NotFound,
+            Some(s) if s == "stale" => KeychainRead::Refused,
+            Some(s) => KeychainRead::Found(s),
+        }
+    }
+    fn write(&self, _: &str, blob: &str) -> bool {
+        let mut item = self.item.lock().unwrap();
+        if item.as_deref() == Some("stale") {
+            return false;
+        }
+        *item = Some(blob.to_string());
+        true
+    }
+    fn delete(&self, _: &str) {
+        *self.item.lock().unwrap() = None;
+    }
+}
+
+/// The daemon never loops on a refused keychain read: sync does not start,
+/// the keychain is read once, and a new sign-in (`auth/reload`) tries once
+/// more and picks the fresh token up.
+#[tokio::test]
+async fn refused_keychain_read_does_not_start_sync_or_loop() {
+    let env = Signin::new().await;
+    let url = env.server.url();
+    let kc = Arc::new(StaleKeychain {
+        item: std::sync::Mutex::new(Some("stale".into())),
+        reads: Default::default(),
+    });
+    scenery_core::auth::set_test_keychain(&url, Some(kc.clone()));
+    rusqlite::Connection::open(&env.state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [&url],
+        )
+        .unwrap();
+
+    for _ in 0..3 {
+        assert!(
+            !env.controller.ensure_started().await,
+            "sync must not start"
+        );
+    }
+    assert_eq!(
+        kc.reads.load(Ordering::SeqCst),
+        1,
+        "one keychain read, not one per attempt"
+    );
+    assert_eq!(env.state.get_sync_state("device_id").unwrap(), None);
+
+    // The user signs in again: the new item replaces the stale one, and the
+    // reload signal clears the remembered refusal.
+    env.save_tokens();
+    let resp = crate::auth_dispatch::handle_reload(
+        Some(serde_json::json!(1)),
+        Arc::clone(&env.controller),
+    )
+    .await;
+    assert_eq!(resp.result.unwrap()["sync_active"], true);
+    scenery_core::auth::set_test_keychain(&url, None);
+}
+
+/// `auth/reload` alone (no save in this process) is the "try again" signal.
+#[tokio::test]
+async fn auth_reload_retries_a_refused_keychain_read_once() {
+    let env = Signin::new().await;
+    let url = env.server.url();
+    let kc = Arc::new(StaleKeychain {
+        item: std::sync::Mutex::new(Some("stale".into())),
+        reads: Default::default(),
+    });
+    scenery_core::auth::set_test_keychain(&url, Some(kc.clone()));
+    rusqlite::Connection::open(&env.state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+            [&url],
+        )
+        .unwrap();
+    assert!(!env.controller.ensure_started().await);
+    assert_eq!(kc.reads.load(Ordering::SeqCst), 1);
+
+    // The item becomes readable behind the daemon's back (re-signed elsewhere).
+    *kc.item.lock().unwrap() =
+        Some(r#"{"access_token":"tok-9","refresh_token":"ref-9"}"#.to_string());
+    let resp = crate::auth_dispatch::handle_reload(
+        Some(serde_json::json!(1)),
+        Arc::clone(&env.controller),
+    )
+    .await;
+    assert_eq!(resp.result.unwrap()["sync_active"], true);
+    assert_eq!(kc.reads.load(Ordering::SeqCst), 2);
+    scenery_core::auth::set_test_keychain(&url, None);
+}

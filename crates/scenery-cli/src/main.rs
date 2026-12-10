@@ -829,6 +829,11 @@ fn main() {
         logging::init_cli()
     };
 
+    // No runner command may ever make macOS show a keychain password prompt
+    // (a differently signed build's item would otherwise block the daemon and
+    // `auth logout` behind a modal). A read that would need UI fails instead.
+    scenery_core::auth::disable_keychain_prompts();
+
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -4625,6 +4630,11 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
         return Ok(0);
     }
     report.session_revoked = revoke_session(&state, registry_url, "family").await;
+    // `load_tokens` above reported "no tokens" for an item macOS refused to
+    // let this build read. Skipping the server-side revoke and clearing local
+    // state (including deleting the item, which needs no read) is the
+    // sign-out; say so.
+    let unreadable_sign_in = scenery_core::auth::keychain_access_refused(&state, registry_url);
     if clear_tokens(&state, registry_url).is_err() {
         report.message = format!("Could not sign out of {registry_url}.");
         print(&report)?;
@@ -4643,7 +4653,14 @@ async fn cmd_auth_logout(registry_url: &str, json: bool, shared_device: bool) ->
     let socket_path = state.socket_path();
     report.daemon_notified =
         daemon_auth_reload(socket_path.as_str()).await != DaemonReload::DaemonDown;
-    report.message = format!("Logged out from {registry_url}.");
+    report.message = if unreadable_sign_in {
+        format!(
+            "Logged out from {registry_url}. The saved sign-in could not be read on this Mac, \
+             so the server session was not revoked."
+        )
+    } else {
+        format!("Logged out from {registry_url}.")
+    };
     print(&report)?;
     Ok(0)
 }
