@@ -90,7 +90,9 @@ use sync::SyncEvent;
 use anyhow::{Context, Result};
 use scenery_core::{
     audit::{AuditBuffer, SqliteAuditBuffer},
-    auth::{load_all_tokens, load_tokens, record_refresh_failure, save_tokens, AuthClient},
+    auth::{
+        load_all_tokens, load_tokens, record_refresh_failure, save_tokens, AuthClient, StoredTokens,
+    },
     gateway_model::GatewayModelClient,
     model::ModelClient,
     ollama::OllamaClient,
@@ -268,8 +270,6 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     state.seed_block_third_party_from_sync_state();
     record_daemon_version(&state);
-    // A sign-in an earlier daemon held only in memory is gone with it.
-    scenery_core::auth::forget_unsaved_sign_in_marker(&state);
 
     // Crash reporting: the lock above proves any run marker left on disk
     // belongs to a dead daemon, so it is reported as an unclean shutdown.
@@ -1557,7 +1557,9 @@ pub fn refresh_one_tick(state: &AppState, registry_url: &str) -> Result<()> {
 /// that is known bad.
 pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Option<String>> {
     let mut current: Option<String> = None;
-    let rows = load_all_tokens(state).context("refresh_one_tick: failed to load auth_tokens")?;
+    let mut rows =
+        load_all_tokens(state).context("refresh_one_tick: failed to load auth_tokens")?;
+    use_unsaved_rotations(state, &mut rows);
 
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1607,6 +1609,7 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
                     &new_tokens.refresh_token,
                 ) {
                     Ok(()) => {
+                        unsaved_rotations().remove(&unsaved_key(state, &row.registry_url));
                         info!(
                             registry_url = %row.registry_url,
                             "refresh_one_tick: token rotated successfully"
@@ -1615,22 +1618,40 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
                             current = Some(new_tokens.access_token.clone());
                         }
                     }
-                    Err(e) => {
-                        // The keychain would not take the rotated tokens.
-                        // They are kept in memory by `save_tokens` (which
-                        // logged once and retries the save on every read),
-                        // so the daemon keeps working with them.
-                        if scenery_core::auth::is_keychain_save_failed(&e) {
-                            if is_primary {
-                                current = Some(new_tokens.access_token.clone());
-                            }
-                        } else {
+                    // The keychain would not take the rotated tokens (the old
+                    // refresh token is now spent): keep them here, keep
+                    // working with them, and retry the save every tick.
+                    Err(e) if scenery_core::auth::is_keychain_save_failed(&e) => {
+                        let held = UnsavedRotation {
+                            access_token: new_tokens.access_token.clone(),
+                            refresh_token: new_tokens.refresh_token.clone(),
+                            row_saved_at: scenery_core::auth::sign_in_saved_at(
+                                state,
+                                &row.registry_url,
+                            )
+                            .ok()
+                            .flatten(),
+                        };
+                        let first = unsaved_rotations()
+                            .insert(unsaved_key(state, &row.registry_url), held)
+                            .is_none();
+                        if first {
                             warn!(
-                                error = %e,
                                 registry_url = %row.registry_url,
-                                "refresh_one_tick: failed to save rotated token"
+                                "refresh_one_tick: could not save the rotated sign-in to the \
+                                 keychain; using it from memory and retrying the save"
                             );
                         }
+                        if is_primary {
+                            current = Some(new_tokens.access_token.clone());
+                        }
+                    }
+                    Err(e) => {
+                        warn!(
+                            error = %e,
+                            registry_url = %row.registry_url,
+                            "refresh_one_tick: failed to save rotated token"
+                        );
                     }
                 }
             }
@@ -1687,6 +1708,80 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
     }
 
     Ok(current)
+}
+
+/// Rotated tokens the keychain would not take, held by the refresh loop
+/// (and only there) until a later tick saves them. `row_saved_at` is the
+/// `auth_tokens.saved_at` when the save failed: a failed save changes no
+/// row, so a different value (or no row) means a sign-out or a newer
+/// sign-in happened since, and these tokens are dropped.
+#[derive(Clone)]
+struct UnsavedRotation {
+    access_token: String,
+    refresh_token: String,
+    row_saved_at: Option<String>,
+}
+
+type UnsavedRotations = std::collections::HashMap<(String, String), UnsavedRotation>;
+
+fn unsaved_rotations() -> std::sync::MutexGuard<'static, UnsavedRotations> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<UnsavedRotations>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn unsaved_key(state: &AppState, registry_url: &str) -> (String, String) {
+    (state.db_path.to_string(), registry_url.to_string())
+}
+
+/// Retry saving every rotation this daemon holds for `state`, and make
+/// `rows` use the held tokens (adding a row the store could not load, e.g.
+/// while the keychain is locked) so the tick refreshes and reports from
+/// them.
+fn use_unsaved_rotations(state: &AppState, rows: &mut Vec<StoredTokens>) {
+    let db = state.db_path.to_string();
+    let urls: Vec<String> = unsaved_rotations()
+        .keys()
+        .filter(|(d, _)| *d == db)
+        .map(|(_, u)| u.clone())
+        .collect();
+    for url in urls {
+        let key = unsaved_key(state, &url);
+        let Ok(row_saved_at) = scenery_core::auth::sign_in_saved_at(state, &url) else {
+            continue; // the database could not be read: try next tick
+        };
+        let Some(held) = unsaved_rotations().get(&key).cloned() else {
+            continue;
+        };
+        if row_saved_at.is_none() || row_saved_at != held.row_saved_at {
+            // Signed out, or signed in again, since: drop them.
+            unsaved_rotations().remove(&key);
+            continue;
+        }
+        if save_tokens(state, &url, &held.access_token, &held.refresh_token).is_ok() {
+            unsaved_rotations().remove(&key);
+            info!(
+                registry_url = %url,
+                "refresh_one_tick: saved the rotated sign-in to the keychain"
+            );
+        }
+        match rows.iter_mut().find(|r| r.registry_url == url) {
+            Some(r) => {
+                r.access_token = held.access_token;
+                r.refresh_token = held.refresh_token;
+            }
+            None => rows.push(StoredTokens {
+                access_token: held.access_token,
+                refresh_token: held.refresh_token,
+                registry_url: url,
+                refresh_failures: 0,
+                next_refresh_attempt_at: None,
+                last_refresh_status: None,
+            }),
+        }
+    }
 }
 
 /// Decide the next backoff window and the status label to persist for a

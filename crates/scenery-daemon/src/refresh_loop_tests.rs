@@ -477,102 +477,144 @@ fn refresh_one_tick_clears_session_on_user_revoked() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A keychain that reads fine but, once `broken`, refuses writes and deletes
-/// (the item belongs to a differently signed build).
+/// A keychain that, once `broken`, will not take a write: either the item
+/// belongs to a differently signed build (reads still work, writes and
+/// deletes are refused) or the login keychain is locked (nothing works).
 struct FlakyKeychain {
     item: std::sync::Mutex<Option<String>>,
     broken: std::sync::atomic::AtomicBool,
+    locked: bool,
+}
+
+impl FlakyKeychain {
+    fn broken(&self) -> bool {
+        self.broken.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn holds(&self, needle: &str) -> bool {
+        self.item
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.contains(needle))
+    }
 }
 
 impl scenery_core::auth::KeychainBackend for FlakyKeychain {
     fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
+        use scenery_core::auth::KeychainRead;
+        if self.locked && self.broken() {
+            return KeychainRead::Locked;
+        }
         match self.item.lock().unwrap().clone() {
-            Some(s) => scenery_core::auth::KeychainRead::Found(s),
-            None => scenery_core::auth::KeychainRead::NotFound,
+            Some(s) => KeychainRead::Found(s),
+            None => KeychainRead::NotFound,
         }
     }
     fn write(&self, _: &str, blob: &str) -> scenery_core::auth::KeychainWrite {
-        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
-            return scenery_core::auth::KeychainWrite::Refused;
+        use scenery_core::auth::KeychainWrite;
+        if self.broken() {
+            return if self.locked {
+                KeychainWrite::Locked
+            } else {
+                KeychainWrite::Refused
+            };
         }
         *self.item.lock().unwrap() = Some(blob.to_string());
-        scenery_core::auth::KeychainWrite::Stored
+        KeychainWrite::Stored
     }
     fn delete(&self, _: &str) {
-        if !self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+        if !self.broken() {
             *self.item.lock().unwrap() = None;
         }
     }
 }
 
-/// When the keychain won't take the rotated tokens the daemon keeps working
-/// with them in memory (no second refresh, nothing written to a file), and
-/// saves them on a later attempt once the keychain allows it.
+/// When the keychain won't take the rotated tokens (refused, or locked) the
+/// refresh loop keeps working with them from its own memory (no second
+/// refresh, nothing written to a file, the row unchanged) and saves them on
+/// a later tick once the keychain allows it.
+#[cfg(target_os = "macos")]
 #[test]
-fn refresh_keeps_rotated_tokens_in_memory_when_the_save_fails_and_saves_later() {
+fn refresh_keeps_rotated_tokens_when_the_save_fails_and_saves_them_later() {
     use std::sync::atomic::Ordering;
-    let root = temp_root("save-fails");
-    let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
-    let rotated_access = make_jwt_with_exp(now + 3600);
+    for locked in [false, true] {
+        let root = temp_root(if locked {
+            "save-locked"
+        } else {
+            "save-refused"
+        });
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let rotated_access = make_jwt_with_exp(now + 3600);
 
-    let mut server = Server::new();
-    let registry_url = server.url();
-    let refresh = server
-        .mock("POST", "/portal/auth/refresh")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(format!(
-            r#"{{"access_token":"{rotated_access}","refresh_token":"rotated_ref","token_type":"bearer"}}"#
-        ))
-        .expect(1)
-        .create();
-    let kc = std::sync::Arc::new(FlakyKeychain {
-        item: Default::default(),
-        broken: Default::default(),
-    });
-    scenery_core::auth::set_test_keychain(&registry_url, Some(kc.clone()));
-    save_tokens(
-        &state,
-        &registry_url,
-        &make_jwt_with_exp(now + 60),
-        "old_refresh",
-    )
-    .unwrap();
-    kc.broken.store(true, Ordering::SeqCst);
+        let mut server = Server::new();
+        let registry_url = server.url();
+        let refresh = server
+            .mock("POST", "/portal/auth/refresh")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{"access_token":"{rotated_access}","refresh_token":"rotated_ref","token_type":"bearer"}}"#
+            ))
+            .expect(1)
+            .create();
+        let kc = std::sync::Arc::new(FlakyKeychain {
+            item: Default::default(),
+            broken: Default::default(),
+            locked,
+        });
+        scenery_core::auth::set_test_keychain(&registry_url, Some(kc.clone()));
+        save_tokens(
+            &state,
+            &registry_url,
+            &make_jwt_with_exp(now + 60),
+            "old_refresh",
+        )
+        .unwrap();
+        let saved_at = scenery_core::auth::sign_in_saved_at(&state, &registry_url).unwrap();
+        // The daemon has read its sign-in before the keychain broke (the
+        // in-process memo keeps answering while it is locked).
+        load_tokens(&state, &registry_url).unwrap().unwrap();
+        kc.broken.store(true, Ordering::SeqCst);
 
-    let current = crate::refresh_tick(&state, &registry_url).unwrap();
-    assert_eq!(current.as_deref(), Some(rotated_access.as_str()));
-    // Next tick: still working from memory, no second refresh call.
-    let current = crate::refresh_tick(&state, &registry_url).unwrap();
-    assert_eq!(current.as_deref(), Some(rotated_access.as_str()));
-    let loaded = load_tokens(&state, &registry_url).unwrap().unwrap();
-    assert_eq!(loaded.refresh_token, "rotated_ref");
-    assert!(
-        !kc.item
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .contains("rotated_ref"),
-        "not saved yet"
-    );
+        for _ in 0..2 {
+            let current = crate::refresh_tick(&state, &registry_url).unwrap();
+            assert_eq!(
+                current.as_deref(),
+                Some(rotated_access.as_str()),
+                "{locked}"
+            );
+            assert!(!kc.holds("rotated_ref"), "not saved yet");
+            let secrets = scenery_core::secret_file::secrets_dir(root.as_std_path());
+            assert!(
+                std::fs::read_dir(&secrets).map_or(true, |d| !d
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with("token-"))),
+                "no secrets file"
+            );
+            assert_eq!(
+                scenery_core::auth::sign_in_saved_at(&state, &registry_url).unwrap(),
+                saved_at,
+                "a failed save changes no row"
+            );
+        }
 
-    kc.broken.store(false, Ordering::SeqCst);
-    crate::refresh_tick(&state, &registry_url).unwrap();
-    assert!(
-        kc.item
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .contains("rotated_ref"),
-        "saved on a later attempt"
-    );
-    refresh.assert();
-    scenery_core::auth::set_test_keychain(&registry_url, None);
-    let _ = std::fs::remove_dir_all(&root);
+        kc.broken.store(false, Ordering::SeqCst);
+        let current = crate::refresh_tick(&state, &registry_url).unwrap();
+        assert_eq!(current.as_deref(), Some(rotated_access.as_str()));
+        assert!(kc.holds("rotated_ref"), "saved on a later tick");
+        assert_eq!(
+            load_tokens(&state, &registry_url)
+                .unwrap()
+                .unwrap()
+                .refresh_token,
+            "rotated_ref"
+        );
+        refresh.assert();
+        scenery_core::auth::set_test_keychain(&registry_url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

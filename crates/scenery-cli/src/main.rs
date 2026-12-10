@@ -4656,8 +4656,10 @@ async fn run_auth_logout(
     };
     if (has_row || has_tokens)
         && (keychain_locked
-            || scenery_core::auth::probe_keychain_access(registry_url)
-                == scenery_core::auth::KeychainAccess::Locked)
+            || scenery_core::auth::probe_keychain_access(
+                state.root_dir.as_std_path(),
+                registry_url,
+            ) == scenery_core::auth::KeychainAccess::Locked)
     {
         return locked(report);
     }

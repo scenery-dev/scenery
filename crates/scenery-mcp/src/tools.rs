@@ -1106,7 +1106,7 @@ fn try_refresh_auth(
             Ok(new_tokens.access_token)
         }
         Err(_) => {
-            let _ = auth::clear_tokens(state, registry_url);
+            let _ = auth::clear_tokens_best_effort(state, registry_url);
             Err(auth_elicitation_prompt(registry_url))
         }
     }

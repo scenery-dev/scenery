@@ -796,15 +796,14 @@ pub(crate) fn restore_backups_check(root: &camino::Utf8Path, home: &Path) -> Che
     )
 }
 
-fn signed_in_check(db: &Db) -> Check {
-    let (Ok(revoked), Ok(registry), Ok(unsaved)) = (
+fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
+    let (Ok(revoked), Ok(registry)) = (
         db.sync_state(scenery_core::auth::USER_REVOKED_KEY),
         db.read(|c| {
             c.query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
                 r.get::<_, String>(0)
             })
         }),
-        db.sync_state(scenery_core::auth::KEYCHAIN_SAVE_PENDING_KEY),
     ) else {
         return unreadable("signed_in");
     };
@@ -820,15 +819,7 @@ fn signed_in_check(db: &Db) -> Check {
         );
     }
     match registry {
-        // The daemon holds this sign-in only in memory (the keychain would
-        // not take it); it sets the marker, never a token.
-        Some(r) if unsaved.as_deref() == Some(r.as_str()) => check(
-            "signed_in",
-            CheckStatus::Warn,
-            "the sign-in could not be saved to the keychain; it will be lost if the runner \
-             restarts",
-        ),
-        Some(r) => match sign_in_access(&r) {
+        Some(r) => match sign_in_access(root, &r) {
             KeychainAccess::Refused => check(
                 "signed_in",
                 CheckStatus::Warn,
@@ -838,6 +829,11 @@ fn signed_in_check(db: &Db) -> Check {
                 "signed_in",
                 CheckStatus::Warn,
                 "the Mac's keychain is locked; sync resumes when it is unlocked",
+            ),
+            KeychainAccess::Missing => check(
+                "signed_in",
+                CheckStatus::Warn,
+                "the sign-in is missing on this Mac; sign in again",
             ),
             KeychainAccess::Readable => {
                 check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
@@ -852,8 +848,11 @@ use scenery_core::auth::KeychainAccess;
 /// Whether the saved sign-in for `registry` can be read: a fresh, no-UI
 /// keychain probe.
 #[cfg(not(test))]
-fn sign_in_access(registry: &str) -> KeychainAccess {
-    scenery_core::auth::probe_keychain_access(registry)
+fn sign_in_access(root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
+    match root {
+        Some(root) => scenery_core::auth::probe_keychain_access(root.as_std_path(), registry),
+        None => KeychainAccess::Readable,
+    }
 }
 
 /// Tests never touch a keychain: registries listed here read as given.
@@ -862,7 +861,7 @@ pub(crate) static TEST_SIGN_IN_ACCESS: std::sync::Mutex<Vec<(String, KeychainAcc
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-fn sign_in_access(registry: &str) -> KeychainAccess {
+fn sign_in_access(_root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
     TEST_SIGN_IN_ACCESS
         .lock()
         .ok()
@@ -1044,7 +1043,7 @@ fn read_db_checks(
         _ => fail_folder(id),
     };
     DbChecks {
-        signed_in: with_db("signed_in", &signed_in_check),
+        signed_in: with_db("signed_in", &|d| signed_in_check(d, root)),
         device_active: with_db("device_active", &device_active_check),
         live_updates: with_db("live_updates", &query_sync_status),
         last_sync: with_db("last_sync", &query_last_sync_time),

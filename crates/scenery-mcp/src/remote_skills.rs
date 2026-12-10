@@ -146,7 +146,7 @@ fn refresh(state: &AppState, url: &str, refresh_token: &str) -> Refreshed {
             if auth::is_user_revoked_body(&body) {
                 let _ = auth::handle_user_revoked(state, url);
             } else {
-                let _ = auth::clear_tokens(state, url);
+                let _ = auth::clear_tokens_best_effort(state, url);
             }
             Refreshed::SignedOut
         }
