@@ -268,6 +268,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     state.seed_block_third_party_from_sync_state();
     record_daemon_version(&state);
+    // A sign-in an earlier daemon held only in memory is gone with it.
+    scenery_core::auth::forget_unsaved_sign_in_marker(&state);
 
     // Crash reporting: the lock above proves any run marker left on disk
     // belongs to a dead daemon, so it is reported as an unclean shutdown.

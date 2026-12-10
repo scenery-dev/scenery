@@ -4634,17 +4634,33 @@ async fn run_auth_logout(
     // keychain is locked) can't be revoked on the server, but it can still be
     // cleared locally; `sign_in_unreadable` is said in the message.
     let mut sign_in_unreadable = false;
+    let mut keychain_locked = false;
     let has_tokens = match load_tokens_strict(&state, registry_url) {
         Ok(t) => t.is_some(),
-        Err(e)
-            if scenery_core::auth::is_keychain_refused(&e)
-                || scenery_core::auth::is_keychain_locked(&e) =>
-        {
+        Err(e) if scenery_core::auth::is_keychain_refused(&e) => {
             sign_in_unreadable = true;
+            false
+        }
+        Err(e) if scenery_core::auth::is_keychain_locked(&e) => {
+            keychain_locked = true;
             false
         }
         Err(e) => return unreadable(report, e.context("failed to load auth tokens")),
     };
+    // A locked keychain is temporary, and the item can't be deleted while
+    // it is locked: sign out after unlocking, never half-way now. Checked
+    // before the server revoke so nothing at all changes.
+    let locked = |mut r: SignOutReport| -> Result<(i32, Option<SignOutReport>)> {
+        r.message = "The Mac's keychain is locked. Unlock it and sign out again.".to_string();
+        Ok((1, Some(r)))
+    };
+    if (has_row || has_tokens)
+        && (keychain_locked
+            || scenery_core::auth::probe_keychain_access(registry_url)
+                == scenery_core::auth::KeychainAccess::Locked)
+    {
+        return locked(report);
+    }
     // Whether the device session may be cleared: always for the legacy
     // callers, else only when another registry still holds a session.
     let clear_device = |state: &AppState| {
@@ -4664,9 +4680,14 @@ async fn run_auth_logout(
     report.session_revoked = revoke_session(&state, registry_url, "family").await;
     // With an unreadable sign-in the revoke above was skipped; clearing local
     // state (including deleting the item, which needs no read) is the sign-out.
-    if clear_tokens(&state, registry_url).is_err() {
-        report.message = format!("Could not sign out of {registry_url}.");
-        return Ok((1, Some(report)));
+    match clear_tokens(&state, registry_url) {
+        Ok(()) => {}
+        // Locked since the check above: nothing local was cleared.
+        Err(e) if scenery_core::auth::is_keychain_locked(&e) => return locked(report),
+        Err(_) => {
+            report.message = format!("Could not sign out of {registry_url}.");
+            return Ok((1, Some(report)));
+        }
     }
     report.signed_out = true;
     // M6: also clear device_id/device_uuid/mcp_user_id — otherwise a

@@ -2014,26 +2014,35 @@ mod tests {
     struct RefusedKeychain {
         deleted: std::sync::atomic::AtomicBool,
         unavailable_writes: bool,
+        /// The login keychain is locked: reads and writes say so and a
+        /// delete does nothing.
+        locked: bool,
     }
 
     impl scenery_core::auth::KeychainBackend for RefusedKeychain {
         fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
-            if self.deleted.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.locked {
+                scenery_core::auth::KeychainRead::Locked
+            } else if self.deleted.load(std::sync::atomic::Ordering::SeqCst) {
                 scenery_core::auth::KeychainRead::NotFound
             } else {
                 scenery_core::auth::KeychainRead::Refused
             }
         }
         fn write(&self, _: &str, _: &str) -> scenery_core::auth::KeychainWrite {
-            if self.unavailable_writes {
+            if self.locked {
+                scenery_core::auth::KeychainWrite::Locked
+            } else if self.unavailable_writes {
                 scenery_core::auth::KeychainWrite::Unavailable
             } else {
                 scenery_core::auth::KeychainWrite::Refused
             }
         }
         fn delete(&self, _: &str) {
-            self.deleted
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if !self.locked {
+                self.deleted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 
@@ -2088,6 +2097,7 @@ mod tests {
         let kc = std::sync::Arc::new(RefusedKeychain {
             deleted: Default::default(),
             unavailable_writes: false,
+            locked: false,
         });
         let (code, report, item_deleted, rows) =
             logout_with_keychain("auth-logout-refused", url, kc, |state| {
@@ -2116,6 +2126,38 @@ mod tests {
         );
     }
 
+    /// `auth logout` with the login keychain locked does not sign out: the
+    /// item can't be deleted until it is unlocked, so nothing local is
+    /// cleared (no half sign-out the next unlock would undo), exit 1.
+    #[tokio::test]
+    async fn auth_logout_with_a_locked_keychain_does_not_sign_out() {
+        let url = "https://locked-logout.example.invalid";
+        let kc = std::sync::Arc::new(RefusedKeychain {
+            deleted: Default::default(),
+            unavailable_writes: false,
+            locked: true,
+        });
+        let (code, report, item_deleted, rows) =
+            logout_with_keychain("auth-logout-locked", url, kc, |state| {
+                rusqlite::Connection::open(&state.db_path)?.execute(
+                    "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+                    [url],
+                )?;
+                Ok(())
+            })
+            .await;
+
+        assert_eq!(code, 1);
+        assert!(!report.signed_out);
+        assert!(!report.session_revoked);
+        assert_eq!(
+            report.message,
+            "The Mac's keychain is locked. Unlock it and sign out again."
+        );
+        assert_eq!(rows, 1, "the local session row must stay");
+        assert!(!item_deleted);
+    }
+
     /// When the tokens load (here from the secrets file, the keychain item
     /// being unreadable) the revoke runs and the normal message is printed.
     #[tokio::test]
@@ -2133,6 +2175,7 @@ mod tests {
         let kc = std::sync::Arc::new(RefusedKeychain {
             deleted: Default::default(),
             unavailable_writes: true,
+            locked: false,
         });
         let url_for_save = url.clone();
         let (code, report, _deleted, rows) =

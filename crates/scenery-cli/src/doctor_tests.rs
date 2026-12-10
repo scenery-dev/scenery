@@ -533,6 +533,35 @@ fn a_locked_keychain_warns_without_asking_to_sign_in_again() {
     assert!(c.hint.is_none());
 }
 
+/// The daemon holds the sign-in only in memory (the keychain would not take
+/// it) and says so through `sync_state`; the doctor warns that it is lost on
+/// a restart.
+#[test]
+fn a_sign_in_held_only_in_memory_warns() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    sql(
+        &state,
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://pending.example', '', '');",
+    );
+    state
+        .set_sync_state(
+            scenery_core::auth::KEYCHAIN_SAVE_PENDING_KEY,
+            "https://pending.example",
+        )
+        .unwrap();
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    let c = get(&r, "signed_in");
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(
+        c.detail,
+        "the sign-in could not be saved to the keychain; it will be lost if the runner restarts"
+    );
+}
+
 #[test]
 fn a_locked_database_warns_and_never_says_signed_out() {
     use scenery_core::state::AppState;

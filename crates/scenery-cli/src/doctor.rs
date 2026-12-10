@@ -797,13 +797,14 @@ pub(crate) fn restore_backups_check(root: &camino::Utf8Path, home: &Path) -> Che
 }
 
 fn signed_in_check(db: &Db) -> Check {
-    let (Ok(revoked), Ok(registry)) = (
+    let (Ok(revoked), Ok(registry), Ok(unsaved)) = (
         db.sync_state(scenery_core::auth::USER_REVOKED_KEY),
         db.read(|c| {
             c.query_row("SELECT registry_url FROM auth_tokens LIMIT 1", [], |r| {
                 r.get::<_, String>(0)
             })
         }),
+        db.sync_state(scenery_core::auth::KEYCHAIN_SAVE_PENDING_KEY),
     ) else {
         return unreadable("signed_in");
     };
@@ -819,6 +820,14 @@ fn signed_in_check(db: &Db) -> Check {
         );
     }
     match registry {
+        // The daemon holds this sign-in only in memory (the keychain would
+        // not take it); it sets the marker, never a token.
+        Some(r) if unsaved.as_deref() == Some(r.as_str()) => check(
+            "signed_in",
+            CheckStatus::Warn,
+            "the sign-in could not be saved to the keychain; it will be lost if the runner \
+             restarts",
+        ),
         Some(r) => match sign_in_access(&r) {
             KeychainAccess::Refused => check(
                 "signed_in",

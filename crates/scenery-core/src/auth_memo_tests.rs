@@ -19,11 +19,7 @@ fn access(st: &AppState) -> String {
 /// What another process (`scenery auth pair`) does: new secrets plus a row
 /// whose `saved_at` moves on.
 fn external_save(st: &AppState, access: &str, saved_at: &str) {
-    let blob = serde_json::to_string(&KeychainBlob {
-        access_token: access,
-        refresh_token: "r",
-    })
-    .unwrap();
+    let blob = serde_json::to_string(&OwnedKeychainBlob::new(access, "r")).unwrap();
     secret_file::write(st.root_dir.as_std_path(), &token_secret_name(URL), &blob).unwrap();
     Connection::open(&st.db_path)
         .unwrap()
@@ -41,11 +37,7 @@ fn repeated_loads_are_served_from_the_memo() {
     assert_eq!(access(&st), "a1");
     // Change the stored secret behind the memo's back WITHOUT touching the
     // row: the memo answers (this is the read it saves).
-    let blob = serde_json::to_string(&KeychainBlob {
-        access_token: "sneaky",
-        refresh_token: "r",
-    })
-    .unwrap();
+    let blob = serde_json::to_string(&OwnedKeychainBlob::new("sneaky", "r")).unwrap();
     secret_file::write(st.root_dir.as_std_path(), &token_secret_name(URL), &blob).unwrap();
     assert_eq!(access(&st), "a1");
 }

@@ -145,9 +145,11 @@ impl AppState {
             return;
         }
         match crate::auth::move_legacy_secrets(self) {
-            Ok(()) => {
+            Ok(true) => {
                 let _ = self.set_sync_state(LEGACY_SECRETS_MOVED_SYNC_STATE_KEY, "1");
             }
+            // Logged (once per process) by `move_legacy_secrets`.
+            Ok(false) => {}
             Err(e) => tracing::warn!(
                 error = %e,
                 "could not move secrets out of state.db yet; will retry on next start"
