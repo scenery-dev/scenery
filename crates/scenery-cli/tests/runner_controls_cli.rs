@@ -230,7 +230,11 @@ fn logout_of_the_only_registry_clears_the_device_session() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["signed_out"], true);
     assert!(registries(&home).is_empty());
-    assert_eq!(device_state(&home), vec![None, None, None]);
+    // device_id and the cached identity go; the Mac's stable device_uuid stays.
+    assert_eq!(
+        device_state(&home),
+        vec![None, Some("uuid-1".to_string()), None]
+    );
 }
 
 #[test]

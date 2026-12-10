@@ -1948,8 +1948,8 @@ mod tests {
 
     // ── M6: auth logout clears device/session state ─────────────────────────
 
-    /// Regression for M6: `auth logout` must clear `device_id`/
-    /// `device_uuid`/`mcp_user_id`, or a different user logging in
+    /// Regression for M6: `auth logout` must clear `device_id` and
+    /// `mcp_user_id` (but keep the stable `device_uuid`), or a different user logging in
     /// afterward would have their valid MCP access token rejected as a
     /// stale `sub_mismatch` against this user's binding (the daemon-level
     /// half of this is covered by
@@ -2000,7 +2000,11 @@ mod tests {
 
         let (device_id, device_uuid, mcp_user_id) = outcome.expect("test body should succeed");
         assert_eq!(device_id, None);
-        assert_eq!(device_uuid, None);
+        assert_eq!(
+            device_uuid.as_deref(),
+            Some("uuid-1"),
+            "a plain sign-out keeps the stable device uuid"
+        );
         assert_eq!(mcp_user_id, None);
     }
 

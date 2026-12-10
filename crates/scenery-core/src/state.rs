@@ -464,9 +464,12 @@ impl AppState {
             .context("failed to delete the local MCP key")
     }
 
-    /// Clear this daemon's device/user session identity: `device_id`,
-    /// `device_uuid`, the cached sign-in identity and [`MCP_USER_ID_SYNC_STATE_KEY`] (the local MCP HTTP
-    /// resource server's cached bound-user-id).
+    /// Clear this daemon's device/user session: `device_id`, the cached
+    /// sign-in identity and [`MCP_USER_ID_SYNC_STATE_KEY`] (the local MCP HTTP
+    /// resource server's cached bound-user-id). Keeps `device_uuid`, the
+    /// Mac's stable identity the backend matches on, so signing in again
+    /// reconnects to the same device row; see
+    /// [`AppState::discard_device_identity`] for revocation.
     ///
     /// M6: called by both `scenery auth logout` and
     /// [`AppState::mark_device_revoked`]. Without clearing `mcp_user_id` too,
@@ -477,7 +480,6 @@ impl AppState {
     /// is a no-op, never an error.
     pub fn clear_device_session(&self) -> Result<()> {
         self.delete_sync_state("device_id")?;
-        self.delete_sync_state("device_uuid")?;
         self.delete_sync_state(MCP_USER_ID_SYNC_STATE_KEY)?;
         self.delete_sync_state(crate::auth::ACCOUNT_IDENTITY_KEY)?;
         // The previous org's cached answers must not outlive the sign-in
@@ -485,6 +487,15 @@ impl AppState {
         self.delete_sync_state(AUTO_MANAGE_POLICY_KEY)?;
         self.delete_sync_state(DISCOVERIES_UPLOAD_MEMO_KEY)?;
         Ok(())
+    }
+
+    /// [`AppState::clear_device_session`] plus the stable `device_uuid`. Only
+    /// for REVOKED devices/users: the backend matches a device on
+    /// `(user, device_uuid)`, so discarding it is what makes the next
+    /// pairing a brand-new device (revocation-model-decisions).
+    pub fn discard_device_identity(&self) -> Result<()> {
+        self.clear_device_session()?;
+        self.delete_sync_state("device_uuid")
     }
 
     /// Record that the backend revoked THIS device (device-revocation-v2):
@@ -509,7 +520,7 @@ impl AppState {
     /// a revoked device/user must not leave a stale bound-user-id behind
     /// that a subsequent re-pair as a *different* user could collide with.
     pub fn mark_device_revoked(&self) -> Result<()> {
-        self.clear_device_session()?;
+        self.discard_device_identity()?;
         self.set_sync_state("device_revoked_at", &crate::timefmt::now_rfc3339())?;
         Ok(())
     }
@@ -1883,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_device_session_clears_all_three_keys_and_is_idempotent() {
+    fn clear_device_session_keeps_device_uuid_and_is_idempotent() {
         let root = temp_root("clear-device-session");
         let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
 
@@ -1898,15 +1909,34 @@ mod tests {
         state.clear_device_session().expect("clear session");
 
         assert_eq!(state.get_sync_state("device_id").unwrap(), None);
-        assert_eq!(state.get_sync_state("device_uuid").unwrap(), None);
+        assert_eq!(
+            state.get_sync_state("device_uuid").unwrap().as_deref(),
+            Some("uuid-1"),
+            "a plain sign-out keeps the Mac's stable device identity"
+        );
         assert_eq!(
             state.get_sync_state(MCP_USER_ID_SYNC_STATE_KEY).unwrap(),
             None
         );
 
-        // Idempotent — clearing an already-clear session must not error.
+        // Idempotent: clearing an already-clear session must not error.
         state.clear_device_session().expect("clear again (no-op)");
 
+        cleanup(&root);
+    }
+
+    #[test]
+    fn discard_device_identity_also_drops_device_uuid() {
+        let root = temp_root("discard-device-identity");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        state.set_sync_state("device_id", "id-1").unwrap();
+        state.set_sync_state("device_uuid", "uuid-1").unwrap();
+
+        state.discard_device_identity().expect("discard");
+
+        assert_eq!(state.get_sync_state("device_id").unwrap(), None);
+        assert_eq!(state.get_sync_state("device_uuid").unwrap(), None);
+        state.discard_device_identity().expect("again (no-op)");
         cleanup(&root);
     }
 

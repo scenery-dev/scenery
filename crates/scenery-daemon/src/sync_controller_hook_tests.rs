@@ -757,6 +757,42 @@ async fn register_device_errors_when_the_call_fails_and_nothing_is_cached() {
     );
 }
 
+/// Sign out, then sign in again on the same Mac: the daemon's registration
+/// must send the SAME `device_uuid` (the backend matches on user + uuid), so
+/// the portal keeps one device row instead of listing a second one.
+#[tokio::test]
+async fn sign_out_then_sign_in_registers_with_the_same_device_uuid() {
+    let _guard = KeychainOff::enable();
+    let (state, _tmp) = bootstrap_state();
+    state.set_sync_state("device_uuid", "uuid-stable").unwrap();
+    state.set_sync_state("device_id", "dev-1").unwrap();
+
+    state.clear_device_session().unwrap(); // what Sign out runs
+
+    let mut server = mockito::Server::new_async().await;
+    let registry_url = server.url();
+    let mock = server
+        .mock("POST", "/api/devices/register")
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({ "device_uuid": "uuid-stable" }),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"device_id":"dev-1"}"#)
+        .expect(1)
+        .create_async()
+        .await;
+
+    crate::register_device(&registry_url, "tok", Arc::clone(&state))
+        .await
+        .expect("register_device");
+    mock.assert_async().await;
+    assert_eq!(
+        state.get_sync_state("device_uuid").unwrap().as_deref(),
+        Some("uuid-stable")
+    );
+}
+
 // ── device revocation (device-revocation-v2) ────────────────────────────────
 
 /// A 403 `{"code": "device_revoked"}` from `POST /devices/register` must

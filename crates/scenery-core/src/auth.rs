@@ -99,7 +99,7 @@ pub fn is_user_revoked_error(err: &anyhow::Error) -> bool {
 pub fn handle_user_revoked(state: &AppState, registry_url: &str) -> Result<bool> {
     let first = state.get_sync_state(USER_REVOKED_KEY)?.is_none();
     clear_tokens(state, registry_url)?;
-    state.clear_device_session()?;
+    state.discard_device_identity()?;
     if first {
         state.set_sync_state(USER_REVOKED_KEY, &crate::timefmt::now_rfc3339())?;
     }
@@ -1819,12 +1819,18 @@ mod tests {
             .with_body(r#"{"detail":{"code":"user_revoked"}}"#)
             .create();
         save_tokens(&state, &url, "acc", "ref").unwrap();
+        state.set_sync_state("device_uuid", "uuid-1").unwrap();
 
         let err = AuthClient::new(&url).me("acc").unwrap_err();
         assert!(is_user_revoked_error(&err));
 
         assert!(handle_user_revoked(&state, &url).unwrap(), "first call");
         assert!(!handle_user_revoked(&state, &url).unwrap(), "second call");
+        assert_eq!(
+            state.get_sync_state("device_uuid").unwrap(),
+            None,
+            "a revoked user discards the device identity so re-pairing is a new device"
+        );
         assert!(load_tokens(&state, &url).unwrap().is_none());
         assert!(state.get_sync_state(USER_REVOKED_KEY).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&root);
