@@ -349,6 +349,101 @@ async fn differing_copies_hold_the_canonical_copy_too() {
     assert!(!fs::symlink_metadata(&c).unwrap().file_type().is_symlink());
 }
 
+/// One discovery tick as the daemon runs it: note local holds, then act.
+async fn tick(env: &mut Env, paths: &[&Path]) -> (TickSummary, Vec<DiscoveryItem>) {
+    let items = env.scan();
+    note_local_holds(&env.state, &items);
+    let s = process_response(
+        &env.ctx(true),
+        response(paths.iter().map(|p| directive(p, "manage")).collect()),
+        &items,
+    )
+    .await;
+    (s, items)
+}
+
+fn differing_pair(env: &Env) -> (PathBuf, PathBuf) {
+    let a = env.user_skill(&env.agents(), "notes");
+    let c = env.user_skill(&env.claude(), "notes");
+    fs::write(
+        c.join("SKILL.md"),
+        "---\nname: notes\ndescription: other\n---\nDIFFERENT\n",
+    )
+    .unwrap();
+    (a, c)
+}
+
+fn held_rows(env: &Env) -> usize {
+    attention_list(&env.state)
+        .iter()
+        .filter(|r| r.status == "held")
+        .count()
+}
+
+#[tokio::test]
+async fn an_unresolved_pair_stays_held_on_the_second_tick() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 0);
+    tick(&mut env, &[&a, &c]).await;
+    tick(&mut env, &[&a, &c]).await;
+    m.assert();
+    assert_eq!(held_rows(&env), 2);
+}
+
+#[tokio::test]
+async fn deleting_the_stray_copy_releases_the_hold() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    env.seed_registry_version("notes", "0.1.0");
+    tick(&mut env, &[&a, &c]).await;
+    assert_eq!(held_rows(&env), 2);
+
+    fs::remove_dir_all(&c).unwrap();
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
+    let (s, _) = tick(&mut env, &[&a]).await;
+    m.assert();
+    assert_eq!(s.managed, 1, "{s:?}");
+    assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
+}
+
+#[tokio::test]
+async fn deleting_the_canonical_copy_releases_the_hold() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    env.seed_registry_version("notes", "0.1.0");
+    tick(&mut env, &[&a, &c]).await;
+    assert_eq!(held_rows(&env), 2);
+
+    fs::remove_dir_all(&a).unwrap();
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
+    let (s, _) = tick(&mut env, &[&c]).await;
+    m.assert();
+    assert_eq!(s.managed, 1, "{s:?}");
+    assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
+}
+
+#[tokio::test]
+async fn making_the_copies_identical_releases_the_hold() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    env.seed_registry_version("notes", "0.1.0");
+    tick(&mut env, &[&a, &c]).await;
+    assert_eq!(held_rows(&env), 2);
+
+    fs::copy(a.join("SKILL.md"), c.join("SKILL.md")).unwrap();
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 1);
+    let (s, _) = tick(&mut env, &[&a, &c]).await;
+    m.assert();
+    assert_eq!(s.managed, 1, "{s:?}");
+    // The canonical copy is acted on; only the stray one stays held, as before.
+    let att = attention_list(&env.state);
+    assert!(
+        att.iter().all(|r| Path::new(&r.source_path) != a),
+        "{att:?}"
+    );
+}
+
 /// Byte-identical copies are not a conflict: the canonical one is converted
 /// as before and the stray one is held.
 #[tokio::test]

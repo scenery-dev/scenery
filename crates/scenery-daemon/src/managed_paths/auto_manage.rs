@@ -542,6 +542,26 @@ fn record_skip(state: &AppState, item: &DiscoveryItem, hash: &str, reason: Optio
 /// held/blocked/failed rows whose skill is gone from disk. A held skill must
 /// never be silent.
 pub fn note_local_holds(state: &AppState, items: &[DiscoveryItem]) {
+    // A `slug_collision` hold ends when the scan no longer holds the item for
+    // it (the user deleted a copy or made the two identical): drop the row now,
+    // so the skill is acted on this tick instead of waiting out the terminal
+    // retry window. Other hold reasons are left to their own rules.
+    for item in items.iter().filter(|i| i.kind == "skill") {
+        let still_colliding = item
+            .local
+            .as_ref()
+            .is_some_and(|l| l.treatment == Treatment::Hold("slug_collision".into()));
+        if !still_colliding {
+            if let Ok(conn) = open(state) {
+                let _ = conn.execute(
+                    "DELETE FROM auto_manage_attempts \
+                     WHERE slug = ?1 AND source_path = ?2 \
+                       AND status = 'held' AND reason = 'slug_collision'",
+                    [&item.slug, &item.source_path],
+                );
+            }
+        }
+    }
     for item in items.iter().filter(|i| i.kind == "skill") {
         if let Some(local) = &item.local {
             if let Treatment::Hold(reason) = &local.treatment {
