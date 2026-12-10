@@ -401,6 +401,47 @@ async fn first_tick_hands_over_when_nothing_is_discoverable() {
     }
 }
 
+/// A policy cached by a previous sign-in ("off") is forgotten with the
+/// identity, so the next sign-in's first tick fetches the policy and hands over.
+#[tokio::test]
+async fn a_stale_off_policy_from_a_previous_sign_in_does_not_block_first_tick_handover() {
+    let mut env = Env::new().await;
+    scenery_core::auth::save_tokens(&env.state, &env.url(), "tok", "refresh").unwrap();
+    env.state.set_sync_state("device_id", "dev-1").unwrap();
+    for slug in ["a", "b"] {
+        env.free_mode(slug, plain);
+        env.seed_registry_version(slug, "1.0.0");
+    }
+    env.policy(false);
+    scenery_core::auth::forget_identity(&env.state).unwrap();
+    let post = env
+        .server
+        .mock("POST", "/portal/managed-paths/discoveries")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            serde_json::json!({
+                "accepted": [], "deduped": [], "directives": [],
+                "policy": {"auto_manage_skills": true, "auto_submit_mcp": true}
+            })
+            .to_string(),
+        )
+        .expect(1)
+        .create();
+    let reg = env.register(false).expect(2).create();
+
+    let client = reqwest::Client::new();
+    crate::managed_paths::discoveries::run_once_with(Arc::clone(&env.state), env.url(), &client)
+        .await
+        .unwrap();
+
+    post.assert();
+    reg.assert();
+    for slug in ["a", "b"] {
+        assert_eq!(env.row(slug).state, "synced", "{slug}");
+    }
+}
+
 /// No free-mode rows and nothing discoverable: no network call at all.
 #[tokio::test]
 async fn a_tick_with_nothing_to_do_makes_no_network_call() {

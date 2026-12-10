@@ -480,6 +480,10 @@ impl AppState {
         self.delete_sync_state("device_uuid")?;
         self.delete_sync_state(MCP_USER_ID_SYNC_STATE_KEY)?;
         self.delete_sync_state(crate::auth::ACCOUNT_IDENTITY_KEY)?;
+        // The previous org's cached answers must not outlive the sign-in
+        // (see `auth::forget_identity`, which does the same on sign-in).
+        self.delete_sync_state(AUTO_MANAGE_POLICY_KEY)?;
+        self.delete_sync_state(DISCOVERIES_UPLOAD_MEMO_KEY)?;
         Ok(())
     }
 
@@ -791,6 +795,11 @@ pub type PendingProvenance = (String, Option<String>, Option<String>);
 
 /// `sync_state` key holding the last policy a discovery upload returned.
 pub const AUTO_MANAGE_POLICY_KEY: &str = "auto_manage_policy";
+
+/// `sync_state` key holding the discoveries unchanged-upload memo (owned by
+/// the daemon's `discoveries` module; named here so sign-in/sign-out can
+/// forget it).
+pub const DISCOVERIES_UPLOAD_MEMO_KEY: &str = "discoveries_upload_memo";
 
 /// The org's auto-manage switches, as delivered with a discovery upload
 /// response. Both default to `true` on the backend; a field missing from a

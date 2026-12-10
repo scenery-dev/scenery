@@ -153,9 +153,15 @@ pub fn remember_identity(state: &AppState, registry_url: &str, user: &UserInfo) 
     state.set_sync_state(ACCOUNT_IDENTITY_KEY, &value.to_string())
 }
 
-/// Drop the cached sign-in identity.
+/// Drop the cached sign-in identity, and with it everything cached about the
+/// previous identity's org: the auto-manage policy and the discoveries
+/// upload memo. Runs on every sign-in ([`refresh_identity`] and the CLI
+/// fallback) and on logout, so a new sign-in (possibly another org) never
+/// trusts the old org's policy or skips an upload on the old memo.
 pub fn forget_identity(state: &AppState) -> Result<()> {
-    state.delete_sync_state(ACCOUNT_IDENTITY_KEY)
+    state.delete_sync_state(ACCOUNT_IDENTITY_KEY)?;
+    state.delete_sync_state(crate::state::AUTO_MANAGE_POLICY_KEY)?;
+    state.delete_sync_state(crate::state::DISCOVERIES_UPLOAD_MEMO_KEY)
 }
 
 /// Best effort, right after a sign-in saved `access_token` for
@@ -1511,8 +1517,41 @@ mod tests {
         assert_eq!(v["registry_url"], "https://r.example");
         assert_eq!(v["email"], "a@b.c");
         assert_eq!(v["org_name"], "Acme");
+        state
+            .cache_auto_manage_policy(&crate::state::AutoManagePolicy {
+                auto_manage_skills: false,
+                auto_submit_mcp: true,
+            })
+            .unwrap();
         state.clear_device_session().unwrap();
         assert_eq!(state.get_sync_state(ACCOUNT_IDENTITY_KEY).unwrap(), None);
+        assert!(state.cached_auto_manage_policy().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn forget_identity_clears_the_cached_policy_and_upload_memo() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("forget-policy");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        state
+            .cache_auto_manage_policy(&crate::state::AutoManagePolicy {
+                auto_manage_skills: false,
+                auto_submit_mcp: true,
+            })
+            .unwrap();
+        state
+            .set_sync_state(crate::state::DISCOVERIES_UPLOAD_MEMO_KEY, "{}")
+            .unwrap();
+        assert!(state.cached_auto_manage_policy().is_some());
+        forget_identity(&state).unwrap();
+        assert!(state.cached_auto_manage_policy().is_none());
+        assert_eq!(
+            state
+                .get_sync_state(crate::state::DISCOVERIES_UPLOAD_MEMO_KEY)
+                .unwrap(),
+            None
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -417,7 +417,7 @@ pub async fn run_once_with(
 // ── Upload memo (skip unchanged uploads) ─────────────────────────────────────
 
 /// `sync_state` key holding the [`UploadMemo`] JSON.
-pub const UPLOAD_MEMO_KEY: &str = "discoveries_upload_memo";
+pub const UPLOAD_MEMO_KEY: &str = scenery_core::state::DISCOVERIES_UPLOAD_MEMO_KEY;
 const ENV_REFRESH: &str = "SCENERY_DISCOVERIES_REFRESH_SECS";
 const DEFAULT_REFRESH_SECS: i64 = 3600;
 
