@@ -819,28 +819,31 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
         );
     }
     match registry {
-        Some(r) => match crate::status::sign_in_label(sign_in_access(root, &r)) {
-            "unreadable" => check(
+        Some(r) => match crate::status::SignIn::from_access(sign_in_access(root, &r)) {
+            SignIn::Unreadable => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "sign-in can't be read on this Mac; sign in again",
             ),
-            "locked" => check(
+            SignIn::Locked => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "the Mac's keychain is locked; sync resumes when it is unlocked",
             ),
-            "missing" => check(
+            SignIn::Missing => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "the sign-in is missing on this Mac; sign in again",
             ),
-            _ => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
+            SignIn::Ok | SignIn::None => {
+                check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
+            }
         },
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
     }
 }
 
+use crate::status::SignIn;
 use scenery_core::auth::KeychainAccess;
 
 /// Whether the saved sign-in for `registry` can be read: a fresh, no-UI

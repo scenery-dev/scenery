@@ -409,7 +409,7 @@ fn status_text_has_one_line_per_field() {
     run_to(&StatusArgs { json: false }, &f.env, &mut out).unwrap();
     let t = String::from_utf8(out).unwrap();
     assert!(t.starts_with("presence: none\n"), "{t}");
-    assert_eq!(t.lines().count(), 14, "{t}");
+    assert_eq!(t.lines().count(), 15, "{t}");
 }
 
 #[test]
@@ -491,4 +491,18 @@ fn status_reports_ok_and_none_sign_in() {
         serde_json::to_value(collect(&f.env)).unwrap()["sign_in"],
         "none"
     );
+}
+
+/// A row whose registry could not be read is not probed and reads `ok`.
+#[test]
+fn a_row_with_no_readable_registry_reads_ok_without_a_probe() {
+    use scenery_core::auth::KeychainAccess;
+    let never = |_: &str| -> KeychainAccess { panic!("probed") };
+    assert_eq!(classify_sign_in(true, None, never), SignIn::Ok);
+    assert_eq!(classify_sign_in(false, None, never), SignIn::None);
+    assert_eq!(
+        classify_sign_in(true, Some("r"), |_| KeychainAccess::Refused),
+        SignIn::Unreadable
+    );
+    assert_eq!(SignIn::Locked.as_str(), "locked");
 }

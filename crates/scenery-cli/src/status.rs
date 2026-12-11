@@ -1,7 +1,10 @@
 //! `scenery status [--json]`: a read-only snapshot of Scenery on this Mac for
 //! the Scenery Mac app. It creates no file or folder (no `state.db`, no
-//! `-wal`/`-shm`, no log, no lock), makes no network call, never touches the
-//! keychain, starts nothing and works with the data folder missing.
+//! `-wal`/`-shm`, no log, no lock), makes no network call, starts nothing and
+//! works with the data folder missing. Its only keychain access is the same
+//! fresh, no-UI probe `scenery doctor` makes (and only when an `auth_tokens`
+//! row exists); `main` has already turned keychain prompts off for the
+//! process, so the probe fails instead of ever showing a password dialog.
 //! `state.db` is opened only if it exists, read-only with a 100 ms busy
 //! timeout (immutable only when no `-wal` file exists), inside one read
 //! transaction. A value that cannot be read is null or 0; `signed_in` is then
@@ -10,7 +13,8 @@
 //!
 //! ```json
 //! {"schema": 1, "command": "status", "presence": "none|free_mode|full_runner",
-//!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing", "user": null, "org": null, "registry": null,
+//!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing",
+//!  "user": null, "org": null, "registry": null,
 //!  "daemon_running": false, "install_kind": "pkg|brew|user_agent" | null,
 //!  "mdm_managed": false, "managed": {"skills": 0, "plugins": 0, "mcp": 0},
 //!  "last_sync": null, "backup_location": null, "daemon_version": null}
@@ -65,7 +69,7 @@ pub(crate) struct StatusReport {
     pub signed_in: bool,
     /// `ok`, `none`, `unreadable`, `locked` or `missing`; the same
     /// classification as `scenery doctor`'s `signed_in` check.
-    pub sign_in: &'static str,
+    pub sign_in: SignIn,
     pub user: Option<String>,
     pub org: Option<String>,
     pub registry: Option<String>,
@@ -133,14 +137,60 @@ pub(crate) fn run_to(
     Ok(0)
 }
 
-/// The one classification of a keychain probe, shared with `scenery doctor`.
-pub(crate) fn sign_in_label(a: scenery_core::auth::KeychainAccess) -> &'static str {
-    use scenery_core::auth::KeychainAccess as K;
-    match a {
-        K::Readable => "ok",
-        K::Refused => "unreadable",
-        K::Locked => "locked",
-        K::Missing => "missing",
+/// How the saved sign-in reads on this Mac. The one classification of a
+/// keychain probe, shared with `scenery doctor`, so the two cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SignIn {
+    Ok,
+    None,
+    Unreadable,
+    Locked,
+    Missing,
+}
+
+impl SignIn {
+    pub(crate) fn from_access(a: scenery_core::auth::KeychainAccess) -> Self {
+        use scenery_core::auth::KeychainAccess as K;
+        match a {
+            K::Readable => Self::Ok,
+            K::Refused => Self::Unreadable,
+            K::Locked => Self::Locked,
+            K::Missing => Self::Missing,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::None => "none",
+            Self::Unreadable => "unreadable",
+            Self::Locked => "locked",
+            Self::Missing => "missing",
+        }
+    }
+
+    /// `signed_in` is true only for `ok` and `locked`.
+    pub(crate) fn signed_in(self) -> bool {
+        matches!(self, Self::Ok | Self::Locked)
+    }
+}
+
+/// `has_row`: an `auth_tokens` row exists (or, when `state.db` cannot be
+/// read, presence says a full runner). `registry` is that row's URL. A row
+/// whose registry could not be read is not probed and reads `ok`: it is
+/// signed in as far as anything can tell, and a failed read must never claim
+/// a problem (or a sign-out) it has not seen. `probe` is only called with a
+/// registry.
+fn classify_sign_in(
+    has_row: bool,
+    registry: Option<&str>,
+    probe: impl FnOnce(&str) -> scenery_core::auth::KeychainAccess,
+) -> SignIn {
+    match (has_row, registry) {
+        (false, _) => SignIn::None,
+        (true, Some(r)) => SignIn::from_access(probe(r)),
+        (true, None) => SignIn::Ok,
     }
 }
 
@@ -177,14 +227,10 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
     // The sign-in needs its `auth_tokens` row and a readable keychain item.
     // Same probe and labels as doctor, so the two cannot disagree.
-    let sign_in = if !has_row {
-        "none"
-    } else if let Some(r) = &auth_registry {
-        sign_in_label(crate::doctor::sign_in_access(Some(&env.root), r))
-    } else {
-        "ok"
-    };
-    let signed_in = matches!(sign_in, "ok" | "locked");
+    let sign_in = classify_sign_in(has_row, auth_registry.as_deref(), |r| {
+        crate::doctor::sign_in_access(Some(&env.root), r)
+    });
+    let signed_in = sign_in.signed_in();
     let (mut user, mut org) = (None, None);
     if signed_in {
         let identity = db
@@ -393,11 +439,12 @@ fn summary(r: &StatusReport) -> String {
     let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".to_string());
     let yn = |b: bool| if b { "yes" } else { "no" };
     let mut text = format!(
-        "presence: {}\nsigned in: {}\nuser: {}\norg: {}\nregistry: {}\ndaemon running: {}\n\
+        "presence: {}\nsigned in: {}\nsign-in state: {}\nuser: {}\norg: {}\nregistry: {}\ndaemon running: {}\n\
          install kind: {}\nmanaged by IT (MDM): {}\nmanaged skills: {}\nmanaged plugins: {}\n\
          managed MCP servers: {}\nlast sync: {}\nbackups: {}\ndaemon version: {}\n",
         r.presence,
         yn(r.signed_in),
+        r.sign_in.as_str(),
         opt(&r.user),
         opt(&r.org),
         opt(&r.registry),
