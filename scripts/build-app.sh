@@ -3,6 +3,14 @@
 # Builds the runner (`scenery`, the bundled helper) and the SwiftUI app
 # (apps/macos), assembles the bundle by hand (no Xcode), ad-hoc signs the
 # helper and then the bundle, and verifies the signature. arm64 only for now.
+# Optional Developer ID signing and notarization (all env, no secrets in repo):
+#   SCENERY_APP_SIGN_ID       codesign identity (hash or "Developer ID Application: ...").
+#                             Signs helper, app (hardened runtime, timestamp) and dmg.
+#   SCENERY_NOTARY_KEY        path to the App Store Connect API key (.p8)
+#   SCENERY_NOTARY_KEY_ID     its key id
+#   SCENERY_NOTARY_ISSUER     its issuer id
+# With all three notary vars (and a sign id) the dmg is notarized and stapled.
+# Without SCENERY_APP_SIGN_ID the build is ad-hoc signed as before.
 # Then makes dist/Scenery-<version>-arm64.dmg (UDZO, with an Applications
 # symlink) and dist/BUILD-INFO.txt (paths, runner version, git commit).
 # Re-runnable from a clean tree: dist/ is rebuilt each time.
@@ -23,6 +31,22 @@ case "$#:${1:-}" in
     1:--no-dmg) MAKE_DMG=0 ;;
     *) usage ;;
 esac
+
+SIGN_ID=${SCENERY_APP_SIGN_ID:-}
+NOTARY_KEY=${SCENERY_NOTARY_KEY:-}
+NOTARY_KEY_ID=${SCENERY_NOTARY_KEY_ID:-}
+NOTARY_ISSUER=${SCENERY_NOTARY_ISSUER:-}
+NOTARY_SET=0
+[ -z "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ] || NOTARY_SET=1
+if [ "$NOTARY_SET" -eq 1 ]; then
+    if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
+        echo "build-app.sh: set all of SCENERY_NOTARY_KEY, SCENERY_NOTARY_KEY_ID and SCENERY_NOTARY_ISSUER, or none" >&2
+        exit 2
+    fi
+    [ -n "$SIGN_ID" ] || { echo "build-app.sh: notarization needs SCENERY_APP_SIGN_ID" >&2; exit 2; }
+    [ -f "$NOTARY_KEY" ] || { echo "build-app.sh: SCENERY_NOTARY_KEY is not a file: $NOTARY_KEY" >&2; exit 2; }
+    [ "$MAKE_DMG" -eq 1 ] || { echo "build-app.sh: notarization needs the dmg (drop --no-dmg)" >&2; exit 2; }
+fi
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -48,10 +72,21 @@ cp target/release/scenery "$APP/Contents/MacOS/scenery"
 cp apps/macos/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 chmod 755 "$APP/Contents/MacOS/SceneryApp" "$APP/Contents/MacOS/scenery"
 
-codesign --force -s - "$APP/Contents/MacOS/scenery"
-codesign --force -s - "$APP"
+# The bundle holds two executables and no frameworks or dylibs. Sign inside-out
+# (helper, then the bundle, which also seals SceneryApp); never --deep.
+if [ -n "$SIGN_ID" ]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP/Contents/MacOS/scenery"
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+else
+    codesign --force -s - "$APP/Contents/MacOS/scenery"
+    codesign --force -s - "$APP"
+fi
 codesign --verify --strict "$APP"
 codesign --verify --strict "$APP/Contents/MacOS/scenery"
+if [ -n "$SIGN_ID" ]; then
+    codesign --verify --strict --deep "$APP"
+    codesign -dv "$APP" 2>&1 | grep '^TeamIdentifier='
+fi
 HELPER_VERSION=$("$APP/Contents/MacOS/scenery" --version | awk '{print $NF}')
 if [ "$HELPER_VERSION" != "$VERSION" ]; then
     echo "build-app.sh: bundled helper reports $HELPER_VERSION, workspace version is $VERSION" >&2
@@ -68,6 +103,30 @@ ditto "$APP" "$STAGE/Scenery.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f dist/Scenery-*-arm64.dmg dist/BUILD-INFO.txt
 hdiutil create -volname Scenery -srcfolder "$STAGE" -format UDZO -ov "$DMG" >/dev/null
+
+if [ -n "$SIGN_ID" ]; then
+    codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
+    codesign --verify --strict "$DMG"
+fi
+if [ "$NOTARY_SET" -eq 1 ]; then
+    NOTARY_OUT=$(mktemp)
+    xcrun notarytool submit "$DMG" --wait --output-format plist \
+        --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >"$NOTARY_OUT" || true
+    NOTARY_STATUS=$(plutil -extract status raw "$NOTARY_OUT" 2>/dev/null || true)
+    NOTARY_ID=$(plutil -extract id raw "$NOTARY_OUT" 2>/dev/null || true)
+    rm -f "$NOTARY_OUT"
+    if [ "$NOTARY_STATUS" != "Accepted" ]; then
+        echo "build-app.sh: notarization status is '${NOTARY_STATUS:-unknown}' (submission ${NOTARY_ID:-none})" >&2
+        if [ -n "$NOTARY_ID" ]; then
+            xcrun notarytool log "$NOTARY_ID" \
+                --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >&2 || true
+        fi
+        exit 1
+    fi
+    echo "notarized $DMG (submission $NOTARY_ID)"
+    xcrun stapler staple "$DMG"
+    xcrun stapler validate "$DMG"
+fi
 
 RUNNER_VERSION=$("$APP/Contents/MacOS/scenery" --version)
 GIT_COMMIT=$(git rev-parse HEAD)
