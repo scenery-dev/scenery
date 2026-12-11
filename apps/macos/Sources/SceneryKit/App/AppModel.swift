@@ -1420,6 +1420,8 @@ public final class AppModel: ObservableObject {
         if enable.phase == .done {
             handedOver = true
             leftoverAgent = false
+            // A notice about having signed out is no longer true.
+            launchNotice = nil
             status = enable.finalStatus ?? status
             route = .status
         } else {

@@ -160,6 +160,21 @@ struct HandoverAppModelTests {
         #expect(ScanStore(folder: folder).load() != nil)
     }
 
+    @Test func success_clears_a_signed_out_notice() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(makeStatus(presence: .freeMode)))
+        h.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        m.launchNotice = Copy.text(.runnerSignedOutOffline)
+        m.openEnable()
+        await m.signInForSync()
+        #expect(m.route == .status)
+        #expect(m.launchNotice == nil)
+    }
+
     @Test func failed_sign_in_keeps_free_mode() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
