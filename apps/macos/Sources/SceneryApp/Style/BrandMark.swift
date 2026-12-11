@@ -1,14 +1,17 @@
 import SceneryKit
 import SwiftUI
 
-/// The accent square with a white "S".
+/// The Scenery mark (the app icon's tile) at toolbar size.
 struct BrandMark: View {
+    private static let image = NSImage(data: BrandMarkData.png) ?? NSImage()
+
     var body: some View {
-        Text(String(Copy.text(.brandName).prefix(1)))
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(Theme.textOnAccent)
-            .frame(width: 22, height: 22)
-            .background(RoundedRectangle(cornerRadius: Theme.Metric.chip).fill(Theme.accent))
+        Image(nsImage: Self.image)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 24, height: 24)
+            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
