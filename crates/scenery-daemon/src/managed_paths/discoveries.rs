@@ -364,6 +364,10 @@ pub async fn run_once_with(
             count = items.len(),
             "discoveries: unchanged since the last upload — not re-sent"
         );
+        // The server's answers still move (IT reviews), so read them.
+        if let Some(dev) = device_id.as_deref() {
+            refresh_server_status(&state, &registry_url, http_client, &token, dev).await;
+        }
         return Ok(0);
     }
 
@@ -380,6 +384,8 @@ pub async fn run_once_with(
         return Ok(0);
     };
 
+    let ctx_device = device_id.clone();
+    let token_for_status = token.clone();
     let settled = match device_id {
         Some(device_id) => {
             let ctx = super::auto_manage::TickCtx {
@@ -403,6 +409,9 @@ pub async fn run_once_with(
     if !handed_over_early {
         super::local::run_handover_tick(&state, &registry_url).await;
     }
+    if let Some(dev) = ctx_device.as_deref() {
+        refresh_server_status(&state, &registry_url, http_client, &token_for_status, dev).await;
+    }
     if settled {
         let retry_at = super::auto_manage::earliest_failed_retry(&state);
         record_upload(&state, &fingerprint, now, retry_at);
@@ -412,6 +421,36 @@ pub async fn run_once_with(
     }
 
     Ok(posted.new_items)
+}
+
+/// Whether the last server-status read failed (so a run of failures logs one
+/// warning, not one per tick).
+static STATUS_READ_FAILING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Read the server's status for this device's discoveries into the cache. A
+/// failure never fails the tick and leaves the cached rows as they were.
+async fn refresh_server_status(
+    state: &AppState,
+    registry_url: &str,
+    http_client: &reqwest::Client,
+    token: &str,
+    device_id: &str,
+) {
+    use std::sync::atomic::Ordering;
+    match super::server_status::refresh(http_client, registry_url, token, state, device_id).await {
+        Ok(n) => {
+            STATUS_READ_FAILING.store(false, Ordering::Relaxed);
+            debug!(rows = n, "discoveries: server status cached");
+        }
+        Err(e) => {
+            if !STATUS_READ_FAILING.swap(true, Ordering::Relaxed) {
+                warn!(error = %e, "discoveries: could not read the server's status — keeping the cached one");
+            } else {
+                debug!(error = %e, "discoveries: server status read failed again");
+            }
+        }
+    }
 }
 
 // ── Upload memo (skip unchanged uploads) ─────────────────────────────────────

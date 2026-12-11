@@ -55,6 +55,7 @@ pub mod pusher;
 pub mod rollback;
 pub mod scan_collect;
 pub mod scanner;
+pub mod server_status;
 pub mod skill_merge;
 pub mod takeover;
 pub mod tracked;

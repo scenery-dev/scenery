@@ -1438,6 +1438,25 @@ CREATE TABLE IF NOT EXISTS skill_local_state (
     held_tree         TEXT,
     updated_at        INTEGER NOT NULL DEFAULT 0
 );
+-- The server's status for each of this Mac's discoveries (Teams mode), cached
+-- by the discoveries tick so the Mac app can show "Waiting for IT review" etc.
+-- Replaced whole on every successful read; never cleared by a failed one.
+CREATE TABLE IF NOT EXISTS discovery_status (
+    kind            TEXT NOT NULL,
+    slug            TEXT NOT NULL,
+    source_path     TEXT NOT NULL,
+    discovery_id    TEXT,
+    status          TEXT,
+    tracked_reason  TEXT,
+    blocked_reason  TEXT,
+    skill_id        TEXT,
+    share_status    TEXT,
+    request_id      TEXT,
+    request_status  TEXT,
+    request_decision TEXT,
+    fetched_at      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, slug, source_path)
+);
 "#;
 
 /// Broadcast-model artifact revocation cache (see `crate::revocation`).
