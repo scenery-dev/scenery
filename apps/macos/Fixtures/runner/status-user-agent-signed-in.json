@@ -15,6 +15,7 @@
   "presence": "full_runner",
   "registry": "https://dev.scenery.dev",
   "schema": 1,
+  "sign_in": "ok",
   "signed_in": true,
   "user": "ada@example.com"
 }

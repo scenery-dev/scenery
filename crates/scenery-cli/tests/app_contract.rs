@@ -220,6 +220,9 @@ struct Recorder {
     inventory_file: PathBuf,
     /// `SCENERY_MARKET_TEST_ORIGIN` for market runs (a local mock GitHub).
     market_origin: Option<String>,
+    /// `SCENERY_TEST_SIGN_IN_ACCESS` for the next runs (a fake keychain
+    /// answer; the real keychain is never touched).
+    sign_in_access: Option<&'static str>,
     entries: Vec<Value>,
     outputs: Vec<(String, Value)>,
 }
@@ -235,6 +238,9 @@ impl Recorder {
             .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9");
         if let Some(origin) = &self.market_origin {
             cmd.env("SCENERY_MARKET_TEST_ORIGIN", origin);
+        }
+        if let Some(a) = self.sign_in_access {
+            cmd.env("SCENERY_TEST_SIGN_IN_ACCESS", a);
         }
         let out = cmd.output().unwrap();
         let code = out.status.code().expect("killed by a signal");
@@ -399,6 +405,23 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     assert_eq!(v["org"], "Example Co");
     assert_eq!(v["daemon_version"], "2.9.0");
     assert_eq!(v["last_sync"], "2026-12-02T14:02:00+00:00");
+
+    // A sign-in row the keychain cannot give back (fake keychain answers).
+    for (access, file) in [
+        ("refused", "status-user-agent-sign-in-unreadable.json"),
+        ("locked", "status-user-agent-sign-in-locked.json"),
+    ] {
+        rec.sign_in_access = Some(access);
+        let v = rec.capture(&signed, file, &["status", "--json"], 0);
+        let (sign_in, signed_in) = if access == "refused" {
+            ("unreadable", false)
+        } else {
+            ("locked", true)
+        };
+        assert_eq!(v["sign_in"], sign_in);
+        assert_eq!(v["signed_in"], signed_in);
+    }
+    rec.sign_in_access = None;
 
     // A brew agent from before `daemon_version`, signed in before the
     // identity was cached: user, org and daemon_version are null. The app
@@ -1637,6 +1660,7 @@ fn app_fixtures_match_the_runner() {
         path,
         inventory_file: tmp_path.join("inventory.json"),
         market_origin: None,
+        sign_in_access: None,
         entries: Vec::new(),
         outputs: Vec::new(),
     };

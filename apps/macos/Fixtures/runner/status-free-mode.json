@@ -15,6 +15,7 @@
   "presence": "free_mode",
   "registry": null,
   "schema": 1,
+  "sign_in": "none",
   "signed_in": false,
   "user": null
 }

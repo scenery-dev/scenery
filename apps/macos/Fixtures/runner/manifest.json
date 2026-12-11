@@ -182,6 +182,22 @@
       "--json"
     ],
     "exit": 0,
+    "file": "status-user-agent-sign-in-unreadable.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "status-user-agent-sign-in-locked.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
     "file": "status-brew-old-daemon.json"
   },
   {

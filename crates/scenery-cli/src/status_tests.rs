@@ -375,6 +375,7 @@ fn status_json_keys_are_exactly_the_contract() {
         "schema",
         "command",
         "presence",
+        "sign_in",
         "signed_in",
         "user",
         "org",
@@ -429,4 +430,65 @@ fn status_state_db_is_not_modified() {
         .collect();
     assert_eq!(before.len(), after.len());
     assert_eq!(fs::read(f.env.root.join("state.db")).unwrap(), bytes);
+}
+
+fn sign_in_fx(registry: &str, access: scenery_core::auth::KeychainAccess) -> serde_json::Value {
+    let f = fx();
+    let c = db(&f);
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+        [registry],
+    )
+    .unwrap();
+    drop(c);
+    crate::doctor::TEST_SIGN_IN_ACCESS
+        .lock()
+        .unwrap()
+        .push((registry.to_string(), access));
+    serde_json::to_value(collect(&f.env)).unwrap()
+}
+
+#[test]
+fn status_reports_unreadable_sign_in() {
+    let v = sign_in_fx(
+        "https://st-unreadable.example",
+        scenery_core::auth::KeychainAccess::Refused,
+    );
+    assert_eq!(v["sign_in"], "unreadable");
+    assert_eq!(v["signed_in"], false);
+}
+
+#[test]
+fn status_reports_locked_sign_in() {
+    let v = sign_in_fx(
+        "https://st-locked.example",
+        scenery_core::auth::KeychainAccess::Locked,
+    );
+    assert_eq!(v["sign_in"], "locked");
+    assert_eq!(v["signed_in"], true);
+}
+
+#[test]
+fn status_reports_missing_sign_in() {
+    let v = sign_in_fx(
+        "https://st-missing.example",
+        scenery_core::auth::KeychainAccess::Missing,
+    );
+    assert_eq!(v["sign_in"], "missing");
+    assert_eq!(v["signed_in"], false);
+}
+
+#[test]
+fn status_reports_ok_and_none_sign_in() {
+    let v = sign_in_fx(
+        "https://st-ok.example",
+        scenery_core::auth::KeychainAccess::Readable,
+    );
+    assert_eq!(v["sign_in"], "ok");
+    assert_eq!(v["signed_in"], true);
+    let f = fx();
+    assert_eq!(
+        serde_json::to_value(collect(&f.env)).unwrap()["sign_in"],
+        "none"
+    );
 }

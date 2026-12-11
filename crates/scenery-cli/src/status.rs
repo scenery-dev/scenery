@@ -10,7 +10,7 @@
 //!
 //! ```json
 //! {"schema": 1, "command": "status", "presence": "none|free_mode|full_runner",
-//!  "signed_in": false, "user": null, "org": null, "registry": null,
+//!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing", "user": null, "org": null, "registry": null,
 //!  "daemon_running": false, "install_kind": "pkg|brew|user_agent" | null,
 //!  "mdm_managed": false, "managed": {"skills": 0, "plugins": 0, "mcp": 0},
 //!  "last_sync": null, "backup_location": null, "daemon_version": null}
@@ -63,6 +63,9 @@ pub(crate) struct StatusReport {
     command: &'static str,
     presence: &'static str,
     pub signed_in: bool,
+    /// `ok`, `none`, `unreadable`, `locked` or `missing`; the same
+    /// classification as `scenery doctor`'s `signed_in` check.
+    pub sign_in: &'static str,
     pub user: Option<String>,
     pub org: Option<String>,
     pub registry: Option<String>,
@@ -130,6 +133,17 @@ pub(crate) fn run_to(
     Ok(0)
 }
 
+/// The one classification of a keychain probe, shared with `scenery doctor`.
+pub(crate) fn sign_in_label(a: scenery_core::auth::KeychainAccess) -> &'static str {
+    use scenery_core::auth::KeychainAccess as K;
+    match a {
+        K::Readable => "ok",
+        K::Refused => "unreadable",
+        K::Locked => "locked",
+        K::Missing => "missing",
+    }
+}
+
 fn presence_name(p: RunnerPresence) -> &'static str {
     match p {
         RunnerPresence::None => "none",
@@ -150,15 +164,27 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
     let state_db = env.root.as_std_path().join("state.db");
     let db = Db::open(&state_db);
 
-    let signed_in = match db.count("SELECT COUNT(*) FROM auth_tokens") {
+    let has_row = match db.count("SELECT COUNT(*) FROM auth_tokens") {
         Some(n) => n > 0,
         // Unknown: follow presence, which reads an unreadable `state.db` as
         // a full runner. Never a confident "signed out".
         None => presence == RunnerPresence::FullRunner,
     };
-    let registry = db
-        .text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1")
+    let auth_registry =
+        db.text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1");
+    let registry = auth_registry
+        .clone()
         .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
+    // The sign-in needs its `auth_tokens` row and a readable keychain item.
+    // Same probe and labels as doctor, so the two cannot disagree.
+    let sign_in = if !has_row {
+        "none"
+    } else if let Some(r) = &auth_registry {
+        sign_in_label(crate::doctor::sign_in_access(Some(&env.root), r))
+    } else {
+        "ok"
+    };
+    let signed_in = matches!(sign_in, "ok" | "locked");
     let (mut user, mut org) = (None, None);
     if signed_in {
         let identity = db
@@ -207,6 +233,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         command: "status",
         presence: presence_name(presence),
         signed_in,
+        sign_in,
         user,
         org,
         registry,

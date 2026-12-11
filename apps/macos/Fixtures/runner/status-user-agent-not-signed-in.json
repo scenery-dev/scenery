@@ -15,6 +15,7 @@
   "presence": "full_runner",
   "registry": null,
   "schema": 1,
+  "sign_in": "none",
   "signed_in": false,
   "user": null
 }

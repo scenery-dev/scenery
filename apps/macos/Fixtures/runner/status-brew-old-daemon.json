@@ -15,6 +15,7 @@
   "presence": "full_runner",
   "registry": "https://app.scenery.dev",
   "schema": 1,
+  "sign_in": "ok",
   "signed_in": true,
   "user": null
 }

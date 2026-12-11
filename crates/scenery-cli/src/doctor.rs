@@ -819,25 +819,23 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
         );
     }
     match registry {
-        Some(r) => match sign_in_access(root, &r) {
-            KeychainAccess::Refused => check(
+        Some(r) => match crate::status::sign_in_label(sign_in_access(root, &r)) {
+            "unreadable" => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "sign-in can't be read on this Mac; sign in again",
             ),
-            KeychainAccess::Locked => check(
+            "locked" => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "the Mac's keychain is locked; sync resumes when it is unlocked",
             ),
-            KeychainAccess::Missing => check(
+            "missing" => check(
                 "signed_in",
                 CheckStatus::Warn,
                 "the sign-in is missing on this Mac; sign in again",
             ),
-            KeychainAccess::Readable => {
-                check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
-            }
+            _ => check("signed_in", CheckStatus::Ok, format!("signed in to {r}")),
         },
         None => check("signed_in", CheckStatus::Fail, "not signed in"),
     }
@@ -848,7 +846,18 @@ use scenery_core::auth::KeychainAccess;
 /// Whether the saved sign-in for `registry` can be read: a fresh, no-UI
 /// keychain probe.
 #[cfg(not(test))]
-fn sign_in_access(root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
+pub(crate) fn sign_in_access(root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
+    // Debug builds only: lets the app-contract fixtures record the states a
+    // real keychain would give, without ever touching one.
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("SCENERY_TEST_SIGN_IN_ACCESS") {
+        match v.as_str() {
+            "refused" => return KeychainAccess::Refused,
+            "locked" => return KeychainAccess::Locked,
+            "missing" => return KeychainAccess::Missing,
+            _ => {}
+        }
+    }
     match root {
         Some(root) => scenery_core::auth::probe_keychain_access(root.as_std_path(), registry),
         None => KeychainAccess::Readable,
@@ -861,7 +870,7 @@ pub(crate) static TEST_SIGN_IN_ACCESS: std::sync::Mutex<Vec<(String, KeychainAcc
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-fn sign_in_access(_root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
+pub(crate) fn sign_in_access(_root: Option<&camino::Utf8Path>, registry: &str) -> KeychainAccess {
     TEST_SIGN_IN_ACCESS
         .lock()
         .ok()
