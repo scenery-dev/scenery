@@ -20,11 +20,13 @@ public enum ResultsSections {
     /// merge into one row. Rows sort by kind (skill, plugin, MCP server), then
     /// name (case-insensitive), so a single-kind category is just by name.
     public static func rows(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:]) -> [RowPresentation] {
+                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:],
+                            teamsMode: Bool = false) -> [RowPresentation] {
         groups(inventory.items).map { group in
             RowPresenter.merge(group.map {
                 RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
-                                  unmanageable: unmanageable.contains($0.id), market: market)
+                                  unmanageable: unmanageable.contains($0.id), market: market,
+                                  teamsMode: teamsMode)
             })
         }
     }
@@ -32,9 +34,9 @@ public enum ResultsSections {
     /// The same, for what the app lists (protected items left out) under one sidebar category.
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
-                            market: [String: PluginMarketState] = [:]) -> [RowPresentation] {
+                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false) -> [RowPresentation] {
         rows(filtered(visible(inventory), by: category), managementAllowed: managementAllowed,
-             actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market)
+             actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market, teamsMode: teamsMode)
     }
 
     /// The items grouped into tools, each group sorted by id, the groups in row order.

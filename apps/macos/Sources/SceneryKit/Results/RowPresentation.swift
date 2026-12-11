@@ -74,12 +74,16 @@ public enum RowPresenter {
     /// `unmanageable` is set for a copy the runner turned down when asked to manage it (a client it
     /// does not manage, a link to elsewhere): it offers no Manage and never pins its row on Manage.
     /// `market` is what the catalog says about installed plugins (`MarketReport.pluginMarketIndex`).
+    /// `teamsMode` is set when this Mac is on Scenery Teams (`AppModel.isTeamsMode`): an MCP or
+    /// paid-only row then has no Teams-feature lock, label or upgrade action.
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Bool = false, market: [String: PluginMarketState] = [:]) -> RowPresentation {
+                            unmanageable: Bool = false, market: [String: PluginMarketState] = [:],
+                            teamsMode: Bool = false) -> RowPresentation {
         let (checkText, tone) = check(item.check)
-        var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed, market: market) : []
+        var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed, market: market,
+                                            teamsMode: teamsMode) : []
         if unmanageable { acts.removeAll { $0 == .manage } }
-        let text = stateText(item)
+        let text = stateText(item, teamsMode: teamsMode)
         return RowPresentation(
             id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
@@ -179,13 +183,14 @@ public enum RowPresenter {
         return (text, worst == .critical ? .critical : .warning)
     }
 
-    private static func isTeamsFeature(_ item: InventoryItem) -> Bool {
-        item.kind == .mcp || item.paidOnly
+    /// A paid feature the free app only advertises. On Teams the user already has it: no lock.
+    private static func isTeamsFeature(_ item: InventoryItem, teamsMode: Bool) -> Bool {
+        !teamsMode && (item.kind == .mcp || item.paidOnly)
     }
 
-    private static func stateText(_ item: InventoryItem) -> String {
+    private static func stateText(_ item: InventoryItem, teamsMode: Bool) -> String {
         if item.protected { return Copy.text(.stateProtected) }
-        if isTeamsFeature(item) { return Copy.text(.stateTeamsFeature) }
+        if isTeamsFeature(item, teamsMode: teamsMode) { return Copy.text(.stateTeamsFeature) }
         switch item.kind {
         case .skill:
             switch item.state {
@@ -218,9 +223,9 @@ public enum RowPresenter {
     static func isSharedPlugin(_ item: InventoryItem) -> Bool { item.kind == .plugin && item.client == "shared" }
 
     private static func actions(_ item: InventoryItem, managementAllowed: Bool,
-                                market: [String: PluginMarketState]) -> [RowAction] {
+                                market: [String: PluginMarketState], teamsMode: Bool) -> [RowAction] {
         if item.protected { return [] }
-        if isTeamsFeature(item) { return [.teamsFeature] }
+        if isTeamsFeature(item, teamsMode: teamsMode) { return [.teamsFeature] }
         switch item.kind {
         case .skill:
             // Under a full runner only Enable (the runner's `enable`) is

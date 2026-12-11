@@ -72,8 +72,9 @@ struct FullRunnerRowTests {
         let pluginOff = RowPresenter.make(
             makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: false)
         #expect(pluginOff.actions == [.turnOn])
-        let mcp = RowPresenter.make(makeItem(kind: .mcp, name: "github", paidOnly: true), managementAllowed: false)
-        #expect(mcp.actions == [.teamsFeature])
+        let mcp = RowPresenter.make(makeItem(kind: .mcp, name: "github", paidOnly: true), managementAllowed: false,
+                                    teamsMode: true)
+        #expect(mcp.actions.isEmpty)
     }
 }
 
@@ -194,6 +195,34 @@ struct HandoverAppModelTests {
         m.closeEnable()
         #expect(m.route == .results)
         #expect(m.managementAllowed)
+    }
+
+    /// Signed in to Teams: the MCP row has no lock and nothing opens the upgrade sheet.
+    @Test func teams_mode_mcp_row_offers_no_upgrade() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        #expect(m.isTeamsMode)
+        let mcp = "mcp:claude-code:github"
+        m.showDetail(mcp)
+        #expect(m.detail?.actions.contains(.teamsFeature) == false)
+        #expect(m.detail?.stateText.isEmpty == true)
+        await m.perform(.teamsFeature, on: [mcp])
+        #expect(m.upgradePrompt == nil)
+    }
+
+    @Test func free_mode_is_not_teams_mode() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        try saveScan(folder)
+        let m = model(try FakeRunnerClient(), FakeHandoverClient(status: .success(makeStatus())), folder)
+        await m.start()
+        #expect(!m.isTeamsMode)
+        await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
+        #expect(m.upgradePrompt == .mcp(name: "github"))
     }
 
     @Test func upgrade_sheet_enable_opens_the_enable_screen() async throws {

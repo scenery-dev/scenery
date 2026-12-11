@@ -111,6 +111,25 @@ struct RowPresentationTests {
         #expect(r.stateText == "Teams feature")
     }
 
+    /// On Teams the user already has MCP: no lock, no label, nothing to upgrade to.
+    @Test func mcp_and_paid_only_rows_have_no_teams_feature_in_teams_mode() throws {
+        let mcp = RowPresenter.make(try item("inventory-unmanaged.json", "mcp:claude-code:github"),
+                                    managementAllowed: false, teamsMode: true)
+        #expect(mcp.actions.isEmpty)
+        #expect(mcp.stateText.isEmpty)
+        #expect(mcp.stateControl == .label("", ChipTone(for: RowChipState.off)))
+        #expect(mcp.menuActions == [.details])
+        let paid = RowPresenter.make(makeItem(kind: .skill, paidOnly: true), managementAllowed: false, teamsMode: true)
+        #expect(!paid.actions.contains(.teamsFeature) && paid.stateText != "Teams feature")
+    }
+
+    @Test func free_mode_mcp_row_keeps_the_teams_lock() throws {
+        let mcp = RowPresenter.make(try item("inventory-unmanaged.json", "mcp:claude-code:github"),
+                                    managementAllowed: true, teamsMode: false)
+        #expect(mcp.actions == [.teamsFeature])
+        #expect(mcp.stateText == "Teams feature")
+    }
+
     /// Under a full runner: no skill Manage, Turn off or Remove; Turn on
     /// (the runner's `enable`) and plugin on/off stay.
     @Test func skill_management_hidden_when_not_allowed() throws {

@@ -12,7 +12,8 @@ struct ResultsView: View {
         let inventory = scan.snapshot.inventory
         let rows = ResultsSections.rows(inventory, category: model.sidebarSelection,
                                         managementAllowed: model.managementAllowed,
-                                        actionsAllowed: model.rowActionsAllowed, market: model.pluginMarketIndex)
+                                        actionsAllowed: model.rowActionsAllowed, market: model.pluginMarketIndex,
+                                        teamsMode: model.isTeamsMode)
         GeometryReader { geo in
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {

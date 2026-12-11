@@ -427,6 +427,11 @@ public final class AppModel: ObservableObject {
     /// Row actions (Enable/Disable included); off while the runner is outdated.
     public var rowActionsAllowed: Bool { !runnerOutdated }
 
+    /// This Mac is on Scenery Teams: a full runner manages it (installed, sync on, or the last
+    /// report saw one). Not `!managementAllowed`, which is also false for an outdated runner.
+    /// Settings shows the Runner section (not the Teams card) by the same rule.
+    public var isTeamsMode: Bool { runnerControlsVisible || (!leftoverAgent && lastPresence == .fullRunner) }
+
     /// The runner version this app bundles (the app and its helper share it), for the Status screen.
     public var bundledRunnerVersion: String { appVersion }
 
@@ -507,7 +512,7 @@ public final class AppModel: ObservableObject {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
                                     actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
-                                    market: pluginMarketIndex)
+                                    market: pluginMarketIndex, teamsMode: isTeamsMode)
     }
 
     /// For the header checkbox: none, some (a mix) or all selectable rows ticked.
@@ -683,7 +688,8 @@ public final class AppModel: ObservableObject {
         guard let id = detailItemID, let inventory = saved?.snapshot.inventory else { return nil }
         return DetailPresenter.make(copies: ResultsSections.copies(of: id, in: inventory),
                                     managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex,
+                                    teamsMode: isTeamsMode)
     }
 
     // MARK: Report and lead
@@ -768,7 +774,8 @@ public final class AppModel: ObservableObject {
     private var allRows: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         return ResultsSections.rows(inventory, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex,
+                                    teamsMode: isTeamsMode)
     }
 
     /// Copies of the saved scan the runner turned down for Manage, while their content is unchanged.
@@ -783,7 +790,8 @@ public final class AppModel: ObservableObject {
         let unmanageable = unmanageableIDs
         return Dictionary(inventory.items.map {
             ($0.id, RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                      unmanageable: unmanageable.contains($0.id), market: pluginMarketIndex))
+                                      unmanageable: unmanageable.contains($0.id), market: pluginMarketIndex,
+                                      teamsMode: isTeamsMode))
         }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -793,7 +801,8 @@ public final class AppModel: ObservableObject {
         let subset = Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
                                scannedAt: inventory.scannedAt, items: inventory.items.filter { ids.contains($0.id) })
         return ResultsSections.rows(subset, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs, market: pluginMarketIndex)
+                                    unmanageable: unmanageableIDs, market: pluginMarketIndex,
+                                    teamsMode: isTeamsMode)
     }
 
     /// The user accepted this tool's findings: in the app (Enable anyway), or

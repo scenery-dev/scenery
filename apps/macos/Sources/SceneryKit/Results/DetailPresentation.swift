@@ -80,12 +80,14 @@ public enum DetailPresenter {
 
     /// The page of one tool from all its copies (non-empty; nil when empty).
     public static func make(copies items: [InventoryItem], managementAllowed: Bool, actionsAllowed: Bool = true,
-                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:]) -> DetailPresentation? {
+                            unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:],
+                            teamsMode: Bool = false) -> DetailPresentation? {
         let items = items.sorted { $0.id < $1.id }
         guard let first = items.first else { return nil }
         let row = RowPresenter.merge(items.map {
             RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
-                              unmanageable: unmanageable.contains($0.id), market: market)
+                              unmanageable: unmanageable.contains($0.id), market: market,
+                              teamsMode: teamsMode)
         })
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
         let installed = plugin != nil ? [] : items.map {
