@@ -48,6 +48,25 @@ if [ "$NOTARY_SET" -eq 1 ]; then
     [ "$MAKE_DMG" -eq 1 ] || { echo "build-app.sh: notarization needs the dmg (drop --no-dmg)" >&2; exit 2; }
 fi
 
+# Submits one file to Apple's notary service and waits; exits unless it is accepted.
+notarize() {
+    NOTARY_OUT=$(mktemp)
+    xcrun notarytool submit "$1" --wait --output-format plist \
+        --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >"$NOTARY_OUT" || true
+    NOTARY_STATUS=$(plutil -extract status raw "$NOTARY_OUT" 2>/dev/null || true)
+    NOTARY_ID=$(plutil -extract id raw "$NOTARY_OUT" 2>/dev/null || true)
+    rm -f "$NOTARY_OUT"
+    if [ "$NOTARY_STATUS" != "Accepted" ]; then
+        echo "build-app.sh: notarization of $1 is '${NOTARY_STATUS:-unknown}' (submission ${NOTARY_ID:-none})" >&2
+        if [ -n "$NOTARY_ID" ]; then
+            xcrun notarytool log "$NOTARY_ID" \
+                --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >&2 || true
+        fi
+        exit 1
+    fi
+    echo "notarized $1 (submission $NOTARY_ID)"
+}
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
@@ -99,6 +118,14 @@ echo "built $APP ($VERSION)"
 DMG=dist/Scenery-$VERSION-arm64.dmg
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
+# The app carries its own ticket, so a copy dragged out of the dmg passes Gatekeeper offline.
+if [ "$NOTARY_SET" -eq 1 ]; then
+    ditto -c -k --keepParent "$APP" "$STAGE/Scenery.zip"
+    notarize "$STAGE/Scenery.zip"
+    rm -f "$STAGE/Scenery.zip"
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+fi
 ditto "$APP" "$STAGE/Scenery.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f dist/Scenery-*-arm64.dmg dist/BUILD-INFO.txt
@@ -109,21 +136,7 @@ if [ -n "$SIGN_ID" ]; then
     codesign --verify --strict "$DMG"
 fi
 if [ "$NOTARY_SET" -eq 1 ]; then
-    NOTARY_OUT=$(mktemp)
-    xcrun notarytool submit "$DMG" --wait --output-format plist \
-        --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >"$NOTARY_OUT" || true
-    NOTARY_STATUS=$(plutil -extract status raw "$NOTARY_OUT" 2>/dev/null || true)
-    NOTARY_ID=$(plutil -extract id raw "$NOTARY_OUT" 2>/dev/null || true)
-    rm -f "$NOTARY_OUT"
-    if [ "$NOTARY_STATUS" != "Accepted" ]; then
-        echo "build-app.sh: notarization status is '${NOTARY_STATUS:-unknown}' (submission ${NOTARY_ID:-none})" >&2
-        if [ -n "$NOTARY_ID" ]; then
-            xcrun notarytool log "$NOTARY_ID" \
-                --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >&2 || true
-        fi
-        exit 1
-    fi
-    echo "notarized $DMG (submission $NOTARY_ID)"
+    notarize "$DMG"
     xcrun stapler staple "$DMG"
     xcrun stapler validate "$DMG"
 fi
