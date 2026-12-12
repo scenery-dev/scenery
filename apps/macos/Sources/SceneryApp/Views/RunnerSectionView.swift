@@ -70,15 +70,22 @@ struct RunnerSectionView: View {
         case .checking: return .runnerChecking
         case .restarting: return .runnerRestarting
         case .signingOut: return .runnerSigningOut
+        case .signingIn: return .runnerSigningInAgain
         }
     }
 
     private func buttons(_ section: RunnerSectionPresentation) -> some View {
         let busy = model.isBusy
         return HStack(spacing: 8) {
+            if section.signInAgainVisible {
+                Button(Copy.text(.runnerSignInAgain)) { Task { await model.signInAgain() } }
+                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                    .disabled(busy)
+                    .accessibilityLabel(Copy.text(.runnerSignInAgain))
+            }
             if section.checkVisible {
                 Button(Copy.text(.runnerRunCheck)) { Task { await model.runCheck() } }
-                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                    .buttonStyle(ScnButtonStyle(section.signInAgainVisible ? .secondary : .primary, size: .sm))
                     .disabled(busy)
             }
             if section.restartVisible {
@@ -89,6 +96,10 @@ struct RunnerSectionView: View {
             Button(Copy.text(.runnerRefresh)) { Task { await model.refreshRunner() } }
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 .disabled(busy)
+            // Opening a page runs nothing, so it stays available while a command runs.
+            Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .accessibilityLabel(Copy.text(.openPortal))
             if section.signOutVisible {
                 Spacer(minLength: 12)
                 Button(Copy.text(.runnerSignOut)) { model.requestSignOut() }

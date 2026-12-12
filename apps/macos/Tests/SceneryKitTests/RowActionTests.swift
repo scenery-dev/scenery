@@ -251,3 +251,303 @@ final class SlowDisable: RunnerClient, @unchecked Sendable {
     func remove(_ ids: [String]) async throws -> LocalCommandResult { try await inner.remove(ids) }
     func restore() async throws -> LocalCommandResult { try await inner.restore() }
 }
+
+// MARK: Teams mode
+
+@MainActor
+struct TeamsRowActionTests {
+    final class Opened: @unchecked Sendable { var urls: [URL] = [] }
+
+    private func saveScan(_ folder: AppFolder, _ file: String = "inventory-teams.json") throws {
+        _ = try ScanStore(folder: folder).save(
+            InventorySnapshot(inventory: try Fixtures.inventory(file), raw: try Fixtures.data(file)))
+    }
+
+    private func teams(_ folder: AppFolder, runner: FakeRunnerClient? = nil, handover: FakeHandoverClient? = nil,
+                       status: String = "status-user-agent-signed-in.json", opened: Opened = Opened(),
+                       inventory: String = "inventory-teams.json") async throws -> AppModel {
+        try saveScan(folder, inventory)
+        let h = try handover ?? FakeHandoverClient(status: .success(try Fixtures.status(status)))
+        let m = AppModel(runner: try runner ?? FakeRunnerClient(inventory: inventory, local: "local-disable-teams.json"),
+                         scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator(),
+                         urlOpener: { opened.urls.append($0) })
+        await m.start()
+        return m
+    }
+
+    private func row(_ items: [InventoryItem], teams: Bool = true, syncUnavailable: Bool = false) -> RowPresentation {
+        RowPresenter.merge(items.map {
+            RowPresenter.make($0, managementAllowed: false, teamsMode: teams, syncUnavailable: syncUnavailable)
+        })
+    }
+
+    private func skill(_ name: String, client: String = "shared", sync: ItemSync?, state: ItemState = .unmanaged,
+                       kind: ItemKind = .skill) -> InventoryItem {
+        let b = makeItem(kind: kind, client: client, name: name, state: state)
+        return InventoryItem(id: b.id, kind: b.kind, client: b.client, name: b.name, path: b.path, contentHash: nil,
+                             state: b.state, enabled: nil, marketplace: nil, protected: false, paidOnly: false,
+                             check: b.check, sync: sync)
+    }
+
+    @Test func own_synced_skill_offers_turn_off() {
+        let r = row([skill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: true), state: .managed)])
+        #expect(r.actions.contains(.turnOff) && r.actions.contains(.openInPortal))
+        #expect(r.moreActions == [.details, .turnOff, .openInPortal])
+    }
+
+    @Test func catalog_skill_offers_no_turn_off() {
+        let r = row([skill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: false), state: .managed)])
+        #expect(!r.actions.contains(.turnOff))
+        #expect(r.actions.contains(.openInPortal))
+    }
+
+    @Test func turned_off_skill_offers_turn_on_even_though_it_is_not_own() {
+        let r = row([skill("a", sync: ItemSync(state: .turnedOff, own: false), state: .disabled)])
+        #expect(r.actions.contains(.turnOn) && !r.actions.contains(.turnOff))
+        #expect(r.stateControl == .enable)
+    }
+
+    @Test func held_pair_offers_choose_a_copy() throws {
+        let inv = try Fixtures.inventory("inventory-teams.json")
+        let notes = inv.items.filter { $0.name == "notes" }
+        #expect(notes.count == 2)
+        let r = row(notes)
+        #expect(r.actions.filter { $0 == .chooseCopy }.count == 1)
+        #expect(r.moreActions == [.details, .chooseCopy, .openInPortal])
+        // A held copy for another reason offers nothing to choose.
+        let other = row([skill("b", sync: ItemSync(state: .held, reason: "secret", own: false))])
+        #expect(!other.actions.contains(.chooseCopy))
+        // A pair where only one copy is held on a name clash is not a held pair.
+        let mixed = row([notes[0], skill("notes", client: "codex", sync: ItemSync(state: .synced, own: false))])
+        #expect(!mixed.actions.contains(.chooseCopy))
+    }
+
+    @Test func open_in_portal_rules() {
+        func offers(_ sync: ItemSync?, kind: ItemKind = .skill) -> Bool {
+            row([skill("a", sync: sync, kind: kind)]).actions.contains(.openInPortal)
+        }
+        #expect(offers(ItemSync(state: .inReview, own: false), kind: .mcp))
+        #expect(offers(ItemSync(state: .tracked, own: false)))
+        #expect(offers(ItemSync(state: .notSent, skillId: "sk", own: false)))
+        #expect(!offers(ItemSync(state: .notSent, own: false)))
+        #expect(!offers(nil))
+        #expect(!offers(ItemSync(state: .unknown, own: false)))
+        // Free mode never offers it.
+        #expect(!row([skill("a", sync: ItemSync(state: .synced, own: true))], teams: false).actions.contains(.openInPortal))
+    }
+
+    @Test func nothing_is_offered_while_the_state_is_unavailable_except_details_and_a_plain_turn_on() {
+        let own = skill("a", sync: ItemSync(state: .synced, skillId: "sk", own: true), state: .managed)
+        let r = row([own], syncUnavailable: true)
+        #expect(r.actions.isEmpty && r.moreActions == [.details])
+        let off = skill("b", sync: nil, state: .disabled)
+        #expect(row([off], syncUnavailable: true).actions == [.turnOn])
+    }
+
+    @Test func outdated_runner_offers_no_actions() {
+        let own = skill("a", sync: ItemSync(state: .synced, skillId: "sk", own: true), state: .managed)
+        let r = RowPresenter.make(own, managementAllowed: false, actionsAllowed: false, teamsMode: true)
+        #expect(r.actions.isEmpty && r.moreActions == [.details])
+    }
+
+    @Test func free_mode_actions_are_unchanged() {
+        let r = RowPresenter.make(makeItem(kind: .skill, name: "x", state: .managed), managementAllowed: true)
+        #expect(r.actions == [.turnOff, .remove, .shareWithTeam] && r.moreActions == [.details, .shareWithTeam, .remove])
+    }
+
+    @Test func turn_off_runs_local_disable_and_rescans() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
+        let m = try await teams(folder, runner: f)
+        let before = f.calls.filter { $0 == .inventory }.count
+        // The mixed list: only the own synced copy is sent; the held copy is dropped.
+        await m.perform(.turnOff, on: ["skill:shared:mine", "skill:shared:notes"])
+        #expect(f.calls.contains(.disable(["skill:shared:mine"])))
+        #expect(f.calls.filter { $0 == .inventory }.count == before + 1)
+    }
+
+    @Test func turn_on_runs_local_enable_for_turned_off_copies_only() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-enable-teams.json")
+        let m = try await teams(folder, runner: f)
+        await m.perform(.turnOn, on: ["skill:shared:parked", "skill:shared:mine"])
+        #expect(f.calls.contains(.enable(["skill:shared:parked"])))
+    }
+
+    @Test func a_refused_turn_on_shows_the_runners_message_and_changes_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let message = "This skill was removed by your IT team, so it can't be turned on here."
+        let json = #"{"schema":1,"command":"enable","presence":"full_runner","results":[{"id":"skill:shared:parked","result":"refused","message":"\#(message)","candidates":[]}]}"#
+        let report = try RunnerJSON.decoder().decode(LocalReport.self, from: Data(json.utf8))
+        let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-enable-teams.json")
+        f.localResult = .success(LocalCommandResult(report: report, exitCode: 2))
+        let m = try await teams(folder, runner: f)
+        await m.perform(.turnOn, on: ["skill:shared:parked"])
+        let summary = try #require(m.lastSummary)
+        #expect(summary.notices == [ItemNotice(id: "skill:shared:parked", text: message)])
+        #expect(!summary.fullRunnerRefused && summary.succeeded.isEmpty)
+        #expect(ActionSummarizer.lines(summary) == ["parked: \(message)"])
+    }
+
+    @Test func open_in_portal_opens_the_item_url() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let opened = Opened()
+        let m = try await teams(folder, opened: opened)
+        await m.perform(.openInPortal, on: ["skill:shared:mine"])
+        #expect(opened.urls.map(\.absoluteString) == ["https://dev.scenery.dev/portal/browse/sk-mine"])
+        // An MCP server: its imported page. A skill with no server id: my skills.
+        await m.perform(.openInPortal, on: ["mcp:claude-code:github"])
+        await m.perform(.openInPortal, on: ["skill:shared:linked"])
+        #expect(opened.urls.dropFirst().map(\.absoluteString) == [
+            "https://dev.scenery.dev/portal/mcp/imported", "https://dev.scenery.dev/portal/skills/mine?source=imported"])
+    }
+
+    @Test func open_in_portal_works_while_busy_and_runs_no_runner_command() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let opened = Opened()
+        let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
+        let m = try await teams(folder, runner: f, opened: opened)
+        m.isBusy = true
+        let calls = f.calls
+        await m.perform(.openInPortal, on: ["skill:shared:mine"])
+        #expect(opened.urls.count == 1 && f.calls == calls)
+    }
+
+    @Test func the_portal_uses_the_validated_registry_of_the_runner() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let opened = Opened()
+        // The signed-in fixture says dev.scenery.dev; a status naming another host falls back to production.
+        let s = try Fixtures.status("status-user-agent-signed-in.json")
+        let hostile = RunnerStatus(schema: 1, presence: s.presence, signedIn: true, user: nil, org: nil,
+                                   registry: "https://evil.example.com", daemonRunning: true, installKind: .userAgent,
+                                   mdmManaged: false, managed: s.managed, lastSync: nil, backupLocation: nil,
+                                   daemonVersion: "2.9.0", signIn: .ok)
+        let m = try await teams(folder, handover: FakeHandoverClient(status: .success(hostile)), opened: opened)
+        m.openPortal(.home)
+        m.openPortal(.requestMcp)
+        m.openPortal(.shareSkills)
+        #expect(opened.urls.map(\.absoluteString) == [
+            "https://app.scenery.dev/portal/home", "https://app.scenery.dev/portal/mcp/submit",
+            "https://app.scenery.dev/portal/skills/mine?source=imported"])
+    }
+
+    @Test func choose_a_copy_records_the_request_and_runs_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
+        let m = try await teams(folder, runner: f)
+        let calls = f.calls
+        #expect(m.chooseCopyRequest == nil)
+        await m.perform(.chooseCopy, on: ["skill:claude-code:notes", "skill:shared:notes", "skill:shared:mine"])
+        #expect(m.chooseCopyRequest == ["skill:claude-code:notes", "skill:shared:notes"])
+        #expect(f.calls == calls)
+        // Ids that are not a held pair are never put forward.
+        m.chooseCopyRequest = nil
+        await m.perform(.chooseCopy, on: ["skill:shared:mine"])
+        #expect(m.chooseCopyRequest == nil)
+    }
+
+    @Test func the_results_list_merges_a_held_pair_into_one_row_with_one_choose_action() throws {
+        let rows = ResultsSections.rows(try Fixtures.inventory("inventory-teams.json"), managementAllowed: false, teamsMode: true)
+        let notes = try #require(rows.first { $0.name == "notes" })
+        #expect(notes.ids.count == 2 && notes.actions.filter { $0 == .chooseCopy }.count == 1)
+    }
+
+    // MARK: Sign in again
+
+    private func signInAgainModel(_ folder: AppFolder, status: String, handover: FakeHandoverClient? = nil,
+                                  runner: FakeRunnerClient? = nil) async throws -> (AppModel, FakeHandoverClient, FakeRunnerClient) {
+        let h = try handover ?? FakeHandoverClient(status: .success(try Fixtures.status(status)))
+        let f = try runner ?? FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
+        try saveScan(folder)
+        let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator())
+        await m.start()
+        return (m, h, f)
+    }
+
+    @Test func sign_in_again_is_offered_only_when_the_sign_in_cannot_be_read() async throws {
+        for (file, offered) in [("status-user-agent-sign-in-unreadable.json", true),
+                                ("status-user-agent-sign-in-locked.json", false),
+                                ("status-user-agent-signed-in.json", false),
+                                ("status-user-agent-not-signed-in.json", false)] {
+            let folder = tempFolder(); defer { cleanUp(folder) }
+            let (m, _, _) = try await signInAgainModel(folder, status: file)
+            #expect(m.runnerSection?.signInAgainVisible == offered, "\(file)")
+        }
+        let missing = try Fixtures.status("status-user-agent-sign-in-unreadable.json")
+        let asMissing = RunnerStatus(schema: 1, presence: missing.presence, signedIn: missing.signedIn, user: nil, org: nil,
+                                     registry: missing.registry, daemonRunning: true, installKind: .userAgent, mdmManaged: false,
+                                     managed: missing.managed, lastSync: nil, backupLocation: nil, daemonVersion: "2.9.0", signIn: .missing)
+        #expect(RunnerSectionPresentation.make(asMissing, appInstalledAgent: true, toolErrors: nil, now: Date()).signInAgainVisible)
+        // Free mode: no runner section at all.
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (free, _, _) = try await signInAgainModel(folder, status: "status-free-mode.json")
+        #expect(free.runnerSection == nil)
+    }
+
+    @Test func sign_out_is_offered_when_the_sign_in_cannot_be_read() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let records = EnableRecordStore(folder: folder)
+        try records.save(EnableRecord(agentExisted: false, completed: true))
+        let s = try Fixtures.status("status-user-agent-sign-in-unreadable.json")
+        let section = RunnerSectionPresentation.make(s, appInstalledAgent: true, toolErrors: nil, now: Date())
+        #expect(section.signOutVisible)
+        // Locked is not a sign-in problem to act on; Sign out stays as for any signed-in runner.
+        let locked = try Fixtures.status("status-user-agent-sign-in-locked.json")
+        #expect(RunnerSectionPresentation.make(locked, appInstalledAgent: true, toolErrors: nil, now: Date()).signOutVisible)
+        // Never for a runner the app did not install.
+        #expect(!RunnerSectionPresentation.make(s, appInstalledAgent: false, toolErrors: nil, now: Date()).signOutVisible)
+    }
+
+    @Test func sign_in_again_runs_sign_in_without_touching_the_agent() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let unreadable = try Fixtures.status("status-user-agent-sign-in-unreadable.json")
+        let h = FakeHandoverClient(status: .success(unreadable))
+        h.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+        let (m, handover, runner) = try await signInAgainModel(folder, status: "", handover: h)
+        let before = handover.calls
+        let scans = runner.calls.filter { $0 == .inventory }.count
+        await m.signInAgain()
+        let added = Array(handover.calls.dropFirst(before.count))
+        #expect(added == [.signIn, .status])
+        #expect(!handover.calls.contains(.installAgent) && !handover.calls.contains(.removeAgent))
+        #expect(m.status?.signIn == .ok)
+        #expect(m.runnerSection?.signInAgainVisible == false)
+        #expect(runner.calls.filter { $0 == .inventory }.count == scans + 1)
+        #expect(m.runnerMessage == nil && !m.isBusy)
+    }
+
+    @Test func a_failed_sign_in_again_says_so_and_changes_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-sign-in-unreadable.json")))
+        h.signInExit = 1
+        let (m, handover, runner) = try await signInAgainModel(folder, status: "", handover: h)
+        let scans = runner.calls.filter { $0 == .inventory }.count
+        await m.signInAgain()
+        #expect(m.runnerMessage == Copy.text(.runnerSignInAgainFailed))
+        #expect(m.status?.signIn == .unreadable)
+        #expect(runner.calls.filter { $0 == .inventory }.count == scans)
+        #expect(!handover.calls.contains(.installAgent) && !handover.calls.contains(.removeAgent))
+        #expect(!m.isBusy && m.runnerWork == nil)
+    }
+
+    @Test func sign_in_again_does_nothing_when_it_is_not_offered() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, h, _) = try await signInAgainModel(folder, status: "status-user-agent-signed-in.json")
+        let before = h.calls
+        await m.signInAgain()
+        #expect(h.calls == before)
+    }
+
+    @Test func new_copy_keys() {
+        #expect(Copy.text(.chooseCopy) == "Choose a copy")
+        #expect(Copy.text(.openInPortal) == "Open in portal")
+        #expect(Copy.text(.openPortal) == "Open the portal")
+        #expect(Copy.text(.runnerSignInAgain) == "Sign in again")
+        #expect(Copy.text(.portalLinkShare) == "Share with your team")
+        #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server")
+    }
+}

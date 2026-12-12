@@ -66,7 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
                     && !NSApp.isHidden && window.canBecomeKey
             }),
-            market: market, marketStore: MarketStore(folder: folder))
+            market: market, marketStore: MarketStore(folder: folder),
+            urlOpener: { ExternalLinks.openURL($0) })
         Task { @MainActor in await model.start() }
         self.model = model
         shell.install(model: model)

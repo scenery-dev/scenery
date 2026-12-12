@@ -42,6 +42,8 @@ public enum CopyKey: String, CaseIterable {
     case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
+    case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
+    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
@@ -294,6 +296,14 @@ public enum Copy {
         case .holdWhyDuplicate: return "same name as another skill"
         case .holdWhyUnreadable: return "can't be read"
         case .holdWhyOther: return "held by Scenery"
+        case .chooseCopy: return "Choose a copy"
+        case .openInPortal: return "Open in portal"
+        case .openPortal: return "Open the portal"
+        case .portalLinkShare: return "Share with your team"
+        case .portalLinkRequestMcp: return "Request an MCP server"
+        case .runnerSignInAgain: return "Sign in again"
+        case .runnerSigningInAgain: return "Signing in\u{2026}"
+        case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."
         case .holdFixChoose: return "Choose the copy to keep."
         case .holdFixSecret: return "Remove the secret from the skill, then refresh."
         case .holdFixLink: return "Replace the link with the file itself, then refresh."

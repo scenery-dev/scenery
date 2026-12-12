@@ -38,6 +38,11 @@ struct StatusView: View {
                     Button(Copy.text(.openSettings)) { model.openSettingsFromStatus() }
                         .buttonStyle(ScnButtonStyle(.secondary))
                         .disabled(model.isBusy)
+                    if model.isTeamsMode {
+                        Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                            .buttonStyle(ScnButtonStyle(.secondary))
+                            .accessibilityLabel(Copy.text(.openPortal))
+                    }
                     Spacer()
                     if model.isBusy { ProgressView().controlSize(.small) }
                     if !model.restoreOnStatusVisible && model.status?.hasRunner == true {

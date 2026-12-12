@@ -202,7 +202,7 @@ public final class AppModel: ObservableObject {
 
     // MARK: Runner controls (logic in AppModel+Runner.swift)
 
-    public enum RunnerWork: Equatable { case refreshing, checking, restarting, signingOut }
+    public enum RunnerWork: Equatable { case refreshing, checking, restarting, signingOut, signingIn }
     /// The last "Run a check" report (in memory only).
     @Published public internal(set) var runnerCheck: DoctorReport?
     /// The last `sync status` (feeds the support text and one row).
@@ -229,6 +229,14 @@ public final class AppModel: ObservableObject {
         runnerVersion = version
     }
 
+    /// Opens a web page. The app wires its link opener (`ExternalLinks`); the default opens nothing, so
+    /// tests record the URL instead of starting a browser.
+    private let urlOpener: (URL) -> Void
+
+    /// Teams mode: the held copies the user asked to choose between (`perform(.chooseCopy)`). The
+    /// "Choose a copy" sheet presents from this; nothing runs until it makes a choice.
+    @Published public var chooseCopyRequest: [String]?
+
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 registry: URL = AppConfig.defaultRegistry,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
@@ -239,7 +247,9 @@ public final class AppModel: ObservableObject {
                 enableRecords: EnableRecordStore? = nil, fallbackStatus: RunnerStatusSource? = nil,
                 statusTimeout: UInt64 = 5_000_000_000,
                 presentations: PresentationCoordinator? = nil,
-                market: MarketClient? = nil, marketStore: MarketStore? = nil) {
+                market: MarketClient? = nil, marketStore: MarketStore? = nil,
+                urlOpener: @escaping (URL) -> Void = { _ in }) {
+        self.urlOpener = urlOpener
         self.market = market
         self.marketStore = marketStore
         self.runner = runner
@@ -1150,10 +1160,18 @@ public final class AppModel: ObservableObject {
             if let id = ids.first { showDetail(id) }
             return false
         }
+        // So does opening the portal: it only asks the browser.
+        if action == .openInPortal {
+            openInPortal(ids)
+            return false
+        }
         guard !isBusy, saved?.snapshot.inventory != nil else { return false }
         let byId = itemRowsByID
         switch action {
-        case .details:
+        case .details, .openInPortal:
+            return false
+        case .chooseCopy:
+            requestChooseCopy(ids.filter { byId[$0]?.actions.contains(.chooseCopy) == true })
             return false
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
@@ -1212,6 +1230,33 @@ public final class AppModel: ObservableObject {
             openPluginCard(catalogIDs[0], intent: action == .update ? .update : .finishInstall)
             return false
         }
+    }
+
+    // MARK: Portal links (Teams mode)
+
+    /// The portal's origin: the runner's registry when it is a `scenery.dev` https origin, else production.
+    var portalRegistry: URL { PortalLinks.registry(from: status?.registry) }
+
+    /// A portal page that is not about one item (Status, Settings and the links under the list).
+    public func openPortal(_ page: PortalPage) {
+        urlOpener(PortalLinks.url(for: page, registry: portalRegistry))
+    }
+
+    /// The first of these copies that offers "Open in portal".
+    private func openInPortal(_ ids: [String]) {
+        guard let inventory = saved?.snapshot.inventory else { return }
+        let byId = itemRowsByID
+        let items = Dictionary(inventory.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard let item = ids.sorted().compactMap({ id in byId[id]?.actions.contains(.openInPortal) == true ? items[id] : nil }).first
+        else { return }
+        urlOpener(PortalLinks.url(for: item, registry: portalRegistry))
+    }
+
+    /// The single entry point of "Choose a copy": remembers which copies the choice is between. The sheet that
+    /// asks, and the runner command that applies the answer, present and run from here.
+    public func requestChooseCopy(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        chooseCopyRequest = ids.sorted()
     }
 
     /// Inventory id -> catalog item id, for the whole market plugins among these inventory items.

@@ -116,6 +116,35 @@ extension AppModel {
         await refreshStatus()
     }
 
+    // MARK: Sign in again
+
+    /// The runner cannot read its sign-in: signs in once more to the runner's own server. The agent is not
+    /// installed, removed or touched; on failure nothing changes and the Enable screen's kind of message shows.
+    public func signInAgain() async {
+        guard runnerSection?.signInAgainVisible == true, let handover, beginRunnerWork(.signingIn) else { return }
+        defer { endRunnerWork() }
+        var code: Int32 = -1
+        do {
+            let handle = try handover.signIn(registry: portalRegistry)
+            code = await handle.wait()
+        } catch {
+            code = -1
+        }
+        guard code == 0 else {
+            runnerMessage = Copy.text(.runnerSignInAgainFailed)
+            return
+        }
+        await refreshStatus()
+        do {
+            adopt(try await runner.inventory())
+        } catch let e as RunnerError {
+            self.error = e
+        } catch {
+            self.error = .launchFailed(error.localizedDescription)
+        }
+        if status?.signedIn == true { runnerSync = try? await runner.syncStatus() }
+    }
+
     // MARK: Sign out
 
     public func requestSignOut() {

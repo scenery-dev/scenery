@@ -4,7 +4,12 @@ import Foundation
 /// `details` is never in `RowPresentation.actions`; it only heads `moreActions`.
 /// `update` and `finishInstall` are for an installed market plugin: its catalog item has a newer
 /// version, or an AI client on this Mac could still get it.
-public enum RowAction: Equatable { case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature, details, update, finishInstall }
+public enum RowAction: Equatable {
+    case manage, turnOff, turnOn, remove, shareWithTeam, teamsFeature, details, update, finishInstall
+    /// Teams mode only: open the item's page in the portal, and pick the copy to keep of a held pair
+    /// (`chooseCopy` only offers the choice; the model hands the ids to the sheet that makes it).
+    case chooseCopy, openInPortal
+}
 
 public enum VerdictSeverity: Equatable { case warning, critical }
 
@@ -53,7 +58,8 @@ public struct RowPresentation: Equatable, Identifiable {
     public let actions: [RowAction]
     public let verdict: CheckVerdict
     public let stateControl: StateControl
-    /// For the "..." menu: always `.details` first, then `.shareWithTeam` (when offered), then `.remove` last (when offered).
+    /// For the "..." menu: always `.details` first, then (Teams mode) Turn off, Choose a copy and Open in portal,
+    /// then `.shareWithTeam` (when offered), then `.remove` last (when offered).
     public let moreActions: [RowAction]
     /// Teams mode: the sync state of the copy the row shows (the worst copy's, for a merged row).
     public var sync: ItemSync? = nil
@@ -85,7 +91,7 @@ public enum RowPresenter {
         // The runner could not read the state: whatever `sync` an item carries is not meaningful.
         let sync = teamsMode && !syncUnavailable ? item.sync : nil
         var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed, market: market,
-                                            teamsMode: teamsMode) : []
+                                            teamsMode: teamsMode, sync: sync) : []
         if unmanageable { acts.removeAll { $0 == .manage } }
         let text = stateText(item, teamsMode: teamsMode, sync: sync)
         return RowPresentation(
@@ -100,8 +106,12 @@ public enum RowPresenter {
         TeamsStatePresenter.chip(sync) != nil ? sync : nil
     }
 
+    /// Teams mode is told by `.openInPortal`: every Teams row with a known sync state offers it. There the state
+    /// shows as a label, so Turn off lives in this menu (Turn on is the state button, as in free mode).
     private static func more(_ acts: [RowAction]) -> [RowAction] {
-        [.details] + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove }
+        let teams = acts.contains(.openInPortal)
+        return [.details] + (teams ? acts.filter { $0 == .turnOff || $0 == .chooseCopy || $0 == .openInPortal } : [])
+            + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove }
     }
 
     /// One row for the copies of one tool (same kind and name, in any clients).
@@ -117,6 +127,14 @@ public enum RowPresenter {
         if let primary { acts.append(primary) }
         // Enable must stay reachable for a tool Scenery turned off, even beside a copy that offers Manage.
         if primary == .manage, all.contains(.turnOn) { acts.append(.turnOn) }
+        // Teams mode: a state label stands in for the state button, so Turn off stays reachable for any copy
+        // that offers it, and the two Teams links ride along.
+        if rows.contains(where: { $0.actions.contains(.openInPortal) }) {
+            if all.contains(.turnOff), !acts.contains(.turnOff) { acts.append(.turnOff) }
+            // A held pair: only when every copy of the row is held on a name clash.
+            if rows.allSatisfy({ $0.actions.contains(.chooseCopy) }) { acts.append(.chooseCopy) }
+            acts.append(.openInPortal)
+        }
         if all.contains(.remove) { acts.append(.remove) }
         if all.contains(.shareWithTeam) { acts.append(.shareWithTeam) }
         // The state text of a copy that offers the primary action, else the first copy's.
@@ -241,7 +259,26 @@ public enum RowPresenter {
     static func isSharedPlugin(_ item: InventoryItem) -> Bool { item.kind == .plugin && item.client == "shared" }
 
     private static func actions(_ item: InventoryItem, managementAllowed: Bool,
-                                market: [String: PluginMarketState], teamsMode: Bool) -> [RowAction] {
+                                market: [String: PluginMarketState], teamsMode: Bool, sync: ItemSync?) -> [RowAction] {
+        let base = baseActions(item, managementAllowed: managementAllowed, market: market, teamsMode: teamsMode)
+        // `sync` is nil when the runner could not read its state: nothing that depends on it is offered then.
+        guard teamsMode, !item.protected, let sync, TeamsStatePresenter.chip(sync) != nil else { return base }
+        var acts = base
+        // The runner's rule, read from the item's own sync state: an own, synced skill can be turned off;
+        // a turned-off one (own is false meanwhile) can be turned on.
+        if item.kind == .skill {
+            acts.removeAll { $0 == .turnOn || $0 == .turnOff }
+            if sync.state == .turnedOff { acts.append(.turnOn) }
+            if sync.state == .synced && sync.own { acts.append(.turnOff) }
+            if sync.state == .held && sync.reason == "slug_collision" { acts.append(.chooseCopy) }
+        }
+        // Nothing to open for an item the server has never heard of.
+        if !(sync.state == .notSent && sync.skillId == nil) { acts.append(.openInPortal) }
+        return acts
+    }
+
+    private static func baseActions(_ item: InventoryItem, managementAllowed: Bool,
+                                    market: [String: PluginMarketState], teamsMode: Bool) -> [RowAction] {
         if item.protected { return [] }
         if isTeamsFeature(item, teamsMode: teamsMode) { return [.teamsFeature] }
         switch item.kind {

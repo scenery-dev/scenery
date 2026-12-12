@@ -140,8 +140,27 @@ struct ResultsView: View {
         }
     }
 
+    private func portalLink(_ title: CopyKey, _ page: PortalPage) -> some View {
+        Button { model.openPortal(page) } label: {
+            HStack(spacing: 6) {
+                Text(Copy.text(title))
+                Image(systemName: "arrow.up.right.square").accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+        .accessibilityLabel(Copy.text(title))
+        .accessibilityHint(Copy.text(.openInPortal))
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // Teams mode: sharing and requesting a server happen in the portal, so these are links to it.
+            if model.isTeamsMode {
+                HStack(spacing: 8) {
+                    portalLink(.portalLinkShare, .shareSkills)
+                    portalLink(.portalLinkRequestMcp, .requestMcp)
+                }
+            }
             if model.basicCheckFooterVisible {
                 Text(Copy.text(.basicCheckScope))
                     .font(Theme.Font.note)

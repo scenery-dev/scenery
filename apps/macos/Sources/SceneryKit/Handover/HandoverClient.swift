@@ -15,9 +15,15 @@ public protocol HandoverClient: RunnerStatusSource {
     func installAgent() async throws -> CommandOutput
     /// Starts the browser sign-in. It is stopped after 600 s.
     func signIn() throws -> SignInHandle
+    /// The same sign-in against a given server (the runner's own, for "Sign in again").
+    func signIn(registry: URL) throws -> SignInHandle
     /// Removes only the per-user agent this app installed.
     func removeAgentAfterFailedSignIn() async throws -> AgentRemoval
     func fullUninstall() async throws -> CommandOutput
+}
+
+extension HandoverClient {
+    public func signIn(registry: URL) throws -> SignInHandle { try signIn() }
 }
 
 enum HandoverTimeouts {

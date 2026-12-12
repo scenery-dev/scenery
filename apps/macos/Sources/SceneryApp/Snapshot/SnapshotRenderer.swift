@@ -884,6 +884,14 @@ enum SnapshotRenderer {
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
+            Scenario(name: "settings-teams-sign-in-again", full: true) {
+                // Teams mode, the runner cannot read its sign-in: "Sign in again" leads the Runner buttons.
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
+                m.closeStatus()
+                m.selectSidebar(.settings)
+                return root(m)
+            },
             Scenario(name: "status-signed-in") {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.showStatus()

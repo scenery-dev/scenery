@@ -214,7 +214,12 @@ struct ItemDetailView<Banners: View>: View {
         let remove = detail.moreActions.contains(.remove)
         let update = detail.actions.contains(.update)
         let finish = detail.actions.contains(.finishInstall)
-        if share || remove || update || finish {
+        // Teams mode: the state is a label, so Turn off (own skills) is a button here; the choice between a held
+        // pair's copies and the portal page sit beside it.
+        let choose = detail.actions.contains(.chooseCopy)
+        let turnOff = detail.moreActions.contains(.turnOff)
+        let portal = detail.actions.contains(.openInPortal)
+        if share || remove || update || finish || choose || turnOff || portal {
             HStack(spacing: 12) {
                 // Both open the plugin's card with a fresh plan; nothing runs until its button is used.
                 if update {
@@ -224,6 +229,18 @@ struct ItemDetailView<Banners: View>: View {
                 if finish {
                     Button(RowActionTitle.text(.finishInstall)) { onAction(.finishInstall) }
                         .buttonStyle(ScnButtonStyle(update ? .secondary : .primary))
+                }
+                if choose {
+                    Button(RowActionTitle.text(.chooseCopy)) { onAction(.chooseCopy) }
+                        .buttonStyle(ScnButtonStyle(.primary))
+                }
+                if turnOff {
+                    Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }
+                        .buttonStyle(ScnButtonStyle(.secondary))
+                }
+                if portal {
+                    Button(RowActionTitle.text(.openInPortal)) { onAction(.openInPortal) }
+                        .buttonStyle(ScnButtonStyle(.secondary))
                 }
                 if share {
                     Button(RowActionTitle.text(.shareWithTeam)) { onAction(.shareWithTeam) }

@@ -30,11 +30,15 @@ public struct RunnerSectionPresentation: Equatable {
     public let signOutVisible: Bool
     /// Run a check needs the runner's own server, so it needs a status.
     public let checkVisible: Bool
+    /// The runner cannot read its sign-in (unreadable or missing): "Sign in again" signs in once more,
+    /// with the agent left as it is. Not for a locked keychain (unlocking the Mac fixes that).
+    public let signInAgainVisible: Bool
 
     /// Sync is on but the runner's status could not be read: a notice and Refresh only.
     public static var unknown: RunnerSectionPresentation {
         RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
-                                  brewRestartCommand: nil, signOutVisible: false, checkVisible: false)
+                                  brewRestartCommand: nil, signOutVisible: false, checkVisible: false,
+                                  signInAgainVisible: false)
     }
 
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
@@ -65,8 +69,11 @@ public struct RunnerSectionPresentation: Equatable {
             detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
             restartVisible: s.installKind == .userAgent || s.installKind == .pkg,
             brewRestartCommand: s.installKind == .brew ? Copy.text(.runnerBrewRestartCommand) : nil,
-            signOutVisible: s.detailsKnown && s.signedIn && appInstalledAgent && s.installKind == .userAgent,
-            checkVisible: true)
+            // Still on Teams while its sign-in cannot be read: `auth logout` completes over an unreadable one.
+            signOutVisible: s.detailsKnown && (s.signedIn || s.signInUnreadable) && appInstalledAgent
+                && s.installKind == .userAgent,
+            checkVisible: true,
+            signInAgainVisible: s.detailsKnown && (s.signIn == .unreadable || s.signIn == .missing))
     }
 
     private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {

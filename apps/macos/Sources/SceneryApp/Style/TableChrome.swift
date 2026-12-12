@@ -36,6 +36,8 @@ enum RowActionTitle {
         case .details: return Copy.text(.details)
         case .update: return Copy.text(.pluginUpdate)
         case .finishInstall: return Copy.text(.pluginFinishInstall)
+        case .chooseCopy: return Copy.text(.chooseCopy)
+        case .openInPortal: return Copy.text(.openInPortal)
         }
     }
 }

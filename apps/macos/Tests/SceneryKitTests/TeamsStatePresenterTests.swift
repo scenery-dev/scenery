@@ -64,7 +64,8 @@ struct TeamsStatePresenterTests {
 
     @Test func turned_off_row_that_offers_turn_on_keeps_its_enable_control() {
         let r = RowPresenter.make(teamsItem(.turnedOff, itemState: .disabled), managementAllowed: false, teamsMode: true)
-        #expect(r.actions == [.turnOn])
+        // Every Teams row with a known state can also be opened in the portal.
+        #expect(r.actions == [.turnOn, .openInPortal])
         #expect(r.stateText == "Turned off")
         #expect(r.stateControl == .enable)
     }

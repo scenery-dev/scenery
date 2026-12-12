@@ -86,7 +86,7 @@ public enum ActionSummarizer {
             case .refused:
                 // Only a full runner means "managed through sync"; an
                 // item-level refusal (e.g. already managed) keeps its message.
-                if r.report.presence == .fullRunner {
+                if r.report.presence == .fullRunner && !Self.saysWhy(r.report.command, item.message) {
                     refused = true
                 } else {
                     notices.append(ItemNotice(id: item.id, text: item.message))
@@ -121,6 +121,11 @@ public enum ActionSummarizer {
         return ActionSummary(
             succeeded: succeeded, conflicts: groups, changed: changed, fullRunnerRefused: refused,
             notices: notices, failures: failures)
+    }
+
+    /// Turn on and Turn off say why they were refused (for example IT removed the skill): shown as the runner worded it.
+    private static func saysWhy(_ command: String, _ message: String) -> Bool {
+        ["enable", "disable"].contains(command) && !message.isEmpty
     }
 
     /// `group` was just resolved and the runner still reports it: say so as a
