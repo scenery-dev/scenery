@@ -38,6 +38,7 @@ private struct Rig {
     let app: AppModel
     let observer = FakeObserver()
     let loginItem = FakeLoginItem()
+    var records: EnableRecordStore { EnableRecordStore(folder: folder) }
     let menu: MenuBarModel
     var shown: ShownCounter
 
@@ -400,6 +401,114 @@ struct MenuBarModelTests {
         r.app.isBusy = false
         await r.menu.settle()
         #expect(r.app.detailItemID == id)
+    }
+
+    /// Two scanned skills and the menu's lines for both.
+    private func twoClicks(_ r: Rig) async throws -> (MenuItem, MenuItem, String, String) {
+        let ids = try #require(r.app.saved?.snapshot.inventory.items.filter { $0.kind == .skill }.map(\.id))
+        let unique = Array(Set(ids)).sorted()
+        try #require(unique.count >= 2)
+        r.attention([held(unique[0], "alpha"), held(unique[1], "beta")])
+        await r.menu.reload()
+        let items = r.menu.items
+        return (items[0], items[1], unique[0], unique[1])
+    }
+
+    @Test func two_clicks_while_busy_open_the_last_one() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let (first, second, _, secondID) = try await twoClicks(r)
+        r.app.isBusy = true
+        r.menu.open(first)
+        r.menu.open(second)
+        #expect(r.menu.idleWaiters.count == 2)
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.app.detailItemID == secondID, "only the latest click navigates")
+        #expect(r.shown.count == 2, "each click still brings the window forward")
+        #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
+    }
+
+    @Test func a_pending_open_is_dropped_when_the_user_navigates() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let (first, _, _, _) = try await twoClicks(r)
+        r.app.route = .results
+        r.app.isBusy = true
+        r.menu.open(first)
+        // The user picks Settings in the window while the run goes on.
+        r.app.selectSidebar(.settings)
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.app.detailItemID == nil, "the old click does not pull the user away")
+        #expect(r.app.settingsShowing)
+    }
+
+    @Test func a_pending_open_is_dropped_when_the_item_goes_away() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let (first, _, _, _) = try await twoClicks(r)
+        r.menu.startObserving()
+        r.app.isBusy = true
+        r.menu.open(first)
+        r.menu.stopObserving()
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.app.detailItemID == nil)
+        #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
+    }
+
+    @Test func a_pending_open_waits_through_chained_work() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let (first, _, firstID, _) = try await twoClicks(r)
+        r.app.isBusy = true
+        r.menu.open(first)
+        // One step ends and the next begins in the same turn: the model is never idle.
+        r.app.isBusy = false
+        r.app.isBusy = true
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(r.app.detailItemID == nil, "still mid-run")
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.app.detailItemID == firstID)
+        #expect(r.menu.idleWaiters.count == 2, "it waited a second time")
+        #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
+    }
+
+    @Test func a_cancelled_pending_open_leaks_nothing() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let (first, second, _, _) = try await twoClicks(r)
+        r.app.isBusy = true
+        r.menu.open(first)
+        #expect(r.menu.idleWaiters.count == 1)
+        r.menu.open(second)  // cancels the first while it is waiting
+        await Task.yield()
+        let firstWaiter = try #require(r.menu.idleWaiters.first)
+        #expect(firstWaiter.endCount == 1, "ended by the cancellation, once")
+        #expect(!firstWaiter.subscribed, "and its subscription is gone")
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
+    }
+
+    @Test func a_login_launch_that_finds_the_mac_signed_out_still_cleans_up_first() async throws {
+        // `model.start()` (SceneryApp.swift: awaited before the launch outcome is applied) runs the leftover
+        // cleanup, so the quiet quit never skips removing the app's own agent.
+        let r = try Rig(status: "status-user-agent-not-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.app.start()
+        #expect(r.handover.calls.contains(.removeAgent))
+        #expect(r.records.load() == nil)
+        #expect(AppLifecyclePolicy.launchOutcome(launchedAsLoginItem: true, isTeamsMode: r.app.isTeamsMode,
+                                                 statusKnown: r.app.runnerStatusKnown) == .turnOffAndQuit)
     }
 
     @Test func the_synced_text_is_computed_when_the_menu_is_built() async throws {

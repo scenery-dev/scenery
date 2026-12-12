@@ -43,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // The launch Apple event is delivered after `applicationWillFinishLaunching`: read it here, first,
         // before any window is shown.
         launchedAsLoginItem = LaunchContext.launchedAsLoginItem
-        if launchedAsLoginItem { NSApp.setActivationPolicy(.accessory) }
+        let presentation = AppLifecyclePolicy.initialPresentation(launchedAsLoginItem: launchedAsLoginItem)
+        if presentation == .menuBarOnly { NSApp.setActivationPolicy(.accessory) }
         NSApp.mainMenu = MainMenu.make(target: self)
         let shell = WindowShell()
         let window = shell.window
@@ -97,9 +98,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // The last window closing in Teams mode leaves the app running in the menu bar, without a Dock icon,
         // unless another window of the app (About, a panel) is still showing.
         windowClosing = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] note in
+            forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self, let closing = note.object as? NSWindow else { return }
+                // Any window of the app (main, About): the last visible one closing is what matters. Status-bar and
+                // menu windows cannot become key and are ignored.
+                guard let self, let closing = note.object as? NSWindow, closing.canBecomeKey else { return }
                 let other = NSApp.windows.contains { $0 !== closing && $0.isVisible && $0.canBecomeKey }
                 let action = AppLifecyclePolicy.windowClosed(
                     hasStatusItem: self.menuBar?.hasStatusItem == true, otherWindowVisible: other)
@@ -107,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
 
-        if !launchedAsLoginItem {
+        if presentation == .window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -121,11 +124,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 loginItemRegistered: model.loginItemRegistered) {
                 model.turnLoginItemOff()
             }
-            switch AppLifecyclePolicy.launchOutcome(
-                launchedAsLoginItem: loginLaunch, isTeamsMode: model.isTeamsMode, statusKnown: model.runnerStatusKnown) {
+            let outcome = AppLifecyclePolicy.launchOutcome(
+                launchedAsLoginItem: loginLaunch, isTeamsMode: model.isTeamsMode, statusKnown: model.runnerStatusKnown)
+            if AppLifecyclePolicy.showsWithheldWindow(launchedAsLoginItem: loginLaunch, outcome: outcome) {
+                self.showWindow()
+            }
+            switch outcome {
             case .normal:
-                // A login launch that cannot be judged still shows the window it withheld.
-                if loginLaunch { self.showWindow() }
+                break
             case .menuBarOnly:
                 break
             case .turnOffAndQuit:

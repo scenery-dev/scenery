@@ -919,6 +919,23 @@ public final class AppModel: ObservableObject {
     /// The same for the Settings page, from the saved scan.
     public var setupAttention: SetupAttention? { saved.map { SetupSummary.attention($0.snapshot.inventory) } }
 
+    /// Where the window is: a change that the menu did not make means the user moved on.
+    struct NavigationMarker: Equatable {
+        let route: Route
+        let sidebar: SidebarCategory
+        let marketplace: Bool
+        let source: String?
+        let catalogItem: String?
+        let detail: String?
+        let settings: Bool
+    }
+
+    var navigationMarker: NavigationMarker {
+        NavigationMarker(route: route, sidebar: sidebarSelection, marketplace: marketplaceSelected,
+                         source: marketSourceID, catalogItem: catalogDetailItemID, detail: detailItemID,
+                         settings: settingsShowing)
+    }
+
     /// Whether the last scan lists this item (the menu bar item rescans when it does not).
     public func scanListsItem(_ id: String) -> Bool {
         saved?.snapshot.inventory.items.contains { $0.id == id } == true

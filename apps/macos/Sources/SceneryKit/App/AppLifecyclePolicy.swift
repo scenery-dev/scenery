@@ -12,8 +12,24 @@ public enum AppLifecyclePolicy {
         case turnOffAndQuit
     }
 
+    /// How the app first presents itself, before the status is known.
+    public enum Presentation: Equatable {
+        case window
+        /// Opened at login: no window yet and no Dock icon (`.accessory`).
+        case menuBarOnly
+    }
+
     public enum WindowClosedAction: Equatable { case stay, becomeAccessory }
     public enum ItemRemovedAction: Equatable { case nothing, showWindow }
+
+    public static func initialPresentation(launchedAsLoginItem: Bool) -> Presentation {
+        launchedAsLoginItem ? .menuBarOnly : .window
+    }
+
+    /// A login launch withheld the window; when it cannot be judged as Teams or not, show it after all.
+    public static func showsWithheldWindow(launchedAsLoginItem: Bool, outcome: LaunchOutcome) -> Bool {
+        launchedAsLoginItem && outcome == .normal
+    }
 
     /// After the first status is known. A status that could not be read (`statusKnown == false`) never
     /// concludes "not Teams": the app then shows its window rather than quitting.

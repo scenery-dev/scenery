@@ -54,6 +54,10 @@ public final class MenuBarModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var queued = false
     private var openTask: Task<Void, Never>?
+    private var pendingID = 0
+    private var pendingWaiter: IdleWaiter?
+    /// Every wait for idle that was started (tests check each one ended exactly once with nothing subscribed).
+    private(set) var idleWaiters: [IdleWaiter] = []
 
     public init(app: AppModel, runner: RunnerClient, observer: RunnerChangeObserving,
                 now: @escaping () -> Date = Date.init, locale: Locale = .current, showWindow: @escaping () -> Void) {
@@ -163,6 +167,7 @@ public final class MenuBarModel: ObservableObject {
     public func stopObserving() {
         guard observing else { return }
         observing = false
+        cancelPending()
         observer.stop()
         attention = []
         signIn = nil
@@ -257,41 +262,66 @@ public final class MenuBarModel: ObservableObject {
         }
     }
 
-    /// A click on a "Needs you" line: the window comes to the front on that item's page.
+    /// A click on a "Needs you" line: the window comes to the front, and the item's page opens once the app is
+    /// idle. Exactly one navigation is ever pending, the latest click's: a new click cancels and replaces it.
     public func open(_ item: MenuItem) {
         showWindow()
-        openTask = Task { [weak self] in await self?.show(item) }
+        cancelPending()
+        let id = pendingID
+        let marker = app.navigationMarker
+        // Waiting starts now, so a later click can end it (and nothing is left subscribed).
+        if app.isBusy { pendingWaiter = makeWaiter() }
+        openTask = Task { [weak self] in await self?.run(item, id: id, marker: marker) }
     }
 
-    private func show(_ item: MenuItem) async {
+    /// Drops the pending navigation (a newer click, or the item going away): its task is cancelled and its wait
+    /// ends at once, with no subscription left.
+    private func cancelPending() {
+        pendingID += 1
+        openTask?.cancel()
+        openTask = nil
+        pendingWaiter?.finish()
+        pendingWaiter = nil
+    }
+
+    private func makeWaiter() -> IdleWaiter {
+        let waiter = IdleWaiter()
+        // `$isBusy` publishes before the value lands: take the next main-loop turn.
+        waiter.attach(app.$isBusy.filter { !$0 }.first().receive(on: DispatchQueue.main)
+            .sink { [weak waiter] _ in waiter?.finish() })
+        idleWaiters.append(waiter)
+        return waiter
+    }
+
+    private func isCurrent(_ id: Int) -> Bool { id == pendingID && !Task.isCancelled }
+
+    private func run(_ item: MenuItem, id: Int, marker: AppModel.NavigationMarker) async {
+        // Never navigate in the middle of a run. The model can be busy again right after it went idle
+        // (chained steps), so look again after every wait.
+        while app.isBusy {
+            guard isCurrent(id) else { return }
+            if pendingWaiter == nil || pendingWaiter?.ended == true { pendingWaiter = makeWaiter() }
+            guard let waiter = pendingWaiter else { return }
+            await waiter.wait()
+        }
+        // From here to the selection nothing else runs ahead of a newer click, and the user's own navigation in
+        // the window since the click wins.
+        guard isCurrent(id), app.navigationMarker == marker else { return }
         switch item.action {
         case .settings:
-            await untilIdle()
             app.showSettings()
         case .list:
-            await untilIdle()
             app.selectSidebar(.category(.all))
-        case .tool(let id):
-            // Never navigate in the middle of a run; wait for it to end.
-            await untilIdle()
-            if !app.scanListsItem(id) { await app.scan() }
-            if app.scanListsItem(id) {
-                app.reviewTool(id)
+        case .tool(let toolID):
+            if !app.scanListsItem(toolID) {
+                await app.scan()
+                // A newer click came while the rescan ran: it, not this one, decides the page.
+                guard isCurrent(id) else { return }
+            }
+            if app.scanListsItem(toolID) {
+                app.reviewTool(toolID)
             } else {
                 app.selectSidebar(.category(.all))
-            }
-        }
-    }
-
-    /// Returns once the app is not running a command. Observes `isBusy` (no polling).
-    private func untilIdle() async {
-        guard app.isBusy else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            var cancellable: AnyCancellable?
-            // `$isBusy` publishes before the value lands: take the next main-loop turn.
-            cancellable = app.$isBusy.filter { !$0 }.first().receive(on: DispatchQueue.main).sink { _ in
-                continuation.resume()
-                cancellable?.cancel()
             }
         }
     }
@@ -301,4 +331,67 @@ public final class MenuBarModel: ObservableObject {
 
     /// "Open the portal".
     public func openPortal() { app.openPortal(.home) }
+}
+
+/// One wait for the app to stop running a command. It ends exactly once: when the model is idle, or when it is
+/// cancelled, whichever comes first; either way its subscription is released and its continuation resumed once.
+final class IdleWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var subscription: AnyCancellable?
+    private var done = false
+    private var ends = 0
+    private var resumes = 0
+
+    /// How many times the wait ended (always 0 or 1).
+    var endCount: Int { lock.lock(); defer { lock.unlock() }; return ends }
+    /// How many times a continuation was resumed (never more than 1).
+    var continuationResumes: Int { lock.lock(); defer { lock.unlock() }; return resumes }
+    var ended: Bool { lock.lock(); defer { lock.unlock() }; return done }
+    var subscribed: Bool { lock.lock(); defer { lock.unlock() }; return subscription != nil }
+
+    func attach(_ cancellable: AnyCancellable) {
+        lock.lock()
+        if done {
+            lock.unlock()
+            cancellable.cancel()
+        } else {
+            subscription = cancellable
+            lock.unlock()
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        guard !done else { lock.unlock(); return }
+        done = true
+        ends += 1
+        let c = continuation
+        continuation = nil
+        let s = subscription
+        subscription = nil
+        if c != nil { resumes += 1 }
+        lock.unlock()
+        s?.cancel()
+        c?.resume()
+    }
+
+    /// Waits; returns at once when it already ended. Cancelling the calling task ends it.
+    func wait() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if done {
+                    resumes += 1
+                    lock.unlock()
+                    c.resume()
+                } else {
+                    continuation = c
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            finish()
+        }
+    }
 }

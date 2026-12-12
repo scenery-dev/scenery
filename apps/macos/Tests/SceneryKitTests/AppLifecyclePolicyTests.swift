@@ -56,4 +56,22 @@ struct AppLifecyclePolicyTests {
         #expect(!P.shouldUnregisterLoginItem(isTeamsMode: true, statusKnown: true, loginItemRegistered: true))
         #expect(!P.shouldUnregisterLoginItem(isTeamsMode: false, statusKnown: false, loginItemRegistered: true))
     }
+
+    @Test func a_login_launch_starts_with_no_window_in_the_menu_bar_policy() {
+        #expect(P.initialPresentation(launchedAsLoginItem: true) == .menuBarOnly)
+        #expect(P.initialPresentation(launchedAsLoginItem: false) == .window)
+    }
+
+    @Test func only_a_login_launch_that_cannot_be_judged_shows_the_withheld_window() {
+        #expect(P.showsWithheldWindow(launchedAsLoginItem: true, outcome: .normal))
+        #expect(!P.showsWithheldWindow(launchedAsLoginItem: true, outcome: .menuBarOnly))
+        #expect(!P.showsWithheldWindow(launchedAsLoginItem: true, outcome: .turnOffAndQuit))
+        #expect(!P.showsWithheldWindow(launchedAsLoginItem: false, outcome: .normal), "the window is already up")
+    }
+
+    @Test func the_last_visible_window_of_any_kind_closing_goes_accessory() {
+        // Main closes while About is open: stay. About closes later, nothing else open: accessory.
+        #expect(P.windowClosed(hasStatusItem: true, otherWindowVisible: true) == .stay)
+        #expect(P.windowClosed(hasStatusItem: true, otherWindowVisible: false) == .becomeAccessory)
+    }
 }
