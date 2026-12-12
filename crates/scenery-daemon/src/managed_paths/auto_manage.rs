@@ -426,8 +426,26 @@ async fn process_directives(
                 }
             }
             "hold" => {
+                let local = local_hold(item);
+                if local.is_none()
+                    && d.reason
+                        .as_deref()
+                        .is_some_and(|r| super::foreign::LOCAL_HOLD_REASONS.contains(&r))
+                {
+                    // The backend echoes a hold the runner reported earlier and
+                    // has since released: this device decides its own holds.
+                    if first_stale_echo(&item.source_path, d.reason.as_deref()) {
+                        info!(
+                            slug = %item.slug,
+                            reason = d.reason.as_deref().unwrap_or_default(),
+                            "auto-manage: backend repeats a local hold this device no longer has — ignored"
+                        );
+                    }
+                    summary.skipped += 1;
+                    continue;
+                }
                 summary.held += 1;
-                let reason = local_hold(item)
+                let reason = local
                     .or_else(|| d.reason.clone())
                     .unwrap_or_else(|| "held_by_backend".into());
                 note_held(&ctx.state, item, &reported_hash, &reason);
@@ -500,6 +518,18 @@ fn is_builtin_source(state: &AppState, source_path: &str) -> bool {
 }
 
 /// The hold reason the LOCAL classifier gave this item, if it holds it.
+/// `true` the first time this process sees the backend echo a released local
+/// hold for this path and reason, so the log line is written once.
+fn first_stale_echo(source_path: &str, reason: Option<&str>) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let key = format!("{source_path}\u{0}{}", reason.unwrap_or_default());
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .map(|mut s| s.insert(key))
+        .unwrap_or(false)
+}
+
 fn local_hold(item: &DiscoveryItem) -> Option<String> {
     match item.local.as_ref().map(|l| &l.treatment) {
         Some(Treatment::Hold(r)) => Some(r.clone()),

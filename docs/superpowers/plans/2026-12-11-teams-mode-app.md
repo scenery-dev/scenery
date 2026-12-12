@@ -45,14 +45,14 @@ Exact strings of `sync.state`, the rule, and the app's chip. Later tasks refer t
 |---|---|---|---|
 | `turned_off` | `local_items` row for the item in state `disabled` or `off` | Turned off | gray |
 | `held` | `auto_manage_attempts.status == held`; `reason` = the row's reason | Held: *reason words* | orange |
-| `blocked` | attempt `blocked`, or server discovery status `blocked` | Blocked by IT | red |
-| `failed` | attempt `failed` | Couldn't sync | red |
+| `blocked` | attempt `blocked`, or server discovery status `blocked` with `blocked_reason == revoked` (a runner hold reason echoed on the server row is ignored) | Blocked by IT | red |
+| `failed` | attempt `failed`, or server status `blocked` for an ingest/scan reason (`scan_rejected`, `secrets_detected`, `invalid_*`, `identity_conflict`, ...) | Couldn't sync | red |
 | `rejected` | MCP request status `rejected` | Not approved by IT | red |
 | `in_review` | MCP request status `pending`, or discovery status `submitted` | Waiting for IT review | orange |
 | `approved` | MCP request status `approved` | Approved by IT | green |
-| `synced` | attempt `managed`, or a `managed_path_markers` row, or `local_items` state `synced` | Synced | green |
-| `tracked` | attempt `tracked`, or a cached server row with `tracked_reason` | Seen on this Mac | gray |
-| `not_sent` | none of the above | Not sent yet | gray |
+| `synced` | attempt `managed`, or an `auto_managed` marker row (a `local_managed` one is not), or `local_items` state `synced`, or an active `installed_skills` row | Synced | green |
+| `tracked` | attempt `tracked`, or any cached server row (reason = its `tracked_reason`) | Seen on this Mac | gray |
+| `not_sent` | none of the above (the server has no row) | Not sent yet | gray |
 
 Held reason words: `slug_collision` "copies differ"; `secrets_detected` "contains a secret"; `contains_symlink`, `pack_refused` "links to a file elsewhere"; `suspicious` "flagged by the check"; `duplicate_slug` "same name as another skill"; `unreadable` "can't be read"; anything else "held by Scenery".
 

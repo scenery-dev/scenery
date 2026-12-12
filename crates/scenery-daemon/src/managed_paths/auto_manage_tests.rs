@@ -407,6 +407,64 @@ async fn deleting_the_stray_copy_releases_the_hold() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+/// After the user sets one copy aside the kept copy is a plain convert: it is
+/// reported as `{"treatment":"convert"}` (not an absent detail, which the
+/// backend reads as "keep the stored hold"), and the backend's stale echo of
+/// the runner's own `slug_collision` hold is not written back as a held row.
+#[tokio::test]
+async fn a_released_hold_reports_convert_and_ignores_the_stale_echo() {
+    let mut env = Env::new().await;
+    let (a, c) = differing_pair(&env);
+    let m = env.managed_response("adam~notes", "0.1.0", "manage", 0);
+    tick(&mut env, &[&a, &c]).await;
+    assert_eq!(held_rows(&env), 2);
+
+    fs::remove_dir_all(&c).unwrap();
+    let items = env.scan();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].detail,
+        Some(serde_json::json!({"treatment": "convert"})),
+        "a released hold is reported as an explicit convert"
+    );
+    note_local_holds(&env.state, &items);
+    let mut echo = directive(&a, "hold");
+    echo.reason = Some("slug_collision".into());
+    let s = process_response(&env.ctx(true), response(vec![echo]), &items).await;
+    m.assert();
+    assert_eq!(s.held, 0, "{s:?}");
+    assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
+}
+
+/// A hold the backend decided on (not one of the runner's own reasons) is
+/// still written as a held row although the local classifier converts.
+#[tokio::test]
+async fn a_backend_originated_hold_is_still_recorded() {
+    let env = Env::new().await;
+    let dir = env.user_skill(&env.agents(), "plain");
+    let items = env.scan();
+    for reason in ["suspicious_managed_hash_mismatch", "held_by_admin"] {
+        let mut d = directive(&dir, "hold");
+        d.reason = Some(reason.into());
+        let s = process_response(&env.ctx(true), response(vec![d]), &items).await;
+        assert_eq!(s.held, 1, "{s:?}");
+        let att = attention_list(&env.state);
+        assert_eq!(att.len(), 1, "{att:?}");
+        assert_eq!(att[0].reason.as_deref(), Some(reason));
+    }
+    let s = process_response(
+        &env.ctx(true),
+        response(vec![directive(&dir, "hold")]),
+        &items,
+    )
+    .await;
+    assert_eq!(s.held, 1);
+    assert_eq!(
+        attention_list(&env.state)[0].reason.as_deref(),
+        Some("held_by_backend")
+    );
+}
+
 #[tokio::test]
 async fn deleting_the_canonical_copy_releases_the_hold() {
     let mut env = Env::new().await;

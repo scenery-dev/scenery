@@ -84,22 +84,76 @@ fn state_blocked_from_attempt() {
     assert_eq!(skill(&c).state, "blocked");
 }
 
+fn server_blocked(c: &Connection, kind: &str, slug: &str, path: &str, reason: &str) {
+    c.execute(
+        "INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, blocked_reason) \
+         VALUES (?1, ?2, ?3, 'disc-1', 'blocked', ?4)",
+        params![kind, slug, path, reason],
+    )
+    .unwrap();
+}
+
+/// Only IT's revoke is "Blocked by IT".
 #[test]
-fn state_blocked_from_server() {
+fn state_blocked_from_a_server_revoke() {
     let c = db();
-    server(
-        &c,
-        "skill",
-        "notes",
-        "~/.agents/skills/notes",
-        Some("blocked"),
-        None,
-        None,
-    );
+    server_blocked(&c, "skill", "notes", "~/.agents/skills/notes", "revoked");
     let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes")).unwrap();
     assert_eq!(v.state, "blocked");
-    assert_eq!(v.reason.as_deref(), Some("policy"));
+    assert_eq!(v.reason.as_deref(), Some("revoked"));
     assert_eq!(v.discovery_id.as_deref(), Some("disc-1"));
+}
+
+/// A row the security scan or the ingest refused is "Couldn't sync" with the
+/// reason, never "Blocked by IT".
+#[test]
+fn an_ingest_block_on_the_server_reads_failed() {
+    for r in [
+        "scan_rejected",
+        "secrets_detected",
+        "invalid_skill",
+        "invalid_archive",
+        "identity_conflict",
+    ] {
+        let c = db();
+        server_blocked(&c, "skill", "notes", SKILL, r);
+        let v = skill(&c);
+        assert_eq!(v.state, "failed", "{r}");
+        assert_eq!(v.reason.as_deref(), Some(r));
+    }
+}
+
+/// A runner hold echoed back on the server row is ignored: the local attempt
+/// row is the authority. With no local hold the item falls through (to
+/// `tracked`, it has a server row).
+#[test]
+fn a_runner_hold_on_the_server_row_is_ignored() {
+    for r in [
+        "slug_collision",
+        "duplicate_slug",
+        "unreadable",
+        "suspicious",
+        "suspicious_managed_hash_mismatch",
+    ] {
+        let c = db();
+        server_blocked(&c, "skill", "notes", SKILL, r);
+        let v = skill(&c);
+        assert_eq!(v.state, "tracked", "{r}");
+        assert!(v.reason.is_none(), "{r}");
+        // with an attempt row, that row decides
+        attempt(&c, "notes", SKILL, "managed", None);
+        assert_eq!(skill(&c).state, "synced", "{r}");
+    }
+}
+
+/// A local attempt `blocked` keeps mapping to `blocked`.
+#[test]
+fn a_local_blocked_attempt_stays_blocked() {
+    let c = db();
+    attempt(&c, "notes", SKILL, "blocked", Some("scan_rejected"));
+    let v = skill(&c);
+    assert_eq!(v.state, "blocked");
+    assert_eq!(v.reason.as_deref(), Some("scan_rejected"));
 }
 
 #[test]
@@ -184,13 +238,92 @@ fn state_synced_from_attempt() {
 }
 
 #[test]
-fn state_synced_from_marker() {
+fn state_synced_from_an_auto_managed_marker() {
     let c = db();
-    marker(&c, SKILL, "notes", Some("local_managed"), Some("sk-9"));
+    marker(&c, SKILL, "notes", Some("auto_managed"), Some("sk-9"));
     let v = skill(&c);
     assert_eq!(v.state, "synced");
     assert_eq!(v.skill_id.as_deref(), Some("sk-9"));
+    assert!(v.own);
+}
+
+/// A free-mode managed skill (origin `local_managed`, e.g. installed from a
+/// linked repository) is not handed over: never "Synced".
+#[test]
+fn a_local_managed_marker_is_not_synced() {
+    let c = db();
+    marker(&c, SKILL, "notes", Some("local_managed"), Some("sk-9"));
+    let v = skill(&c);
+    assert_eq!(v.state, "not_sent");
     assert!(!v.own);
+
+    // reported to the server as tracked: "Seen on this Mac" with its reason
+    server(
+        &c,
+        "skill",
+        "notes",
+        "~/.agents/skills/notes",
+        Some("pending"),
+        Some("linked_repo"),
+        None,
+    );
+    let v = skill(&c);
+    assert_eq!(v.state, "tracked");
+    assert_eq!(v.reason.as_deref(), Some("linked_repo"));
+    assert!(!v.own);
+
+    // or the daemon says it is tracked
+    let c = db();
+    marker(&c, SKILL, "notes", Some("local_managed"), None);
+    attempt(&c, "notes", SKILL, "tracked", Some("linked_repo"));
+    assert_eq!(skill(&c).state, "tracked");
+}
+
+/// Other skill marker origins (built-in, a legacy row with no origin) are not
+/// "Synced" on their own either.
+#[test]
+fn other_skill_marker_origins_are_not_synced_alone() {
+    for origin in [Some("builtin"), None, Some("")] {
+        let c = db();
+        marker(&c, SKILL, "notes", origin, None);
+        assert_eq!(skill(&c).state, "not_sent", "{origin:?}");
+    }
+}
+
+/// A catalog install (an active `installed_skills` row for the folder name)
+/// reads "Synced"; a deactivated one does not.
+#[test]
+fn state_synced_from_a_catalog_install() {
+    let c = db();
+    c.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES ('notes', '1.0.0', '/r', 'stable', 'active')",
+        [],
+    )
+    .unwrap();
+    let v = skill(&c);
+    assert_eq!(v.state, "synced");
+    assert!(!v.own);
+    c.execute("UPDATE installed_skills SET current_status = 'removed'", [])
+        .unwrap();
+    assert_eq!(skill(&c).state, "not_sent");
+}
+
+/// Any item the server has a row for, with no better state, was reported:
+/// "Seen on this Mac", not "Not sent yet".
+#[test]
+fn a_server_row_with_no_better_state_reads_tracked() {
+    let c = db();
+    let p = "~/.claude/plugins/installed_plugins.json#acme@mkt";
+    server(&c, "plugin", "acme@mkt", p, Some("pending"), None, None);
+    let v = for_item(&c, "plugin", "acme@mkt", Path::new(p)).unwrap();
+    assert_eq!(v.state, "tracked");
+    assert!(v.reason.is_none());
+    assert_eq!(v.discovery_id.as_deref(), Some("disc-1"));
+
+    let c = db();
+    server(&c, "skill", "notes", SKILL, Some("pending"), None, None);
+    assert_eq!(skill(&c).state, "tracked");
 }
 
 #[test]
@@ -343,7 +476,7 @@ fn blocked_wins_over_failed() {
     c.execute("INSERT INTO auto_manage_attempts (slug, source_path, status, last_try) VALUES ('notes', '/other', 'failed', 't')", []).unwrap();
     assert_eq!(skill(&c).state, "blocked");
     let c = db();
-    server(&c, "skill", "notes", SKILL, Some("blocked"), None, None);
+    server_blocked(&c, "skill", "notes", SKILL, "revoked");
     attempt(&c, "notes", SKILL, "failed", Some("network"));
     assert_eq!(skill(&c).state, "blocked");
 }

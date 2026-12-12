@@ -1674,6 +1674,15 @@ mod teams_sync {
         let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
         skill(&fx.home.join(".agents/skills"), "other", "body");
         let db = state_db_with_managed(&fx, &dir);
+        // A marker alone (no origin) is not "Synced": a catalog install is.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+                 VALUES ('a', '1.0.0', '/r', 'stable', 'active')",
+                [],
+            )
+            .unwrap();
         let inv = with_sync(&fx, Some(&db));
         assert!(!inv.sync_unavailable);
         let sync = |n: &str| {

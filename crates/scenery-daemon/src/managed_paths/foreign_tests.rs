@@ -54,7 +54,11 @@ fn an_ordinary_skill_converts() {
     assert_eq!(c.treatment, Treatment::Convert);
     assert!(!c.tree_hash.is_empty());
     assert!(!c.recently_modified);
-    assert!(c.treatment.detail().is_none(), "absent detail = convert");
+    assert_eq!(
+        c.treatment.detail(),
+        Some(serde_json::json!({"treatment": "convert"})),
+        "convert is reported explicitly"
+    );
 }
 
 #[cfg(unix)]
@@ -296,7 +300,10 @@ fn treatment_detail_shapes_match_the_backend_contract() {
     let t = Treatment::Track("git_tracked".into()).detail().unwrap();
     assert_eq!(t["treatment"], "track");
     assert_eq!(t["tracked_reason"], "git_tracked");
-    assert!(Treatment::Convert.detail().is_none());
+    assert_eq!(
+        Treatment::Convert.detail(),
+        Some(serde_json::json!({"treatment": "convert"}))
+    );
 }
 
 #[cfg(unix)]

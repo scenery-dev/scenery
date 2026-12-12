@@ -47,6 +47,18 @@ pub const TRACK_LINKED_REPO: &str = "linked_repo";
 /// as seen on this device, never uploaded or converted.
 pub const TRACK_TURNED_OFF: &str = "turned_off";
 
+/// Hold reasons the runner's own classifier decides. The device is the
+/// authority for these: when the backend echoes one back for an item the
+/// classifier no longer holds, the echo is stale and is not recorded.
+pub const LOCAL_HOLD_REASONS: &[&str] = &[
+    "slug_collision",
+    "duplicate_slug",
+    "secrets_detected",
+    "unreadable",
+    "contains_symlink",
+    "pack_refused",
+];
+
 /// What to do with a discovered skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Treatment {
@@ -71,10 +83,12 @@ impl Treatment {
     }
 
     /// The `detail` object the discovery report carries for this treatment.
-    /// `Convert` is the absence of a detail ("absent = convert").
+    /// `Convert` is sent explicitly: the backend keeps a stored detail when a
+    /// report has none, so an absent detail would leave an earlier hold in
+    /// force after the user resolved it.
     pub fn detail(&self) -> Option<serde_json::Value> {
         match self {
-            Treatment::Convert => None,
+            Treatment::Convert => Some(serde_json::json!({"treatment": "convert"})),
             Treatment::Track(reason) => Some(serde_json::json!({
                 "treatment": "track",
                 "tracked_reason": reason,

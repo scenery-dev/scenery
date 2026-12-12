@@ -185,6 +185,34 @@ fn attention_lists_only_what_needs_the_user() {
     assert!(v.get("skipped").is_none());
 }
 
+/// A cached server row for a path the device no longer has (the copy the user
+/// just set aside: no attempt, no marker, no `local_items` row) carries the
+/// runner's own hold echoed back. It is not "blocked by IT" and is not listed.
+#[test]
+fn a_stale_server_hold_for_a_set_aside_path_is_not_listed() {
+    let f = fx();
+    let _home = home_guard(&f);
+    let c = db(&f);
+    let path = f.home.join(".claude/skills/t6-pair");
+    c.execute(
+        "INSERT INTO discovery_status (kind, slug, source_path, status, blocked_reason, fetched_at) \
+         VALUES ('skill', 't6-pair', ?1, 'blocked', 'slug_collision', 1)",
+        [path.to_string_lossy()],
+    )
+    .unwrap();
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    assert!(r.items.is_empty(), "{:?}", pairs(&r));
+
+    // IT's revoke on the same kind of row is listed.
+    c.execute("UPDATE discovery_status SET blocked_reason = 'revoked'", [])
+        .unwrap();
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    assert_eq!(
+        pairs(&r),
+        vec![("skill:claude-code:t6-pair".to_string(), "blocked")]
+    );
+}
+
 #[test]
 fn a_plugin_turned_off_is_not_listed() {
     let f = fx();

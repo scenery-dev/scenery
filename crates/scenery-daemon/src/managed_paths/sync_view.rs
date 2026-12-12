@@ -190,19 +190,48 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         && (marker.as_ref().and_then(|m| m.0.as_deref()) == Some("auto_managed")
             || local_is(&["synced"]));
 
+    // What a server row `blocked` means depends on who blocked it: IT's revoke
+    // is the only IT decision; an ingest or security-scan refusal is a failed
+    // sync; a runner hold echoed back is ignored (the local attempt row is the
+    // authority for those).
+    let server_blocked = (server_status == Some("blocked"))
+        .then(|| server.blocked_reason.as_deref().unwrap_or_default());
+    let server_revoked = server_blocked == Some("revoked");
+    let server_refused = server_blocked
+        .filter(|r| *r != "revoked" && !is_runner_hold_reason(r))
+        .map(str::to_string);
+
+    // "Synced": the daemon took it over (attempt `managed`, an `auto_managed`
+    // marker, a handed-over `local_items` row) or it is a catalog install. A
+    // free-mode (`local_managed`) or other skill marker alone is not. For an
+    // MCP server or plugin any marker but a free-mode one still counts.
+    let marker_origin = marker.as_ref().map(|m| m.0.as_deref().unwrap_or_default());
+    let synced_by_marker = match marker_origin {
+        None => false,
+        Some(o) if kind == "skill" => o == "auto_managed",
+        Some(o) => o != "local_managed",
+    };
+    let catalog_installed = kind == "skill" && {
+        let skill_id = marker.as_ref().and_then(|m| m.1.as_deref());
+        match super::local::still_installed(db, slug, skill_id) {
+            Ok(b) => b,
+            Err(e) if e.to_string().contains("no such table") => false,
+            Err(e) => return Err(e.into()),
+        }
+    };
+
     let (state, reason): (&'static str, Option<String>) = if local_is(&["disabled", "off"]) {
         ("turned_off", None)
     } else if let Some(a) = att("held") {
         ("held", a.reason.clone())
     } else if let Some(a) = att("blocked") {
-        (
-            "blocked",
-            a.reason.clone().or(server.blocked_reason.clone()),
-        )
-    } else if server_status == Some("blocked") {
-        ("blocked", server.blocked_reason.clone())
+        ("blocked", a.reason.clone().or(server_refused.clone()))
+    } else if server_revoked {
+        ("blocked", Some("revoked".to_string()))
     } else if let Some(a) = att("failed") {
         ("failed", a.reason.clone())
+    } else if let Some(r) = server_refused {
+        ("failed", Some(r))
     } else if request == Some("rejected") {
         ("rejected", None)
     } else if request == Some("pending")
@@ -213,7 +242,11 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         ("in_review", None)
     } else if request == Some("approved") {
         ("approved", None)
-    } else if att("managed").is_some() || marker.is_some() || local_is(&["synced"]) {
+    } else if att("managed").is_some()
+        || synced_by_marker
+        || local_is(&["synced"])
+        || catalog_installed
+    {
         ("synced", None)
     } else if let Some(a) = att("tracked") {
         (
@@ -226,6 +259,9 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         .is_some_and(|r| !r.is_empty())
     {
         ("tracked", server.tracked_reason.clone())
+    } else if server.discovery_id.is_some() || server.status.is_some() {
+        // The server has a row for it: it was reported ("Seen on this Mac").
+        ("tracked", None)
     } else {
         ("not_sent", None)
     };
@@ -238,6 +274,18 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         request_id: server.request_id,
         own,
     })
+}
+
+/// A hold reason the runner itself reports (its classifier's holds and the
+/// suspicious-marker holds). On a cached server row it is only an echo.
+/// `secrets_detected` is also an ingest outcome (the server's own secret
+/// check), so on a server row it reads as a refused sync; a local hold for
+/// it is an attempt row and wins first anyway.
+fn is_runner_hold_reason(r: &str) -> bool {
+    (r != "secrets_detected" && super::foreign::LOCAL_HOLD_REASONS.contains(&r))
+        || r.starts_with("suspicious")
+        || r == "held"
+        || r == "held_by_backend"
 }
 
 #[cfg(test)]

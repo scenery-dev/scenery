@@ -59,7 +59,7 @@ impl Drop for Env {
 }
 
 #[test]
-fn the_report_carries_the_local_verdict_in_detail_and_the_batch_is_unchanged_for_convert() {
+fn the_report_carries_the_local_verdict_in_detail_and_convert_is_explicit() {
     let env = Env::new();
     env.skill(&env.agents(), "plain");
     let git = env.skill(&env.agents(), "devrepo");
@@ -69,7 +69,11 @@ fn the_report_carries_the_local_verdict_in_detail_and_the_batch_is_unchanged_for
 
     let items = collect_discoveries(&[env.agents()], &env.state);
     let by = |slug: &str| items.iter().find(|i| i.slug == slug).unwrap();
-    assert!(by("plain").detail.is_none(), "absent detail = convert");
+    assert_eq!(
+        by("plain").detail,
+        Some(serde_json::json!({"treatment": "convert"})),
+        "convert is sent explicitly, so a released hold is cleared server-side"
+    );
     let d = by("devrepo").detail.as_ref().unwrap();
     assert_eq!(
         (d["treatment"].as_str(), d["tracked_reason"].as_str()),

@@ -1649,7 +1649,10 @@ mod tests {
             Some("unverified_managed_marker")
         );
         let foreign_item = items.iter().find(|i| i.slug == "foreign-skill").unwrap();
-        assert!(foreign_item.detail.is_none());
+        assert_eq!(
+            foreign_item.detail,
+            Some(serde_json::json!({"treatment": "convert"}))
+        );
     }
 
     /// Reusing a managed slug in another root must not hide a skill: the
@@ -1890,9 +1893,10 @@ mod tests {
             .find(|i| i.kind == "skill")
             .expect("skill item present in merged batch");
         assert_eq!(skill_item.slug, "foreign-skill");
-        assert!(
-            skill_item.detail.is_none(),
-            "skill items carry no detail blob"
+        assert_eq!(
+            skill_item.detail,
+            Some(serde_json::json!({"treatment": "convert"})),
+            "an ordinary skill's detail is only its treatment"
         );
 
         let mcp_item = items

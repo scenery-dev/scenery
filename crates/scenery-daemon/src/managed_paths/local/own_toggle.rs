@@ -398,7 +398,7 @@ pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) ->
 /// ANY other database error is an `Err` (never "not installed"). The ids are
 /// the folder name, the marker's registry id and any registry id mapped to the
 /// folder name.
-fn still_installed(
+pub fn still_installed(
     conn: &Connection,
     slug: &str,
     skill_id: Option<&str>,
