@@ -268,6 +268,19 @@ fn remove_source_path(state: &AppState, slug: &str, path: &Path) -> Result<()> {
         )
     })?;
 
+    remove_backed_up_copy(path)
+}
+
+/// Remove what `back_up_before_delete` has already backed up: a symlink is
+/// unlinked (never followed), a directory removed, a file removed. The caller
+/// must have written the backup and its journal entry first; nothing is
+/// backed up here. An already absent path is not an error.
+pub fn remove_backed_up_copy(path: &Path) -> Result<()> {
+    let link_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("failed to stat the copy"),
+    };
     if link_meta.file_type().is_symlink() {
         fs::remove_file(path).context("failed to remove symlink")?;
     } else if link_meta.is_dir() {
@@ -291,7 +304,7 @@ fn remove_source_path(state: &AppState, slug: &str, path: &Path) -> Result<()> {
 /// Returns `Err` (and leaves no partial copy or journal entry) if either the
 /// copy or the journal append fails, so the caller can treat backup failure as
 /// a hard stop rather than proceeding to delete un-backed-up data.
-pub(super) fn back_up_before_delete(
+pub fn back_up_before_delete(
     journal: &RestoreJournal,
     slug: &str,
     path: &Path,

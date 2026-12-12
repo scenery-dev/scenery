@@ -65,7 +65,7 @@ pub(crate) struct Managed {
 pub(crate) struct StatusReport {
     schema: u32,
     command: &'static str,
-    presence: &'static str,
+    pub presence: &'static str,
     pub signed_in: bool,
     /// `ok`, `none`, `unreadable`, `locked` or `missing`; the same
     /// classification as `scenery doctor`'s `signed_in` check.

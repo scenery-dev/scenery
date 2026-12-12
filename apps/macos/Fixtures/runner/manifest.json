@@ -646,6 +646,28 @@
   },
   {
     "argv": [
+      "sync",
+      "choose",
+      "--keep",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sync-choose.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "choose",
+      "--keep",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "sync-choose-refused.json"
+  },
+  {
+    "argv": [
       "local",
       "disable",
       "plugin:claude-code:acme-toolkit@acme",

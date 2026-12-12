@@ -701,6 +701,51 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(n["schema"], 1);
     assert_eq!(n["command"], "sync_now");
     assert_eq!(n["started"], false);
+
+    // `sync choose` on the held pair: the shared copy is kept, the Claude
+    // Code copy is set aside in the restore backups (no runner is running,
+    // so the message says it will be picked up when it starts).
+    let claude_copy = home.join(".claude/skills/notes");
+    let shared_copy = home.join(".agents/skills/notes");
+    let shared_before = fs::read(shared_copy.join("SKILL.md")).unwrap();
+    let ch = rec.capture(
+        &home,
+        "sync-choose.json",
+        &["sync", "choose", "--keep", "skill:shared:notes", "--json"],
+        0,
+    );
+    assert_eq!(ch["schema"], 1);
+    assert_eq!(ch["command"], "sync_choose");
+    assert_eq!(ch["presence"], "full_runner");
+    let outcomes: Vec<(&str, &str)> = ch["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].as_str().unwrap(), r["result"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            ("skill:shared:notes", "kept"),
+            ("skill:claude-code:notes", "set_aside"),
+        ]
+    );
+    assert_eq!(ch["set_aside"].as_array().unwrap().len(), 1, "{ch}");
+    assert!(!claude_copy.exists());
+    assert_eq!(
+        fs::read(shared_copy.join("SKILL.md")).unwrap(),
+        shared_before
+    );
+    // The same choice again has nothing left to choose between: refused.
+    let again = rec.capture(
+        &home,
+        "sync-choose-refused.json",
+        &["sync", "choose", "--keep", "skill:shared:notes", "--json"],
+        2,
+    );
+    assert_eq!(again["command"], "sync_choose");
+    assert_eq!(again["results"][0]["result"], "refused");
+    assert_eq!(again["set_aside"].as_array().unwrap().len(), 0);
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg

@@ -1,0 +1,22 @@
+{
+  "command": "sync_choose",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "Kept ~/.agents/skills/notes. The Scenery runner is not running. The runner will pick it up on its next sync or when it starts.",
+      "result": "kept"
+    },
+    {
+      "candidates": [],
+      "id": "skill:claude-code:notes",
+      "message": "Set aside ~/.claude/skills/notes. Restore original setup brings it back.",
+      "result": "set_aside"
+    }
+  ],
+  "schema": 1,
+  "set_aside": [
+    "~/Library/Application Support/Scenery/restore-backups/TS/adopted/notes"
+  ]
+}

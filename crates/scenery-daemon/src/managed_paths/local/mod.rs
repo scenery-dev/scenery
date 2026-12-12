@@ -150,6 +150,10 @@ pub enum LocalOutcome {
     Off,
     On,
     Restored,
+    /// `sync choose`: the copy the user kept.
+    Kept,
+    /// `sync choose`: a copy set aside in the restore backups.
+    SetAside,
     Changed,
     Conflict,
     Refused,

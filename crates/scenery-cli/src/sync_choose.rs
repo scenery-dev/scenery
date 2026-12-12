@@ -1,0 +1,340 @@
+//! `scenery sync choose --keep <inventory id> --json`: the user picks which
+//! of two differing copies of a skill to keep. Teams mode only.
+//!
+//! When copies of one skill differ, the daemon holds all of them
+//! (`auto_manage_attempts` `held`, reason `slug_collision`). The runner never
+//! picks. This command sets every other copy aside, then asks the running
+//! daemon for a sync (`sync/kick`); the next discoveries tick sees no
+//! collision, releases the hold, and manages the kept copy by itself. The
+//! kept copy is not touched.
+//!
+//! The copies come from the runner's own inventory (the id plus every other
+//! skill item with the same name that is held for `slug_collision`), never
+//! from a path the caller supplies. Order for each copy that is not kept:
+//!
+//! 1. `takeover::back_up_before_delete` copies it into `restore-backups/`
+//!    and appends the restore-journal entry (`adopted`, `file_delete`). This
+//!    is the record the full runner's `uninstall --yes` replays, so Restore
+//!    original setup puts the copy back. No `local_items` row is written and
+//!    the entry is not tagged `local_managed`.
+//! 2. Only then is the copy removed from its client folder
+//!    (`takeover::remove_backed_up_copy`: a link is unlinked, never followed).
+//! 3. After every copy is done, `sync/kick` is sent. A runner that is not
+//!    running does not fail the command: the files already moved.
+//!
+//! A copy is never deleted without its backup and journal entry existing. An
+//! interruption after step 1 leaves the record and the copy in place; a
+//! second run backs it up again and finishes. A second run after success has
+//! nothing to choose between and changes nothing (exit 2).
+//!
+//! ```json
+//! {"schema": 1, "command": "sync_choose", "presence": "full_runner",
+//!  "results": [{"id": "skill:shared:notes", "result": "kept", "message": "...", "candidates": []},
+//!              {"id": "skill:claude-code:notes", "result": "set_aside", "message": "...", "candidates": []}],
+//!  "set_aside": ["~/Library/Application Support/Scenery/restore-backups/.../notes"]}
+//! ```
+//!
+//! Exit 0 done, 2 refused (not a full runner, not signed in, the id is not in
+//! a held `slug_collision` pair, or run as root), 1 failed.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use scenery_core::restore_journal::RestoreJournal;
+use scenery_daemon::managed_paths::inventory::{collect_with_sync, InventoryItem};
+use scenery_daemon::managed_paths::local::{LocalOutcome, LocalResult};
+use scenery_daemon::managed_paths::takeover::{back_up_before_delete, remove_backed_up_copy};
+use serde::Serialize;
+use time::OffsetDateTime;
+
+use crate::status::{self, StatusEnv};
+
+/// Everything the command reads from the machine, injected for tests.
+pub(crate) struct ChooseEnv {
+    pub status: StatusEnv,
+    /// Tests only: fail after a copy's backup and journal entry are written
+    /// and before the copy is removed (the moment a crash would hit).
+    pub fail_after_backup: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ChooseReport {
+    pub schema: u32,
+    pub command: &'static str,
+    pub presence: String,
+    pub results: Vec<LocalResult>,
+    /// `~`-masked backup locations of the copies set aside (the same shape as
+    /// `scenery local restore`'s `set_aside`).
+    pub set_aside: Vec<String>,
+}
+
+pub(crate) struct Chosen {
+    pub report: ChooseReport,
+    pub exit: i32,
+    /// At least one copy was moved, so the daemon should be asked to sync.
+    pub moved: bool,
+}
+
+fn refuse(presence: &str, id: &str, result: LocalOutcome, message: &str) -> Chosen {
+    Chosen {
+        report: ChooseReport {
+            schema: 1,
+            command: "sync_choose",
+            presence: presence.to_string(),
+            results: vec![LocalResult::new(id, result, message)],
+            set_aside: Vec::new(),
+        },
+        exit: 2,
+        moved: false,
+    }
+}
+
+fn is_held_collision(i: &InventoryItem) -> bool {
+    i.kind == "skill"
+        && i.sync
+            .as_ref()
+            .is_some_and(|s| s.state == "held" && s.reason.as_deref() == Some("slug_collision"))
+}
+
+fn unmask(p: &str, home: &Path) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
+pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
+    let s = &env.status;
+    let report = status::collect(s);
+    let presence = report.presence;
+    if presence != "full_runner" {
+        return refuse(
+            presence,
+            keep,
+            LocalOutcome::Refused,
+            "Scenery is not managing this Mac yet; nothing was changed.",
+        );
+    }
+    if !report.sign_in.signed_in() {
+        return refuse(
+            presence,
+            keep,
+            LocalOutcome::Refused,
+            "Scenery is not signed in on this Mac; nothing was changed.",
+        );
+    }
+
+    let state_db = s.root.as_std_path().join("state.db");
+    let inv = match collect_with_sync(
+        &s.home,
+        state_db.is_file().then_some(state_db.as_path()),
+        OffsetDateTime::now_utc(),
+        true,
+    ) {
+        Ok(inv) if !inv.sync_unavailable => inv,
+        _ => {
+            let mut c = refuse(
+                presence,
+                keep,
+                LocalOutcome::Failed,
+                "Could not read Scenery's data; nothing was changed.",
+            );
+            c.exit = 1;
+            return c;
+        }
+    };
+
+    let Some(kept) = inv.items.iter().find(|i| i.id == keep && i.kind == "skill") else {
+        return refuse(
+            presence,
+            keep,
+            LocalOutcome::NotFound,
+            "No skill with this id; nothing was changed.",
+        );
+    };
+    if !is_held_collision(kept) {
+        return refuse(
+            presence,
+            keep,
+            LocalOutcome::Refused,
+            "This skill is not waiting for a choice; nothing was changed.",
+        );
+    }
+    let others: Vec<&InventoryItem> = inv
+        .items
+        .iter()
+        .filter(|i| i.id != keep && i.name == kept.name && is_held_collision(i))
+        .collect();
+    if others.is_empty() {
+        return refuse(
+            presence,
+            keep,
+            LocalOutcome::Refused,
+            "There is no other copy to choose between; nothing was changed.",
+        );
+    }
+
+    let journal = RestoreJournal::new(s.root.clone());
+    let mut results = vec![LocalResult::new(
+        keep,
+        LocalOutcome::Kept,
+        format!("Kept {}.", status::mask_home(&s.home, &kept.path)),
+    )];
+    let mut set_aside = Vec::new();
+    let mut moved = false;
+    let mut failed = false;
+    for other in others {
+        if failed {
+            results.push(LocalResult::new(
+                &other.id,
+                LocalOutcome::Failed,
+                "Not moved, because an earlier copy could not be set aside.",
+            ));
+            continue;
+        }
+        match set_one_aside(env, &journal, other) {
+            Ok(backup) => {
+                let at = status::mask_home(&s.home, backup.as_ref());
+                results.push(LocalResult::new(
+                    &other.id,
+                    LocalOutcome::SetAside,
+                    format!(
+                        "Set aside {}. Restore original setup brings it back.",
+                        status::mask_home(&s.home, &other.path)
+                    ),
+                ));
+                set_aside.push(at);
+                moved = true;
+            }
+            Err(e) => {
+                failed = true;
+                results.push(LocalResult::new(
+                    &other.id,
+                    LocalOutcome::Failed,
+                    format!(
+                        "Could not set {} aside: {}. Nothing was lost.",
+                        status::mask_home(&s.home, &other.path),
+                        status::mask_home(&s.home, &format!("{e:#}"))
+                    ),
+                ));
+            }
+        }
+    }
+    Chosen {
+        report: ChooseReport {
+            schema: 1,
+            command: "sync_choose",
+            presence: presence.to_string(),
+            results,
+            set_aside,
+        },
+        exit: if failed { 1 } else { 0 },
+        moved,
+    }
+}
+
+/// Backup and journal entry first, then the removal.
+fn set_one_aside(
+    env: &ChooseEnv,
+    journal: &RestoreJournal,
+    item: &InventoryItem,
+) -> Result<camino::Utf8PathBuf> {
+    let home = &env.status.home;
+    let path = unmask(&item.path, home);
+    // Only a skill folder named like the skill, inside the home.
+    anyhow::ensure!(
+        path.is_absolute()
+            && path.starts_with(home)
+            && !path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            && path.file_name().is_some_and(|n| n == item.name.as_str()),
+        "not a skill folder inside the home folder"
+    );
+    let backup = back_up_before_delete(journal, &item.name, &path)?;
+    anyhow::ensure!(!env.fail_after_backup, "simulated failure after the backup");
+    remove_backed_up_copy(&path).context("the backup was kept")?;
+    Ok(backup)
+}
+
+fn render_text(c: &Chosen) -> String {
+    let mut out = String::new();
+    for r in &c.report.results {
+        let name = serde_json::to_value(&r.result)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        out.push_str(&format!("{}  {}  {}\n", r.id, name, r.message));
+    }
+    out
+}
+
+/// Chooses, then (when anything moved) asks the runner to sync. A runner
+/// that is not running is not a failure: the message says so.
+pub(crate) async fn run_in(
+    env: &ChooseEnv,
+    keep: &str,
+    json: bool,
+    out: &mut dyn std::io::Write,
+) -> Result<i32> {
+    if env.status.euid == 0 {
+        eprintln!(
+            "scenery sync choose: refusing to run as root. Run it as the user whose \
+             skills you want to choose between, not with sudo."
+        );
+        return Ok(2);
+    }
+    let mut c = choose(env, keep);
+    if c.moved {
+        let kick = crate::sync_attention::now_report(&env.status.socket).await;
+        let note = if kick.started {
+            "Scenery will manage it on this sync.".to_string()
+        } else {
+            format!(
+                "{} The runner will pick it up on its next sync or when it starts.",
+                kick.message
+            )
+        };
+        if let Some(r) = c
+            .report
+            .results
+            .iter_mut()
+            .find(|r| r.result == LocalOutcome::Kept)
+        {
+            r.message = format!("{} {note}", r.message);
+        }
+    }
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&c.report)?)?;
+    } else {
+        write!(out, "{}", render_text(&c))?;
+    }
+    Ok(c.exit)
+}
+
+pub(crate) async fn run(keep: &str, json: bool) -> Result<i32> {
+    let home = dirs::home_dir().context("could not resolve the home directory")?;
+    let root = scenery_core::state::AppState::resolve_root_dir()
+        .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
+    let socket = scenery_core::state::socket_path_in(&root).into_std_path_buf();
+    let env = ChooseEnv {
+        status: StatusEnv {
+            euid: crate::inventory::real_euid(),
+            home,
+            root,
+            system_plist: PathBuf::from(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),
+            managed_prefs_plist: PathBuf::from(format!(
+                "{}.plist",
+                scenery_core::pkg_mode::MANAGED_PREFS_DOMAIN
+            )),
+            socket,
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        },
+        fail_after_backup: false,
+    };
+    run_in(&env, keep, json, &mut std::io::stdout()).await
+}
+
+#[cfg(test)]
+#[path = "sync_choose_tests.rs"]
+mod tests;

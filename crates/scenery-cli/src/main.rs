@@ -56,6 +56,7 @@ pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 mod skill_edits;
 mod status;
 mod sync_attention;
+mod sync_choose;
 mod sync_status;
 mod token_input;
 mod uninstall;
@@ -753,6 +754,19 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Keep one of two differing copies of a skill; the other is set aside in
+    /// the restore backups and comes back on restore. Teams mode only.
+    ///
+    /// Prints one JSON object (`"command": "sync_choose"`) with `--json`.
+    /// Exit 0 done, 2 refused, 1 failed.
+    Choose {
+        /// The inventory id of the copy to keep.
+        #[arg(long)]
+        keep: String,
+        /// Print one JSON object instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -1147,6 +1161,14 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Sync(SyncCommand::Now { json }) => {
             let code = sync_attention::run_now(json).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+
+        Command::Sync(SyncCommand::Choose { keep, json }) => {
+            let code = sync_choose::run(&keep, json).await?;
             if code != 0 {
                 std::process::exit(code);
             }

@@ -1,0 +1,14 @@
+{
+  "command": "sync_choose",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "There is no other copy to choose between; nothing was changed.",
+      "result": "refused"
+    }
+  ],
+  "schema": 1,
+  "set_aside": []
+}

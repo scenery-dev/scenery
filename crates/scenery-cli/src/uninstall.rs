@@ -907,7 +907,7 @@ fn restore_from_journal(entries: &[JournalEntry], report: &mut RestoreReport) {
 /// [`restore_from_journal`] with the folder that receives the originals of
 /// the user's own skills they kept editing (`originals_dir`, created only when
 /// needed).
-fn restore_from_journal_in(
+pub(crate) fn restore_from_journal_in(
     entries: &[JournalEntry],
     report: &mut RestoreReport,
     originals_dir: &Path,
