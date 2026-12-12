@@ -306,9 +306,104 @@ struct HandoverAppModelTests {
         m.closeStatus()
         m.openSignInNotice()
         #expect(m.settingsShowing && m.route == .results)
-        for missing in [SignInState.missing] {
-            #expect(SignInNotice.make(missing)?.opensSettings == true)
+        for state in [SignInState.unreadable, .missing] {
+            #expect(SignInNotice.make(state)?.text == Copy.text(.signInNoticeUnreadable))
+            #expect(SignInNotice.make(state)?.opensSettings == true)
         }
+        // Already on Settings: the text stays, the button goes.
+        #expect(m.signInNoticeButtonVisible == false)
+        m.selectSidebar(.category(.all))
+        #expect(m.signInNoticeButtonVisible)
+    }
+
+    private func status(_ file: String, signedIn: Bool? = nil, signIn: SignInState?) throws -> RunnerStatus {
+        let s = try Fixtures.status(file)
+        return RunnerStatus(schema: s.schema, presence: s.presence, signedIn: signedIn ?? s.signedIn, user: s.user,
+                            org: s.org, registry: s.registry, daemonRunning: s.daemonRunning, installKind: s.installKind,
+                            mdmManaged: s.mdmManaged, managed: s.managed, lastSync: s.lastSync,
+                            backupLocation: s.backupLocation, daemonVersion: s.daemonVersion, signIn: signIn)
+    }
+
+    private func launch(_ status: RunnerStatus, folder: AppFolder) async throws -> (AppModel, FakeHandoverClient) {
+        try saveScan(folder, "inventory-teams.json")
+        let records = EnableRecordStore(folder: folder)
+        try records.save(EnableRecord(agentExisted: false, completed: true))
+        let h = FakeHandoverClient(status: .success(status))
+        h.removeResult = try Fixtures.removal("remove-agent-removed.json")
+        let m = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: folder),
+                         appState: AppStateStore(folder: folder), handover: h,
+                         bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), enableRecords: records,
+                         presentations: steadyCoordinator())
+        await m.start()
+        return (m, h)
+    }
+
+    @Test func unreadable_sign_in_at_launch_keeps_the_runner_and_teams_mode() async throws {
+        for state in [SignInState.unreadable, .missing] {
+            let folder = tempFolder()
+            defer { cleanUp(folder) }
+            let s = try status("status-user-agent-sign-in-unreadable.json", signedIn: false, signIn: state)
+            let (m, h) = try await launch(s, folder: folder)
+            #expect(!h.calls.contains(.removeAgent) && !h.calls.contains(.fullUninstall), "\(state)")
+            #expect(m.launchNotice == nil, "\(state)")
+            #expect(m.isTeamsMode && m.runnerSection != nil, "\(state)")
+            #expect(m.signInNotice?.text == Copy.text(.signInNoticeUnreadable), "\(state)")
+            #expect(EnableRecordStore(folder: folder).load() != nil, "\(state)")
+        }
+    }
+
+    @Test func signed_out_elsewhere_still_removes_the_agent() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let s = try status("status-user-agent-not-signed-in.json", signIn: SignInState.none)
+        let (m, h) = try await launch(s, folder: folder)
+        #expect(h.calls.contains(.removeAgent))
+        #expect(m.launchNotice == Copy.text(.signedOutElsewhereRemoved))
+    }
+
+    @Test func locked_status_keeps_the_signed_in_line_and_adds_the_locked_line() throws {
+        let locked = StatusPresentation.make(try Fixtures.status("status-user-agent-sign-in-locked.json"))
+        #expect(locked.account.hasPrefix("Signed in"))
+        #expect(locked.signInNote == "The Mac's keychain is locked")
+        for state in [SignInState.unreadable, .missing] {
+            let p = StatusPresentation.make(try status("status-user-agent-sign-in-unreadable.json", signIn: state))
+            #expect(p.account == "Sign-in can't be read", "\(state)")
+            #expect(p.signInNote == nil)
+        }
+        let ok = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"))
+        #expect(ok.signInNote == nil)
+    }
+
+    @Test func sync_unavailable_with_sync_still_present_shows_no_states() async throws {
+        var object = try #require(JSONSerialization.jsonObject(
+            with: Fixtures.data("inventory-teams.json")) as? [String: Any])
+        object["sync_unavailable"] = true  // items keep their `sync`
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let inv = try RunnerJSON.decoder().decode(Inventory.self, from: data)
+        #expect(inv.items.contains { $0.sync != nil })
+        let rows = ResultsSections.rows(inv, managementAllowed: false, teamsMode: true)
+        #expect(rows.allSatisfy { $0.stateText.isEmpty && $0.sync == nil })
+        // The path the results page takes (a sidebar category, protected items left out).
+        for category in [SidebarCategory.all, .skills, .mcp] {
+            let shown = ResultsSections.rows(inv, category: category, managementAllowed: false, teamsMode: true)
+            #expect(!shown.isEmpty && shown.allSatisfy { $0.stateText.isEmpty && $0.sync == nil }, "\(category)")
+        }
+        let held = ResultsSections.copies(of: "skill:shared:notes", in: inv)
+        let d = try #require(DetailPresenter.make(copies: held, managementAllowed: false, teamsMode: true,
+                                                  syncUnavailable: true))
+        #expect(d.holdLines.isEmpty && d.stateText.isEmpty && !d.stateRowVisible)
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        _ = try ScanStore(folder: folder).save(InventorySnapshot(inventory: inv, raw: data))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        #expect(m.syncUnavailableNoticeVisible)
+        m.closeStatus()
+        m.showDetail("skill:shared:notes")
+        #expect(m.detail?.holdLines.isEmpty == true && m.detail?.stateRowVisible == false)
+        #expect(m.syncUnavailableNoticeVisible)
     }
 
     @Test func locked_sign_in_says_the_keychain_is_locked_with_no_button() async throws {
@@ -330,7 +425,7 @@ struct HandoverAppModelTests {
     }
 
     @Test func status_screen_does_not_say_signed_in_when_unreadable() throws {
-        for file in ["status-user-agent-sign-in-unreadable.json", "status-user-agent-sign-in-locked.json"] {
+        for file in ["status-user-agent-sign-in-unreadable.json"] {
             let s = try Fixtures.status(file)
             let account = StatusPresentation.make(s).account
             #expect(!account.hasPrefix("Signed in"), "\(file): \(account)")

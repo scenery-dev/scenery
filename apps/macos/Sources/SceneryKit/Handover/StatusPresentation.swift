@@ -6,6 +6,8 @@ public struct StatusPresentation: Equatable {
     public let account: String
     /// The runner on this Mac is older than the one in this app.
     public let notice: String?
+    /// Locked keychain: said beside the normal account line (the runner still reports signed in).
+    public let signInNote: String?
     public let managed: String?
     /// Shown in mono.
     public let backups: String?
@@ -21,11 +23,12 @@ public struct StatusPresentation: Equatable {
         }
         guard s.detailsKnown else {
             // Only the install is known: claim nothing about sign-in or sync.
-            return StatusPresentation(account: installedText(s.installKind), notice: notice, managed: nil, backups: nil)
+            return StatusPresentation(account: installedText(s.installKind), notice: notice, signInNote: nil, managed: nil, backups: nil)
         }
         return StatusPresentation(
             account: accountText(s),
             notice: notice,
+            signInNote: s.signIn == .locked ? Copy.text(.statusKeychainLocked) : nil,
             managed: Copy.format(.statusManaging, count(s.managed.skills, .countSkillOne, .countSkillMany),
                                  count(s.managed.plugins, .countPluginOne, .countPluginMany),
                                  count(s.managed.mcp, .countMcpOne, .countMcpMany)),
@@ -35,7 +38,7 @@ public struct StatusPresentation: Equatable {
     /// "Signed in as ada@example.com · Example Co", or what is known of it.
     static func accountText(_ s: RunnerStatus) -> String {
         // The runner could not read its sign-in: never claim "Signed in" (or "Not signed in") from it.
-        if let signIn = s.signIn, [.unreadable, .locked, .missing].contains(signIn) {
+        if let signIn = s.signIn, [.unreadable, .missing].contains(signIn) {
             return Copy.text(.statusSignInUnavailable)
         }
         if !s.signedIn { return Copy.text(.statusNotSignedIn) }

@@ -9,6 +9,8 @@ struct ItemDetailView<Banners: View>: View {
     /// Escape. The visible Back control is the window toolbar's (and View > Back).
     let onBack: () -> Void
     let onAction: (RowAction) -> Void
+    /// Teams mode, the runner could not read the state of the tools.
+    var showSyncUnavailable = false
     /// The action notice and error banner: always below the title, never above it.
     @ViewBuilder let banners: () -> Banners
 
@@ -17,6 +19,14 @@ struct ItemDetailView<Banners: View>: View {
             titleRow
             banners()
             detailsCard
+            if showSyncUnavailable {
+                Text(Copy.text(.syncStateUnavailable))
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scnNotice(tone: .orange)
+            }
             if !detail.holdLines.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(detail.holdLines, id: \.self) { line in
@@ -85,13 +95,15 @@ struct ItemDetailView<Banners: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            field(.detailState) {
-                HStack(spacing: 10) {
-                    if !detail.stateText.isEmpty, !isLabel {
-                        Text(detail.stateText).font(Theme.Font.small).foregroundColor(Theme.text)
+            if detail.stateRowVisible {
+                field(.detailState) {
+                    HStack(spacing: 10) {
+                        if !detail.stateText.isEmpty, !isLabel {
+                            Text(detail.stateText).font(Theme.Font.small).foregroundColor(Theme.text)
+                        }
+                        StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
+                                         isBusy: isBusy, onAction: onAction)
                     }
-                    StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
-                                     isBusy: isBusy, onAction: onAction)
                 }
             }
         }

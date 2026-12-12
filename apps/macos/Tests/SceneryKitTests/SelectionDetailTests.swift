@@ -368,7 +368,10 @@ struct StateControlTests {
     }
 
     @Test func copy_has_no_old_labels() {
-        for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose {  // "Choose the one to keep" stays
+        for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose {
+            // "Choose the one to keep" stays (conflictTitle); the Teams hold line "Choose the copy to keep."
+            // (holdFixChoose) is the exact text the brief requires, and "Choose" there is not the old
+            // "Select..." menu label this test guards against.
             let t = Copy.text(key)
             for banned in ["Turn off", "Turn on", "Scan again", "Scan Again", "Choose", "Select..."] {
                 #expect(!t.contains(banned), "\(key): \(t)")

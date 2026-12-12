@@ -39,7 +39,8 @@ extension ResultsSections {
         guard category != .all else { return inventory }
         return Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
                          scannedAt: inventory.scannedAt,
-                         items: inventory.items.filter { category.includes($0.kind) })
+                         items: inventory.items.filter { category.includes($0.kind) },
+                         syncUnavailable: inventory.syncUnavailable)
     }
 
     /// The count beside each sidebar row; `.all` is every listed item (protected ones are not listed).

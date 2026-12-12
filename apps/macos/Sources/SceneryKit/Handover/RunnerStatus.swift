@@ -43,6 +43,9 @@ public struct RunnerStatus: Codable, Equatable {
     public let daemonVersion: String?
     /// Whether the runner can read its sign-in. Nil from a runner that does not say.
     public let signIn: SignInState?
+    /// The runner could not read its sign-in (locked keychain, unreadable or missing token). The user is
+    /// still on Teams: this is not "signed out".
+    public var signInUnreadable: Bool { [.unreadable, .missing, .locked].contains(signIn) }
     /// False when the status was guessed from files (the fallback): only
     /// `presence` and `installKind` are then known. Never in the JSON.
     public var detailsKnown = true

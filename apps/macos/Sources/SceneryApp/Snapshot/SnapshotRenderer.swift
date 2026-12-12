@@ -363,6 +363,18 @@ enum SnapshotRenderer {
             return m
         }
 
+        /// `inventory-teams.json` with `sync_unavailable` set (the items keep their `sync`): written to the scratch folder.
+        func syncUnavailableInventory() throws -> String {
+            guard var object = try JSONSerialization.jsonObject(
+                with: fixtureData("inventory-teams.json")) as? [String: Any]
+            else { throw CocoaError(.fileReadCorruptFile) }
+            object["sync_unavailable"] = true
+            let file = scratch.appendingPathComponent("teams-sync-unavailable.json")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         /// `appAgent`: the enable record says this app installed the runner (its scratch folder only).
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
@@ -850,6 +862,19 @@ enum SnapshotRenderer {
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
                 m.closeStatus()
+                return root(m)
+            },
+            Scenario(name: "results-teams-sync-unavailable") {
+                let m = try await c.model(inventory: try c.syncUnavailableInventory(),
+                                          status: "status-user-agent-signed-in.json", appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
+            Scenario(name: "detail-teams-sync-unavailable") {
+                let m = try await c.model(inventory: try c.syncUnavailableInventory(),
+                                          status: "status-user-agent-signed-in.json", appAgent: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:notes")
                 return root(m)
             },
             Scenario(name: "detail-teams-held") {

@@ -57,6 +57,9 @@ struct StatusView: View {
     private func details(_ p: StatusPresentation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(p.account).font(Theme.Font.body).foregroundColor(Theme.text)
+            if let note = p.signInNote {
+                Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+            }
             if let notice = p.notice {
                 Text(notice).font(Theme.Font.small).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)

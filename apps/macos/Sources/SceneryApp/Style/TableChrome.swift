@@ -17,6 +17,9 @@ enum TableColumns {
     static let inset: CGFloat = Theme.Metric.cellHorizontal
     static let checkbox: CGFloat = 20
     static let state: CGFloat = 124
+    /// Teams mode: wide enough for "Waiting for IT review" on one line.
+    static let stateTeams: CGFloat = 190
+    static func state(teams: Bool) -> CGFloat { teams ? stateTeams : state }
     static let more: CGFloat = 40
 }
 

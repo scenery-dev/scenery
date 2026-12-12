@@ -44,7 +44,8 @@ struct ResultsView: View {
                         CatalogView(model: model, source: source, width: contentWidth)
                     } else if let detail = model.detail {
                         ItemDetailView(detail: detail, isBusy: isBusy, onBack: model.closeDetail,
-                                       onAction: perform(detail.ids)) {
+                                       onAction: perform(detail.ids),
+                                       showSyncUnavailable: model.syncUnavailableNoticeVisible) {
                             if let error = model.error { RootView.errorBanner(model, error) }
                             if model.lastSummary != nil || model.actionMessage != nil {
                                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,

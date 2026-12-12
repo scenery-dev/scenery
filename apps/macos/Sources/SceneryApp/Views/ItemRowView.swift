@@ -9,6 +9,7 @@ struct ItemRowView: View {
     let selectable: Bool
     let selected: Bool
     let isBusy: Bool
+    var stateWidth: CGFloat = TableColumns.state
     let onToggle: () -> Void
     let onAction: (RowAction) -> Void
     @State private var hovering = false
@@ -26,7 +27,7 @@ struct ItemRowView: View {
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 StateControlView(control: row.stateControl, isTeamsFeature: row.actions.contains(.teamsFeature),
                                  isBusy: isBusy, onAction: onAction)
-                    .frame(width: TableColumns.state, alignment: .leading)
+                    .frame(width: stateWidth, alignment: .leading)
                 moreCell.frame(width: TableColumns.more, alignment: .trailing)
             }
             .padding(.vertical, Theme.Metric.cellVertical)

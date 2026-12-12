@@ -21,6 +21,7 @@ struct ResultsTable: View {
                     if index > 0 { ScnRowDivider() }
                     ItemRowView(row: row, selectable: selectable.contains(row.id),
                                 selected: model.selection.contains(row.id), isBusy: isBusy,
+                                stateWidth: TableColumns.state(teams: model.isTeamsMode),
                                 onToggle: { model.toggleSelection(row.id) }) { action in
                         onAction(action, row)
                     }
@@ -46,7 +47,7 @@ struct ResultsTable: View {
             .frame(width: TableColumns.checkbox)
             .offset(x: 2)  // lines the bare NSButton up with the rows' Toggle
             label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            label(.columnState).frame(width: TableColumns.state, alignment: .leading)
+            label(.columnState).frame(width: TableColumns.state(teams: model.isTeamsMode), alignment: .leading)
             Color.clear.frame(width: TableColumns.more, height: 1)
         }
         .padding(.vertical, Theme.Metric.cellVertical)

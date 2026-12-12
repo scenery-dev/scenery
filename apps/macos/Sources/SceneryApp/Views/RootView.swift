@@ -33,7 +33,7 @@ struct RootView: View {
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 12)
-                    if notice.opensSettings {
+                    if model.signInNoticeButtonVisible {
                         Button(Copy.text(.openSettings)) { model.openSignInNotice() }
                             .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                             .disabled(model.isBusy)

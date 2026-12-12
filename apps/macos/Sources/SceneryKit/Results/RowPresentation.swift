@@ -80,22 +80,24 @@ public enum RowPresenter {
     /// paid-only row then has no Teams-feature lock, label or upgrade action.
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
                             unmanageable: Bool = false, market: [String: PluginMarketState] = [:],
-                            teamsMode: Bool = false) -> RowPresentation {
+                            teamsMode: Bool = false, syncUnavailable: Bool = false) -> RowPresentation {
         let (checkText, tone) = check(item.check)
+        // The runner could not read the state: whatever `sync` an item carries is not meaningful.
+        let sync = teamsMode && !syncUnavailable ? item.sync : nil
         var acts = actionsAllowed ? actions(item, managementAllowed: managementAllowed, market: market,
                                             teamsMode: teamsMode) : []
         if unmanageable { acts.removeAll { $0 == .manage } }
-        let text = stateText(item, teamsMode: teamsMode)
+        let text = stateText(item, teamsMode: teamsMode, sync: sync)
         return RowPresentation(
             id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
-            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts, sync: teamsSync(item, teamsMode)),
-            moreActions: more(acts), sync: teamsSync(item, teamsMode))
+            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts, sync: knownSync(sync)),
+            moreActions: more(acts), sync: knownSync(sync))
     }
 
     /// The item's sync state in Teams mode, when it has a known one.
-    private static func teamsSync(_ item: InventoryItem, _ teamsMode: Bool) -> ItemSync? {
-        teamsMode && TeamsStatePresenter.chip(item.sync) != nil ? item.sync : nil
+    private static func knownSync(_ sync: ItemSync?) -> ItemSync? {
+        TeamsStatePresenter.chip(sync) != nil ? sync : nil
     }
 
     private static func more(_ acts: [RowAction]) -> [RowAction] {
@@ -202,11 +204,11 @@ public enum RowPresenter {
         !teamsMode && (item.kind == .mcp || item.paidOnly)
     }
 
-    private static func stateText(_ item: InventoryItem, teamsMode: Bool) -> String {
+    private static func stateText(_ item: InventoryItem, teamsMode: Bool, sync: ItemSync?) -> String {
         if item.protected { return Copy.text(.stateProtected) }
         if isTeamsFeature(item, teamsMode: teamsMode) { return Copy.text(.stateTeamsFeature) }
         // Teams mode: the state is the sync state, or nothing (no sync state, or the runner could not read it).
-        if teamsMode { return TeamsStatePresenter.chip(item.sync)?.text ?? "" }
+        if teamsMode { return TeamsStatePresenter.chip(sync)?.text ?? "" }
         switch item.kind {
         case .skill:
             switch item.state {

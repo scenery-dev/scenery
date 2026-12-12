@@ -26,7 +26,7 @@ public enum ResultsSections {
             RowPresenter.merge(group.map {
                 RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                                   unmanageable: unmanageable.contains($0.id), market: market,
-                                  teamsMode: teamsMode)
+                                  teamsMode: teamsMode, syncUnavailable: inventory.syncUnavailable)
             })
         }
     }
@@ -80,7 +80,8 @@ public enum ResultsSections {
     /// counts, the detail pages and the report. The saved scan and the runner still carry them.
     public static func visible(_ inventory: Inventory) -> Inventory {
         Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
-                  scannedAt: inventory.scannedAt, items: inventory.items.filter { !$0.protected })
+                  scannedAt: inventory.scannedAt, items: inventory.items.filter { !$0.protected },
+                  syncUnavailable: inventory.syncUnavailable)
     }
 
     /// The counts line's numbers for what the table lists.

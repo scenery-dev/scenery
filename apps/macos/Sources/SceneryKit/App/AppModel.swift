@@ -356,7 +356,9 @@ public final class AppModel: ObservableObject {
         }
         guard let known = status, known.detailsKnown else { return }
         // Signed in: the record stays (Sign out reads it) and nothing is written.
-        if known.signedIn { return }
+        // The runner could not read its sign-in (keychain locked or unreadable, token missing): the user is
+        // still on Teams and needs a fresh sign-in, not the agent removed.
+        if known.signedIn || known.signInUnreadable { return }
         // A finished Enable that was signed out elsewhere (the command line) is not an unfinished sign-in.
         let done = record.completed
         switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
@@ -474,6 +476,11 @@ public final class AppModel: ObservableObject {
     /// The notice for a sign-in the runner cannot read or reach (Teams mode); nil when there is nothing to say.
     public var signInNotice: SignInNotice? {
         isTeamsMode ? SignInNotice.make(status?.signIn) : nil
+    }
+
+    /// The notice's button is shown unless the user is already on Settings.
+    public var signInNoticeButtonVisible: Bool {
+        signInNotice?.opensSettings == true && !(settingsShowing && route == .results) && route != .settings
     }
 
     /// The sign-in notice's button: the runner section of Settings.
@@ -708,7 +715,7 @@ public final class AppModel: ObservableObject {
         return DetailPresenter.make(copies: ResultsSections.copies(of: id, in: inventory),
                                     managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
                                     unmanageable: unmanageableIDs, market: pluginMarketIndex,
-                                    teamsMode: isTeamsMode)
+                                    teamsMode: isTeamsMode, syncUnavailable: inventory.syncUnavailable)
     }
 
     // MARK: Report and lead
@@ -810,7 +817,7 @@ public final class AppModel: ObservableObject {
         return Dictionary(inventory.items.map {
             ($0.id, RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
                                       unmanageable: unmanageable.contains($0.id), market: pluginMarketIndex,
-                                      teamsMode: isTeamsMode))
+                                      teamsMode: isTeamsMode, syncUnavailable: inventory.syncUnavailable))
         }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -818,7 +825,8 @@ public final class AppModel: ObservableObject {
     private func mergedRows(forIDs ids: Set<String>) -> [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         let subset = Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
-                               scannedAt: inventory.scannedAt, items: inventory.items.filter { ids.contains($0.id) })
+                               scannedAt: inventory.scannedAt, items: inventory.items.filter { ids.contains($0.id) },
+                               syncUnavailable: inventory.syncUnavailable)
         return ResultsSections.rows(subset, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
                                     unmanageable: unmanageableIDs, market: pluginMarketIndex,
                                     teamsMode: isTeamsMode)

@@ -196,7 +196,7 @@ struct CopyTests {
             (.syncStateUnavailable, "Scenery couldn't read the runner's state. Refresh to try again."),
             (.signInNoticeUnreadable, "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing."),
             (.signInNoticeLocked, "The Mac's keychain is locked. Sync resumes when it is unlocked."),
-            (.statusSignInUnavailable, "Sign-in can't be read"),
+            (.statusSignInUnavailable, "Sign-in can't be read"), (.statusKeychainLocked, "The Mac's keychain is locked"),
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }

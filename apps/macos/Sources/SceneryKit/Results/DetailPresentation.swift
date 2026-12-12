@@ -72,25 +72,28 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let sceneryNote: String?
     /// Teams mode, a held skill: one line per hold reason saying what clears it. Empty otherwise.
     public var holdLines: [String] = []
+    /// False in Teams mode when there is no state to show: the page then has no State row.
+    public var stateRowVisible = true
 }
 
 public enum DetailPresenter {
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false) -> DetailPresentation {
+                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false,
+                            syncUnavailable: Bool = false) -> DetailPresentation {
         make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed, market: market,
-             teamsMode: teamsMode)!
+             teamsMode: teamsMode, syncUnavailable: syncUnavailable)!
     }
 
     /// The page of one tool from all its copies (non-empty; nil when empty).
     public static func make(copies items: [InventoryItem], managementAllowed: Bool, actionsAllowed: Bool = true,
                             unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:],
-                            teamsMode: Bool = false) -> DetailPresentation? {
+                            teamsMode: Bool = false, syncUnavailable: Bool = false) -> DetailPresentation? {
         let items = items.sorted { $0.id < $1.id }
         guard let first = items.first else { return nil }
         let row = RowPresenter.merge(items.map {
             RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                               unmanageable: unmanageable.contains($0.id), market: market,
-                              teamsMode: teamsMode)
+                              teamsMode: teamsMode, syncUnavailable: syncUnavailable)
         })
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
         let installed = plugin != nil ? [] : items.map {
@@ -123,7 +126,13 @@ public enum DetailPresenter {
             },
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
             sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)),
-            holdLines: teamsMode ? TeamsStatePresenter.holdLines(items) : [])
+            holdLines: teamsMode && !syncUnavailable ? TeamsStatePresenter.holdLines(items) : [],
+            stateRowVisible: !(teamsMode && row.stateText.isEmpty && emptyLabel(row.stateControl)))
+    }
+
+    private static func emptyLabel(_ control: StateControl) -> Bool {
+        if case .label(let text, _) = control { return text.isEmpty }
+        return false
     }
 
     /// Commands, Agents, Skills, Hooks, MCP servers, then Language servers when there are any: the catalog

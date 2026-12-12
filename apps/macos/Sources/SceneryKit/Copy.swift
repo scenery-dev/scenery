@@ -42,7 +42,7 @@ public enum CopyKey: String, CaseIterable {
     case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
-    case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable
+    case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
@@ -307,6 +307,7 @@ public enum Copy {
         case .signInNoticeUnreadable: return "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing."
         case .signInNoticeLocked: return "The Mac's keychain is locked. Sync resumes when it is unlocked."
         case .statusSignInUnavailable: return "Sign-in can't be read"
+        case .statusKeychainLocked: return "The Mac's keychain is locked"
         case .attentionTurnedOff: return "Turned off by the check (open it to see why):"
         case .attentionMore: return "and %d more on the Skills page"
         case .sidebarSettings: return "Settings"

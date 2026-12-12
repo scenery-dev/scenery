@@ -95,9 +95,12 @@ struct TeamsStatePresenterTests {
         let item = teamsItem(.synced, kind: .skill, itemState: .managed)
         let plain = makeItem(name: "thing", state: .managed)
         let free = RowPresenter.make(item, managementAllowed: true)
-        #expect(free == RowPresenter.make(plain, managementAllowed: true).withSync(free.sync))
+        // A free-mode row ignores `sync` entirely: it equals the row of the same item without it, and its
+        // state, control and actions are the pre-Teams ones.
+        #expect(free == RowPresenter.make(plain, managementAllowed: true))
         #expect(free.sync == nil)
-        #expect(free.stateText == RowPresenter.make(plain, managementAllowed: true).stateText)
+        #expect(free.stateText == "managed · all clients" || free.stateText == Copy.text(.stateManaged))
+        #expect(free.stateControl == .disable)
         #expect(free.actions == [.turnOff, .remove, .shareWithTeam])
         let mcp = RowPresenter.make(teamsItem(.approved, kind: .mcp, name: "g"), managementAllowed: true)
         #expect(mcp.stateText == "Teams feature")
@@ -142,6 +145,15 @@ struct TeamsStatePresenterTests {
         #expect(synced.holdLines.isEmpty)
         let free = DetailPresenter.make(a, managementAllowed: false)
         #expect(free.holdLines.isEmpty)
+    }
+
+    @Test func state_row_is_omitted_in_teams_mode_only_when_there_is_no_state() {
+        let withState = DetailPresenter.make(teamsItem(.held, reason: "x"), managementAllowed: false, teamsMode: true)
+        #expect(withState.stateRowVisible)
+        let none = DetailPresenter.make(makeItem(kind: .mcp, name: "g"), managementAllowed: false, teamsMode: true)
+        #expect(!none.stateRowVisible)
+        let free = DetailPresenter.make(makeItem(kind: .plugin, name: "p@m", enabled: true), managementAllowed: false)
+        #expect(free.stateRowVisible)
     }
 
     @Test func hold_lines_are_not_offered_when_the_state_is_unreadable() {
