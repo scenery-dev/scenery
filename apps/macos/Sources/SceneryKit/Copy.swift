@@ -43,7 +43,8 @@ public enum CopyKey: String, CaseIterable {
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
     case chooseCopyTitle, chooseCopyBody, chooseCopyKeep, chooseCopyKeepLabel, chooseCopyRevealLabel
-    case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath
+    case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath, chooseCopyBodyMany, chooseCopyKeptMany
+    case chooseCopyKeptManyCount, chooseCopyRunnerStopped
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
@@ -306,6 +307,10 @@ public enum Copy {
         case .chooseCopyRevealLabel: return "Show the %@ copy in Finder"
         case .chooseCopyModified: return "Last changed %@"
         case .chooseCopyKept: return "Kept the %@ copy of %@. The other copy is in your backups (%@). Restore original setup puts it back."
+        case .chooseCopyBodyMany: return "The other copies are moved to your backups. Restore original setup puts them back."
+        case .chooseCopyKeptMany: return "Kept the %@ copy of %@. The other copies are in your backups (%@). Restore original setup puts them back."
+        case .chooseCopyKeptManyCount: return "Kept the %@ copy of %@. The other copies are in your backups (%d folders). Restore original setup puts them back."
+        case .chooseCopyRunnerStopped: return "The runner isn't running, so this finishes when it starts."
         case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
         case .openInPortal: return "Open in portal"
         case .openPortal: return "Open the portal"

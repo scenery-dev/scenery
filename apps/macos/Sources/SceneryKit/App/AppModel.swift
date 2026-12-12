@@ -1295,16 +1295,25 @@ public final class AppModel: ObservableObject {
             result = r
             return r
         }
+        // Only a clean report of kept and set-aside copies becomes the kept notice; anything else
+        // (a failure for one copy among them) stays in the summary, unhidden.
         guard let r = result, r.exitCode == 0,
-              let own = r.report.results.first(where: { $0.id == id && $0.result == .kept }) else { return }
-        // The kept line replaces "Done: 2 items": it says which copy stays and where the other went.
+              r.report.results.contains(where: { $0.id == id && $0.result == .kept }),
+              r.report.results.allSatisfy({ $0.result == .kept || $0.result == .setAside }) else { return }
         lastSummary = nil
-        var text = r.report.setAside?.first.map { Copy.format(.chooseCopyKept, kept.client, sheet.name, $0) }
-            ?? Copy.format(.chooseCopyKeptNoPath, kept.client, sheet.name)
-        // The runner's own word that it is not running (or will pick the copy up later) is kept, not dropped.
-        if RunnerMessage.saysMore(own.message), let end = own.message.range(of: #"[.!?]\s+"#, options: .regularExpression) {
-            text += " " + own.message[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let paths = r.report.setAside ?? []
+        var text: String
+        if !sheet.hasSeveralOthers {
+            text = paths.first.map { Copy.format(.chooseCopyKept, kept.client, sheet.name, $0) }
+                ?? Copy.format(.chooseCopyKeptNoPath, kept.client, sheet.name)
+        } else if paths.count > 3 {
+            text = Copy.format(.chooseCopyKeptManyCount, kept.client, sheet.name, paths.count)
+        } else {
+            text = Copy.format(.chooseCopyKeptMany, kept.client, sheet.name, paths.joined(separator: ", "))
         }
+        // The one extra fact, from the app's own data: nothing finishes the change until the runner is back.
+        await refreshStatus()
+        if status?.daemonRunning == false { text += " " + Copy.text(.chooseCopyRunnerStopped) }
         actionMessage = text
     }
 

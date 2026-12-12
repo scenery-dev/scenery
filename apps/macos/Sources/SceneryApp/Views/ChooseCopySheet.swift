@@ -12,7 +12,7 @@ struct ChooseCopySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(Copy.format(.chooseCopyTitle, presentation.name))
-            Text(Copy.text(.chooseCopyBody))
+            Text(Copy.text(presentation.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody))
                 .font(Theme.Font.small).foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(presentation.copies, id: \.id) { copy in

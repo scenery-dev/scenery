@@ -45,8 +45,31 @@ public struct ChooseCopyPresentation: Equatable {
         path.hasPrefix("~/") ? home.appendingPathComponent(String(path.dropFirst(2))) : URL(fileURLWithPath: path)
     }
 
-    /// Read-only: the modification date of the folder, nil when it cannot be read.
-    public static func diskModified(_ url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    /// More than one copy would be set aside (three or more differ).
+    public var hasSeveralOthers: Bool { copies.count > 2 }
+
+    /// Read-only, for display: the newest modification date among the regular files in the copy's tree. A copy that
+    /// is a link reports its target's files; links inside the tree are not followed; the walk stops after `limit`
+    /// entries and uses the newest seen so far. Nil when nothing readable is there.
+    public static func diskModified(_ url: URL, limit: Int = 2_000) -> Date? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let root = url.resolvingSymlinksInPath()
+        func date(_ u: URL) -> Date? {
+            guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isSymbolicLink != true, v.isRegularFile == true
+            else { return nil }
+            return v.contentModificationDate
+        }
+        if let own = date(root) { return own }
+        guard let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true })
+        else { return nil }
+        var newest: Date?
+        var seen = 0
+        for case let entry as URL in walker {
+            seen += 1
+            if seen > limit { break }
+            if let d = date(entry), newest.map({ d > $0 }) ?? true { newest = d }
+        }
+        return newest
     }
 }
