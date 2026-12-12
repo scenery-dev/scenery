@@ -20,6 +20,15 @@ public enum TeamsStatePresenter {
         }
     }
 
+    /// The state in lower case, for a menu line after the tool's name ("copies differ", "not approved by IT"):
+    /// the held reason, or the chip's own words. Nothing here is a second wording table.
+    public static func attentionWords(state: SyncState, reason: String?) -> String? {
+        if state == .held { return heldWords(reason) }
+        guard let chip = chip(ItemSync(state: state, reason: reason, own: false)) else { return nil }
+        // Only the first letter changes: "Blocked by IT" -> "blocked by IT".
+        return chip.text.prefix(1).lowercased() + chip.text.dropFirst()
+    }
+
     /// Worst first: the state a merged row shows.
     static func rank(_ sync: ItemSync?) -> Int {
         guard let sync else { return -1 }

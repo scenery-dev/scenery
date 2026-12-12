@@ -26,6 +26,10 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
     /// `restartRunner()` waits here first when set.
     var restartGate: RestartGate?
+    /// Runs inside `syncAttention` (a test posts a notification while a read is running).
+    var onSyncAttention: (@MainActor () -> Void)?
+    /// Awaited inside `syncNow` (a test taps "Sync now" again while one is in flight).
+    var onSyncNow: (@MainActor () async -> Void)?
     /// Runs when `signOut` is called (a test changes what `status` answers next).
     var onSignOut: (() -> Void)?
 
@@ -90,11 +94,13 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
 
     func syncAttention() async throws -> SyncAttentionReport {
         record(.syncAttention)
+        if let hook = onSyncAttention { await MainActor.run { hook() } }
         return try syncAttentionResult.get()
     }
 
     func syncNow() async throws -> SyncNowResult {
         record(.syncNow)
+        if let hook = onSyncNow { await hook() }
         return try syncNowResult.get()
     }
 

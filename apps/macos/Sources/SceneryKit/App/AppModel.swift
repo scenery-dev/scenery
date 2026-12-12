@@ -233,6 +233,9 @@ public final class AppModel: ObservableObject {
     /// tests record the URL instead of starting a browser.
     private let urlOpener: (URL) -> Void
 
+    /// Start at login: on after a sign-in made in this app, off after sign out and Restore. Never touched in free mode.
+    let loginItem: LoginItemControlling
+
     /// The folder's modification date for the "Choose a copy" sheet (display only), and revealing a copy's folder.
     /// The app wires Finder; the default reveals nothing, so tests record the URL.
     private let copyModified: (URL) -> Date?
@@ -256,7 +259,9 @@ public final class AppModel: ObservableObject {
                 market: MarketClient? = nil, marketStore: MarketStore? = nil,
                 urlOpener: @escaping (URL) -> Void = { _ in },
                 copyModified: @escaping (URL) -> Date? = { ChooseCopyPresentation.diskModified($0) },
-                revealCopy: @escaping (URL) -> Void = { _ in }) {
+                revealCopy: @escaping (URL) -> Void = { _ in },
+                loginItem: LoginItemControlling = NoLoginItem()) {
+        self.loginItem = loginItem
         self.urlOpener = urlOpener
         self.copyModified = copyModified
         self.revealCopy = revealCopy
@@ -904,6 +909,14 @@ public final class AppModel: ObservableObject {
 
     /// The same for the Settings page, from the saved scan.
     public var setupAttention: SetupAttention? { saved.map { SetupSummary.attention($0.snapshot.inventory) } }
+
+    /// Whether the last scan lists this item (the menu bar item rescans when it does not).
+    public func scanListsItem(_ id: String) -> Bool {
+        saved?.snapshot.inventory.items.contains { $0.id == id } == true
+    }
+
+    /// Settings (the Runner section), from the menu bar item's sign-in line.
+    public func showSettings() { selectSidebar(.settings) }
 
     /// From the notice or Settings: the tool's own page, on the results screen.
     public func reviewTool(_ id: String) {
@@ -1561,6 +1574,8 @@ public final class AppModel: ObservableObject {
         if enable.phase == .done {
             handedOver = true
             leftoverAgent = false
+            // Teams mode begins here: the menu bar item appears and the app starts at login.
+            loginItem.set(true)
             // A notice about having signed out is no longer true.
             launchNotice = nil
             status = enable.finalStatus ?? status
@@ -1657,6 +1672,7 @@ public final class AppModel: ObservableObject {
                 lastSummary = nil
                 lastPresence = nil
                 handedOver = false
+                loginItem.set(false)
             }
         } catch {
             self.error = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)

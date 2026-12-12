@@ -1,0 +1,438 @@
+import Foundation
+import Testing
+@testable import SceneryKit
+
+/// A stand-in for the Darwin notification: tests fire it by hand.
+@MainActor
+final class FakeObserver: RunnerChangeObserving {
+    var handler: (@MainActor () -> Void)?
+    private(set) var starts = 0
+    private(set) var stops = 0
+    func start(onChange: @escaping @MainActor () -> Void) {
+        starts += 1
+        handler = onChange
+    }
+    func stop() {
+        stops += 1
+        handler = nil
+    }
+    func fire() { handler?() }
+}
+
+final class FakeLoginItem: LoginItemControlling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Bool] = []
+    var calls: [Bool] { lock.lock(); defer { lock.unlock() }; return recorded }
+    func set(_ on: Bool) { lock.lock(); recorded.append(on); lock.unlock() }
+}
+
+private let devRegistry = "https://dev.scenery.dev"
+
+@MainActor
+private struct Rig {
+    let folder: AppFolder
+    let handover: FakeHandoverClient
+    let runner: FakeRunnerClient
+    let app: AppModel
+    let observer = FakeObserver()
+    let loginItem = FakeLoginItem()
+    let menu: MenuBarModel
+    var shown: ShownCounter
+
+    init(status file: String, record: EnableRecord? = nil, scan: Bool = false) throws {
+        folder = tempFolder()
+        if scan {
+            _ = try ScanStore(folder: folder).save(InventorySnapshot(
+                inventory: try Fixtures.inventory("inventory-unmanaged.json"),
+                raw: try Fixtures.data("inventory-unmanaged.json")))
+        }
+        if let record { try EnableRecordStore(folder: folder).save(record) }
+        handover = FakeHandoverClient(status: .success(try Fixtures.status(file)))
+        runner = try FakeRunnerClient()
+        let login = loginItem
+        app = AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                       registry: URL(string: "https://app.scenery.dev")!, handover: handover,
+                       bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                       home: URL(fileURLWithPath: "/Users/ada"), enableRecords: EnableRecordStore(folder: folder),
+                       loginItem: login)
+        shown = ShownCounter()
+        let counter = shown
+        menu = MenuBarModel(app: app, runner: runner, observer: observer,
+                            now: { Date(timeIntervalSince1970: 1_800_000_000) },
+                            showWindow: { counter.count += 1 })
+    }
+
+    func attention(_ items: [SyncAttentionItem], signIn: SignInState = .ok, lastSync: String? = nil) {
+        runner.syncAttentionResult = .success(SyncAttentionReport(signIn: signIn, lastSync: lastSync, items: items))
+    }
+
+    var attentionCalls: Int { runner.calls.filter { $0 == .syncAttention }.count }
+}
+
+@MainActor final class ShownCounter { var count = 0 }
+
+private func held(_ id: String = "skill:shared:notes", _ name: String = "notes") -> SyncAttentionItem {
+    SyncAttentionItem(id: id, kind: .skill, name: name, state: .held, reason: "slug_collision")
+}
+
+@MainActor
+struct MenuBarModelTests {
+    @Test func hidden_in_free_mode() async throws {
+        let r = try Rig(status: "status-none.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held()])
+        #expect(!r.menu.visible)
+        await r.menu.reload()
+        r.menu.startObserving()
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(r.attentionCalls == 0, "free mode asks the runner nothing")
+        #expect(r.observer.starts == 0, "and listens for nothing")
+        #expect(!r.menu.needsAttention)
+        #expect(r.menu.items.isEmpty)
+    }
+
+    @Test func visible_in_teams_mode() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.menu.visible == r.app.isTeamsMode)
+        #expect(r.menu.visible)
+    }
+
+    @Test func dot_when_any_item_needs_the_user() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        #expect(!r.menu.needsAttention)
+        r.attention([held()])
+        await r.menu.reload()
+        #expect(r.menu.needsAttention)
+        #expect(r.menu.items.map(\.title) == ["notes: copies differ"])
+    }
+
+    @Test func dot_when_sign_in_is_unreadable() async throws {
+        for state in [SignInState.unreadable, .missing, .locked] {
+            let r = try Rig(status: "status-user-agent-signed-in.json")
+            defer { cleanUp(r.folder) }
+            await r.app.start()
+            r.attention([], signIn: state)
+            await r.menu.reload()
+            #expect(r.menu.needsAttention, "\(state)")
+            #expect(r.menu.items.count == 1, "the sign-in problem is listed in words")
+        }
+        // The runner cannot be read at all: the dot, and the line says so.
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.runner.syncAttentionResult = .failure(.unreadableOutput(exitCode: 1, stderr: "locked"))
+        await r.menu.reload()
+        #expect(r.menu.needsAttention)
+        #expect(r.menu.statusLine == "The runner isn't running")
+    }
+
+    @Test func status_line_for_each_sign_in_state() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        func line(_ s: SignInState, _ last: String? = nil) async -> String {
+            r.attention([], signIn: s, lastSync: last)
+            await r.menu.reload()
+            return r.menu.statusLine
+        }
+        #expect(await line(.unreadable) == "Sign in again to keep syncing")
+        #expect(await line(.missing) == "Sign in again to keep syncing")
+        #expect(await line(.locked) == "The Mac's keychain is locked")
+        #expect(await line(.ok) == "Not synced yet")
+        // 2027-01-15T08:00:00Z is 1_800_000_000 - 3 minutes: "3 minutes ago".
+        let when = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_800_000_000 - 180))
+        let synced = await line(.ok, when)
+        #expect(synced.hasPrefix("Synced "))
+        #expect(synced.contains("3 minutes ago"))
+    }
+
+    @Test func reload_on_notification_not_on_a_timer() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.menu.startObserving()
+        #expect(r.observer.starts == 1)
+        await r.menu.settle()
+        let afterFirst = r.attentionCalls
+        #expect(afterFirst == 1, "once when the item first appears")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(r.attentionCalls == afterFirst, "nothing runs by itself")
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(r.attentionCalls == afterFirst + 1, "one read per notification")
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(r.attentionCalls == afterFirst + 2)
+    }
+
+    @Test func notifications_while_reading_are_coalesced_into_one_more() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.menu.startObserving()
+        await r.menu.settle()
+        let base = r.attentionCalls
+        // Five notifications arrive while a read is running: one more read follows, not five.
+        var fired = false
+        let observer = r.observer
+        r.runner.onSyncAttention = {
+            guard !fired else { return }
+            fired = true
+            for _ in 0..<5 { observer.fire() }
+        }
+        observer.fire()
+        await r.menu.settle()
+        #expect(r.attentionCalls == base + 2)
+    }
+
+    @Test func stopping_stops_listening() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.menu.startObserving()
+        r.menu.stopObserving()
+        #expect(r.observer.stops == 1)
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(r.attentionCalls == 1, "only the first read at appearance")
+    }
+
+    @Test func opening_an_item_shows_its_page() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
+        r.attention([held(id, "notes")])
+        await r.menu.reload()
+        r.app.route = .status
+        r.menu.open(try #require(r.menu.items.first))
+        await r.menu.settle()
+        #expect(r.shown.count == 1, "the window comes to the front")
+        #expect(r.app.route == .results)
+        #expect(r.app.detailItemID == id)
+    }
+
+    @Test func opening_an_item_not_in_the_scan_rescans_first() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.app.saved == nil)
+        let id = try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }!.id
+        r.attention([held(id)])
+        await r.menu.reload()
+        r.menu.open(try #require(r.menu.items.first))
+        await r.menu.settle()
+        #expect(r.runner.calls.contains(.inventory))
+        #expect(r.app.route == .results)
+        #expect(r.app.detailItemID == id)
+    }
+
+    @Test func an_item_still_unknown_after_a_rescan_shows_the_list() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held("skill:shared:gone", "gone")])
+        await r.menu.reload()
+        r.menu.open(try #require(r.menu.items.first))
+        await r.menu.settle()
+        #expect(r.app.route == .results)
+        #expect(r.app.detailItemID == nil)
+    }
+
+    @Test func a_sign_in_problem_opens_settings() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([], signIn: .unreadable)
+        await r.menu.reload()
+        r.menu.open(try #require(r.menu.items.first))
+        await r.menu.settle()
+        #expect(r.shown.count == 1)
+        #expect(r.app.settingsShowing || r.app.route == .settings)
+    }
+
+    @Test func sync_now_calls_the_runner_once() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "Sync started."))
+        await r.menu.syncNow()
+        #expect(r.runner.calls.filter { $0 == .syncNow }.count == 1)
+        #expect(!r.menu.syncing)
+        #expect(r.menu.syncNowEnabled)
+    }
+
+    @Test func sync_now_when_the_runner_is_not_running_says_so_until_the_next_reload() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.runner.syncNowResult = .success(SyncNowResult(started: false, message: "The runner is not running."))
+        await r.menu.syncNow()
+        #expect(r.menu.statusLine == "The runner isn't running")
+        await r.menu.reload()
+        #expect(r.menu.statusLine == "Not synced yet")
+    }
+
+    @Test func sync_now_is_disabled_while_one_is_in_flight() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "ok"))
+        let menu = r.menu
+        var duringEnabled: Bool?
+        var duringLine: String?
+        r.runner.onSyncNow = {
+            duringEnabled = menu.syncNowEnabled
+            duringLine = menu.statusLine
+            await menu.syncNow()  // a second tap: ignored
+        }
+        await menu.syncNow()
+        #expect(r.runner.calls.filter { $0 == .syncNow }.count == 1)
+        #expect(duringEnabled == false)
+        #expect(duringLine == "Syncing…")
+        #expect(menu.syncNowEnabled)
+    }
+
+    @Test func more_than_eight_items_are_summarised() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention((1...11).map { held("skill:shared:s\($0)", "s\($0)") })
+        await r.menu.reload()
+        #expect(r.menu.items.count == 9)
+        #expect(r.menu.items.prefix(8).allSatisfy { $0.title.hasSuffix("copies differ") })
+        #expect(r.menu.items.last?.title == "and 3 more")
+    }
+
+    @Test func the_two_copies_of_one_tool_are_one_line() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held("skill:claude-code:notes"), held("skill:shared:notes")])
+        await r.menu.reload()
+        #expect(r.menu.items.map(\.title) == ["notes: copies differ"])
+    }
+
+    @Test func each_state_reads_in_the_same_words_as_the_state_column() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        func item(_ s: SyncState) -> SyncAttentionItem { SyncAttentionItem(id: "mcp:x", kind: .mcp, name: "github", state: s) }
+        r.attention([item(.rejected), item(.blocked), item(.failed), item(.turnedOff)].enumerated().map {
+            SyncAttentionItem(id: "mcp:\($0.offset)", kind: .mcp, name: "m\($0.offset)", state: $0.element.state)
+        })
+        await r.menu.reload()
+        #expect(r.menu.items.map(\.title) == [
+            "m0: not approved by IT", "m1: blocked by IT", "m2: couldn't sync", "m3: turned off"])
+    }
+
+    @Test func menu_layout_is_in_the_documented_order() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held()])
+        await r.menu.reload()
+        let kinds = r.menu.entries.map(\.kind)
+        #expect(kinds == [.status, .separator, .header, .item, .separator, .syncNow, .openScenery, .openPortal,
+                          .separator, .quit])
+        #expect(r.menu.entries.first { $0.kind == .header }?.title == "Needs you")
+        #expect(r.menu.entries.first { $0.kind == .quit }?.title == "Quit Scenery")
+        r.attention([])
+        await r.menu.reload()
+        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .syncNow, .openScenery, .openPortal,
+                                                .separator, .quit], "no header with nothing to do")
+    }
+
+    @Test func accessibility_label_carries_the_dot_in_words() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        #expect(r.menu.accessibilityLabel == "Scenery")
+        r.attention([held()])
+        await r.menu.reload()
+        #expect(r.menu.accessibilityLabel == "Scenery, needs your attention")
+    }
+
+    @Test func the_portal_item_opens_the_portal_home() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        var opened: [URL] = []
+        let app = AppModel(runner: r.runner, scans: ScanStore(folder: r.folder), appState: AppStateStore(folder: r.folder),
+                           handover: r.handover, urlOpener: { opened.append($0) })
+        await app.start()
+        let menu = MenuBarModel(app: app, runner: r.runner, observer: r.observer, showWindow: {})
+        menu.openPortal()
+        #expect(opened.count == 1)
+        #expect(opened.first?.path.hasSuffix("/portal/home") == true)
+    }
+
+    // MARK: Login item
+
+    @Test func sign_out_turns_the_login_item_off() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.runner.signOutResult = .success(SignOutResult(schema: 1, signedOut: true, sessionRevoked: true,
+                                                        daemonNotified: true, registry: devRegistry, message: "m",
+                                                        exitCode: 0))
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.app.start()
+        await r.app.signOut()
+        #expect(r.loginItem.calls == [false])
+        #expect(!r.menu.visible, "and the menu bar item goes with Teams mode")
+    }
+
+    @Test func a_failed_sign_out_leaves_the_login_item_alone() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.runner.signOutResult = .success(SignOutResult(schema: 1, signedOut: false, sessionRevoked: false,
+                                                        daemonNotified: false, registry: devRegistry, message: "m",
+                                                        exitCode: 1))
+        await r.app.start()
+        await r.app.signOut()
+        #expect(r.loginItem.calls.isEmpty)
+        #expect(r.menu.visible)
+    }
+
+    @Test func sign_in_success_turns_the_login_item_on_and_free_mode_never_does() async throws {
+        let r = try Rig(status: "status-free-mode.json", scan: true)
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+        await r.app.start()
+        #expect(r.loginItem.calls.isEmpty, "launching in free mode registers nothing")
+        r.app.openEnable()
+        await r.app.signInForSync()
+        #expect(r.loginItem.calls == [true])
+        #expect(r.menu.visible)
+    }
+
+    @Test func a_failed_sign_in_registers_nothing() async throws {
+        let r = try Rig(status: "status-free-mode.json", scan: true)
+        defer { cleanUp(r.folder) }
+        r.handover.signInExit = 1
+        await r.app.start()
+        r.app.openEnable()
+        await r.app.signInForSync()
+        #expect(r.loginItem.calls.isEmpty)
+    }
+
+    @Test func no_login_item_at_all_by_default() {
+        // The production default for the model is a no-op.
+        NoLoginItem().set(true)
+    }
+}

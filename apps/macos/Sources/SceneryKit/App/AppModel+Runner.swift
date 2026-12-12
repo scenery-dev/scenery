@@ -207,6 +207,7 @@ extension AppModel {
             removal = await AppAgent.removeIfAppInstalled(records: enableRecords, client: handover)
         }
         handedOver = false
+        loginItem.set(false)
         runnerCheck = nil
         runnerSync = nil
         await refreshStatus()

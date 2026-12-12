@@ -47,6 +47,9 @@ public enum CopyKey: String, CaseIterable {
     case chooseCopyKeptManyCount, chooseCopyRunnerStopped
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
+    // Menu bar item (Teams mode)
+    case menuBarLabel, menuBarLabelAttention, menuBarNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
+    case menuBarRunnerNotRunning, menuBarSyncing, menuBarMore, menuBarSyncNow, menuBarOpenScenery, menuBarItem
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
@@ -329,6 +332,18 @@ public enum Copy {
         case .holdFixRename: return "Rename one of the skills, then refresh."
         case .holdFixPermissions: return "Check the folder's permissions, then refresh."
         case .holdFixAskIT: return "Ask IT about this skill in the portal."
+        case .menuBarLabel: return "Scenery"
+        case .menuBarLabelAttention: return "Scenery, needs your attention"
+        case .menuBarNeedsYou: return "Needs you"
+        case .menuBarSynced: return "Synced %@"
+        case .menuBarNotSyncedYet: return "Not synced yet"
+        case .menuBarSignInAgain: return "Sign in again to keep syncing"
+        case .menuBarRunnerNotRunning: return "The runner isn't running"
+        case .menuBarSyncing: return "Syncing…"
+        case .menuBarMore: return "and %d more"
+        case .menuBarSyncNow: return "Sync now"
+        case .menuBarOpenScenery: return "Open Scenery"
+        case .menuBarItem: return "%@: %@"
         case .attentionNeedsChoiceTeams:
             return "Needs your choice (its copies differ, so open it and choose the one to keep):"
         case .syncStateUnavailable: return "Scenery couldn't read the runner's state. Refresh to try again."

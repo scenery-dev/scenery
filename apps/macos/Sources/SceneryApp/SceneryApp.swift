@@ -32,6 +32,18 @@ enum SceneryApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var shell: WindowShell?
     private var model: AppModel?
+    private var menuBar: MenuBarController?
+    private var menuModel: MenuBarModel?
+    private let loginItem = SystemLoginItem()
+    /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
+    private var launchedAsLoginItem = false
+    private var windowClosing: NSObjectProtocol?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // The launch Apple event is only readable while launching.
+        launchedAsLoginItem = LaunchContext.launchedAsLoginItem
+        if launchedAsLoginItem { NSApp.setActivationPolicy(.accessory) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make(target: self)
@@ -68,14 +80,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }),
             market: market, marketStore: MarketStore(folder: folder),
             urlOpener: { ExternalLinks.openURL($0) },
-            revealCopy: { ExternalLinks.revealInFinder($0) })
-        Task { @MainActor in await model.start() }
+            revealCopy: { ExternalLinks.revealInFinder($0) },
+            loginItem: loginItem)
         self.model = model
         shell.install(model: model)
         window.center()
-        window.makeKeyAndOrderFront(nil)
         self.shell = shell
+
+        // The menu bar item (Teams mode only): the model decides, the controller mirrors it.
+        let menuModel = MenuBarModel(
+            app: model, runner: runner, observer: DarwinRunnerChangeObserver(),
+            showWindow: { [weak self] in self?.showWindow() })
+        let menuBar = MenuBarController(
+            model: menuModel, quit: { NSApp.terminate(nil) },
+            onRemoved: { [weak self] in self?.menuBarRemoved() })
+        self.menuModel = menuModel
+        self.menuBar = menuBar
+        // The last window closing in Teams mode leaves the app running in the menu bar, without a Dock icon.
+        windowClosing = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard self?.menuBar?.hasStatusItem == true else { return }
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+
+        if !launchedAsLoginItem {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        let loginLaunch = launchedAsLoginItem
+        Task { @MainActor [weak self] in
+            await model.start()
+            if loginLaunch && !model.isTeamsMode {
+                // Opened at login, but this Mac is no longer on Teams (signed out elsewhere): turn the login
+                // item off and quit without showing anything.
+                self?.loginItem.set(false)
+                NSApp.terminate(nil)
+                return
+            }
+            self?.menuBar?.start()
+        }
+    }
+
+    /// "Open Scenery", a click on a line, or a second launch: the window, the Dock icon and the front.
+    func showWindow() {
+        guard let window = shell?.window else { return }
+        NSApp.setActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Teams mode ended while the app ran only in the menu bar: show the window rather than linger unseen.
+    private func menuBarRemoved() {
+        guard shell?.window.isVisible != true else { return }
+        showWindow()
+    }
+
+    /// The app is opened again (Dock, Finder, Spotlight) while it runs in the menu bar.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showWindow() }
+        return true
     }
 
     // MARK: View menu
@@ -141,8 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// Free mode: closing the window quits. While the menu bar item exists (Teams mode) the app keeps running.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        menuBar?.hasStatusItem != true
     }
 
     /// Quit (or the last window closing) during a sign-in: stop `auth
