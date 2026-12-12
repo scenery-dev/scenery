@@ -1422,6 +1422,44 @@ pub fn load_tokens(state: &AppState, registry_url: &str) -> Result<Option<Stored
 /// [`load_tokens`], but a refused or locked keychain read is an `Err` that
 /// [`is_keychain_refused`] / [`is_keychain_locked`] recognises.
 pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
+    let out = load_tokens_inner(state, registry_url);
+    match &out {
+        Ok(Some(_)) => note_sign_in_outcome(registry_url, Some("ok")),
+        Err(e) if is_keychain_refused(e) => note_sign_in_outcome(registry_url, Some("unreadable")),
+        Err(e) if is_keychain_locked(e) => note_sign_in_outcome(registry_url, Some("locked")),
+        // `Ok(None)` is noted where it is known (no row, or no secret).
+        _ => {}
+    }
+    out
+}
+
+/// The latest outcome each registry's sign-in load had in this process:
+/// `ok`, `unreadable` (keychain refused), `locked` or `missing` (a row with no
+/// secret). A registry with no row has no entry. Recorded by the one token
+/// loader, so reading it costs nothing; the daemon feeds it to the change
+/// notification so ok to locked (and back) reaches the Mac app.
+static SIGN_IN_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<String, &'static str>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn note_sign_in_outcome(registry_url: &str, what: Option<&'static str>) {
+    let mut m = SIGN_IN_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner());
+    match what {
+        Some(w) => m.insert(registry_url.to_string(), w),
+        None => m.remove(registry_url),
+    };
+}
+
+/// The recorded sign-in outcomes, one `(registry, outcome)` per registry.
+pub fn observed_sign_in_outcomes() -> Vec<(String, String)> {
+    SIGN_IN_OUTCOMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(r, w)| (r.clone(), (*w).to_string()))
+        .collect()
+}
+
+fn load_tokens_inner(state: &AppState, registry_url: &str) -> Result<Option<StoredTokens>> {
     let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
     let row_query = |with_saved_at: bool| {
         let sql = format!(
@@ -1455,6 +1493,7 @@ pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option
     // The row is the sign-in: without it nothing the keychain or the file
     // still holds counts (a sign-out whose keychain delete failed, say).
     if sqlite_row.is_none() {
+        note_sign_in_outcome(registry_url, None);
         return Ok(None);
     }
 
@@ -1480,7 +1519,10 @@ pub fn load_tokens_strict(state: &AppState, registry_url: &str) -> Result<Option
         // Not moved out of state.db yet (the move retries on every start).
         None => match &sqlite_row {
             Some(row) if !row.0.is_empty() && !row.1.is_empty() => (row.0.clone(), row.1.clone()),
-            _ => return Ok(None),
+            _ => {
+                note_sign_in_outcome(registry_url, Some("missing"));
+                return Ok(None);
+            }
         },
     };
 
@@ -2540,6 +2582,37 @@ mod tests {
         forget_keychain_refusals();
         assert!(load_tokens(&state, url).unwrap().is_none());
         assert_eq!(kc.reads(), 2);
+
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The token loader records the sign-in outcome the daemon later hands to
+    /// the change notification: unreadable, then ok after a new sign-in, and no
+    /// entry once the row is gone.
+    #[test]
+    fn the_loader_records_the_sign_in_outcome() {
+        let url = "https://outcome-record.example";
+        let outcome = || {
+            observed_sign_in_outcomes()
+                .into_iter()
+                .find(|(r, _)| r == url)
+                .map(|(_, w)| w)
+        };
+        let kc = FakeKeychain::stale_item();
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("outcome-record");
+        let state = state_with_row(&root, url);
+        assert!(load_tokens(&state, url).unwrap().is_none());
+        assert_eq!(outcome().as_deref(), Some("unreadable"));
+
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        assert!(load_tokens(&state, url).unwrap().is_some());
+        assert_eq!(outcome().as_deref(), Some("ok"));
+
+        clear_tokens_best_effort(&state, url).unwrap();
+        assert!(load_tokens(&state, url).unwrap().is_none());
+        assert_eq!(outcome(), None);
 
         set_test_keychain(url, None);
         let _ = std::fs::remove_dir_all(&root);

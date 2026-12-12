@@ -840,6 +840,9 @@ fn main() {
     scenery_daemon::managed_paths::register_core_hooks();
     // Tell the Mac app when this process changes the saved sign-in.
     scenery_daemon::notify::install_sign_in_hook();
+    // Only the shipped binary posts the real notification; library and test
+    // code never does.
+    scenery_daemon::notify::install_system_poster();
 
     // See `logging.rs` for why the daemon gets its own profile (INFO,
     // size-bounded rotating file) instead of the interactive-CLI default

@@ -13,8 +13,7 @@ impl Poster for Counting {
 }
 
 fn db() -> Connection {
-    let c = scenery_core::state::ephemeral_schema_connection().unwrap();
-    c
+    scenery_core::state::ephemeral_schema_connection().unwrap()
 }
 
 fn notifier() -> (ChangeNotifier, Arc<AtomicUsize>) {
@@ -111,4 +110,44 @@ fn an_unreadable_database_posts_nothing_and_keeps_the_last_look() {
     let t = tempfile::tempdir().unwrap();
     assert!(!nf.observe_db(&t.path().join("missing.db")));
     assert_eq!(posts.load(Ordering::SeqCst), 1);
+}
+
+fn outcome(registry: &str, what: &str) -> Vec<(String, String)> {
+    vec![(registry.to_string(), what.to_string())]
+}
+
+/// The daemon's own latest sign-in outcome (ok, locked, unreadable, missing)
+/// is part of what the app shows: the same database with a new outcome posts
+/// once, the same outcome again posts nothing.
+#[test]
+fn a_changed_sign_in_outcome_posts_once() {
+    let c = db();
+    let (nf, posts) = notifier();
+    nf.observe_with(&c, &outcome("https://r", "ok"));
+    posts.store(0, Ordering::SeqCst);
+
+    assert!(!nf.observe_with(&c, &outcome("https://r", "ok")));
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+
+    assert!(nf.observe_with(&c, &outcome("https://r", "locked")));
+    assert!(!nf.observe_with(&c, &outcome("https://r", "locked")));
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+
+    // And back.
+    assert!(nf.observe_with(&c, &outcome("https://r", "ok")));
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+}
+
+/// Nothing posts for real unless the shipped binary installed the system
+/// poster: the library default is a no-op.
+#[test]
+fn the_gated_poster_is_silent_until_enabled() {
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let n = Arc::new(AtomicUsize::new(0));
+    let gated = GatedPoster::new(&ON, Box::new(Counting(n.clone())));
+    gated.post();
+    assert_eq!(n.load(Ordering::SeqCst), 0);
+    ON.store(true, Ordering::SeqCst);
+    gated.post();
+    assert_eq!(n.load(Ordering::SeqCst), 1);
 }

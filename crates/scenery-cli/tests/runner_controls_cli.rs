@@ -64,6 +64,8 @@ fn logout_from(home: &Path, registry: &str) -> (i32, serde_json::Value) {
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
+        // Never post a real change notification from a test run.
+        .env("SCENERY_NO_NOTIFY", "1")
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();

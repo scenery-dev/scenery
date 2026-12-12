@@ -15,8 +15,11 @@
 //! missed what happened while the daemon was down). A database that cannot be
 //! read posts nothing and keeps the last fingerprint.
 //!
-//! No-op off macOS. `SCENERY_NO_NOTIFY=1` turns posting off (test runs of the
-//! real binary).
+//! Nothing posts for real unless the shipped binary's `main()` called
+//! [`install_system_poster`]: the library's global poster is a no-op, so
+//! in-process tests can never post. Debug builds also honour
+//! `SCENERY_NO_NOTIFY` (test runs of the real binary set it); release builds
+//! do not read it. No-op off macOS.
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -41,6 +44,8 @@ extern "C" {
 
 impl Poster for DarwinPoster {
     fn post(&self) {
+        // Debug builds only: test runs of the real binary turn posting off.
+        #[cfg(debug_assertions)]
         if std::env::var_os("SCENERY_NO_NOTIFY").is_some() {
             return;
         }
@@ -54,6 +59,35 @@ impl Poster for DarwinPoster {
             }
         }
     }
+}
+
+/// Passes posts on only once its flag is set. The global notifier uses it so
+/// that nothing posts for real until the binary's `main()` says so.
+pub struct GatedPoster {
+    enabled: &'static std::sync::atomic::AtomicBool,
+    inner: Box<dyn Poster>,
+}
+
+impl GatedPoster {
+    pub fn new(enabled: &'static std::sync::atomic::AtomicBool, inner: Box<dyn Poster>) -> Self {
+        Self { enabled, inner }
+    }
+}
+
+impl Poster for GatedPoster {
+    fn post(&self) {
+        if self.enabled.load(std::sync::atomic::Ordering::SeqCst) {
+            self.inner.post();
+        }
+    }
+}
+
+static SYSTEM_POSTER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Let the global notifier post the real Darwin notification. Called once from
+/// the shipped binary's `main()`; never from library or test code.
+pub fn install_system_poster() {
+    SYSTEM_POSTER_ON.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Remembers the last fingerprint and posts when a new one differs.
@@ -73,7 +107,13 @@ impl ChangeNotifier {
     /// Compare what `conn` shows now with the last look; post when it differs.
     /// Returns whether it posted. A read error posts nothing.
     pub fn observe(&self, conn: &Connection) -> bool {
-        let Ok(now) = fingerprint(conn) else {
+        let outcomes = scenery_core::auth::observed_sign_in_outcomes();
+        self.observe_with(conn, &outcomes)
+    }
+
+    /// [`observe`](Self::observe) with the sign-in outcomes given (tests).
+    pub fn observe_with(&self, conn: &Connection, outcomes: &[(String, String)]) -> bool {
+        let Ok(now) = fingerprint(conn, outcomes) else {
             return false;
         };
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,8 +144,9 @@ impl ChangeNotifier {
 }
 
 /// One SHA-256 over every row the app's view depends on, in a stable order.
-/// A table an older database lacks reads as empty; any other error is returned.
-pub fn fingerprint(conn: &Connection) -> rusqlite::Result<String> {
+/// `outcomes` is the daemon's latest sign-in outcome per registry. A table an
+/// older database lacks reads as empty; any other error is returned.
+pub fn fingerprint(conn: &Connection, outcomes: &[(String, String)]) -> rusqlite::Result<String> {
     const QUERIES: &[(&str, &str)] = &[
         (
             "attempts",
@@ -131,6 +172,13 @@ pub fn fingerprint(conn: &Connection) -> rusqlite::Result<String> {
         ),
     ];
     let mut h = Sha256::new();
+    h.update(b"outcomes\0");
+    for (registry, what) in outcomes {
+        h.update(registry.as_bytes());
+        h.update([0u8]);
+        h.update(what.as_bytes());
+        h.update([0u8]);
+    }
     for (label, sql) in QUERIES {
         h.update(label.as_bytes());
         h.update([0u8]);
@@ -154,7 +202,12 @@ pub fn fingerprint(conn: &Connection) -> rusqlite::Result<String> {
 
 fn global() -> &'static ChangeNotifier {
     static G: OnceLock<ChangeNotifier> = OnceLock::new();
-    G.get_or_init(|| ChangeNotifier::new(Box::new(DarwinPoster)))
+    G.get_or_init(|| {
+        ChangeNotifier::new(Box::new(GatedPoster::new(
+            &SYSTEM_POSTER_ON,
+            Box::new(DarwinPoster),
+        )))
+    })
 }
 
 /// Call after a tick or a state change: posts the real notification when what

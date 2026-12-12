@@ -12,6 +12,8 @@ fn scenery(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("HOME", home)
         .env("SCENERY_DISABLE_KEYCHAIN", "1")
+        // Never post a real change notification from a test run.
+        .env("SCENERY_NO_NOTIFY", "1")
         .env_remove("SCENERY_REGISTRY_URL")
         .env_remove("SCN_PAIR_CODE")
         .env_remove("XDG_DATA_HOME")

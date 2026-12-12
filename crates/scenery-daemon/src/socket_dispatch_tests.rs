@@ -324,3 +324,41 @@ async fn kick_runs_one_tick() {
     assert_eq!(discoveries_ticks.load(Ordering::SeqCst), 1);
     assert_eq!(sync_ticks.load(Ordering::SeqCst), 1);
 }
+
+/// A forced tick that follows another within the floor waits for the floor to
+/// pass (it is coalesced, not dropped), and kicks that pile up meanwhile make
+/// one tick, not several.
+#[tokio::test]
+async fn forced_ticks_keep_a_floor_and_coalesce() {
+    use crate::socket_dispatch::ForcedGate;
+    let floor = std::time::Duration::from_millis(300);
+    let mut gate = ForcedGate::new(floor);
+    let kick = Notify::new();
+
+    kick.notify_one();
+    kick.notified().await;
+    let t0 = std::time::Instant::now();
+    gate.settle(&kick).await;
+    assert!(
+        t0.elapsed() < floor / 2,
+        "the first forced tick is not delayed"
+    );
+
+    // Three kicks inside the floor.
+    kick.notify_one();
+    kick.notified().await;
+    let t1 = std::time::Instant::now();
+    gate.settle(&kick).await;
+    assert!(t1.elapsed() >= floor / 2, "the second waits out the floor");
+    kick.notify_one();
+    kick.notify_one();
+    // Kicks that arrived while waiting are drained by `settle`.
+    let mut gate2 = ForcedGate::new(floor);
+    gate2.settle(&kick).await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), kick.notified())
+            .await
+            .is_err(),
+        "pending kicks were coalesced into the tick that runs"
+    );
+}

@@ -175,6 +175,8 @@ impl DiscoveriesScanner {
                 "discoveries: periodic scanner spawned (kick-on-initialize enabled)"
             );
             let mut ticker = interval(Duration::from_secs(secs));
+            let mut forced_gate =
+                crate::socket_dispatch::ForcedGate::new(crate::socket_dispatch::FORCED_TICK_FLOOR);
 
             // Start far in the past so the first kick (or first tick) always runs.
             let mut last_scan_at = Instant::now()
@@ -198,6 +200,11 @@ impl DiscoveriesScanner {
                         }
                     } => Trigger::Forced,
                 };
+
+                // An explicit "scan now": at least the floor after the last one.
+                if let (Trigger::Forced, Some(f)) = (&trigger, &forced) {
+                    forced_gate.settle(f).await;
+                }
 
                 if should_skip_debounced_kick(
                     matches!(trigger, Trigger::Kick),

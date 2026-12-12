@@ -95,6 +95,37 @@ impl TickKicks {
     }
 }
 
+/// The least time between two forced (`sync/kick`) ticks of one loop.
+pub const FORCED_TICK_FLOOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Keeps forced ticks at least `floor` apart. A kick that lands inside the
+/// floor is not dropped: [`settle`](Self::settle) waits out the rest of it, then
+/// the tick runs once for every kick that came meanwhile.
+pub struct ForcedGate {
+    floor: std::time::Duration,
+    last: Option<std::time::Instant>,
+}
+
+impl ForcedGate {
+    pub fn new(floor: std::time::Duration) -> Self {
+        Self { floor, last: None }
+    }
+
+    /// Call after a forced kick woke the loop and before it ticks: waits out
+    /// the floor, folds the kicks that piled up into this tick, and stamps it.
+    pub async fn settle(&mut self, kick: &Notify) {
+        if let Some(last) = self.last {
+            let elapsed = last.elapsed();
+            if elapsed < self.floor {
+                tokio::time::sleep(self.floor - elapsed).await;
+            }
+        }
+        // A kick stored while waiting is covered by the tick about to run.
+        let _ = futures::FutureExt::now_or_never(kick.notified());
+        self.last = Some(std::time::Instant::now());
+    }
+}
+
 /// Shared daemon context passed to every per-connection handler.
 ///
 /// Adding new daemon-wide resources (auth state, rate limiters, etc.) should

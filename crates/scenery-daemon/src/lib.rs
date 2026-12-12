@@ -635,6 +635,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // store successfully hands the daemon's token to the controller, and if
     // sync is not running, wakes the start-retry loop (see `sync_retry`).
     let refresh_state = state.clone();
+    let refresh_db_path = state.db_path.clone();
     let refresh_registry_url = registry_url.clone();
     let refresh_controller = Arc::clone(&sync_controller);
     let refresh_kick = Arc::clone(&sync_retry_kick);
@@ -655,6 +656,9 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
             match result {
                 Ok(Ok(token)) => {
+                    // The load just recorded this process's sign-in outcome
+                    // (ok, locked, ...): tell the Mac app if it changed.
+                    notify::tick_finished(refresh_db_path.as_std_path());
                     let have_token = token.is_some();
                     refresh_controller.note_token(token);
                     if have_token && !refresh_controller.is_started() {
@@ -713,12 +717,15 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             tokio::time::interval(std::time::Duration::from_secs(SYNC_INTERVAL_SECS));
         // Skip the immediate first tick — let the accept loop start first.
         interval.tick().await;
+        let mut forced_gate = socket_dispatch::ForcedGate::new(socket_dispatch::FORCED_TICK_FLOOR);
 
         loop {
             // The periodic tick, or an explicit `sync/kick` (Sync now).
             tokio::select! {
                 _ = interval.tick() => {}
-                _ = sync_forced_kick.notified() => {}
+                _ = sync_forced_kick.notified() => {
+                    forced_gate.settle(&sync_forced_kick).await;
+                }
             }
 
             let reg = Arc::clone(&sync_registry);
