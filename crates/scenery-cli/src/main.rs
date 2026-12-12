@@ -924,7 +924,7 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Local(args) => {
-            let code = local::run(args)?;
+            let code = local::run(args).await?;
             if code != 0 {
                 std::process::exit(code);
             }

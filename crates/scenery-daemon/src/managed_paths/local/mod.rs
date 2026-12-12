@@ -76,6 +76,7 @@ mod manage;
 mod market_install;
 mod market_plugin;
 mod ops;
+mod own_toggle;
 mod paths;
 mod plugins;
 mod record;
@@ -299,6 +300,14 @@ pub fn disable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command(state, home, id, &ops::OpHooks::real(), toggle::disable)
 }
 
+/// Turn off one of the user's OWN skills (a skill whose sync view says
+/// `own`: auto-managed, or handed over from free mode) while a full runner
+/// manages this Mac. Anything else is `Refused` and nothing changes. See
+/// `own_toggle.rs`.
+pub fn disable_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    ops::run_command_own(state, home, id, &ops::OpHooks::real(), own_toggle::disable)
+}
+
 /// Turn a turned-off skill (state `disabled`) back on: the copy moves back
 /// to `~/.agents/skills/<slug>`, the marker row is written again and Claude
 /// Code is linked. `Conflict` (nothing touched) if something now sits at
@@ -466,6 +475,9 @@ mod toml_block_tests;
 
 #[cfg(test)]
 mod ops_tests;
+
+#[cfg(test)]
+mod own_toggle_tests;
 
 #[cfg(test)]
 mod plugins_tests;

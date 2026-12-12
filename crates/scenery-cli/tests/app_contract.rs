@@ -746,6 +746,63 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(again["command"], "sync_choose");
     assert_eq!(again["results"][0]["result"], "refused");
     assert_eq!(again["set_aside"].as_array().unwrap().len(), 0);
+
+    // Turn the user's own skill off and on again under the runner. A skill
+    // from a linked repo is not theirs: refused, nothing changes.
+    let linked_before = fs::read(home.join(".agents/skills/linked/SKILL.md")).unwrap();
+    let (code, out, _) = rec.run(
+        &home,
+        &["local", "disable", "skill:shared:linked", "--json"],
+    );
+    assert_eq!(code, 2, "{}", String::from_utf8_lossy(&out));
+    let refused: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(result_of(&refused, "skill:shared:linked"), "refused");
+    assert_eq!(
+        fs::read(home.join(".agents/skills/linked/SKILL.md")).unwrap(),
+        linked_before
+    );
+    let mine = home.join(".agents/skills/mine");
+    let mine_before = fs::read(mine.join("SKILL.md")).unwrap();
+    let off = rec.capture(
+        &home,
+        "local-disable-teams.json",
+        &["local", "disable", "skill:shared:mine", "--json"],
+        0,
+    );
+    assert_eq!(off["presence"], "full_runner");
+    assert_eq!(result_of(&off, "skill:shared:mine"), "disabled");
+    assert!(!mine.exists());
+    assert_eq!(
+        fs::read(data_dir(&home).join("disabled/mine/SKILL.md")).unwrap(),
+        mine_before
+    );
+    // The user chose it: it reads as turned off, and is not in the list of
+    // what needs them.
+    let (_, inv_out, _) = rec.run(&home, &["inventory", "--json"]);
+    let inv_after: Value = serde_json::from_slice(&inv_out).unwrap();
+    assert_eq!(
+        item(&inv_after, "skill:shared:mine")["sync"]["state"],
+        "turned_off"
+    );
+    let (_, att_out, _) = rec.run(&home, &["sync", "attention", "--json"]);
+    let att: Value = serde_json::from_slice(&att_out).unwrap();
+    let still_listed: Vec<&str> = att["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(!still_listed.contains(&"skill:shared:mine"), "{att}");
+    assert!(still_listed.contains(&"skill:shared:parked"), "{att}");
+    let on = rec.capture(
+        &home,
+        "local-enable-teams.json",
+        &["local", "enable", "skill:shared:mine", "--json"],
+        0,
+    );
+    assert_eq!(result_of(&on, "skill:shared:mine"), "enabled");
+    assert_eq!(fs::read(mine.join("SKILL.md")).unwrap(), mine_before);
+    assert!(!data_dir(&home).join("disabled/mine").exists());
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg

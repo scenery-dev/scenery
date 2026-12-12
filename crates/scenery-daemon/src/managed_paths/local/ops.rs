@@ -83,6 +83,13 @@ pub(super) struct OpRecord {
     /// The row's earlier `prev_value` (a manage aside record), kept verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) manage_record: Option<String>,
+    /// Who turned the skill off: `"user"` when they asked for it. The check's
+    /// own turn off leaves it out (`sync attention` reads this key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) by: Option<String>,
+    /// An own skill's turn off (see `own_toggle.rs`): what turn on puts back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) own: Option<super::own_toggle::OwnRec>,
 }
 
 impl OpRecord {
@@ -213,6 +220,8 @@ impl OpCtx<'_> {
                     None
                 },
                 manage_record: rec.manage_record.clone(),
+                by: (state == "disabled").then(|| rec.by.clone()).flatten(),
+                own: (state == "disabled").then(|| rec.own.clone()).flatten(),
                 ..Default::default()
             })?),
         };
@@ -444,7 +453,7 @@ pub(super) fn run_command(
     hooks: &OpHooks,
     act: Act,
 ) -> LocalResult {
-    run_command_with(state, home, id, hooks, act, false)
+    run_command_with(state, home, id, hooks, act, false, false)
 }
 
 /// [`run_command`] while a full runner is present: only free mode's own
@@ -456,7 +465,20 @@ pub(super) fn run_command_under_runner(
     hooks: &OpHooks,
     act: Act,
 ) -> LocalResult {
-    run_command_with(state, home, id, hooks, act, true)
+    run_command_with(state, home, id, hooks, act, true, false)
+}
+
+/// [`run_command_under_runner`] for turning an OWN skill off: a skill with
+/// no `local_items` row (taken over by auto-manage) is acted on too, from a
+/// row made up for the call (`state: "own"`, not stored until `act` writes it).
+pub(super) fn run_command_own(
+    state: &AppState,
+    home: &Path,
+    id: &str,
+    hooks: &OpHooks,
+    act: Act,
+) -> LocalResult {
+    run_command_with(state, home, id, hooks, act, true, true)
 }
 
 fn run_command_with(
@@ -466,6 +488,7 @@ fn run_command_with(
     hooks: &OpHooks,
     act: Act,
     under_runner: bool,
+    own_ok: bool,
 ) -> LocalResult {
     let not_found = || {
         LocalResult::new(
@@ -534,6 +557,7 @@ fn run_command_with(
         hooks,
         act,
         false,
+        own_ok,
     )
 }
 
@@ -605,7 +629,7 @@ pub(super) fn run_command_locked(ctx: &Locked, id: &str, act: Act) -> LocalResul
             "Scenery is not managing a skill with this id; nothing was changed.",
         );
     };
-    run_on_row(ctx, id, &slug, &OpHooks::real(), act, true)
+    run_on_row(ctx, id, &slug, &OpHooks::real(), act, true, false)
 }
 
 fn run_on_row(
@@ -615,6 +639,7 @@ fn run_on_row(
     hooks: &OpHooks,
     act: Act,
     part_ok: bool,
+    own_ok: bool,
 ) -> LocalResult {
     let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
     let root = state.root_dir.as_std_path();
@@ -628,6 +653,20 @@ fn run_on_row(
     let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, m);
     let row = match local_state::get(conn, id) {
         Ok(Some(r)) if r.kind == "skill" => r,
+        // An own skill taken over by auto-manage has no row yet.
+        Ok(None) if own_ok => {
+            let canonical = canonical_path(home, slug);
+            LocalItem {
+                id: id.to_string(),
+                kind: "skill".into(),
+                slug: slug.to_string(),
+                state: "own".into(),
+                canonical_path: Some(skey(&canonical)),
+                original_paths: vec![skey(&canonical)],
+                prev_value: None,
+                changed_at: scenery_core::timefmt::now_rfc3339(),
+            }
+        }
         Ok(_) => return not_found(),
         Err(e) => {
             return fail(format!(

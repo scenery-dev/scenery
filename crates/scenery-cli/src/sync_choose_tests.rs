@@ -580,6 +580,102 @@ fn restore_after_the_tick_keep_claude_edited() {
     restore_after_tick(false, true);
 }
 
+/// The DB marker row production writes beside the sidecar (origin
+/// `auto_managed`), which is what makes the skill the user's own.
+fn mark_own(f: &Fx, canonical: &Path) {
+    use scenery_daemon::managed_paths::marker::{
+        insert_db_marker, set_marker_provenance, ManagedPathMarker, Provenance,
+    };
+    let key = canonical.to_string_lossy().to_string();
+    let c = db(f);
+    insert_db_marker(
+        &c,
+        &ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: "notes".into(),
+            installation_id: None,
+            source_sha256: "deadbeef".into(),
+            migrated_at: "2026-12-11T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    set_marker_provenance(
+        &c,
+        &key,
+        &Provenance {
+            origin: Some("auto_managed".into()),
+            skill_id: Some("sk-notes".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+/// Turn the own skill off, then run what `uninstall --yes` runs: free mode's
+/// restore (a `disabled` row is free-mode data), then the replay and sweep.
+/// Both originals must be back at their own paths, byte for byte.
+fn restore_after_turn_off(edited: bool) {
+    let f = fx(true);
+    let (claude, shared, claude_id, _shared_id) = pair(&f);
+    let claude_original = tree(&claude);
+    let shared_original = tree(&shared);
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    simulate_tick(&f, &claude, edited);
+    let canonical = home(&f).join(".agents/skills/notes");
+    mark_own(&f, &canonical);
+    let state = AppState::bootstrap_in(f.env.status.root.clone()).unwrap();
+    let off = scenery_daemon::managed_paths::local::disable_own_skill(
+        &state,
+        home(&f),
+        "skill:shared:notes",
+    );
+    assert_eq!(off.result, LocalOutcome::Disabled, "{}", off.message);
+    assert!(!canonical.exists());
+    assert!(fs::symlink_metadata(home(&f).join(".claude/skills/notes")).is_err());
+
+    let free = scenery_daemon::managed_paths::local::restore_all(&state, home(&f));
+    assert!(
+        free.results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        free.results
+    );
+    let report_dir = home(&f).join("report");
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut report, &report_dir);
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(tree(&claude), claude_original, "claude copy");
+    assert_eq!(tree(&shared), shared_original, "shared copy");
+    assert_eq!(names(&home(&f).join(".claude/skills")), vec!["notes"]);
+    assert_eq!(names(&home(&f).join(".agents/skills")), vec!["notes"]);
+    assert!(!f.env.status.root.join("disabled/notes").exists());
+    let rows: i64 = db(&f)
+        .query_row("SELECT COUNT(*) FROM local_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    if edited {
+        assert_eq!(
+            fs::read(report_dir.join("edited/notes/mine.txt")).unwrap(),
+            b"my own edit"
+        );
+    } else {
+        assert!(!report_dir.join("edited").exists());
+    }
+}
+
+#[test]
+fn restore_returns_a_turned_off_skill() {
+    restore_after_turn_off(false);
+}
+
+#[test]
+fn restore_returns_a_turned_off_skill_with_the_users_edits() {
+    restore_after_turn_off(true);
+}
+
 #[test]
 fn choosing_a_different_copy_after_an_interrupted_run_still_restores_both() {
     let mut f = fx(true);

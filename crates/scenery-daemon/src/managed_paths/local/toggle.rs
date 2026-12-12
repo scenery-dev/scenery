@@ -152,6 +152,12 @@ pub(super) fn enable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult 
             ),
         );
     }
+    // An own skill the user turned off under a runner has its own record.
+    if let Some((old, own)) = super::ops::parse_record(ctx.row.prev_value.as_deref())
+        .and_then(|r| r.own.clone().map(|o| (r, o)))
+    {
+        return super::own_toggle::enable(ctx, &old, &own);
+    }
     if !is_real_dir(&ctx.disabled) {
         return ctx.result(
             LocalOutcome::Failed,
@@ -292,6 +298,9 @@ fn undone(ctx: &OpCtx, rec: &OpRecord, what: &str, e: anyhow::Error) -> LocalRes
 /// Steps 4 and 5 of turn off (idempotent): the marker row, a leftover
 /// (dangling) link of ours, the `disabled` row.
 fn finish_disable(ctx: &OpCtx, rec: &OpRecord) -> Result<(), String> {
+    if let Some(own) = &rec.own {
+        return super::own_toggle::finish_disable(ctx, rec, own);
+    }
     ctx.drop_our_marker().map_err(|e| ctx.m(e))?;
     if rec.link_removed {
         ctx.remove_our_link().map_err(|e| ctx.m(e))?;
@@ -301,6 +310,9 @@ fn finish_disable(ctx: &OpCtx, rec: &OpRecord) -> Result<(), String> {
 
 /// Undo turn off before its move: the tree is whole at the canonical path.
 fn undo_disable(ctx: &OpCtx, rec: &OpRecord) -> Result<(), String> {
+    if let Some(own) = &rec.own {
+        return super::own_toggle::undo_disable(ctx, rec, own);
+    }
     ctx.relink(rec)?;
     ctx.write_settled("managed", rec).map_err(|e| ctx.m(e))
 }
@@ -350,10 +362,16 @@ pub(super) fn recover_disable(ctx: &OpCtx, rec: &OpRecord) -> Result<LocalOutcom
 /// reached.
 pub(super) fn recover_enable(ctx: &OpCtx, rec: &OpRecord) -> Result<LocalOutcome, String> {
     let (c, d) = (&ctx.canonical, &ctx.disabled);
-    if rec.link_created {
+    if let Some(own) = &rec.own {
+        super::own_toggle::remove_links(ctx, own)?;
+    } else if rec.link_created {
         ctx.remove_our_link().map_err(|e| ctx.m(e))?;
     }
-    let ours = |p: &std::path::Path| has_our_sidecar(p) || ctx.marker_is_ours();
+    let ours = |p: &std::path::Path| {
+        has_our_sidecar(p)
+            || ctx.marker_is_ours()
+            || (rec.own.is_some() && p.join(super::SIDECAR).is_file())
+    };
     match (exists_no_follow(c), exists_no_follow(d)) {
         (false, true) => {}
         (true, false) => {
@@ -392,7 +410,12 @@ pub(super) fn recover_enable(ctx: &OpCtx, rec: &OpRecord) -> Result<LocalOutcome
             ))
         }
     }
-    ctx.drop_our_marker().map_err(|e| ctx.m(e))?;
+    if rec.own.is_some() {
+        super::super::marker::delete_marker_row(ctx.conn, &skey(&ctx.canonical))
+            .map_err(|e| ctx.m(e))?;
+    } else {
+        ctx.drop_our_marker().map_err(|e| ctx.m(e))?;
+    }
     ctx.write_settled("disabled", rec).map_err(|e| ctx.m(e))?;
     Ok(LocalOutcome::Disabled)
 }

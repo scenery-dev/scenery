@@ -15,10 +15,10 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_skill, enable_skill, enable_skill_under_runner, manage_skill, market_plugin_row_ids,
-    plugin_preflight, remove_skill, set_market_plugin_enabled, set_plugin_enabled,
-    set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome, LocalResult,
-    SkillSource,
+    disable_own_skill, disable_skill, enable_skill, enable_skill_under_runner, manage_skill,
+    market_plugin_row_ids, plugin_preflight, remove_skill, set_market_plugin_enabled,
+    set_plugin_enabled, set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome,
+    LocalResult, SkillSource,
 };
 use scenery_daemon::market::MarketOutcome;
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ pub(crate) struct LocalEnv {
     pub presence: RunnerPresence,
 }
 
-pub fn run(args: LocalArgs) -> Result<i32> {
+pub async fn run(args: LocalArgs) -> Result<i32> {
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = AppState::resolve_root_dir()?;
     let presence = crate::install::presence::detect(root.as_std_path(), &home);
@@ -102,7 +102,14 @@ pub fn run(args: LocalArgs) -> Result<i32> {
         root,
         presence,
     };
-    run_to(args, &env, &mut std::io::stdout())
+    let (code, kick) = run_to_kick(args, &env, &mut std::io::stdout())?;
+    if kick {
+        // A skill turned off or on under a runner: ask it to sync now. A
+        // runner that is not running is not a failure of the command.
+        let socket = scenery_core::state::socket_path_in(&env.root).into_std_path_buf();
+        let _ = crate::sync_attention::now_report(&socket).await;
+    }
+    Ok(code)
 }
 
 // ── Inventory file ────────────────────────────────────────────────────────────
@@ -188,6 +195,8 @@ struct Done {
     notes: Vec<String>,
     /// Exit 2: the command did not run (a refusal).
     refused: bool,
+    /// A skill was turned off or on under a full runner: ask it to sync.
+    kick: bool,
 }
 
 impl Done {
@@ -199,6 +208,7 @@ impl Done {
             data_kept: None,
             notes: Vec::new(),
             refused: false,
+            kick: false,
         }
     }
 }
@@ -255,20 +265,31 @@ fn emit(
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 
+#[cfg(test)]
 pub(crate) fn run_to(args: LocalArgs, env: &LocalEnv, out: &mut dyn std::io::Write) -> Result<i32> {
+    run_to_kick(args, env, out).map(|(code, _)| code)
+}
+
+/// [`run_to`], and whether the runner should be asked to sync now (a skill
+/// was turned off or on while a full runner manages this Mac).
+pub(crate) fn run_to_kick(
+    args: LocalArgs,
+    env: &LocalEnv,
+    out: &mut dyn std::io::Write,
+) -> Result<(i32, bool)> {
     if env.euid == 0 {
         eprintln!(
             "scenery local: refusing to run as root. Run it as the user whose \
              skills you want to manage, not with sudo."
         );
-        return Ok(2);
+        return Ok((2, false));
     }
     let (done, json) = match args.command {
         LocalCommand::Manage(a) => match manage(&a, env) {
             Ok(d) => (d, a.json),
             Err(Usage(m)) => {
                 eprintln!("scenery local: {m}");
-                return Ok(2);
+                return Ok((2, false));
             }
         },
         LocalCommand::Disable(a) => (toggle(&a.ids, false, env), a.json),
@@ -276,7 +297,8 @@ pub(crate) fn run_to(args: LocalArgs, env: &LocalEnv, out: &mut dyn std::io::Wri
         LocalCommand::Remove(a) => (remove(&a.ids, env), a.json),
         LocalCommand::Restore(a) => (restore(env), a.json),
     };
-    emit(&done, env.presence, json, out)
+    let kick = done.kick;
+    Ok((emit(&done, env.presence, json, out)?, kick))
 }
 
 /// Which function an id goes to.
@@ -441,7 +463,10 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
             IdKind::Mcp => paid_only(id),
             IdKind::Unknown => not_found(id),
             IdKind::Skill if !id.starts_with("skill:shared:") => not_managed(id),
-            IdKind::Skill if !on && env.presence == RunnerPresence::FullRunner => {
+            // A full runner with no `state.db` manages no skill of the user's.
+            IdKind::Skill
+                if !on && env.presence == RunnerPresence::FullRunner && !db_exists(env) =>
+            {
                 refused_any = true;
                 refused(id)
             }
@@ -456,6 +481,16 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
                     enable_skill_under_runner(s, &env.home, id)
                 }
                 Ok(s) if on => enable_skill(s, &env.home, id),
+                // Under a runner only the user's OWN skills can be turned off
+                // (anything else answers `refused`, nothing changed).
+                Ok(s) if env.presence == RunnerPresence::FullRunner => {
+                    let mut r = disable_own_skill(s, &env.home, id);
+                    if r.result == LocalOutcome::Refused {
+                        refused_any = true;
+                    }
+                    r.message = mask_text(env, &r.message);
+                    r
+                }
                 Ok(s) => disable_skill(s, &env.home, id),
                 Err(e) => state_failed(id, &e),
             },
@@ -487,6 +522,11 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
     }
     let mut d = Done::new(command, results);
     d.refused = refused_any;
+    d.kick = env.presence == RunnerPresence::FullRunner
+        && ids.iter().zip(&d.results).any(|(id, r)| {
+            id_kind(id) == IdKind::Skill
+                && matches!(r.result, LocalOutcome::Disabled | LocalOutcome::Enabled)
+        });
     d
 }
 

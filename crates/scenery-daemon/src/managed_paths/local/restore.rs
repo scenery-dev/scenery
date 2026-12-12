@@ -523,7 +523,7 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
         delete_marker_row(ctx.conn, &key).map_err(|e| ctx.m(e))?;
     }
     ctx.crash(RestoreStage::AfterMarker)?;
-    if row.state == STATE_SYNCED {
+    if handed_over(row) {
         // The skill is back at its original paths: drop the paid side's copy
         // (install rows, versioned layout, name mappings, hand-over key and
         // kept sources) before the row goes, so a restore cut short or
@@ -704,14 +704,24 @@ fn with_notes(mut message: String, notes: &[String]) -> String {
 fn marker_is_ours(conn: &Connection, key: &str, row: &LocalItem) -> bool {
     let origin = marker_provenance(conn, key).origin;
     origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED)
-        || (row.state == STATE_SYNCED && origin.as_deref() == Some(ORIGIN_AUTO_MANAGED))
+        || (handed_over(row) && origin.as_deref() == Some(ORIGIN_AUTO_MANAGED))
+}
+
+/// Is this a skill handed over to sync: state `synced`, or turned off by the
+/// user afterwards (`disabled` with an own-skill record that says `synced`)?
+fn handed_over(row: &LocalItem) -> bool {
+    row.state == STATE_SYNCED
+        || (row.state == "disabled"
+            && parse_record(row.prev_value.as_deref())
+                .and_then(|r| r.own)
+                .is_some_and(|o| o.from == "synced"))
 }
 
 /// Does `dir` carry Scenery's sidecar for this row: free mode's, or, for a
 /// skill handed over to sync, the `auto_managed` one? Read-only.
 fn has_row_sidecar(dir: &Path, row: &LocalItem) -> bool {
     has_our_sidecar(dir)
-        || (row.state == STATE_SYNCED
+        || (handed_over(row)
             && read_file_marker(dir)
                 .ok()
                 .flatten()

@@ -1,0 +1,13 @@
+{
+  "command": "enable",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:mine",
+      "message": "Turned on. The skill is back at ~/.agents/skills/mine; its clients link to it again.",
+      "result": "enabled"
+    }
+  ],
+  "schema": 1
+}

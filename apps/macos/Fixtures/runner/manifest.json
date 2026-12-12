@@ -670,6 +670,26 @@
     "argv": [
       "local",
       "disable",
+      "skill:shared:mine",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-disable-teams.json"
+  },
+  {
+    "argv": [
+      "local",
+      "enable",
+      "skill:shared:mine",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-enable-teams.json"
+  },
+  {
+    "argv": [
+      "local",
+      "disable",
       "plugin:claude-code:acme-toolkit@acme",
       "--json"
     ],

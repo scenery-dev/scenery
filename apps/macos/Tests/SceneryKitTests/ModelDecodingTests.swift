@@ -5,7 +5,7 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 70)
+        #expect(manifest.count == 72)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }
@@ -104,6 +104,15 @@ struct ModelDecodingTests {
         let report = try Fixtures.report("local-disable.json")
         #expect(report.results.map(\.result) == [.disabled, .off, .protected, .paidOnly])
         #expect(report.presence == .freeMode)
+    }
+
+    @Test func own_skill_turned_off_and_on_under_a_runner() throws {
+        let off = try Fixtures.report("local-disable-teams.json")
+        #expect(off.presence == .fullRunner)
+        #expect(off.results.map(\.result) == [.disabled])
+        let on = try Fixtures.report("local-enable-teams.json")
+        #expect(on.presence == .fullRunner)
+        #expect(on.results.map(\.result) == [.enabled])
     }
 
     @Test func restore_set_aside() throws {

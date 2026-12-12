@@ -894,3 +894,103 @@ fn market_plugin_ids_are_refused_with_a_full_runner() {
     assert_eq!(d.results[0].result, LocalOutcome::Refused);
     assert!(!env.root.as_std_path().exists(), "state was created");
 }
+
+/// A fixture home with one skill `a` in the shared folder, linked for Claude
+/// Code. `own`: Scenery's auto-managed marker row says it is the user's own.
+fn runner_skill(env: &LocalEnv, own: bool) -> (PathBuf, AppState) {
+    use scenery_daemon::managed_paths::marker::{
+        insert_db_marker, set_marker_provenance, ManagedPathMarker, Provenance,
+    };
+    let dir = env.home.join(".agents/skills/a");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "---\nname: a\n---\nbody\n").unwrap();
+    std::fs::write(dir.join("scripts/run.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::create_dir_all(env.home.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(&dir, env.home.join(".claude/skills/a")).unwrap();
+    let state = AppState::bootstrap_in(env.root.clone()).unwrap();
+    let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    let key = dir.to_string_lossy().to_string();
+    insert_db_marker(
+        &c,
+        &ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: "a".into(),
+            installation_id: Some("i".into()),
+            source_sha256: "x".into(),
+            migrated_at: "t".into(),
+        },
+    )
+    .unwrap();
+    set_marker_provenance(
+        &c,
+        &key,
+        &Provenance {
+            origin: own.then(|| "auto_managed".to_string()),
+            skill_id: Some("sk-a".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (dir, state)
+}
+
+#[test]
+fn an_own_skill_is_turned_off_and_on_under_a_runner() {
+    let _lock = crate::HOME_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FullRunner, tmp.path());
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &env.home);
+    let (dir, _state) = runner_skill(&env, true);
+    let ids = vec!["skill:shared:a".to_string()];
+
+    let off = toggle(&ids, false, &env);
+    let off_exit = exit_code(&off.results, off.refused);
+    let on = toggle(&ids, true, &env);
+    let on_exit = exit_code(&on.results, on.refused);
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+
+    assert_eq!(
+        off.results[0].result,
+        LocalOutcome::Disabled,
+        "{}",
+        off.results[0].message
+    );
+    assert_eq!((off_exit, off.kick), (0, true));
+    assert!(!off.results[0].message.contains(env.home.to_str().unwrap()));
+    assert_eq!(on.results[0].result, LocalOutcome::Enabled);
+    assert_eq!((on_exit, on.kick), (0, true));
+    assert!(dir.join("scripts/run.sh").exists());
+    assert!(env.home.join(".claude/skills/a").exists());
+}
+
+#[test]
+fn a_skill_that_is_not_the_users_own_stays_refused_under_a_runner() {
+    let _lock = crate::HOME_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_with(RunnerPresence::FullRunner, tmp.path());
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &env.home);
+    let (dir, _state) = runner_skill(&env, false);
+
+    let d = toggle(&["skill:shared:a".to_string()], false, &env);
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+
+    assert_eq!(d.results[0].result, LocalOutcome::Refused);
+    assert_eq!(d.results[0].message, FULL_RUNNER_MSG);
+    assert!(d.refused && !d.kick);
+    assert_eq!(exit_code(&d.results, d.refused), 2);
+    assert!(dir.join("SKILL.md").exists());
+    assert!(env.home.join(".claude/skills/a").exists());
+}

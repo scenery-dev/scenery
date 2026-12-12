@@ -1,0 +1,13 @@
+{
+  "command": "disable",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:mine",
+      "message": "Turned off. No AI client sees it now; the files are kept at ~/Library/Application Support/Scenery/disabled/mine and come back with turn on.",
+      "result": "disabled"
+    }
+  ],
+  "schema": 1
+}
