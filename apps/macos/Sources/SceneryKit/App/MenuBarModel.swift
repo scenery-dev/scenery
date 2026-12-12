@@ -39,6 +39,7 @@ public final class MenuBarModel: ObservableObject {
     private let runner: RunnerClient
     private let observer: RunnerChangeObserving
     private let now: () -> Date
+    private let locale: Locale
     private let showWindow: () -> Void
     private var forward: AnyCancellable?
 
@@ -46,8 +47,6 @@ public final class MenuBarModel: ObservableObject {
     @Published private var signIn: SignInState?
     @Published private var lastSync: Date?
     @Published private var readFailed = false
-    /// "Synced 3 minutes ago", computed when the runner was read (the menu reads it as it opens), not a ticking label.
-    @Published private var syncedText: String?
     @Published private var transient: String?
     @Published public private(set) var syncing = false
 
@@ -57,7 +56,8 @@ public final class MenuBarModel: ObservableObject {
     private var openTask: Task<Void, Never>?
 
     public init(app: AppModel, runner: RunnerClient, observer: RunnerChangeObserving,
-                now: @escaping () -> Date = Date.init, showWindow: @escaping () -> Void) {
+                now: @escaping () -> Date = Date.init, locale: Locale = .current, showWindow: @escaping () -> Void) {
+        self.locale = locale
         self.app = app
         self.runner = runner
         self.observer = observer
@@ -94,18 +94,19 @@ public final class MenuBarModel: ObservableObject {
         case .locked: return Copy.text(.statusKeychainLocked)
         default: break
         }
-        if let syncedText { return syncedText }
+        // Computed from the last read and the clock each time the menu is built: fresh at every open, no ticking.
+        if let lastSync { return relative(lastSync) }
         return Copy.text(.menuBarNotSyncedYet)
     }
 
     private var allItems: [MenuItem] {
         guard visible else { return [] }
         var out: [MenuItem] = []
+        // The status line says what is wrong; one line under "Needs you" is the action. A locked keychain has
+        // nothing to click, so the status line alone carries it.
         switch signIn {
         case .unreadable, .missing:
-            out.append(MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAgain), action: .settings))
-        case .locked:
-            out.append(MenuItem(id: "sign-in", title: Copy.text(.statusKeychainLocked), action: .settings))
+            out.append(MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings))
         default: break
         }
         // The copies of one tool in several clients are one line, as they are one row in the table.
@@ -166,7 +167,6 @@ public final class MenuBarModel: ObservableObject {
         attention = []
         signIn = nil
         lastSync = nil
-        syncedText = nil
         readFailed = false
         transient = nil
     }
@@ -214,7 +214,6 @@ public final class MenuBarModel: ObservableObject {
             attention = []
             readFailed = true
         }
-        syncedText = lastSync.map(relative)
         // A line left by "Sync now" (the runner was not running) lasts until the next read; "Syncing…" until it is done.
         if !syncing { transient = nil }
     }
@@ -222,6 +221,7 @@ public final class MenuBarModel: ObservableObject {
     private func relative(_ date: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
+        formatter.locale = locale
         let current = now()
         // A clock a little ahead of this Mac's reads as "now", never "in 5 seconds".
         return Copy.format(.menuBarSynced, formatter.localizedString(for: min(date, current), relativeTo: current))
@@ -266,15 +266,32 @@ public final class MenuBarModel: ObservableObject {
     private func show(_ item: MenuItem) async {
         switch item.action {
         case .settings:
+            await untilIdle()
             app.showSettings()
         case .list:
+            await untilIdle()
             app.selectSidebar(.category(.all))
         case .tool(let id):
+            // Never navigate in the middle of a run; wait for it to end.
+            await untilIdle()
             if !app.scanListsItem(id) { await app.scan() }
             if app.scanListsItem(id) {
                 app.reviewTool(id)
             } else {
                 app.selectSidebar(.category(.all))
+            }
+        }
+    }
+
+    /// Returns once the app is not running a command. Observes `isBusy` (no polling).
+    private func untilIdle() async {
+        guard app.isBusy else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var cancellable: AnyCancellable?
+            // `$isBusy` publishes before the value lands: take the next main-loop turn.
+            cancellable = app.$isBusy.filter { !$0 }.first().receive(on: DispatchQueue.main).sink { _ in
+                continuation.resume()
+                cancellable?.cancel()
             }
         }
     }

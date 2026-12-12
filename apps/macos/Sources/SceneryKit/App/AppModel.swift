@@ -459,6 +459,15 @@ public final class AppModel: ObservableObject {
     /// Settings shows the Runner section (not the Teams card) by the same rule.
     public var isTeamsMode: Bool { runnerControlsVisible || (!leftoverAgent && lastPresence == .fullRunner) }
 
+    /// The runner's status was read (not the plist fallback), so "not on Teams" can be believed.
+    public var runnerStatusKnown: Bool { status?.detailsKnown == true }
+
+    /// Start at login is registered (the lifecycle policy unregisters it on a Mac that is not on Teams).
+    public var loginItemRegistered: Bool { loginItem.isRegistered }
+
+    /// Turns start at login off (the lifecycle policy, or a login launch that finds the Mac signed out).
+    public func turnLoginItemOff() { loginItem.set(false) }
+
     /// The runner version this app bundles (the app and its helper share it), for the Status screen.
     public var bundledRunnerVersion: String { appVersion }
 

@@ -8,6 +8,13 @@ import ServiceManagement
 struct SystemLoginItem: LoginItemControlling {
     private static let log = Logger(subsystem: "dev.scenery.mac", category: "login-item")
 
+    /// Asking writes nothing.
+    var isRegistered: Bool {
+        guard #available(macOS 13.0, *) else { return false }
+        let status = SMAppService.mainApp.status
+        return status == .enabled || status == .requiresApproval
+    }
+
     func set(_ on: Bool) {
         guard #available(macOS 13.0, *) else { return }
         let service = SMAppService.mainApp

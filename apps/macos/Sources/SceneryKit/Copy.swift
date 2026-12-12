@@ -49,7 +49,7 @@ public enum CopyKey: String, CaseIterable {
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
-    case menuBarRunnerNotRunning, menuBarSyncing, menuBarMore, menuBarSyncNow, menuBarOpenScenery, menuBarItem
+    case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarMore, menuBarSyncNow, menuBarOpenScenery, menuBarItem
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
@@ -338,6 +338,7 @@ public enum Copy {
         case .menuBarSynced: return "Synced %@"
         case .menuBarNotSyncedYet: return "Not synced yet"
         case .menuBarSignInAgain: return "Sign in again to keep syncing"
+        case .menuBarSignInAction: return "Sign in again…"
         case .menuBarRunnerNotRunning: return "The runner isn't running"
         case .menuBarSyncing: return "Syncing…"
         case .menuBarMore: return "and %d more"

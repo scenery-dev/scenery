@@ -23,7 +23,9 @@ final class FakeLoginItem: LoginItemControlling, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Bool] = []
     var calls: [Bool] { lock.lock(); defer { lock.unlock() }; return recorded }
-    func set(_ on: Bool) { lock.lock(); recorded.append(on); lock.unlock() }
+    var registered = false
+    var isRegistered: Bool { lock.lock(); defer { lock.unlock() }; return registered }
+    func set(_ on: Bool) { lock.lock(); recorded.append(on); registered = on; lock.unlock() }
 }
 
 private let devRegistry = "https://dev.scenery.dev"
@@ -59,6 +61,7 @@ private struct Rig {
         let counter = shown
         menu = MenuBarModel(app: app, runner: runner, observer: observer,
                             now: { Date(timeIntervalSince1970: 1_800_000_000) },
+                            locale: Locale(identifier: "en_US"),
                             showWindow: { counter.count += 1 })
     }
 
@@ -122,7 +125,8 @@ struct MenuBarModelTests {
             r.attention([], signIn: state)
             await r.menu.reload()
             #expect(r.menu.needsAttention, "\(state)")
-            #expect(r.menu.items.count == 1, "the sign-in problem is listed in words")
+            // One actionable line (a locked keychain has nothing to click: the status line says it).
+            #expect(r.menu.items.map(\.title) == (state == .locked ? [] : ["Sign in again…"]), "\(state)")
         }
         // The runner cannot be read at all: the dot, and the line says so.
         let r = try Rig(status: "status-user-agent-signed-in.json")
@@ -380,6 +384,47 @@ struct MenuBarModelTests {
         menu.openPortal()
         #expect(opened.count == 1)
         #expect(opened.first?.path.hasSuffix("/portal/home") == true)
+    }
+
+    @Test func clicking_while_busy_waits_for_idle_then_shows_the_page() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
+        r.attention([held(id, "notes")])
+        await r.menu.reload()
+        r.app.isBusy = true
+        r.menu.open(try #require(r.menu.items.first))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(r.app.detailItemID == nil, "nothing navigates in the middle of a run")
+        r.app.isBusy = false
+        await r.menu.settle()
+        #expect(r.app.detailItemID == id)
+    }
+
+    @Test func the_synced_text_is_computed_when_the_menu_is_built() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+        let clock = Clock()
+        let menu = MenuBarModel(app: r.app, runner: r.runner, observer: r.observer, now: { clock.now },
+                                locale: Locale(identifier: "en_US"), showWindow: {})
+        let when = ISO8601DateFormatter().string(from: clock.now.addingTimeInterval(-180))
+        r.attention([], lastSync: when)
+        await menu.reload()
+        #expect(menu.statusLine.contains("3 minutes ago"))
+        clock.now = clock.now.addingTimeInterval(3600)
+        #expect(menu.entries.first?.title.contains("1 hour ago") == true, "no new read needed")
+    }
+
+    @Test func restore_turns_the_login_item_off() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.app.restoreOnStatusVisible)
+        await r.app.runStatusRestore()
+        #expect(r.loginItem.calls == [false])
     }
 
     // MARK: Login item
