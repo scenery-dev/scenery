@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var model: AppModel?
     private var menuBar: MenuBarController?
     private var menuModel: MenuBarModel?
+    private var rescan: TeamsRescan?
     private let loginItem = SystemLoginItem()
     /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
     private var launchedAsLoginItem = false
@@ -95,6 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             onRemoved: { [weak self] in self?.menuBarRemoved() })
         self.menuModel = menuModel
         self.menuBar = menuBar
+        // Teams mode: rescan once the first status is known, and on the runner's change notification while the
+        // window shows (no timer). Free mode never rescans by itself.
+        let rescan = TeamsRescan(app: model, windowVisible: { [weak window] in
+            guard let window else { return false }
+            return window.isVisible && !window.isMiniaturized && !NSApp.isHidden
+        })
+        self.rescan = rescan
+        menuModel.onRunnerChange = { [weak rescan] in rescan?.runnerChanged() }
         // The last window closing in Teams mode leaves the app running in the menu bar, without a Dock icon,
         // unless another window of the app (About, a panel) is still showing.
         windowClosing = NotificationCenter.default.addObserver(
@@ -140,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             self.menuBar?.start()
+            self.rescan?.launchStatusKnown()
         }
     }
 

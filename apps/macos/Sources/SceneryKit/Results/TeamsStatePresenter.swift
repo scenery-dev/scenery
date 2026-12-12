@@ -73,11 +73,22 @@ public enum TeamsStatePresenter {
     }
 
     /// One line per distinct hold reason among the copies, in copy order; empty when none is held.
+    /// A sync the security check refused (`failed` with `scan_rejected` or `secrets_detected`) says
+    /// so, then what clears it.
     public static func holdLines(_ items: [InventoryItem]) -> [String] {
         var lines: [String] = []
-        for item in items where item.sync?.state == .held {
-            let line = holdFix(item.sync?.reason)
-            if !lines.contains(line) { lines.append(line) }
+        func add(_ line: String) { if !lines.contains(line) { lines.append(line) } }
+        for item in items {
+            switch (item.sync?.state, item.sync?.reason) {
+            case (.held?, let reason): add(holdFix(reason))
+            case (.failed?, "scan_rejected"?):
+                add(Copy.text(.syncRefusedByCheck))
+                add(Copy.text(.holdFixAskIT))
+            case (.failed?, "secrets_detected"?):
+                add(Copy.text(.syncRefusedByCheck))
+                add(Copy.text(.holdFixSecret))
+            default: break
+            }
         }
         return lines
     }

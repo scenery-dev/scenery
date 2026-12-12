@@ -148,6 +148,25 @@ struct TeamsStatePresenterTests {
         #expect(free.holdLines.isEmpty)
     }
 
+    /// A sync the security check or the server's secret check refused reads
+    /// "Couldn't sync"; the detail page says the check refused it.
+    @Test func a_refused_sync_says_the_security_check_refused_it() {
+        #expect(Copy.text(.syncRefusedByCheck) == "Scenery's security check refused it, so it was not synced.")
+        let scan = DetailPresenter.make(teamsItem(.failed, reason: "scan_rejected"), managementAllowed: false,
+                                        teamsMode: true)
+        #expect(scan.holdLines == ["Scenery's security check refused it, so it was not synced.",
+                                   "Ask IT about this skill in the portal."])
+        let secret = DetailPresenter.make(teamsItem(.failed, reason: "secrets_detected"), managementAllowed: false,
+                                          teamsMode: true)
+        #expect(secret.holdLines == ["Scenery's security check refused it, so it was not synced.",
+                                     "Remove the secret from the skill, then refresh."])
+        #expect(TeamsStatePresenter.chip(sync(.failed, reason: "scan_rejected"))?.text == "Couldn't sync")
+        // Any other failure keeps no line.
+        let other = DetailPresenter.make(teamsItem(.failed, reason: "upload_failed"), managementAllowed: false,
+                                         teamsMode: true)
+        #expect(other.holdLines.isEmpty)
+    }
+
     @Test func state_row_is_omitted_in_teams_mode_only_when_there_is_no_state() {
         let withState = DetailPresenter.make(teamsItem(.held, reason: "x"), managementAllowed: false, teamsMode: true)
         #expect(withState.stateRowVisible)

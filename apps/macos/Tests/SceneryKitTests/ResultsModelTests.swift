@@ -62,6 +62,20 @@ struct ResultsSectionsTests {
         #expect(text.contains("3 hours ago"))
         #expect(!ResultsModel.scannedAbsolute(inv).isEmpty)
     }
+
+    /// Right after a scan the header never reads as a future time ("scanned in
+    /// 0 seconds"): under a minute, and a scan time a little ahead of the clock,
+    /// is "scanned just now".
+    @Test func scanned_text_under_a_minute_is_just_now() throws {
+        let inv = try Fixtures.inventory("inventory-unmanaged.json")
+        let date = try #require(inv.scannedDate)
+        for offset in [0.0, 0.4, 30, 59, -5] {
+            #expect(ResultsModel.scannedText(inv, now: date.addingTimeInterval(offset)) == "scanned just now",
+                    "\(offset)")
+        }
+        #expect(Copy.text(.scannedJustNow) == "scanned just now")
+        #expect(ResultsModel.scannedText(inv, now: date.addingTimeInterval(120)).contains("2 minutes ago"))
+    }
 }
 
 @MainActor

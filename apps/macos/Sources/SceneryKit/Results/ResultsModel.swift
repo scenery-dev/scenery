@@ -14,6 +14,9 @@ public enum ResultsModel {
     /// "scanned 3 hours ago".
     public static func scannedText(_ inventory: Inventory, now: Date = Date()) -> String {
         guard let date = inventory.scannedDate else { return Copy.format(.scannedAt, inventory.scannedAt) }
+        // Under a minute (or a scan time a little ahead of this clock) would
+        // read "in 0 seconds", a future time.
+        if now.timeIntervalSince(date) < 60 { return Copy.text(.scannedJustNow) }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return Copy.format(.scannedAt, formatter.localizedString(for: date, relativeTo: now))

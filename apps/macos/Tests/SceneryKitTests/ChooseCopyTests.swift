@@ -9,9 +9,18 @@ struct ChooseCopyTests {
     private let pair = ["skill:claude-code:notes", "skill:shared:notes"]
 
     private func model(_ folder: AppFolder, _ f: FakeRunnerClient, revealed: Revealed = Revealed(),
-                       dates: [String: Date] = [:], extraCopy: Bool = false,
+                       dates: [String: Date] = [:], extraCopy: Bool = false, syncedCanonical: Bool = false,
                        handover: FakeHandoverClient? = nil) async throws -> AppModel {
         var raw = try Fixtures.data("inventory-teams.json")
+        if syncedCanonical {
+            // The shared copy of notes is the user's own synced skill; only the Claude Code copy is held.
+            var object = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            var items = try #require(object["items"] as? [[String: Any]])
+            let i = try #require(items.firstIndex { $0["id"] as? String == "skill:shared:notes" })
+            items[i]["sync"] = ["state": "synced", "own": true, "skill_id": "sk-notes"]
+            object["items"] = items
+            raw = try JSONSerialization.data(withJSONObject: object)
+        }
         if extraCopy {
             // A third copy of notes, in Cursor, cloned from the Claude Code one.
             var object = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
@@ -55,6 +64,16 @@ struct ChooseCopyTests {
         #expect(p.copies == [
             .init(id: "skill:claude-code:notes", client: "Claude Code", path: "~/.claude/skills/notes", modified: when),
             .init(id: "skill:shared:notes", client: "Shared", path: "~/.agents/skills/notes", modified: nil)])
+    }
+
+    @Test func a_stray_beside_the_users_synced_copy_lists_both_and_says_which_one_syncs() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(folder, try fake(), syncedCanonical: true)
+        _ = await m.perform(.chooseCopy, on: pair)
+        let p = try #require(presented(m))
+        #expect(p.copies.map(\.id) == pair)
+        #expect(p.copies.map(\.synced) == [false, true])
+        #expect(Copy.text(.chooseCopySynced) == "Scenery syncs this copy.")
     }
 
     @Test func keep_runs_sync_choose_then_rescans() async throws {

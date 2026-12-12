@@ -50,6 +50,9 @@ public final class MenuBarModel: ObservableObject {
     @Published private var transient: String?
     @Published public private(set) var syncing = false
 
+    /// Also runs on each runner change notification (the window's `TeamsRescan`); the menu owns the one listener.
+    public var onRunnerChange: (@MainActor () -> Void)?
+
     private var observing = false
     private var loadTask: Task<Void, Never>?
     private var queued = false
@@ -161,7 +164,10 @@ public final class MenuBarModel: ObservableObject {
     public func startObserving() {
         guard visible, !observing else { return }
         observing = true
-        observer.start { [weak self] in self?.requestReload() }
+        observer.start { [weak self] in
+            self?.requestReload()
+            self?.onRunnerChange?()
+        }
         requestReload()
     }
 

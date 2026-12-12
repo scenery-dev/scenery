@@ -26,6 +26,10 @@ struct ChooseCopySheet: View {
                                              modified.formatted(date: .abbreviated, time: .shortened)))
                                 .font(Theme.Font.small).foregroundColor(Theme.textMuted)
                         }
+                        if copy.synced {
+                            Text(Copy.text(.chooseCopySynced))
+                                .font(Theme.Font.small).foregroundColor(Theme.text)
+                        }
                     }
                     .accessibilityElement(children: .combine)
                     HStack(spacing: Theme.Metric.gapSmall) {

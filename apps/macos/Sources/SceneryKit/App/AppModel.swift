@@ -549,6 +549,16 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Teams mode's automatic rescan (`TeamsRescan`): reads the inventory and shows it without moving the user.
+    /// The page, the sidebar filter, the open tool and the ticks stay (a tool that is gone falls back to the
+    /// list, see `followScan`). A failure keeps the previous scan and shows no error: nobody asked for this read.
+    public func quietRescan() async {
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        if let snapshot = try? await runner.inventory() { adopt(snapshot) }
+    }
+
     func adopt(_ snapshot: InventorySnapshot) {
         do {
             saved = try scans.save(snapshot)
@@ -1221,7 +1231,7 @@ public final class AppModel: ObservableObject {
         case .details, .openInPortal:
             return false
         case .chooseCopy:
-            requestChooseCopy(ids.filter { byId[$0]?.actions.contains(.chooseCopy) == true })
+            requestChooseCopy(RowPresenter.chooseCopyIDs(ids, rows: byId))
             return false
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {

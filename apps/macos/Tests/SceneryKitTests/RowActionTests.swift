@@ -324,6 +324,25 @@ struct TeamsRowActionTests {
         #expect(!mixed.actions.contains(.chooseCopy))
     }
 
+    /// The user's own synced copy beside a differing stray copy the runner holds: the choice is offered, the
+    /// row shows the hold (worst state), and both copies are put forward.
+    @Test func a_held_stray_beside_the_users_own_synced_copy_offers_choose_a_copy() throws {
+        let inv = try Fixtures.inventory("inventory-teams.json")
+        let stray = try #require(inv.items.first { $0.id == "skill:claude-code:notes" })
+        let mine = skill("notes", client: "shared", sync: ItemSync(state: .synced, skillId: "sk-n", own: true),
+                         state: .managed)
+        let r = row([stray, mine])
+        #expect(r.actions.filter { $0 == .chooseCopy }.count == 1)
+        #expect(r.stateText == "Held: copies differ")
+        // Two own synced copies with nothing held offer nothing to choose.
+        #expect(!row([mine]).actions.contains(.chooseCopy))
+        let rows = Dictionary(uniqueKeysWithValues: [stray, mine].map {
+            ($0.id, RowPresenter.make($0, managementAllowed: false, teamsMode: true)) })
+        #expect(RowPresenter.chooseCopyIDs([mine.id, stray.id], rows: rows) == [mine.id, stray.id])
+        // Without a held copy, the synced copy alone is never put forward.
+        #expect(RowPresenter.chooseCopyIDs([mine.id], rows: rows).isEmpty)
+    }
+
     @Test func open_in_portal_rules() {
         func offers(_ sync: ItemSync?, kind: ItemKind = .skill) -> Bool {
             row([skill("a", sync: sync, kind: kind)]).actions.contains(.openInPortal)

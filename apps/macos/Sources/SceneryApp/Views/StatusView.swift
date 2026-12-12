@@ -26,31 +26,43 @@ struct StatusView: View {
             } else if model.handedOver {
                 Text(Copy.text(.statusSignedIn)).font(Theme.Font.body).foregroundColor(Theme.text)
             }
-            HStack {
-                if model.uninstallOutcome != nil {
+            if model.uninstallOutcome != nil {
+                HStack {
                     Spacer()
                     Button(Copy.text(.restoreDone)) { model.closeUninstallOutcome() }
                         .buttonStyle(ScnButtonStyle(.primary))
-                } else {
-                    Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                        .disabled(model.isBusy)
-                    Button(Copy.text(.openSettings)) { model.openSettingsFromStatus() }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                        .disabled(model.isBusy)
-                    if model.isTeamsMode {
-                        Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                }
+            } else {
+                // The plain buttons share one row and Restore (or the IT note)
+                // sits on its own row below, so no label wraps at the default
+                // or the minimum window size.
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
                             .buttonStyle(ScnButtonStyle(.secondary))
-                            .accessibilityLabel(Copy.text(.openPortal))
+                            .fixedSize()
+                            .disabled(model.isBusy)
+                        Button(Copy.text(.openSettings)) { model.openSettingsFromStatus() }
+                            .buttonStyle(ScnButtonStyle(.secondary))
+                            .fixedSize()
+                            .disabled(model.isBusy)
+                        if model.isTeamsMode {
+                            Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                                .buttonStyle(ScnButtonStyle(.secondary))
+                                .fixedSize()
+                                .accessibilityLabel(Copy.text(.openPortal))
+                        }
+                        Spacer(minLength: 0)
+                        if model.isBusy { ProgressView().controlSize(.small) }
                     }
-                    Spacer()
-                    if model.isBusy { ProgressView().controlSize(.small) }
                     if !model.restoreOnStatusVisible && model.status?.hasRunner == true {
                         Text(Copy.text(.statusManagedByIT)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if model.restoreOnStatusVisible && (model.status?.hasRunner == true || model.handedOver) {
                         Button(Copy.text(.restoreButton)) { model.requestStatusRestore() }
                             .buttonStyle(ScnButtonStyle(.danger))
+                            .fixedSize()
                             .disabled(model.isBusy)
                     }
                 }

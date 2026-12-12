@@ -19,7 +19,7 @@ public enum CopyKey: String, CaseIterable {
     case getStartedButton, scanning, progressManagingOne, progressManagingMany, progressTurningOffOne, progressTurningOffMany
 
     // Results
-    case resultsTitle, refresh, scannedAt
+    case resultsTitle, refresh, scannedAt, scannedJustNow
     case countSkillOne, countSkillMany, countPluginOne, countPluginMany, countMcpOne, countMcpMany
     case basicCheckScope, saveFailedNote
     case clientShared
@@ -41,10 +41,11 @@ public enum CopyKey: String, CaseIterable {
     case syncChipTurnedOff, syncChipHeld, syncChipBlocked, syncChipFailed, syncChipRejected, syncChipInReview
     case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
+    case syncRefusedByCheck
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
     case chooseCopyTitle, chooseCopyBody, chooseCopyKeep, chooseCopyKeepLabel, chooseCopyRevealLabel
     case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath, chooseCopyBodyMany, chooseCopyKeptMany
-    case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped
+    case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped, chooseCopySynced
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
     // Menu bar item (Teams mode)
@@ -218,6 +219,7 @@ public enum Copy {
         case .resultsTitle: return "Found on this Mac"
         case .refresh: return "Refresh"
         case .scannedAt: return "scanned %@"
+        case .scannedJustNow: return "scanned just now"
         case .countSkillOne: return "1 skill"
         case .countSkillMany: return "%d skills"
         case .countPluginOne: return "1 plugin"
@@ -315,6 +317,7 @@ public enum Copy {
         case .chooseCopyKeptManyNoPath: return "Kept the %@ copy of %@. The other copies are in your backups. Restore original setup puts them back."
         case .chooseCopyKeptManyCount: return "Kept the %@ copy of %@. The other copies are in your backups (%d folders). Restore original setup puts them back."
         case .chooseCopyRunnerStopped: return "The runner isn't running, so this finishes when it starts."
+        case .chooseCopySynced: return "Scenery syncs this copy."
         case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
         case .openInPortal: return "Open in portal"
         case .openPortal: return "Open the portal"
@@ -328,6 +331,7 @@ public enum Copy {
         case .runnerSignOutNoServer:
             return "Scenery can't sign out because it doesn't recognize the server this Mac is signed in to. Refresh to try again."
         case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."
+        case .syncRefusedByCheck: return "Scenery's security check refused it, so it was not synced."
         case .holdFixChoose: return "Choose the copy to keep."
         case .holdFixSecret: return "Remove the secret from the skill, then refresh."
         case .holdFixLink: return "Replace the link with the file itself, then refresh."

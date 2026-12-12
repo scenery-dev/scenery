@@ -106,6 +106,19 @@ public enum RowPresenter {
         TeamsStatePresenter.chip(sync) != nil ? sync : nil
     }
 
+    /// The copies of one tool to choose between, from `ids` (per-copy rows in `rows`): every copy held on a
+    /// name clash plus the user's own synced copy beside them. Empty unless at least one copy is held and every
+    /// copy is one of the two.
+    public static func chooseCopyIDs(_ ids: [String], rows: [String: RowPresentation]) -> [String] {
+        let found = ids.compactMap { rows[$0] }
+        let held = found.filter { $0.actions.contains(.chooseCopy) }
+        guard let name = held.first?.name else { return [] }
+        let isOwnSynced = { (r: RowPresentation) in r.sync?.state == .synced && r.sync?.own == true }
+        let pair = found.filter { $0.name == name && ($0.actions.contains(.chooseCopy) || isOwnSynced($0)) }
+        guard pair.count == found.filter({ $0.name == name }).count, pair.count >= 2 else { return [] }
+        return pair.map(\.id)
+    }
+
     /// Teams mode is told by `.openInPortal`: every Teams row with a known sync state offers it. There the state
     /// shows as a label, so Turn off lives in this menu (Turn on is the state button, as in free mode).
     private static func more(_ acts: [RowAction]) -> [RowAction] {
@@ -131,8 +144,12 @@ public enum RowPresenter {
         // that offers it, and the two Teams links ride along.
         if rows.contains(where: { $0.actions.contains(.openInPortal) }) {
             if all.contains(.turnOff), !acts.contains(.turnOff) { acts.append(.turnOff) }
-            // A held pair: only when every copy of the row is held on a name clash.
-            if rows.allSatisfy({ $0.actions.contains(.chooseCopy) }) { acts.append(.chooseCopy) }
+            // A held pair: at least one copy is held on a name clash, and every other copy is either held
+            // the same way or the user's own synced copy.
+            if !chooseCopyIDs(rows.map(\.id), rows: Dictionary(rows.map { ($0.id, $0) },
+                                                               uniquingKeysWith: { a, _ in a })).isEmpty {
+                acts.append(.chooseCopy)
+            }
             acts.append(.openInPortal)
         }
         if all.contains(.remove) { acts.append(.remove) }

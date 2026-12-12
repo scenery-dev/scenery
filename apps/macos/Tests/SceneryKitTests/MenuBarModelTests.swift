@@ -105,6 +105,22 @@ struct MenuBarModelTests {
         #expect(r.menu.visible)
     }
 
+    /// The window's automatic rescan hears the same notification the menu does (one listener).
+    @Test func each_runner_change_also_reaches_the_window_rescan_hook() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        final class Count { var n = 0 }
+        let heard = Count()
+        r.menu.onRunnerChange = { heard.n += 1 }
+        r.menu.startObserving()
+        r.observer.fire()
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(heard.n == 2)
+        #expect(r.observer.starts == 1)
+    }
+
     @Test func dot_when_any_item_needs_the_user() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }

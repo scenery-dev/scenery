@@ -11,12 +11,15 @@ public struct ChooseCopyPresentation: Equatable {
         public let path: String
         /// The folder's modification date, read from disk for display only; nil when unreadable.
         public let modified: Date?
+        /// The user's own copy that Scenery keeps in sync (the other copies are held strays).
+        public let synced: Bool
 
-        public init(id: String, client: String, path: String, modified: Date?) {
+        public init(id: String, client: String, path: String, modified: Date?, synced: Bool = false) {
             self.id = id
             self.client = client
             self.path = path
             self.modified = modified
+            self.synced = synced
         }
     }
 
@@ -36,7 +39,8 @@ public struct ChooseCopyPresentation: Equatable {
         return ChooseCopyPresentation(
             name: first.name,
             copies: found.map {
-                Candidate(id: $0.id, client: ResultsSections.clientTitle($0.client), path: $0.path, modified: modified($0))
+                Candidate(id: $0.id, client: ResultsSections.clientTitle($0.client), path: $0.path, modified: modified($0),
+                          synced: $0.sync?.state == .synced && $0.sync?.own == true)
             })
     }
 
