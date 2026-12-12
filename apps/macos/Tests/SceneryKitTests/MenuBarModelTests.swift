@@ -228,6 +228,68 @@ struct MenuBarModelTests {
         #expect(r.app.detailItemID == id)
     }
 
+    @Test func opening_an_item_from_a_screen_with_no_results_list_puts_the_window_on_the_list() async throws {
+        for route in [Route.welcome, .enableSync, .restoreReport] {
+            let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
+            defer { cleanUp(r.folder) }
+            await r.app.start()
+            let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
+            r.attention([held(id, "notes")])
+            await r.menu.reload()
+            r.app.route = route
+            r.menu.open(try #require(r.menu.items.first))
+            await r.menu.settle()
+            #expect(r.shown.count == 1, "\(route)")
+            #expect(r.app.route == .results, "\(route)")
+            #expect(r.app.detailItemID == id, "\(route)")
+            // The "and n more" line and the sign-in line get there too.
+            r.app.route = route
+            r.menu.open(MenuItem(id: "more", title: "", action: .list))
+            await r.menu.settle()
+            #expect(r.app.route == .results && r.app.detailItemID == nil, "\(route)")
+            r.app.route = route
+            r.menu.open(MenuItem(id: "sign-in", title: "", action: .settings))
+            await r.menu.settle()
+            #expect(r.app.route == .results && r.app.settingsShowing, "\(route)")
+        }
+    }
+
+    @Test func opening_an_item_with_no_saved_scan_rescans_and_leaves_the_window_if_nothing_comes() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held("skill:shared:notes", "notes")])
+        await r.menu.reload()
+        r.app.route = .welcome
+        r.runner.inventoryResult = .failure(.launchFailed("no"))
+        r.menu.open(try #require(r.menu.items.first))
+        await r.menu.settle()
+        #expect(r.runner.calls.contains(.inventory))
+        #expect(r.app.saved == nil && r.app.route == .welcome)
+        #expect(r.shown.count == 1)
+    }
+
+    @Test func opening_an_item_never_interrupts_a_running_enable_sign_in() async throws {
+        let r = try Rig(status: "status-none.json", scan: true)
+        defer { cleanUp(r.folder) }
+        let handle = BlockingSignIn()
+        r.handover.signInHandle = { handle }
+        await r.app.start()
+        r.app.openEnable()
+        let enable = try #require(r.app.enable)
+        let run = Task { await enable.signIn() }
+        for _ in 0..<500 where !enable.isRunning { await Task.yield() }
+        #expect(enable.isRunning)
+        r.menu.open(MenuItem(id: "more", title: "", action: .list))
+        r.menu.open(MenuItem(id: "skill:shared:x", title: "", action: .tool("skill:shared:x")))
+        await r.menu.settle()
+        #expect(r.shown.count == 2, "the window still comes to the front")
+        #expect(r.app.route == .enableSync && r.app.enable === enable && enable.isRunning)
+        #expect(r.app.detailItemID == nil)
+        handle.cancel()
+        await run.value
+    }
+
     @Test func opening_an_item_not_in_the_scan_rescans_first() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }

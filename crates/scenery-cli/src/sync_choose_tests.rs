@@ -666,6 +666,67 @@ fn restore_after_turn_off(edited: bool) {
     }
 }
 
+/// An own skill that came from auto-manage (no `choose`, no `local_items` row
+/// before the turn-off), turned off, then the full `uninstall` order: free
+/// restore, journal replay, sweep. It must end at its ORIGINAL pre-Scenery
+/// path with its original bytes and leave nothing behind.
+#[test]
+fn uninstall_returns_a_turned_off_auto_managed_skill_to_its_original_path() {
+    let f = fx(true);
+    let original_dir = skill(home(&f), ".claude/skills", "notes", "auto managed");
+    let original = tree(&original_dir);
+    simulate_tick(&f, &original_dir, false);
+    let canonical = home(&f).join(".agents/skills/notes");
+    mark_own(&f, &canonical);
+    let rows: i64 = db(&f)
+        .query_row("SELECT COUNT(*) FROM local_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no row before the turn-off");
+    let state = AppState::bootstrap_in(f.env.status.root.clone()).unwrap();
+    let off = scenery_daemon::managed_paths::local::disable_own_skill(
+        &state,
+        home(&f),
+        "skill:shared:notes",
+    );
+    assert_eq!(off.result, LocalOutcome::Disabled, "{}", off.message);
+    assert!(!canonical.exists());
+
+    let free = scenery_daemon::managed_paths::local::restore_all(&state, home(&f));
+    assert!(
+        free.results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        free.results
+    );
+    let report_dir = home(&f).join("report");
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut report, &report_dir);
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        tree(&original_dir),
+        original,
+        "original path, original bytes"
+    );
+    assert!(!fs::symlink_metadata(&original_dir)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(names(&home(&f).join(".claude/skills")), vec!["notes"]);
+    let shared_root = home(&f).join(".agents/skills");
+    assert!(
+        !shared_root.exists() || names(&shared_root).is_empty(),
+        "no stray copy in the shared folder"
+    );
+    assert!(
+        !f.env.status.root.join("disabled").exists()
+            || names(f.env.status.root.join("disabled").as_std_path()).is_empty(),
+        "nothing left in <data>/disabled"
+    );
+    assert!(!report_dir.join("edited").exists());
+}
+
 #[test]
 fn restore_returns_a_turned_off_skill() {
     restore_after_turn_off(false);

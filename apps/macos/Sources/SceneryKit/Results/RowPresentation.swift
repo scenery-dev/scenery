@@ -164,6 +164,8 @@ public enum RowPresenter {
         if actions.contains(.manage) { return .manage }
         if actions.contains(.turnOn) { return .enable }
         // Teams mode: a row with a known sync state shows it (Task 9 adds the actions).
+        // A plugin the user turned off reads "Off" (gray) in place of the sync chip.
+        if sync != nil, [Copy.text(.stateOff), Copy.text(.stateOffInClient)].contains(text) { return .label(text, .gray) }
         if let chip = TeamsStatePresenter.chip(sync) { return .label(chip.text, chip.tone) }
         if actions.contains(.turnOff) { return .disable }
         if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
@@ -226,7 +228,13 @@ public enum RowPresenter {
         if item.protected { return Copy.text(.stateProtected) }
         if isTeamsFeature(item, teamsMode: teamsMode) { return Copy.text(.stateTeamsFeature) }
         // Teams mode: the state is the sync state, or nothing (no sync state, or the runner could not read it).
-        if teamsMode { return TeamsStatePresenter.chip(sync)?.text ?? "" }
+        if teamsMode {
+            // A plugin the user turned off says so; a plugin that is on keeps the sync chip.
+            if item.kind == .plugin, item.enabled == false {
+                return Copy.text(item.state == .disabled ? .stateOff : .stateOffInClient)
+            }
+            return TeamsStatePresenter.chip(sync)?.text ?? ""
+        }
         switch item.kind {
         case .skill:
             switch item.state {

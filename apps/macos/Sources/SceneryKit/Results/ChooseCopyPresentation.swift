@@ -48,7 +48,7 @@ public struct ChooseCopyPresentation: Equatable {
     /// More than one copy would be set aside (three or more differ).
     public var hasSeveralOthers: Bool { copies.count > 2 }
 
-    /// Read-only, for display: the newest modification date among the regular files in the copy's tree. A copy that
+    /// Read-only, for display: the newest modification date among the regular files in the copy's tree, hidden files and folders left out. A copy that
     /// is a link reports its target's files; links inside the tree are not followed; the walk stops after `limit`
     /// entries and uses the newest seen so far. Nil when nothing readable is there.
     public static func diskModified(_ url: URL, limit: Int = 2_000) -> Date? {
@@ -61,11 +61,17 @@ public struct ChooseCopyPresentation: Equatable {
         }
         if let own = date(root) { return own }
         guard let walker = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true })
+            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles], errorHandler: { _, _ in true })
         else { return nil }
         var newest: Date?
         var seen = 0
         for case let entry as URL in walker {
+            // Scenery's sidecar, `.DS_Store` and `.git` are not the user's edits: skip any name starting with a dot
+            // (`.skipsHiddenFiles` also honours the hidden flag, the name check does not depend on it).
+            if entry.lastPathComponent.hasPrefix(".") {
+                walker.skipDescendants()
+                continue
+            }
             seen += 1
             if seen > limit { break }
             if let d = date(entry), newest.map({ d > $0 }) ?? true { newest = d }

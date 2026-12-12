@@ -172,7 +172,7 @@ extension AppModel {
     /// Sign out needs the runner's own server: without it `auth logout` would
     /// fall back to the production default and could sign out of the wrong one.
     private var canSignOut: Bool {
-        runnerSection?.signOutVisible == true && status?.registry?.isEmpty == false
+        runnerSection?.signOutVisible == true && AppConfig.validRegistry(status?.registry) != nil
     }
 
     public func cancelSignOut() { presentations.dismiss(.signOutConfirm) }

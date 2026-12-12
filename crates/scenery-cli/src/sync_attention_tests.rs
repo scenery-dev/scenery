@@ -186,6 +186,33 @@ fn attention_lists_only_what_needs_the_user() {
 }
 
 #[test]
+fn a_plugin_turned_off_is_not_listed() {
+    let f = fx();
+    let _home = home_guard(&f);
+    let c = db(&f);
+    local(
+        &c,
+        "plugin:claude-code:p@m",
+        "plugin",
+        "off",
+        Some(r#"true"#),
+    );
+    local(
+        &c,
+        "plugin:shared:q@scn-o-r",
+        "market_plugin",
+        "disabled",
+        None,
+    );
+    local(&c, "skill:shared:checked", "skill", "disabled", None);
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    assert_eq!(
+        pairs(&r),
+        vec![("skill:shared:checked".to_string(), "turned_off")]
+    );
+}
+
+#[test]
 fn attention_reports_sign_in_and_last_sync_like_status() {
     let f = fx();
     let c = db(&f);

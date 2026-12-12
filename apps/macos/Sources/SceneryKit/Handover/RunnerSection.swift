@@ -36,12 +36,15 @@ public struct RunnerSectionPresentation: Equatable {
     /// The sign-in cannot be read and the runner's server is not known (or not a Scenery one): one line saying
     /// why there is no "Sign in again". Nil otherwise.
     public let signInAgainNote: String?
+    /// Sign out is offered but the runner's server is not known (or not a Scenery one), so it cannot run:
+    /// one line saying why. Nil otherwise.
+    public let signOutNote: String?
 
     /// Sync is on but the runner's status could not be read: a notice and Refresh only.
     public static var unknown: RunnerSectionPresentation {
         RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
                                   brewRestartCommand: nil, signOutVisible: false, checkVisible: false,
-                                  signInAgainVisible: false, signInAgainNote: nil)
+                                  signInAgainVisible: false, signInAgainNote: nil, signOutNote: nil)
     }
 
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
@@ -67,6 +70,8 @@ public struct RunnerSectionPresentation: Equatable {
         if s.detailsKnown, let n = toolErrors, n > 0 {
             rows.append(RunnerRow(label: Copy.text(.runnerRowToolErrors), value: String(n)))
         }
+        let signOutVisible = s.detailsKnown && (s.signedIn || s.signInUnreadable) && appInstalledAgent
+            && s.installKind == .userAgent
         let cannotRead = s.detailsKnown && (s.signIn == .unreadable || s.signIn == .missing)
         return RunnerSectionPresentation(
             rows: rows,
@@ -74,12 +79,14 @@ public struct RunnerSectionPresentation: Equatable {
             restartVisible: s.installKind == .userAgent || s.installKind == .pkg,
             brewRestartCommand: s.installKind == .brew ? Copy.text(.runnerBrewRestartCommand) : nil,
             // Still on Teams while its sign-in cannot be read: `auth logout` completes over an unreadable one.
-            signOutVisible: s.detailsKnown && (s.signedIn || s.signInUnreadable) && appInstalledAgent
-                && s.installKind == .userAgent,
+            signOutVisible: signOutVisible,
             checkVisible: true,
             signInAgainVisible: cannotRead && AppConfig.validRegistry(s.registry) != nil,
             signInAgainNote: cannotRead && AppConfig.validRegistry(s.registry) == nil
-                ? Copy.text(.runnerSignInAgainNoServer) : nil)
+                ? Copy.text(.runnerSignInAgainNoServer) : nil,
+            // The same rule as `AppModel.canSignOut`; the view shows "Sign in again"'s note first when both apply.
+            signOutNote: signOutVisible && AppConfig.validRegistry(s.registry) == nil
+                ? Copy.text(.runnerSignOutNoServer) : nil)
     }
 
     private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {

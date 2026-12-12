@@ -200,8 +200,7 @@ pub fn collect_with_sync(
     });
     // A database that did not open (or whose tables cannot be read right now)
     // is "unavailable": no item gets a state it might not have.
-    let sync_unavailable = with_sync && !(db_opened && sync_view::tables_readable(&conn));
-    let mut sync_unavailable = sync_unavailable;
+    let mut sync_unavailable = with_sync && !(db_opened && sync_view::tables_readable(&conn));
     if with_sync && !sync_unavailable {
         // One read transaction (one snapshot for every item). Any error drops
         // every item's `sync`: a partial or guessed answer is never shown.

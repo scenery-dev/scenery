@@ -44,9 +44,9 @@ public enum CopyKey: String, CaseIterable {
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
     case chooseCopyTitle, chooseCopyBody, chooseCopyKeep, chooseCopyKeepLabel, chooseCopyRevealLabel
     case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath, chooseCopyBodyMany, chooseCopyKeptMany
-    case chooseCopyKeptManyCount, chooseCopyRunnerStopped
+    case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
-    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
+    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
     case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarMore, menuBarSyncNow, menuBarOpenScenery, menuBarItem
@@ -312,6 +312,7 @@ public enum Copy {
         case .chooseCopyKept: return "Kept the %@ copy of %@. The other copy is in your backups (%@). Restore original setup puts it back."
         case .chooseCopyBodyMany: return "The other copies are moved to your backups. Restore original setup puts them back."
         case .chooseCopyKeptMany: return "Kept the %@ copy of %@. The other copies are in your backups (%@). Restore original setup puts them back."
+        case .chooseCopyKeptManyNoPath: return "Kept the %@ copy of %@. The other copies are in your backups. Restore original setup puts them back."
         case .chooseCopyKeptManyCount: return "Kept the %@ copy of %@. The other copies are in your backups (%d folders). Restore original setup puts them back."
         case .chooseCopyRunnerStopped: return "The runner isn't running, so this finishes when it starts."
         case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
@@ -324,6 +325,8 @@ public enum Copy {
         case .opensInBrowser: return "Opens in your browser"
         case .runnerSignInAgainNoServer:
             return "Scenery can't read which server this Mac signs in to, so it can't sign in again. Refresh to try again."
+        case .runnerSignOutNoServer:
+            return "Scenery can't sign out because it doesn't recognize the server this Mac is signed in to. Refresh to try again."
         case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."
         case .holdFixChoose: return "Choose the copy to keep."
         case .holdFixSecret: return "Remove the secret from the skill, then refresh."

@@ -308,10 +308,14 @@ public final class MenuBarModel: ObservableObject {
         }
         // The latest click wins and fires when the model is idle, wherever the run left the window.
         guard isCurrent(id) else { return }
+        // A running Enable sign-in is never interrupted: the window is shown and that is all.
+        if app.enable?.isRunning == true { return }
         switch item.action {
         case .settings:
+            app.showResultsForMenuBar()
             app.showSettings()
         case .list:
+            guard app.showResultsForMenuBar() else { return }
             app.selectSidebar(.category(.all))
         case .tool(let toolID):
             if !app.scanListsItem(toolID) {
@@ -320,7 +324,11 @@ public final class MenuBarModel: ObservableObject {
                 await Task { await app.scan() }.value
                 // A newer click came while the rescan ran: it, not this one, decides the page.
                 guard isCurrent(id) else { return }
+                // An Enable sign-in may have started meanwhile.
+                if app.enable?.isRunning == true { return }
             }
+            // Nothing saved even after a rescan: the window stays where it is.
+            guard app.showResultsForMenuBar() else { return }
             if app.scanListsItem(toolID) {
                 app.reviewTool(toolID)
             } else {

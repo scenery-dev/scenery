@@ -131,6 +131,23 @@ struct ChooseCopyTests {
         #expect(Copy.text(.chooseCopyBodyMany) == "The other copies are moved to your backups. Restore original setup puts them back.")
     }
 
+    @Test func three_copies_with_no_backup_path_say_so_without_empty_brackets() async throws {
+        for aside: [String]? in [[], nil] {
+            let folder = tempFolder(); defer { cleanUp(folder) }
+            let f = try fake(nil)
+            f.chooseCopyResult = .success(LocalCommandResult(report: LocalReport(
+                schema: 1, command: "sync_choose", presence: .fullRunner, results: [
+                    LocalItemResult(id: "skill:shared:notes", result: .kept, message: "", candidates: []),
+                    LocalItemResult(id: "skill:claude-code:notes", result: .setAside, message: "", candidates: []),
+                    LocalItemResult(id: "skill:cursor:notes", result: .setAside, message: "", candidates: [])],
+                setAside: aside), exitCode: 0))
+            let m = try await model(folder, f, extraCopy: true)
+            m.requestChooseCopy(pair + ["skill:cursor:notes"])
+            await m.keepCopy("skill:shared:notes")
+            #expect(m.actionMessage == "Kept the Shared copy of notes. The other copies are in your backups. Restore original setup puts them back.")
+        }
+    }
+
     @Test func more_than_three_backups_are_counted_not_listed() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try fake(nil)
@@ -199,6 +216,20 @@ struct ChooseCopyTests {
         try FileManager.default.setAttributes([.modificationDate: new.addingTimeInterval(500)], ofItemAtPath: d.path)
         #expect(ChooseCopyPresentation.diskModified(d) == mid)
         // Editing SKILL.md moves the date.
+        try write(d.appendingPathComponent("SKILL.md"), new)
+        #expect(ChooseCopyPresentation.diskModified(d) == new)
+    }
+
+    @Test func hidden_files_and_folders_do_not_move_the_date() throws {
+        let d = try tree(); defer { try? FileManager.default.removeItem(at: d) }
+        let old = Date(timeIntervalSince1970: 1_000_000_000), new = Date(timeIntervalSince1970: 1_700_000_000)
+        try write(d.appendingPathComponent("SKILL.md"), old)
+        try write(d.appendingPathComponent(".DS_Store"), new)
+        try write(d.appendingPathComponent(".scenery-managed.json"), new)
+        try FileManager.default.createDirectory(at: d.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try write(d.appendingPathComponent(".git/HEAD"), new)
+        try write(d.appendingPathComponent("sub/.DS_Store"), new)
+        #expect(ChooseCopyPresentation.diskModified(d) == old)
         try write(d.appendingPathComponent("SKILL.md"), new)
         #expect(ChooseCopyPresentation.diskModified(d) == new)
     }

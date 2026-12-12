@@ -275,6 +275,7 @@ enum SnapshotRenderer {
             if signInWaitsForever { return Waiting() }
             throw RunnerError.launchFailed("snapshot")
         }
+        func signIn(registry: URL) throws -> SignInHandle { try signIn() }
         func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
             AgentRemoval(schema: 1, removed: false, presence: .none, message: "")
         }

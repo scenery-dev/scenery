@@ -20,6 +20,16 @@ import Testing
         #expect(AppConfig.registry(override: "") == AppConfig.defaultRegistry)
     }
 
+    @Test func lookalike_hosts_are_rejected() {
+        for bad in ["https://evilscenery.dev", "https://scenery.dev@evil.com", "https://scenery.dev:8443",
+                    "https://dev.scenery.dev/path", "https://dev.scenery.dev/?x=1", "https://dev.scenery.dev#f",
+                    "https://scenery.dev.evil.com", "https://dev.scenery.dev@evil.com"] {
+            #expect(AppConfig.validRegistry(bad) == nil, "\(bad)")
+            #expect(AppConfig.registry(override: bad) == AppConfig.defaultRegistry, "\(bad)")
+        }
+        #expect(AppConfig.validRegistry("https://dev.scenery.dev/")?.absoluteString == "https://dev.scenery.dev")
+    }
+
     @Test func defaults_key_is_read() {
         // In-memory registration domain: nothing is written to disk.
         let d = UserDefaults.standard

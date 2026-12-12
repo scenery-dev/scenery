@@ -273,6 +273,32 @@ struct RunnerControlsModelTests {
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
     }
 
+    @Test func sign_out_is_not_runnable_without_a_valid_runner_registry() async throws {
+        let base = try Fixtures.status("status-user-agent-signed-in.json")
+        func with(_ registry: String?) -> RunnerStatus {
+            RunnerStatus(schema: 1, presence: base.presence, signedIn: base.signedIn, user: base.user, org: base.org,
+                         registry: registry, daemonRunning: base.daemonRunning, installKind: base.installKind,
+                         mdmManaged: false, managed: base.managed, lastSync: base.lastSync, backupLocation: nil,
+                         daemonVersion: base.daemonVersion, signIn: base.signIn)
+        }
+        for registry in ["https://evil.example.com", "http://dev.scenery.dev", "https://scenery.dev.evil.com"] as [String?] {
+            let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+            defer { cleanUp(r.folder) }
+            r.handover.statusResult = .success(with(registry))
+            await r.model.start()
+            #expect(r.model.runnerSection?.signOutVisible == true)
+            #expect(r.model.runnerSection?.signOutNote == Copy.text(.runnerSignOutNoServer), "\(String(describing: registry))")
+            r.model.requestSignOut()
+            #expect(r.model.presentations.current?.presentation != .signOutConfirm)
+            await r.model.signOut()
+            #expect(!r.runner.calls.contains { if case .signOut = $0 { return true } else { return false } })
+        }
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        await r.model.start()
+        #expect(r.model.runnerSection?.signOutNote == nil)
+    }
+
     @Test func sign_out_confirmation_says_the_runner_is_removed() async throws {
         let mine = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(mine.folder) }

@@ -18,9 +18,10 @@
 //! ```
 //!
 //! `items` holds only `held`, `failed`, `blocked`, `rejected` and `turned_off`
-//! whose off was not the user's own (a `local_items` row whose `prev_value`
-//! JSON has `"by":"user"`; a missing key counts as not the user's, so it is
-//! listed). A row whose inventory id cannot be worked out from the database
+//! for skills whose off was not the user's own (a `local_items` row whose
+//! `prev_value` JSON has `"by":"user"`; a missing key counts as not the
+//! user's, so it is listed). A plugin that is off is never listed: in Teams
+//! mode nothing turns a plugin off on its own, so it is the user's choice. A row whose inventory id cannot be worked out from the database
 //! alone (a skill path with no folder, an MCP slug that names no client) is
 //! left out and counted in `skipped` (present only when above 0). Exit 0, or 1
 //! with plain words on stderr when `state.db` is missing, locked or unreadable.
@@ -156,44 +157,29 @@ fn rows<T>(
     }
 }
 
-/// True when a `local_items` row for this item that is turned off records
+/// True when a `local_items` skill row that is turned off records
 /// `"by":"user"` in its `prev_value`. A missing key, or a value that is not
 /// JSON, is not the user's.
-fn off_by_user(conn: &Connection, kind: &str, slug: &str) -> rusqlite::Result<bool> {
-    let name = if kind == "plugin" {
-        slug.split('@').next().unwrap_or(slug)
-    } else {
-        slug
-    };
-    let kinds: &[&str] = if kind == "plugin" {
-        &["plugin", "market_plugin"]
-    } else {
-        &["skill"]
-    };
-    for k in kinds {
-        let prevs: Vec<Option<String>> = match conn
-            .prepare(
-                "SELECT prev_value FROM local_items \
-                 WHERE kind = ?1 AND (slug = ?2 OR slug = ?3) AND state IN ('disabled', 'off')",
-            )
-            .and_then(|mut st| {
-                st.query_map([k, slug, name], |r| r.get::<_, Option<String>>(0))?
-                    .collect()
-            }) {
-            Ok(v) => v,
-            Err(e) if e.to_string().contains("no such table") => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        if prevs.into_iter().flatten().any(|p| {
-            serde_json::from_str::<serde_json::Value>(&p)
-                .ok()
-                .and_then(|v| v.get("by").and_then(|b| b.as_str()).map(|b| b == "user"))
-                .unwrap_or(false)
+fn off_by_user(conn: &Connection, slug: &str) -> rusqlite::Result<bool> {
+    let prevs: Vec<Option<String>> = match conn
+        .prepare(
+            "SELECT prev_value FROM local_items \
+             WHERE kind = 'skill' AND slug = ?1 AND state IN ('disabled', 'off')",
+        )
+        .and_then(|mut st| {
+            st.query_map([slug], |r| r.get::<_, Option<String>>(0))?
+                .collect()
         }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        Ok(v) => v,
+        Err(e) if e.to_string().contains("no such table") => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(prevs.into_iter().flatten().any(|p| {
+        serde_json::from_str::<serde_json::Value>(&p)
+            .ok()
+            .and_then(|v| v.get("by").and_then(|b| b.as_str()).map(|b| b == "user"))
+            .unwrap_or(false)
+    }))
 }
 
 /// Reads everything from `conn` (the caller keeps one read transaction open).
@@ -272,38 +258,22 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
         }
     }
 
-    // Items Scenery turned off. The row's id is the inventory id.
-    for (id, kind, slug) in rows(
+    // Skills turned off. The row's id is the inventory id. A plugin turned off
+    // is never listed: in Teams mode nothing turns a plugin off on its own, so
+    // every one is the user's own choice.
+    for (id, slug) in rows(
         conn,
-        "SELECT id, kind, slug FROM local_items \
-         WHERE kind IN ('skill', 'plugin', 'market_plugin') AND state IN ('disabled', 'off') \
-         ORDER BY id",
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        },
+        "SELECT id, slug FROM local_items \
+         WHERE kind = 'skill' AND state IN ('disabled', 'off') ORDER BY id",
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     )? {
-        if kind == "skill" {
-            cands.push(Candidate {
-                id,
-                kind: "skill",
-                name: slug.clone(),
-                slug,
-                path: PathBuf::new(),
-            });
-        } else {
-            let key = id.splitn(3, ':').nth(2).unwrap_or(&slug).to_string();
-            cands.push(Candidate {
-                id,
-                kind: "plugin",
-                name: key.split('@').next().unwrap_or(&key).to_string(),
-                slug: key,
-                path: PathBuf::new(),
-            });
-        }
+        cands.push(Candidate {
+            id,
+            kind: "skill",
+            name: slug.clone(),
+            slug,
+            path: PathBuf::new(),
+        });
     }
 
     let mut found: BTreeMap<String, AttentionItem> = BTreeMap::new();
@@ -315,8 +285,11 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
         if !NEEDS_THE_USER.contains(&view.state) {
             continue;
         }
-        if view.state == "turned_off" && off_by_user(conn, c.kind, &c.slug)? {
-            continue;
+        if view.state == "turned_off" {
+            // A plugin that is off is never something that needs the user.
+            if c.kind != "skill" || off_by_user(conn, &c.slug)? {
+                continue;
+            }
         }
         found.insert(
             c.id.clone(),

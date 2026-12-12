@@ -33,7 +33,7 @@ struct RunnerSectionView: View {
                         Text(command).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
                     }
                 }
-                if let note = section.signInAgainNote {
+                if let note = section.signInAgainNote ?? section.signOutNote {
                     Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -113,7 +113,7 @@ struct RunnerSectionView: View {
                 Spacer(minLength: 12)
                 Button(Copy.text(.runnerSignOut)) { model.requestSignOut() }
                     .buttonStyle(ScnButtonStyle(.danger, size: .sm))
-                    .disabled(busy)
+                    .disabled(busy || section.signOutNote != nil)
             }
         }
         .lineLimit(1)

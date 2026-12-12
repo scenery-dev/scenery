@@ -162,3 +162,27 @@ struct TeamsStatePresenterTests {
         #expect(DetailPresenter.make(item, managementAllowed: false, teamsMode: true).holdLines.isEmpty)
     }
 }
+
+struct PluginOffInTeamsTests {
+    private func plugin(enabled: Bool?, state: ItemState) -> InventoryItem {
+        let base = makeItem(kind: .plugin, client: "claude-code", name: "p", state: state)
+        return InventoryItem(id: base.id, kind: .plugin, client: "claude-code", name: "p", path: base.path,
+                             contentHash: nil, state: state, enabled: enabled, marketplace: "m",
+                             protected: false, paidOnly: false, check: base.check,
+                             sync: ItemSync(state: .tracked, reason: nil, own: false))
+    }
+
+    @Test func a_plugin_turned_off_reads_off_in_teams_mode() {
+        let off = RowPresenter.make(plugin(enabled: false, state: .disabled), managementAllowed: false, teamsMode: true)
+        #expect(off.stateText == "disabled")
+        // Scenery turned it off: Enable stays the state button, as in free mode.
+        #expect(off.stateControl == .enable)
+        let offInClient = RowPresenter.make(plugin(enabled: false, state: .unmanaged), managementAllowed: false,
+                                            teamsMode: true)
+        #expect(offInClient.stateText == "disabled in Claude Code")
+        #expect(offInClient.stateControl == .label("disabled in Claude Code", .gray))
+        let on = RowPresenter.make(plugin(enabled: true, state: .unmanaged), managementAllowed: false, teamsMode: true)
+        #expect(on.stateText == "Seen on this Mac")
+        #expect(on.stateControl == .label("Seen on this Mac", .gray))
+    }
+}

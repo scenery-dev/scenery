@@ -22,10 +22,6 @@ public protocol HandoverClient: RunnerStatusSource {
     func fullUninstall() async throws -> CommandOutput
 }
 
-extension HandoverClient {
-    public func signIn(registry: URL) throws -> SignInHandle { try signIn() }
-}
-
 enum HandoverTimeouts {
     static let status: TimeInterval = 30
     static let installAgent: TimeInterval = 120

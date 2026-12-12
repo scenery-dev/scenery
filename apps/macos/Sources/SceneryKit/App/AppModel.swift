@@ -924,6 +924,24 @@ public final class AppModel: ObservableObject {
         saved?.snapshot.inventory.items.contains { $0.id == id } == true
     }
 
+    /// The menu bar item's click: puts the window on the results list when a saved scan exists (from Welcome, the
+    /// Enable screen or a restore report, which have no list to select in). False when it cannot: no saved scan, or
+    /// an Enable sign-in is running (that screen is never left from here).
+    @discardableResult
+    func showResultsForMenuBar() -> Bool {
+        if enable?.isRunning == true { return false }
+        switch route {
+        case .welcome, .enableSync, .restoreReport:
+            guard saved != nil else { return false }
+            if route == .enableSync { enable = nil }
+            settingsShowing = false
+            route = .results
+        case .status, .results, .settings:
+            break
+        }
+        return true
+    }
+
     /// Settings (the Runner section), from the menu bar item's sign-in line.
     public func showSettings() { selectSidebar(.settings) }
 
@@ -1328,6 +1346,8 @@ public final class AppModel: ObservableObject {
         if !sheet.hasSeveralOthers {
             text = paths.first.map { Copy.format(.chooseCopyKept, kept.client, sheet.name, $0) }
                 ?? Copy.format(.chooseCopyKeptNoPath, kept.client, sheet.name)
+        } else if paths.isEmpty {
+            text = Copy.format(.chooseCopyKeptManyNoPath, kept.client, sheet.name)
         } else if paths.count > 3 {
             text = Copy.format(.chooseCopyKeptManyCount, kept.client, sheet.name, paths.count)
         } else {
