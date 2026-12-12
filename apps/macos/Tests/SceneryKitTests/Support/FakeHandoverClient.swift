@@ -20,6 +20,16 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
     /// `status()` waits this long first (nanoseconds).
     var statusDelay: UInt64 = 0
     private var removedAgent = false
+    private var registries: [URL] = []
+    /// Hands `signIn` a handle of the test's own (one that blocks until cancelled, say).
+    var signInHandle: (@Sendable () -> SignInHandle)?
+
+    /// The server each `signIn(registry:)` was asked for.
+    var signInRegistries: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return registries
+    }
 
     init(status: Result<RunnerStatus, RunnerError>) {
         statusResult = status
@@ -52,9 +62,17 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
 
     func signIn() throws -> SignInHandle {
         record(.signIn)
+        if let make = signInHandle { return make() }
         let code = signInExit
         if code == 0 { signedIn = true }
         return FixedSignIn(code: code)
+    }
+
+    func signIn(registry: URL) throws -> SignInHandle {
+        lock.lock()
+        registries.append(registry)
+        lock.unlock()
+        return try signIn()
     }
 
     func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
@@ -66,6 +84,35 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
     func fullUninstall() async throws -> CommandOutput {
         record(.fullUninstall)
         return try uninstallResult.get()
+    }
+}
+
+/// A sign-in that waits until it is cancelled, then reports SIGTERM.
+final class BlockingSignIn: SignInHandle, @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var cancels = 0
+    var cancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancels
+    }
+
+    func wait() async -> Int32 {
+        while true {
+            lock.lock()
+            let done = cancelled
+            lock.unlock()
+            if done { return 15 }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        cancels += 1
+        lock.unlock()
     }
 }
 

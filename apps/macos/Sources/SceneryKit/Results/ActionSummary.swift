@@ -51,7 +51,9 @@ public struct ActionSummary: Equatable {
 }
 
 public enum ActionSummarizer {
-    public static func summarize(_ r: LocalCommandResult) -> ActionSummary {
+    /// `teamsMode`: a refused Turn on or off then shows the runner's own words; elsewhere the "managed through
+    /// sync" line stays.
+    public static func summarize(_ r: LocalCommandResult, teamsMode: Bool = false) -> ActionSummary {
         var succeeded: [String] = []
         var groups: [ConflictGroup] = []
         var changed: [String] = []
@@ -86,7 +88,7 @@ public enum ActionSummarizer {
             case .refused:
                 // Only a full runner means "managed through sync"; an
                 // item-level refusal (e.g. already managed) keeps its message.
-                if r.report.presence == .fullRunner && !Self.saysWhy(r.report.command, item.message) {
+                if r.report.presence == .fullRunner && !(teamsMode && Self.saysWhy(r.report.command, item.message)) {
                     refused = true
                 } else {
                     notices.append(ItemNotice(id: item.id, text: item.message))

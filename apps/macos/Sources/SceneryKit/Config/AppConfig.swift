@@ -15,7 +15,11 @@ public enum AppConfig {
     /// Only an https origin on `scenery.dev` or a subdomain of it: no
     /// user info, port, query or fragment, and no path beyond "/".
     /// Anything else is production.
-    public static func registry(override: String?) -> URL {
+    public static func registry(override: String?) -> URL { validRegistry(override) ?? defaultRegistry }
+
+    /// The override as a registry origin, or nil when it is not one (no fallback). Used where signing in
+    /// to the wrong server would be worse than doing nothing.
+    public static func validRegistry(_ override: String?) -> URL? {
         guard let override,
               let parts = URLComponents(string: override.trimmingCharacters(in: .whitespacesAndNewlines)),
               parts.scheme == "https", let host = parts.host?.lowercased(),
@@ -25,7 +29,7 @@ public enum AppConfig {
               parts.user == nil, parts.password == nil, parts.port == nil,
               parts.query == nil, parts.fragment == nil, parts.path.isEmpty || parts.path == "/",
               let url = URL(string: "https://\(host)")
-        else { return defaultRegistry }
+        else { return nil }
         return url
     }
 

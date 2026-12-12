@@ -33,6 +33,10 @@ struct RunnerSectionView: View {
                         Text(command).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
                     }
                 }
+                if let note = section.signInAgainNote {
+                    Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let message = model.runnerMessage {
                     Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +81,12 @@ struct RunnerSectionView: View {
     private func buttons(_ section: RunnerSectionPresentation) -> some View {
         let busy = model.isBusy
         return HStack(spacing: 8) {
-            if section.signInAgainVisible {
+            if model.signInAgainRunning {
+                // The browser sign-in is open: the way out, as on the Enable screen.
+                Button(Copy.text(.cancel)) { model.cancelSignInAgain() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    .accessibilityLabel(Copy.text(.cancel))
+            } else if section.signInAgainVisible {
                 Button(Copy.text(.runnerSignInAgain)) { Task { await model.signInAgain() } }
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))
                     .disabled(busy)

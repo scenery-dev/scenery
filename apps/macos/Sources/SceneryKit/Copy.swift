@@ -43,7 +43,7 @@ public enum CopyKey: String, CaseIterable {
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
-    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed
+    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
@@ -303,6 +303,9 @@ public enum Copy {
         case .portalLinkRequestMcp: return "Request an MCP server"
         case .runnerSignInAgain: return "Sign in again"
         case .runnerSigningInAgain: return "Signing in\u{2026}"
+        case .opensInBrowser: return "Opens in your browser"
+        case .runnerSignInAgainNoServer:
+            return "Scenery can't read which server this Mac signs in to, so it can't sign in again. Refresh to try again."
         case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."
         case .holdFixChoose: return "Choose the copy to keep."
         case .holdFixSecret: return "Remove the secret from the skill, then refresh."

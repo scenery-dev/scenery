@@ -214,12 +214,8 @@ struct ItemDetailView<Banners: View>: View {
         let remove = detail.moreActions.contains(.remove)
         let update = detail.actions.contains(.update)
         let finish = detail.actions.contains(.finishInstall)
-        // Teams mode: the state is a label, so Turn off (own skills) is a button here; the choice between a held
-        // pair's copies and the portal page sit beside it.
-        let choose = detail.actions.contains(.chooseCopy)
-        let turnOff = detail.moreActions.contains(.turnOff)
-        let portal = detail.actions.contains(.openInPortal)
-        if share || remove || update || finish || choose || turnOff || portal {
+        let teams = TeamsActionButtons.Offered(detail)
+        if share || remove || update || finish || teams.any {
             HStack(spacing: 12) {
                 // Both open the plugin's card with a fresh plan; nothing runs until its button is used.
                 if update {
@@ -230,18 +226,7 @@ struct ItemDetailView<Banners: View>: View {
                     Button(RowActionTitle.text(.finishInstall)) { onAction(.finishInstall) }
                         .buttonStyle(ScnButtonStyle(update ? .secondary : .primary))
                 }
-                if choose {
-                    Button(RowActionTitle.text(.chooseCopy)) { onAction(.chooseCopy) }
-                        .buttonStyle(ScnButtonStyle(.primary))
-                }
-                if turnOff {
-                    Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                }
-                if portal {
-                    Button(RowActionTitle.text(.openInPortal)) { onAction(.openInPortal) }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                }
+                TeamsActionButtons(offered: teams, onAction: onAction)
                 if share {
                     Button(RowActionTitle.text(.shareWithTeam)) { onAction(.shareWithTeam) }
                         .buttonStyle(ScnButtonStyle(.secondary))
@@ -256,6 +241,38 @@ struct ItemDetailView<Banners: View>: View {
     }
 }
 
+
+/// Teams mode: the state is a label, so Turn off (own skills) is a button here; the choice between a held
+/// pair's copies and the portal page sit beside it.
+struct TeamsActionButtons: View {
+    struct Offered {
+        let choose, turnOff, portal: Bool
+        init(_ detail: DetailPresentation) {
+            choose = detail.actions.contains(.chooseCopy)
+            turnOff = detail.moreActions.contains(.turnOff)
+            portal = detail.actions.contains(.openInPortal)
+        }
+        var any: Bool { choose || turnOff || portal }
+    }
+
+    let offered: Offered
+    let onAction: (RowAction) -> Void
+
+    var body: some View {
+        if offered.choose {
+            Button(RowActionTitle.text(.chooseCopy)) { onAction(.chooseCopy) }
+                .buttonStyle(ScnButtonStyle(.primary))
+        }
+        if offered.turnOff {
+            Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }
+                .buttonStyle(ScnButtonStyle(.secondary))
+        }
+        if offered.portal {
+            Button(RowActionTitle.text(.openInPortal)) { onAction(.openInPortal) }
+                .buttonStyle(ScnButtonStyle(.secondary))
+        }
+    }
+}
 
 /// One labelled line of a detail page's card: the micro label, then the content.
 struct DetailFieldRow<Content: View>: View {

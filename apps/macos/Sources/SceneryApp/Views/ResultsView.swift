@@ -149,7 +149,7 @@ struct ResultsView: View {
         }
         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
         .accessibilityLabel(Copy.text(title))
-        .accessibilityHint(Copy.text(.openInPortal))
+        .accessibilityHint(Copy.text(.opensInBrowser))
     }
 
     private var footer: some View {

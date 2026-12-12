@@ -33,12 +33,15 @@ public struct RunnerSectionPresentation: Equatable {
     /// The runner cannot read its sign-in (unreadable or missing): "Sign in again" signs in once more,
     /// with the agent left as it is. Not for a locked keychain (unlocking the Mac fixes that).
     public let signInAgainVisible: Bool
+    /// The sign-in cannot be read and the runner's server is not known (or not a Scenery one): one line saying
+    /// why there is no "Sign in again". Nil otherwise.
+    public let signInAgainNote: String?
 
     /// Sync is on but the runner's status could not be read: a notice and Refresh only.
     public static var unknown: RunnerSectionPresentation {
         RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
                                   brewRestartCommand: nil, signOutVisible: false, checkVisible: false,
-                                  signInAgainVisible: false)
+                                  signInAgainVisible: false, signInAgainNote: nil)
     }
 
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
@@ -64,6 +67,7 @@ public struct RunnerSectionPresentation: Equatable {
         if s.detailsKnown, let n = toolErrors, n > 0 {
             rows.append(RunnerRow(label: Copy.text(.runnerRowToolErrors), value: String(n)))
         }
+        let cannotRead = s.detailsKnown && (s.signIn == .unreadable || s.signIn == .missing)
         return RunnerSectionPresentation(
             rows: rows,
             detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
@@ -73,7 +77,9 @@ public struct RunnerSectionPresentation: Equatable {
             signOutVisible: s.detailsKnown && (s.signedIn || s.signInUnreadable) && appInstalledAgent
                 && s.installKind == .userAgent,
             checkVisible: true,
-            signInAgainVisible: s.detailsKnown && (s.signIn == .unreadable || s.signIn == .missing))
+            signInAgainVisible: cannotRead && AppConfig.validRegistry(s.registry) != nil,
+            signInAgainNote: cannotRead && AppConfig.validRegistry(s.registry) == nil
+                ? Copy.text(.runnerSignInAgainNoServer) : nil)
     }
 
     private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {

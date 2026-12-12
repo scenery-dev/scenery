@@ -237,6 +237,11 @@ public final class AppModel: ObservableObject {
     /// "Choose a copy" sheet presents from this; nothing runs until it makes a choice.
     @Published public var chooseCopyRequest: [String]?
 
+    /// "Sign in again" is waiting for the browser sign-in (the button then reads Cancel).
+    @Published var signInAgainHandle: SignInHandle?
+    var signInAgainCancelled = false
+    public var signInAgainRunning: Bool { signInAgainHandle != nil }
+
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 registry: URL = AppConfig.defaultRegistry,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
@@ -1522,6 +1527,13 @@ public final class AppModel: ObservableObject {
     /// Returns whether nothing is left running; if it is not, the
     /// launch-time rule cleans up next time.
     public func prepareToQuit(enableTimeout: TimeInterval, commandTimeout: TimeInterval) async -> Bool {
+        if signInAgainRunning {
+            cancelSignInAgain()
+            let deadline = Date().addingTimeInterval(enableTimeout)
+            while signInAgainRunning && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
         if let enable, enable.isRunning {
             enable.cancel()
             let deadline = Date().addingTimeInterval(enableTimeout)
@@ -1536,11 +1548,11 @@ public final class AppModel: ObservableObject {
         while isBusy && Date() < deadline {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        return !isBusy && enable?.isRunning != true
+        return !isBusy && enable?.isRunning != true && !signInAgainRunning
     }
 
     /// Whether quitting now would cut a sign-in or a runner command short.
-    public var hasWorkRunning: Bool { isBusy || enable?.isRunning == true }
+    public var hasWorkRunning: Bool { isBusy || enable?.isRunning == true || signInAgainRunning }
 
     /// Back from the Enable screen (not while it runs).
     public func closeEnable() {
@@ -1653,7 +1665,7 @@ public final class AppModel: ObservableObject {
             return false
         }
         lastPresence = result.report.presence
-        var summary = ActionSummarizer.summarize(result)
+        var summary = ActionSummarizer.summarize(result, teamsMode: isTeamsMode)
         if let again = resolvingConflict, summary.conflicts.contains(again) {
             summary = ActionSummarizer.settingAside(again, in: summary)
         }

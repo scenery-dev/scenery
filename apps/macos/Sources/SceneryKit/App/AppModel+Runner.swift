@@ -121,15 +121,25 @@ extension AppModel {
     /// The runner cannot read its sign-in: signs in once more to the runner's own server. The agent is not
     /// installed, removed or touched; on failure nothing changes and the Enable screen's kind of message shows.
     public func signInAgain() async {
-        guard runnerSection?.signInAgainVisible == true, let handover, beginRunnerWork(.signingIn) else { return }
-        defer { endRunnerWork() }
+        // The runner's own server, never a fallback: signing in to the wrong one is worse than not offering it.
+        guard runnerSection?.signInAgainVisible == true, let handover,
+              let server = AppConfig.validRegistry(status?.registry), beginRunnerWork(.signingIn) else { return }
+        defer {
+            signInAgainHandle = nil
+            endRunnerWork()
+        }
+        signInAgainCancelled = false
         var code: Int32 = -1
         do {
-            let handle = try handover.signIn(registry: portalRegistry)
+            let handle = try handover.signIn(registry: server)
+            signInAgainHandle = handle
             code = await handle.wait()
         } catch {
             code = -1
         }
+        // Cancelled (Cancel, or quitting): nothing was signed in and nothing failed. An exit 0 that came in
+        // late still counts as signed in, like the Enable screen.
+        if signInAgainCancelled && code != 0 { return }
         guard code == 0 else {
             runnerMessage = Copy.text(.runnerSignInAgainFailed)
             return
@@ -143,6 +153,13 @@ extension AppModel {
             self.error = .launchFailed(error.localizedDescription)
         }
         if status?.signedIn == true { runnerSync = try? await runner.syncStatus() }
+    }
+
+    /// Stops the browser sign-in that "Sign in again" started.
+    public func cancelSignInAgain() {
+        guard let handle = signInAgainHandle else { return }
+        signInAgainCancelled = true
+        handle.cancel()
     }
 
     // MARK: Sign out

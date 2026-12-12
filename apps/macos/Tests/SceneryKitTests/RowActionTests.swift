@@ -550,4 +550,158 @@ struct TeamsRowActionTests {
         #expect(Copy.text(.portalLinkShare) == "Share with your team")
         #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server")
     }
+
+    // MARK: Sign in again: server, cancel, outcome
+
+    private func unreadable(registry: String?, signIn: SignInState = .unreadable) throws -> RunnerStatus {
+        let s = try Fixtures.status("status-user-agent-sign-in-unreadable.json")
+        return RunnerStatus(schema: 1, presence: s.presence, signedIn: s.signedIn, user: nil, org: nil, registry: registry,
+                            daemonRunning: true, installKind: .userAgent, mdmManaged: false, managed: s.managed,
+                            lastSync: nil, backupLocation: nil, daemonVersion: "2.9.0", signIn: signIn)
+    }
+
+    private func started(_ folder: AppFolder, _ h: FakeHandoverClient) async throws -> (AppModel, FakeRunnerClient) {
+        let (m, _, f) = try await signInAgainModel(folder, status: "", handover: h)
+        return (m, f)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<1000 where !condition() { try? await Task.sleep(nanoseconds: 2_000_000) }
+    }
+
+    @Test func sign_in_again_uses_the_runners_registry() async throws {
+        for registry in ["https://dev.scenery.dev", "https://app.scenery.dev"] {
+            let folder = tempFolder(); defer { cleanUp(folder) }
+            let h = FakeHandoverClient(status: .success(try unreadable(registry: registry)))
+            h.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+            let (m, _) = try await started(folder, h)
+            await m.signInAgain()
+            #expect(h.signInRegistries == [URL(string: registry)!], "\(registry)")
+        }
+    }
+
+    @Test func sign_in_again_is_not_offered_without_a_valid_runner_registry() async throws {
+        for registry in [nil, "", "http://dev.scenery.dev", "https://evil.example.com", "https://scenery.dev.evil.com"] as [String?] {
+            let folder = tempFolder(); defer { cleanUp(folder) }
+            let h = FakeHandoverClient(status: .success(try unreadable(registry: registry)))
+            let (m, _) = try await started(folder, h)
+            let section = try #require(m.runnerSection)
+            #expect(!section.signInAgainVisible, "\(String(describing: registry))")
+            #expect(section.signInAgainNote == Copy.text(.runnerSignInAgainNoServer))
+            let before = h.calls
+            await m.signInAgain()
+            #expect(h.calls == before && h.signInRegistries.isEmpty)
+        }
+        // A valid registry: offered, and no note.
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await started(folder, FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev"))))
+        #expect(m.runnerSection?.signInAgainVisible == true && m.runnerSection?.signInAgainNote == nil)
+        // Signed in fine: neither.
+        let folder2 = tempFolder(); defer { cleanUp(folder2) }
+        let (ok, _, _) = try await signInAgainModel(folder2, status: "status-user-agent-signed-in.json")
+        #expect(ok.runnerSection?.signInAgainNote == nil)
+    }
+
+    @Test func process_sign_in_with_a_registry_runs_auth_login_for_it() async throws {
+        let e = FakeExecutor(exitCode: 0)
+        let client = ProcessHandoverClient(helper: URL(fileURLWithPath: "/Applications/Scenery.app/Contents/MacOS/scenery"),
+                                           registry: URL(string: "https://app.scenery.dev")!, executor: e,
+                                           baseEnvironment: ["HOME": "/Users/someone"])
+        let dev = URL(string: "https://dev.scenery.dev")!
+        #expect(try await client.signIn(registry: dev).wait() == 0)
+        #expect(e.calls.map(\.arguments) == [["auth", "login", "--registry-url", "https://dev.scenery.dev"]])
+        #expect(e.calls.first?.environment["SCENERY_REGISTRY_URL"] == "https://dev.scenery.dev")
+    }
+
+    @Test func sign_in_again_can_be_cancelled() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let handle = BlockingSignIn()
+        let h = FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev")))
+        h.signInHandle = { handle }
+        let (m, f) = try await started(folder, h)
+        let scans = f.calls.filter { $0 == .inventory }.count
+        let before = h.calls
+        let run = Task { await m.signInAgain() }
+        await waitUntil { m.signInAgainRunning }
+        #expect(m.signInAgainRunning && m.hasWorkRunning)
+        m.cancelSignInAgain()
+        await run.value
+        #expect(handle.cancelCount == 1)
+        #expect(!m.signInAgainRunning && !m.isBusy && m.runnerWork == nil)
+        // Nothing changed and nothing failed: no status read, no rescan, no message.
+        #expect(m.runnerMessage == nil && m.error == nil)
+        #expect(Array(h.calls.dropFirst(before.count)) == [.signIn])
+        #expect(f.calls.filter { $0 == .inventory }.count == scans)
+        #expect(m.status?.signIn == .unreadable)
+    }
+
+    @Test func quitting_cancels_a_running_sign_in_again() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let handle = BlockingSignIn()
+        let h = FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev")))
+        h.signInHandle = { handle }
+        let (m, _) = try await started(folder, h)
+        let run = Task { await m.signInAgain() }
+        await waitUntil { m.signInAgainRunning }
+        let started = Date()
+        let clean = await m.prepareToQuit(enableTimeout: 2, commandTimeout: 2)
+        #expect(clean)
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(handle.cancelCount >= 1)
+        await run.value
+        #expect(!m.hasWorkRunning)
+    }
+
+    @Test func a_second_sign_in_again_while_one_runs_does_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let handle = BlockingSignIn()
+        let h = FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev")))
+        h.signInHandle = { handle }
+        let (m, _) = try await started(folder, h)
+        let run = Task { await m.signInAgain() }
+        await waitUntil { m.signInAgainRunning }
+        await m.signInAgain()
+        #expect(h.calls.filter { $0 == .signIn }.count == 1 && h.signInRegistries.count == 1)
+        m.cancelSignInAgain()
+        await run.value
+        #expect(handle.cancelCount == 1)
+    }
+
+    @Test func cancel_does_nothing_when_no_sign_in_runs() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await started(folder, FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev"))))
+        m.cancelSignInAgain()
+        #expect(!m.signInAgainRunning && m.runnerMessage == nil)
+    }
+
+    @Test func a_sign_in_that_exits_0_but_is_still_unreadable_claims_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        // The status keeps saying the sign-in cannot be read.
+        let h = FakeHandoverClient(status: .success(try unreadable(registry: "https://dev.scenery.dev")))
+        let (m, _) = try await started(folder, h)
+        await m.signInAgain()
+        #expect(h.signInRegistries.count == 1)
+        #expect(m.runnerMessage == nil)
+        #expect(m.status?.signIn == .unreadable)
+        // The sign-in notice still shows, and the button is offered again.
+        #expect(m.signInNotice != nil)
+        #expect(m.runnerSection?.signInAgainVisible == true)
+        #expect(!m.isBusy && !m.signInAgainRunning)
+    }
+
+    // MARK: Refusals are free-mode neutral
+
+    @Test func a_refused_enable_keeps_the_sync_line_in_free_mode_and_the_runners_words_on_teams() throws {
+        let json = #"{"schema":1,"command":"enable","presence":"full_runner","results":[{"id":"skill:shared:x","result":"refused","message":"IT removed it","candidates":[]}]}"#
+        let r = LocalCommandResult(report: try RunnerJSON.decoder().decode(LocalReport.self, from: Data(json.utf8)), exitCode: 2)
+        let free = ActionSummarizer.summarize(r)
+        #expect(free.fullRunnerRefused && free.notices.isEmpty)
+        let teams = ActionSummarizer.summarize(r, teamsMode: true)
+        #expect(!teams.fullRunnerRefused && teams.notices == [ItemNotice(id: "skill:shared:x", text: "IT removed it")])
+    }
+
+    @Test func opens_in_browser_hint_is_pinned() {
+        #expect(Copy.text(.opensInBrowser) == "Opens in your browser")
+        #expect(Copy.text(.runnerSignInAgainNoServer) == "Scenery can't read which server this Mac signs in to, so it can't sign in again. Refresh to try again.")
+    }
 }
