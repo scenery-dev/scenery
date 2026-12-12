@@ -311,9 +311,13 @@ pub async fn run_once_with(
     // teardown cut short: finish it (the server does not resend the event).
     {
         let st = Arc::clone(&state);
-        let _ =
-            tokio::task::spawn_blocking(move || super::local::complete_removals_of_turned_off(&st))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            super::local::complete_removals_of_turned_off(&st);
+            // A held stray replaced by Scenery's link: released every tick,
+            // also one with nothing new to report.
+            super::auto_manage::release_relinked_collisions(&st);
+        })
+        .await;
     }
     // Free-mode skills become the user's own private skills (a no-op with no
     // free-mode data). Runs even when nothing new is discovered. With no
@@ -343,21 +347,16 @@ pub async fn run_once_with(
             super::tracked::reconcile(&state_for_scan);
             let roots = extra_roots();
             let clients = scenery_mcp::setup::detect_ai_clients();
-            let (mut items, scanned) = collect_all_discoveries_scanned(
-                &roots,
-                &clients,
-                &state_for_scan,
-                &registry_url_for_scan,
-            );
+            let mut items =
+                collect_all_discoveries(&roots, &clients, &state_for_scan, &registry_url_for_scan);
             if let Some(home) = dirs::home_dir() {
                 items.extend(installed_plugin_items(&home));
             }
-            (items, scanned)
+            items
         })
         .await
         .unwrap_or_default()
     };
-    let (items, scanned_roots) = items;
 
     // Nothing discoverable, no cached policy and a hand-over waiting (a Mac
     // whose only skills are the user's own free-mode ones): still POST, with
@@ -370,10 +369,10 @@ pub async fn run_once_with(
         let st = Arc::clone(&state);
         tokio::task::spawn_blocking(move || {
             let need = !handed_over_early && super::local::has_handover_work(&st);
-            // Held skills are surfaced to the user whatever the backend says,
-            // and a local hold this scan no longer holds is released (also on
-            // a tick that found nothing to report).
-            super::auto_manage::note_local_holds_scanned(&st, &items, &scanned_roots);
+            if !items.is_empty() || need {
+                // Held skills are surfaced to the user whatever the backend says.
+                super::auto_manage::note_local_holds(&st, &items);
+            }
             (items, need)
         })
         .await
@@ -669,21 +668,11 @@ pub fn extra_roots() -> Vec<PathBuf> {
 /// - `"unverified_managed_marker"` — carries a marker file but has no row.
 /// - `"managed_hash_mismatch"` — has a row, but its content does not match.
 pub fn collect_discoveries(roots: &[PathBuf], state: &AppState) -> Vec<DiscoveryItem> {
-    collect_discoveries_scanned(roots, state).0
-}
-
-/// [`collect_discoveries`], also returning the roots this scan read in full
-/// (a root that does not exist or whose listing failed is left out): a hold
-/// under a root that did not scan is never released on this tick's evidence.
-pub fn collect_discoveries_scanned(
-    roots: &[PathBuf],
-    state: &AppState,
-) -> (Vec<DiscoveryItem>, Vec<PathBuf>) {
     match Connection::open(&state.db_path) {
-        Ok(conn) => collect_discoveries_scanned_in(&conn, roots),
+        Ok(conn) => collect_discoveries_in(&conn, roots),
         Err(e) => {
             warn!(error = %e, "discoveries: cannot open state DB — reporting nothing");
-            (Vec::new(), Vec::new())
+            Vec::new()
         }
     }
 }
@@ -693,16 +682,7 @@ pub fn collect_discoveries_scanned(
 /// ([`scenery_core::state::ephemeral_schema_connection`]), so no marker row
 /// exists and nothing touches disk.
 pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<DiscoveryItem> {
-    collect_discoveries_scanned_in(conn, roots).0
-}
-
-/// [`collect_discoveries_in`] plus the roots it read in full.
-pub fn collect_discoveries_scanned_in(
-    conn: &Connection,
-    roots: &[PathBuf],
-) -> (Vec<DiscoveryItem>, Vec<PathBuf>) {
     let mut items: Vec<DiscoveryItem> = Vec::new();
-    let mut scanned: Vec<PathBuf> = Vec::new();
 
     // Built once per scan: looking each directory up row-by-row canonicalised
     // every marker row per skill (quadratic in the skill count).
@@ -717,7 +697,6 @@ pub fn collect_discoveries_scanned_in(
 
         match scan_root(root, is_client_link_root(root)) {
             Ok(found) => {
-                scanned.push(root.clone());
                 for mut item in found {
                     let path = Path::new(&item.source_path);
                     if is_free_mode_path(&free_mode, path) {
@@ -804,7 +783,7 @@ pub fn collect_discoveries_scanned_in(
     hold_canonical_copies_that_differ(&mut items, classify_ctx.canonical_root.as_deref());
 
     items.extend(free_mode_tracked_items(conn));
-    (items, scanned)
+    items
 }
 
 /// A stray copy held as `slug_collision` means a different skill of the same
@@ -974,23 +953,13 @@ pub fn collect_all_discoveries(
     state: &AppState,
     registry_url: &str,
 ) -> Vec<DiscoveryItem> {
-    collect_all_discoveries_scanned(roots, clients, state, registry_url).0
-}
-
-/// [`collect_all_discoveries`] plus the skill roots read in full.
-pub fn collect_all_discoveries_scanned(
-    roots: &[PathBuf],
-    clients: &[ClientConfig],
-    state: &AppState,
-    registry_url: &str,
-) -> (Vec<DiscoveryItem>, Vec<PathBuf>) {
-    let (mut items, scanned) = collect_discoveries_scanned(roots, state);
+    let mut items = collect_discoveries(roots, state);
     items.extend(
         mcp_discovery::collect_mcp_discoveries(clients, state, registry_url)
             .into_iter()
             .map(mcp_item_to_discovery_item),
     );
-    (items, scanned)
+    items
 }
 
 /// Installed Claude Code plugins as report-only discovery items: one per
@@ -1662,25 +1631,6 @@ mod tests {
             .and_then(|d| d.get("suspicious_reason"))
             .and_then(|v| v.as_str())
             .map(str::to_string)
-    }
-
-    /// Only roots read in full are reported as scanned: a missing root and a
-    /// root whose listing fails are left out, so no hold under them is released.
-    #[test]
-    fn only_roots_read_in_full_count_as_scanned() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let good = tmp.path().join("good");
-        write_skill(&good, "a");
-        let locked = tmp.path().join("locked");
-        write_skill(&locked, "b");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let missing = tmp.path().join("missing");
-        let (state, _guard) = temp_state();
-        let (_items, scanned) =
-            collect_discoveries_scanned(&[good.clone(), locked.clone(), missing], &state);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(scanned, vec![good]);
     }
 
     #[test]

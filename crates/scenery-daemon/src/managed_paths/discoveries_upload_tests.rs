@@ -213,6 +213,44 @@ mod tracked_free_mode {
         assert_eq!(d["source_commit"], COMMIT);
     }
 
+    /// The stray's row goes on the very next tick even when that tick has
+    /// nothing to report (no skill, no POST): the release runs before
+    /// collection.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_relinked_collision_is_released_on_a_tick_with_nothing_to_report() {
+        let env = Env::new_data_under_home();
+        let server = mockito::Server::new_async().await;
+        env.sign_in(&server.url());
+        let canonical = env.home.join(".agents/skills/notes");
+        std::fs::create_dir_all(&canonical).unwrap();
+        let link = env.home.join(".claude/skills/notes");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&canonical, &link).unwrap();
+        env.conn()
+            .execute(
+                "INSERT INTO auto_manage_attempts (slug, source_path, status, reason, last_try) \
+                 VALUES ('notes', ?1, 'held', 'slug_collision', 'now')",
+                [link.to_string_lossy()],
+            )
+            .unwrap();
+
+        let state =
+            std::sync::Arc::new(AppState::bootstrap_in(env.state.root_dir.clone()).unwrap());
+        let reported = run_once(state, server.url()).await.unwrap();
+
+        assert_eq!(reported, 0, "nothing to report");
+        let held: i64 = env
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM auto_manage_attempts WHERE status = 'held'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0);
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn a_hold_answer_for_a_turned_off_skill_records_nothing() {
