@@ -5,7 +5,7 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 66)
+        #expect(manifest.count == 68)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }
@@ -13,6 +13,8 @@ struct ModelDecodingTests {
             if entry.file.hasPrefix("doctor-") { continue }
             // `sync status` and `daemon restart` reports likewise.
             if entry.file.hasPrefix("sync-status-") || entry.file.hasPrefix("restart-") { continue }
+            // `sync attention` and `sync now` reports have no Swift model yet.
+            if entry.file.hasPrefix("sync-attention") || entry.file.hasPrefix("sync-now-") { continue }
             // `sign out` reports likewise.
             if entry.file.hasPrefix("sign-out") { continue }
             if entry.argv.first == "inventory" {

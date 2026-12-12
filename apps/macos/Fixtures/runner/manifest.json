@@ -628,6 +628,24 @@
   },
   {
     "argv": [
+      "sync",
+      "attention",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sync-attention.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "now",
+      "--json"
+    ],
+    "exit": 1,
+    "file": "sync-now-not-running.json"
+  },
+  {
+    "argv": [
       "local",
       "disable",
       "plugin:claude-code:acme-toolkit@acme",

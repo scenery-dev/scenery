@@ -1,0 +1,28 @@
+{
+  "command": "sync_attention",
+  "items": [
+    {
+      "id": "skill:claude-code:notes",
+      "kind": "skill",
+      "name": "notes",
+      "reason": "slug_collision",
+      "state": "held"
+    },
+    {
+      "id": "skill:shared:notes",
+      "kind": "skill",
+      "name": "notes",
+      "reason": "slug_collision",
+      "state": "held"
+    },
+    {
+      "id": "skill:shared:parked",
+      "kind": "skill",
+      "name": "parked",
+      "state": "turned_off"
+    }
+  ],
+  "last_sync": null,
+  "schema": 1,
+  "sign_in": "ok"
+}

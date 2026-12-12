@@ -1,0 +1,176 @@
+//! The "something changed" Darwin notification for the Mac app.
+//!
+//! The menu bar item re-reads `scenery sync attention --json` when
+//! `dev.scenery.agent.changed` arrives, so it needs no timer of its own. The
+//! notification is posted from existing ticks and state changes only, never
+//! from a timer of its own: after a discoveries or registry-sync tick, after
+//! `auth/reload`, and when the sign-in changes.
+//!
+//! "Changed" means the fingerprint of what the app shows differs from the one
+//! seen last: attempt rows (slug, path, status, reason), `discovery_status`
+//! rows (everything but the fetch time), `local_items` (id, kind, slug, state,
+//! `prev_value`) and which registries have a sign-in row. Retry counters,
+//! timestamps and token refreshes are left out, so a quiet tick posts nothing.
+//! The first look after the daemon starts counts as a change (the app may have
+//! missed what happened while the daemon was down). A database that cannot be
+//! read posts nothing and keeps the last fingerprint.
+//!
+//! No-op off macOS. `SCENERY_NO_NOTIFY=1` turns posting off (test runs of the
+//! real binary).
+
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+/// The Darwin notification name the Mac app listens for.
+pub const NOTIFICATION_NAME: &str = "dev.scenery.agent.changed";
+
+/// Posts the notification. Injected so tests count posts instead of sending one.
+pub trait Poster: Send + Sync {
+    fn post(&self);
+}
+
+/// The real poster: `notify_post` from libSystem on macOS, nothing elsewhere.
+pub struct DarwinPoster;
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn notify_post(name: *const std::os::raw::c_char) -> u32;
+}
+
+impl Poster for DarwinPoster {
+    fn post(&self) {
+        if std::env::var_os("SCENERY_NO_NOTIFY").is_some() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(name) = std::ffi::CString::new(NOTIFICATION_NAME) {
+                // SAFETY: `name` is a valid NUL-terminated string for the call.
+                unsafe {
+                    notify_post(name.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+/// Remembers the last fingerprint and posts when a new one differs.
+pub struct ChangeNotifier {
+    poster: Box<dyn Poster>,
+    last: Mutex<Option<String>>,
+}
+
+impl ChangeNotifier {
+    pub fn new(poster: Box<dyn Poster>) -> Self {
+        Self {
+            poster,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Compare what `conn` shows now with the last look; post when it differs.
+    /// Returns whether it posted. A read error posts nothing.
+    pub fn observe(&self, conn: &Connection) -> bool {
+        let Ok(now) = fingerprint(conn) else {
+            return false;
+        };
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(now.as_str()) {
+            return false;
+        }
+        *last = Some(now);
+        drop(last);
+        self.poster.post();
+        true
+    }
+
+    /// [`observe`](Self::observe) on a short read-only connection to `db_path`.
+    pub fn observe_db(&self, db_path: &Path) -> bool {
+        let conn = Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|c| {
+            c.busy_timeout(std::time::Duration::from_millis(200))?;
+            Ok(c)
+        });
+        match conn {
+            Ok(c) => self.observe(&c),
+            Err(_) => false,
+        }
+    }
+}
+
+/// One SHA-256 over every row the app's view depends on, in a stable order.
+/// A table an older database lacks reads as empty; any other error is returned.
+pub fn fingerprint(conn: &Connection) -> rusqlite::Result<String> {
+    const QUERIES: &[(&str, &str)] = &[
+        (
+            "attempts",
+            "SELECT slug, source_path, status, COALESCE(reason, '') \
+             FROM auto_manage_attempts ORDER BY slug, source_path",
+        ),
+        (
+            "discovery",
+            "SELECT kind, slug, source_path, COALESCE(discovery_id, ''), COALESCE(status, ''), \
+                    COALESCE(tracked_reason, ''), COALESCE(blocked_reason, ''), \
+                    COALESCE(skill_id, ''), COALESCE(share_status, ''), COALESCE(request_id, ''), \
+                    COALESCE(request_status, ''), COALESCE(request_decision, '') \
+             FROM discovery_status ORDER BY kind, slug, source_path",
+        ),
+        (
+            "local",
+            "SELECT id, kind, slug, state, COALESCE(prev_value, '') \
+             FROM local_items ORDER BY id",
+        ),
+        (
+            "sign_in",
+            "SELECT registry_url, '', '', '' FROM auth_tokens ORDER BY registry_url",
+        ),
+    ];
+    let mut h = Sha256::new();
+    for (label, sql) in QUERIES {
+        h.update(label.as_bytes());
+        h.update([0u8]);
+        let mut st = match conn.prepare(sql) {
+            Ok(s) => s,
+            Err(e) if e.to_string().contains("no such table") => continue,
+            Err(e) => return Err(e),
+        };
+        let cols = st.column_count();
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            for i in 0..cols {
+                h.update(r.get::<_, String>(i)?.as_bytes());
+                h.update([0u8]);
+            }
+            h.update([1u8]);
+        }
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn global() -> &'static ChangeNotifier {
+    static G: OnceLock<ChangeNotifier> = OnceLock::new();
+    G.get_or_init(|| ChangeNotifier::new(Box::new(DarwinPoster)))
+}
+
+/// Call after a tick or a state change: posts the real notification when what
+/// the app shows changed since the last call in this process.
+pub fn tick_finished(db_path: &Path) -> bool {
+    global().observe_db(db_path)
+}
+
+/// Install the sign-in hook, so every save, clear or revoke of a sign-in in
+/// this process looks for a change.
+pub fn install_sign_in_hook() {
+    scenery_core::auth::set_sign_in_changed_hook(|state| {
+        tick_finished(state.db_path.as_std_path());
+    });
+}
+
+#[cfg(test)]
+#[path = "notify_tests.rs"]
+mod notify_tests;

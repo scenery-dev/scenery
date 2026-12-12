@@ -76,6 +76,7 @@ fn make_ctx() -> DaemonContext {
         listener_port: Some(39127),
         list_changed_tx,
         discoveries_kick: Arc::new(Notify::new()),
+        tick_kicks: Arc::new(crate::socket_dispatch::TickKicks::default()),
         sync_controller: make_sync_controller(registry),
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state: make_test_state(),
@@ -224,6 +225,7 @@ async fn dispatch_auth_get_oauth_listener_port_when_none() {
         listener_port: None,
         list_changed_tx,
         discoveries_kick: Arc::new(Notify::new()),
+        tick_kicks: Arc::new(crate::socket_dispatch::TickKicks::default()),
         sync_controller: make_sync_controller(registry),
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state: make_test_state(),
@@ -286,4 +288,39 @@ async fn version_probe_initialize_does_not_kick() {
             .is_err(),
         "a version probe must not kick a discoveries scan"
     );
+}
+
+/// `sync/kick` starts exactly one discoveries tick and one registry sync tick
+/// (each loop here is a counting stand-in waiting on its own kick) and answers
+/// before either has finished.
+#[tokio::test]
+async fn kick_runs_one_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ctx = make_ctx();
+    let discoveries_ticks = Arc::new(AtomicUsize::new(0));
+    let sync_ticks = Arc::new(AtomicUsize::new(0));
+    let kicks = ctx.tick_kicks.clone();
+    let ticks = discoveries_ticks.clone();
+    tokio::spawn(async move {
+        loop {
+            kicks.discoveries.notified().await;
+            ticks.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let kicks = ctx.tick_kicks.clone();
+    let ticks = sync_ticks.clone();
+    tokio::spawn(async move {
+        loop {
+            kicks.sync.notified().await;
+            ticks.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let resp = dispatch(&ctx, make_request("sync/kick", serde_json::json!({}))).await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let result = resp.result.unwrap();
+    assert_eq!(result["started"], true);
+    assert!(result["message"].as_str().is_some_and(|m| !m.is_empty()));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(discoveries_ticks.load(Ordering::SeqCst), 1);
+    assert_eq!(sync_ticks.load(Ordering::SeqCst), 1);
 }

@@ -1,0 +1,319 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use camino::Utf8PathBuf;
+use scenery_core::state::AppState;
+use std::fs;
+
+struct Fx {
+    _t: tempfile::TempDir,
+    home: std::path::PathBuf,
+    root: Utf8PathBuf,
+}
+
+fn fx() -> Fx {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("h");
+    fs::create_dir_all(&home).unwrap();
+    let root = Utf8PathBuf::from_path_buf(home.join("data")).unwrap();
+    Fx { _t: t, home, root }
+}
+
+/// Points `HOME` at the fixture home (the client of a skill folder and the
+/// `~` form of a path both come from it); restored on drop.
+struct HomeGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_home: Option<std::ffi::OsString>,
+    prev_extra: Option<std::ffi::OsString>,
+}
+
+fn home_guard(f: &Fx) -> HomeGuard {
+    let lock = crate::HOME_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let g = HomeGuard {
+        _lock: lock,
+        prev_home: std::env::var_os("HOME"),
+        prev_extra: std::env::var_os("SCENERY_EXTRA_SKILL_ROOTS"),
+    };
+    std::env::set_var("HOME", &f.home);
+    std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
+    g
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        match &self.prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        if let Some(v) = &self.prev_extra {
+            std::env::set_var("SCENERY_EXTRA_SKILL_ROOTS", v);
+        }
+    }
+}
+
+fn db(f: &Fx) -> Connection {
+    let s = AppState::bootstrap_in(f.root.clone()).unwrap();
+    Connection::open(s.db_path.as_std_path()).unwrap()
+}
+
+fn attempt(c: &Connection, slug: &str, path: &str, status: &str, reason: Option<&str>) {
+    c.execute(
+        "INSERT INTO auto_manage_attempts (slug, source_path, status, reason, last_try) \
+         VALUES (?1, ?2, ?3, ?4, 'now')",
+        rusqlite::params![slug, path, status, reason],
+    )
+    .unwrap();
+}
+
+fn server(c: &Connection, kind: &str, slug: &str, path: &str, status: &str, request: Option<&str>) {
+    c.execute(
+        "INSERT INTO discovery_status (kind, slug, source_path, status, request_status, fetched_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+        rusqlite::params![kind, slug, path, status, request],
+    )
+    .unwrap();
+}
+
+fn local(c: &Connection, id: &str, kind: &str, state: &str, prev: Option<&str>) {
+    let slug = id.rsplit(':').next().unwrap();
+    c.execute(
+        "INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, prev_value, changed_at) \
+         VALUES (?1, ?2, ?3, ?4, NULL, '[]', ?5, 'now')",
+        rusqlite::params![id, kind, slug, state, prev],
+    )
+    .unwrap();
+}
+
+fn pairs(r: &AttentionReport) -> Vec<(String, &'static str)> {
+    let mut v: Vec<_> = r.items.iter().map(|i| (i.id.clone(), i.state)).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn attention_lists_only_what_needs_the_user() {
+    let f = fx();
+    let _home = home_guard(&f);
+    let c = db(&f);
+    let sk = f.home.join(".claude/skills");
+    let p = |n: &str| sk.join(n).to_string_lossy().into_owned();
+    attempt(
+        &c,
+        "held-one",
+        &p("held-one"),
+        "held",
+        Some("secrets_detected"),
+    );
+    attempt(
+        &c,
+        "failed-one",
+        &p("failed-one"),
+        "failed",
+        Some("upload_failed"),
+    );
+    attempt(&c, "blocked-one", &p("blocked-one"), "blocked", None);
+    attempt(&c, "fine", &p("fine"), "managed", None);
+    attempt(&c, "seen", &p("seen"), "tracked", Some("foreign"));
+    // The server's answers for MCP servers.
+    server(
+        &c,
+        "mcp",
+        "Cursor:rej",
+        "~/.cursor/mcp.json#rej",
+        "submitted",
+        Some("rejected"),
+    );
+    server(
+        &c,
+        "mcp",
+        "Cursor:wait",
+        "~/.cursor/mcp.json#wait",
+        "submitted",
+        Some("pending"),
+    );
+    server(
+        &c,
+        "mcp",
+        "Cursor:ok",
+        "~/.cursor/mcp.json#ok",
+        "adopted",
+        Some("approved"),
+    );
+    // Turned off by Scenery (listed) and by the user (not listed).
+    local(&c, "skill:shared:off-by-scenery", "skill", "disabled", None);
+    local(
+        &c,
+        "skill:shared:off-by-scenery-2",
+        "skill",
+        "disabled",
+        Some(r#"{"x":1}"#),
+    );
+    local(
+        &c,
+        "skill:shared:off-by-user",
+        "skill",
+        "disabled",
+        Some(r#"{"by":"user"}"#),
+    );
+
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    let ids: Vec<_> = pairs(&r)
+        .into_iter()
+        .map(|(i, s)| format!("{i}={s}"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "mcp:cursor:rej=rejected",
+            "skill:claude-code:blocked-one=blocked",
+            "skill:claude-code:failed-one=failed",
+            "skill:claude-code:held-one=held",
+            "skill:shared:off-by-scenery=turned_off",
+            "skill:shared:off-by-scenery-2=turned_off",
+        ]
+    );
+    let held = r.items.iter().find(|i| i.name == "held-one").unwrap();
+    assert_eq!(held.kind, "skill");
+    assert_eq!(held.reason.as_deref(), Some("secrets_detected"));
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "sync_attention");
+    assert_eq!(v["sign_in"], "none");
+    assert!(v["last_sync"].is_null());
+    assert!(v.get("skipped").is_none());
+}
+
+#[test]
+fn attention_reports_sign_in_and_last_sync_like_status() {
+    let f = fx();
+    let c = db(&f);
+    let reg = "https://attention-signin.example";
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES (?1, '', '')",
+        [reg],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_at', '1700000000')",
+        [],
+    )
+    .unwrap();
+    crate::doctor::TEST_SIGN_IN_ACCESS
+        .lock()
+        .unwrap()
+        .push((reg.to_string(), scenery_core::auth::KeychainAccess::Locked));
+    let v = serde_json::to_value(collect(&c, &f.home, &f.root).unwrap()).unwrap();
+    assert_eq!(v["sign_in"], "locked");
+    assert_eq!(v["last_sync"], "2023-11-14T22:13:20+00:00");
+}
+
+#[test]
+fn attention_with_missing_db_exits_1() {
+    let f = fx();
+    let mut out = Vec::new();
+    assert_eq!(run_in(&f.root, &f.home, true, &mut out), 1);
+    assert!(out.is_empty());
+    assert!(!f.root.as_std_path().exists(), "creates nothing");
+}
+
+#[test]
+fn attention_with_a_locked_db_exits_1() {
+    let f = fx();
+    let c = db(&f);
+    c.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let mut out = Vec::new();
+    assert_eq!(run_in(&f.root, &f.home, true, &mut out), 1);
+    assert!(out.is_empty());
+    drop(c);
+}
+
+/// The ids `sync attention` prints are the ids `inventory --json` prints for
+/// the same items, from the same temp home.
+#[test]
+fn attention_ids_match_inventory_ids() {
+    let f = fx();
+    let _home = home_guard(&f);
+
+    let mk = |root: &str, slug: &str| {
+        let d = f.home.join(root).join(slug);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("SKILL.md"), format!("---\nname: {slug}\n---\nx\n")).unwrap();
+        d
+    };
+    let held = mk(".claude/skills", "held-skill");
+    let failed = mk(".agents/skills", "failed-skill");
+    let other = mk(".pi/agent/skills", "other-skill");
+    fs::create_dir_all(f.home.join(".cursor")).unwrap();
+    fs::write(
+        f.home.join(".cursor/mcp.json"),
+        r#"{"mcpServers":{"rej-srv":{"command":"npx","args":["x"]}}}"#,
+    )
+    .unwrap();
+
+    let c = db(&f);
+    attempt(
+        &c,
+        "held-skill",
+        &held.to_string_lossy(),
+        "held",
+        Some("suspicious"),
+    );
+    attempt(
+        &c,
+        "failed-skill",
+        &failed.to_string_lossy(),
+        "failed",
+        None,
+    );
+    attempt(&c, "other-skill", &other.to_string_lossy(), "blocked", None);
+    server(
+        &c,
+        "mcp",
+        "Cursor:rej-srv",
+        "~/.cursor/mcp.json#rej-srv",
+        "submitted",
+        Some("rejected"),
+    );
+
+    let att = collect(&c, &f.home, &f.root).unwrap();
+    let mut got: Vec<String> = att.items.iter().map(|i| i.id.clone()).collect();
+    got.sort();
+
+    let inv = scenery_daemon::managed_paths::inventory::collect_with_sync(
+        &f.home,
+        Some(f.root.join("state.db").as_std_path()),
+        time::OffsetDateTime::UNIX_EPOCH,
+        true,
+    )
+    .unwrap();
+    let mut want: Vec<String> = inv
+        .items
+        .iter()
+        .filter(|i| {
+            i.sync.as_ref().is_some_and(|s| {
+                ["held", "failed", "blocked", "rejected", "turned_off"].contains(&s.state)
+            })
+        })
+        .map(|i| i.id.clone())
+        .collect();
+    want.sort();
+
+    assert!(!want.is_empty());
+    assert_eq!(got, want);
+    assert_eq!(att.skipped, None);
+}
+
+#[test]
+fn a_row_whose_id_cannot_be_derived_is_skipped_and_counted() {
+    let f = fx();
+    let c = db(&f);
+    // A path with no folder to take a client from.
+    attempt(&c, "orphan", "orphan", "held", Some("suspicious"));
+    server(&c, "mcp", "no-colon-slug", "x#y", "blocked", None);
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    assert!(r.items.is_empty());
+    assert_eq!(r.skipped, Some(2));
+}

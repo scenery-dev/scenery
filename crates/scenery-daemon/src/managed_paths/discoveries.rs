@@ -120,6 +120,8 @@ pub struct DiscoveriesScanner {
     state: Arc<AppState>,
     registry_url: String,
     kick: Arc<Notify>,
+    /// An explicit "scan now" (`sync/kick`): never debounced.
+    forced: Option<Arc<Notify>>,
     /// Built once: building a client per tick re-parsed the TLS root store.
     http_client: Option<reqwest::Client>,
 }
@@ -130,8 +132,16 @@ impl DiscoveriesScanner {
             state,
             registry_url,
             kick,
+            forced: None,
             http_client: build_http_client(),
         }
+    }
+
+    /// Also scan whenever `forced` is notified (the Mac app's Sync now). Unlike
+    /// the shim-`initialize` kick it is not debounced.
+    pub fn with_forced_kick(mut self, forced: Arc<Notify>) -> Self {
+        self.forced = Some(forced);
+        self
     }
 
     /// Run discovery once. Delegates to the free function.
@@ -157,6 +167,7 @@ impl DiscoveriesScanner {
     /// inside `run_once` on every iteration.
     pub fn spawn_loop(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         let kick = Arc::clone(&self.kick);
+        let forced = self.forced.clone();
         tokio::spawn(async move {
             let secs = parse_interval_secs();
             info!(
@@ -174,11 +185,18 @@ impl DiscoveriesScanner {
                 enum Trigger {
                     Tick,
                     Kick,
+                    Forced,
                 }
 
                 let trigger = tokio::select! {
                     _ = ticker.tick() => Trigger::Tick,
                     _ = kick.notified() => Trigger::Kick,
+                    _ = async {
+                        match &forced {
+                            Some(f) => f.notified().await,
+                            None => std::future::pending().await,
+                        }
+                    } => Trigger::Forced,
                 };
 
                 if should_skip_debounced_kick(
@@ -202,6 +220,8 @@ impl DiscoveriesScanner {
                     ),
                     Err(e) => warn!(error = %e, "discoveries: scan failed (non-fatal)"),
                 }
+                // Tell the Mac app if this tick changed what it shows.
+                crate::notify::tick_finished(self.state.db_path.as_std_path());
             }
         })
     }

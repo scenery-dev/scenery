@@ -75,6 +75,7 @@ pub mod legacy_pending;
 pub mod managed_paths;
 pub mod market;
 mod mcp_http;
+pub mod notify;
 pub mod oauth_listener;
 mod oauth_state;
 pub mod peer_handshake;
@@ -496,13 +497,17 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // successful MCP `initialize` handshake triggers an immediate scan instead
     // of waiting for the next periodic tick. Debounced to 10 s inside the loop.
     let discoveries_kick = Arc::new(Notify::new());
+    let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let discoveries_state = Arc::new(state.clone());
-        Arc::new(managed_paths::discoveries::DiscoveriesScanner::new(
-            discoveries_state,
-            registry_url.clone(),
-            Arc::clone(&discoveries_kick),
-        ))
+        Arc::new(
+            managed_paths::discoveries::DiscoveriesScanner::new(
+                discoveries_state,
+                registry_url.clone(),
+                Arc::clone(&discoveries_kick),
+            )
+            .with_forced_kick(Arc::clone(&tick_kicks.discoveries)),
+        )
         .spawn_loop();
     }
 
@@ -687,6 +692,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     let sync_list_changed_tx = list_changed_tx.clone();
     let sync_update_cache = Arc::clone(&update_check_cache);
     let sync_controller_for_tick = Arc::clone(&sync_controller);
+    let sync_forced_kick = Arc::clone(&tick_kicks.sync);
     // Card 2 fix: the daemon's real, shared block_third_party_inference
     // handle — the same one wired into `HybridModelClient` above — not a
     // fresh disconnected flag. Without this, a flip the periodic tick's
@@ -709,7 +715,11 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         interval.tick().await;
 
         loop {
-            interval.tick().await;
+            // The periodic tick, or an explicit `sync/kick` (Sync now).
+            tokio::select! {
+                _ = interval.tick() => {}
+                _ = sync_forced_kick.notified() => {}
+            }
 
             let reg = Arc::clone(&sync_registry);
             let aud = Arc::clone(&sync_audit);
@@ -760,6 +770,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                     warn!(error = %join_err, "registry sync task panicked; will retry");
                 }
             }
+            // Tell the Mac app if this tick changed what it shows.
+            notify::tick_finished(sync_db_path.as_std_path());
         }
     });
 
@@ -805,6 +817,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         listener_port,
         list_changed_tx: list_changed_tx.clone(),
         discoveries_kick: Arc::clone(&discoveries_kick),
+        tick_kicks: Arc::clone(&tick_kicks),
         sync_controller: Arc::clone(&sync_controller),
         pending_alert: Arc::clone(&pending_alert),
         state: state.clone(),
@@ -1071,6 +1084,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                             listener_port,
                             list_changed_tx: list_changed_tx.clone(),
                             discoveries_kick: Arc::clone(&discoveries_kick),
+        tick_kicks: Arc::clone(&tick_kicks),
                             sync_controller: Arc::clone(&sync_controller),
                             pending_alert: Arc::clone(&pending_alert),
                             state: state.clone(),

@@ -1301,6 +1301,23 @@ fn store_secrets(state: &AppState, registry_url: &str, blob: &OwnedKeychainBlob)
     }
 }
 
+/// Called after the saved sign-in changed (saved, cleared or revoked) in this
+/// process. The daemon and CLI install the hook that tells the Mac app; with
+/// none installed (tests, library use) nothing happens. The hook must not
+/// fail the sign-in change it reports.
+static SIGN_IN_CHANGED_HOOK: std::sync::OnceLock<fn(&AppState)> = std::sync::OnceLock::new();
+
+/// Install the sign-in-changed hook (first install wins).
+pub fn set_sign_in_changed_hook(hook: fn(&AppState)) {
+    let _ = SIGN_IN_CHANGED_HOOK.set(hook);
+}
+
+fn sign_in_changed(state: &AppState) {
+    if let Some(hook) = SIGN_IN_CHANGED_HOOK.get() {
+        hook(state);
+    }
+}
+
 /// Write secrets to the keychain (when available) or the secrets file, then
 /// update the SQLite backoff-state row so callers can iterate. A save that
 /// failed writes and changes no row.
@@ -1339,6 +1356,8 @@ pub fn save_tokens(
         params![registry_url],
     )
     .context("failed to save auth tokens")?;
+    drop(conn);
+    sign_in_changed(state);
     Ok(())
 }
 
@@ -1649,6 +1668,8 @@ fn delete_sign_in_row(state: &AppState, registry_url: &str) -> Result<()> {
         [registry_url],
     )
     .context("failed to clear auth tokens")?;
+    drop(conn);
+    sign_in_changed(state);
     Ok(())
 }
 

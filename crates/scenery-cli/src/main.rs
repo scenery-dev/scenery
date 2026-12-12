@@ -55,6 +55,7 @@ mod scan;
 pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod skill_edits;
 mod status;
+mod sync_attention;
 mod sync_status;
 mod token_input;
 mod uninstall;
@@ -735,6 +736,23 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the tools that need you: held, blocked, failed, not approved, or
+    /// turned off by Scenery. Reads `state.db` only; for the Mac app.
+    ///
+    /// Prints one JSON object (`"command": "sync_attention"`) with `--json`.
+    /// Exit 0, or 1 when Scenery's data is missing or locked.
+    Attention {
+        /// Print one JSON object instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ask the running runner to sync now: one discoveries tick and one sync
+    /// tick. Exit 0 started, 1 the runner is not running.
+    Now {
+        /// Print one JSON object (`"command": "sync_now"`) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -820,6 +838,8 @@ fn main() {
     // `installer::uninstall_skill`. Both must also remove the native-dir
     // projection owned by the daemon crate's pusher.
     scenery_daemon::managed_paths::register_core_hooks();
+    // Tell the Mac app when this process changes the saved sign-in.
+    scenery_daemon::notify::install_sign_in_hook();
 
     // See `logging.rs` for why the daemon gets its own profile (INFO,
     // size-bounded rotating file) instead of the interactive-CLI default
@@ -1115,6 +1135,20 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Command::Sync(SyncCommand::Status { json }) => sync_status::run(json),
+        Command::Sync(SyncCommand::Attention { json }) => {
+            let code = sync_attention::run(json)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Sync(SyncCommand::Now { json }) => {
+            let code = sync_attention::run_now(json).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
 
         Command::Migrate(args) => commands_migrate::run(args).await,
         Command::Uninstall {

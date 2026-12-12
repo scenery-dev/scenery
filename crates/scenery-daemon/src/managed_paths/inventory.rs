@@ -565,7 +565,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 .ok()
                 .map(|s| s.tree_hash);
             out.push(InventoryItem {
-                id: format!("skill:{client}:{slug}"),
+                id: skill_item_id(&client, &slug),
                 kind: "skill".to_string(),
                 client: client.clone(),
                 name: slug,
@@ -670,14 +670,14 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
     mcp_discovery::collect_mcp_inventory_in(conn, &clients, scenery_core::DEFAULT_REGISTRY_URL)
         .into_iter()
         .map(|m| {
-            let client = m.detail.client_name.to_lowercase().replace(' ', "-");
+            let client = mcp_client_label(&m.detail.client_name);
             let name = m.detail.server_key.clone();
             let check = match &m.check_input {
                 Some(raw) => check_command(&name, &raw.command, &raw.args),
                 None => not_checked(),
             };
             InventoryItem {
-                id: format!("mcp:{client}:{name}"),
+                id: mcp_item_id(&client, &name),
                 kind: "mcp".to_string(),
                 client,
                 name,
@@ -699,6 +699,21 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
         .collect()
 }
 
+/// The inventory id of a skill: `skill:<client>:<slug>`.
+pub fn skill_item_id(client: &str, slug: &str) -> String {
+    format!("skill:{client}:{slug}")
+}
+
+/// The inventory id of an MCP server: `mcp:<client>:<server key>`.
+pub fn mcp_item_id(client: &str, name: &str) -> String {
+    format!("mcp:{client}:{name}")
+}
+
+/// An MCP client's inventory label: its display name, lowercased, spaces as `-`.
+pub fn mcp_client_label(client_name: &str) -> String {
+    client_name.to_lowercase().replace(' ', "-")
+}
+
 fn state_name(managed: bool) -> String {
     if managed { "managed" } else { "unmanaged" }.to_string()
 }
@@ -709,7 +724,7 @@ fn mask(value: &str, home: &Path) -> String {
 
 /// Client label of a skill root: the shared folder, Claude Code, else the
 /// dot-directory under home it sits in (`~/.foo/skills` is `foo`).
-fn skill_client(root: &Path, home: &Path) -> String {
+pub fn skill_client(root: &Path, home: &Path) -> String {
     if paths::agents_skills_dir().as_deref() == Some(root) {
         return "shared".to_string();
     }

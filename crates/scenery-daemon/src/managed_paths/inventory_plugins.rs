@@ -43,11 +43,16 @@ struct Plugin<'a> {
     protected: bool,
 }
 
+/// The inventory id of a plugin: `plugin:<client>:<name>[@<marketplace>]`.
+pub fn plugin_item_id(client: &str, name: &str, marketplace: Option<&str>) -> String {
+    match marketplace {
+        Some(m) => format!("plugin:{client}:{name}@{m}"),
+        None => format!("plugin:{client}:{name}"),
+    }
+}
+
 fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
-    let id = match p.marketplace {
-        Some(m) => format!("plugin:{}:{}@{m}", p.client, p.name),
-        None => format!("plugin:{}:{}", p.client, p.name),
-    };
+    let id = plugin_item_id(p.client, p.name, p.marketplace);
     // Follow a symlinked plugin dir so the walk starts at the real tree.
     // A relative path would resolve against the process cwd, so it is never read.
     let real = p

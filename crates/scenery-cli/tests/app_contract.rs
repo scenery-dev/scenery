@@ -235,6 +235,8 @@ impl Recorder {
             .env("HOME", home)
             .env("PATH", &self.path)
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
+            // Never post a real change notification from a test run.
+            .env("SCENERY_NO_NOTIFY", "1")
             .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9");
         if let Some(origin) = &self.market_origin {
             cmd.env("SCENERY_MARKET_TEST_ORIGIN", origin);
@@ -648,6 +650,57 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
         sync("plugin:claude-code:acme-toolkit@acme")["state"],
         "in_review"
     );
+
+    // `sync attention --json` on the same Mac: the two held copies and the
+    // skill Scenery turned off, with the ids `inventory` gave them above.
+    let a = rec.capture(
+        &home,
+        "sync-attention.json",
+        &["sync", "attention", "--json"],
+        0,
+    );
+    assert_eq!(a["schema"], 1);
+    assert_eq!(a["command"], "sync_attention");
+    assert_eq!(a["sign_in"], "ok", "{a}");
+    assert!(a.get("skipped").is_none(), "{a}");
+    let listed: Vec<(&str, &str)> = a["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_str().unwrap(), i["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("skill:claude-code:notes", "held"),
+            ("skill:shared:notes", "held"),
+            ("skill:shared:parked", "turned_off"),
+        ]
+    );
+    let needs_user = ["held", "failed", "blocked", "rejected", "turned_off"];
+    let mut from_inventory: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| needs_user.contains(&i["sync"]["state"].as_str().unwrap_or("")))
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    from_inventory.sort();
+    assert_eq!(
+        from_inventory,
+        listed.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+
+    // `sync now --json` with no runner running: nothing started, exit 1.
+    let n = rec.capture(
+        &home,
+        "sync-now-not-running.json",
+        &["sync", "now", "--json"],
+        1,
+    );
+    assert_eq!(n["schema"], 1);
+    assert_eq!(n["command"], "sync_now");
+    assert_eq!(n["started"], false);
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg

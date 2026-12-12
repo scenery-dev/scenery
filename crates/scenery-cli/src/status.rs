@@ -194,6 +194,23 @@ fn classify_sign_in(
     }
 }
 
+/// The sign-in as `status`, `doctor` and `sync attention` all report it: the
+/// row check plus the no-UI keychain probe for the row's registry.
+pub(crate) fn sign_in_of(has_row: bool, registry: Option<&str>, root: &camino::Utf8Path) -> SignIn {
+    classify_sign_in(has_row, registry, |r| {
+        crate::doctor::sign_in_access(Some(root), r)
+    })
+}
+
+/// `meta.last_sync_at` (unix seconds as text) as RFC 3339.
+pub(crate) fn last_sync_rfc3339(raw: &str) -> Option<String> {
+    raw.trim()
+        .parse::<i64>()
+        .ok()
+        .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
+        .map(scenery_core::timefmt::to_rfc3339)
+}
+
 fn presence_name(p: RunnerPresence) -> &'static str {
     match p {
         RunnerPresence::None => "none",
@@ -227,9 +244,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
     // The sign-in needs its `auth_tokens` row and a readable keychain item.
     // Same probe and labels as doctor, so the two cannot disagree.
-    let sign_in = classify_sign_in(has_row, auth_registry.as_deref(), |r| {
-        crate::doctor::sign_in_access(Some(&env.root), r)
-    });
+    let sign_in = sign_in_of(has_row, auth_registry.as_deref(), &env.root);
     let signed_in = sign_in.signed_in();
     let (mut user, mut org) = (None, None);
     if signed_in {
@@ -262,9 +277,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
     };
     let last_sync = db
         .text("SELECT value FROM meta WHERE key = 'last_sync_at'")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
-        .map(scenery_core::timefmt::to_rfc3339);
+        .and_then(|v| last_sync_rfc3339(&v));
     let daemon_version = db.text(&format!(
         "SELECT value FROM meta WHERE key = '{}'",
         scenery_core::state::META_DAEMON_VERSION

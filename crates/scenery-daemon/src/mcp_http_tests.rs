@@ -186,6 +186,7 @@ fn make_ctx(registry_url: &str, state: AppState) -> DaemonContext {
         listener_port: None,
         list_changed_tx,
         discoveries_kick: Arc::new(Notify::new()),
+        tick_kicks: Arc::new(crate::socket_dispatch::TickKicks::default()),
         sync_controller: make_sync_controller(registry, state.clone()),
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state,

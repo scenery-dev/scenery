@@ -75,6 +75,26 @@ const MUTATING_TOOLS: &[&str] = &[
     "scenery_mcp_uninstall",
 ];
 
+/// Explicit "run a tick now" signals, from `sync/kick` (the Mac app's Sync
+/// now). One per loop, so each loop sees exactly one kick, and unlike the
+/// shim-`initialize` kick they are never debounced.
+#[derive(Default)]
+pub struct TickKicks {
+    /// The discoveries scanner (`DiscoveriesScanner::spawn_loop`).
+    pub discoveries: Arc<Notify>,
+    /// The registry sync loop (`run_sync_tick`).
+    pub sync: Arc<Notify>,
+}
+
+impl TickKicks {
+    /// Ask each loop for one tick. A kick sent while a tick runs is kept for
+    /// the next one (it is one stored permit, not a queue).
+    pub fn kick_both(&self) {
+        self.discoveries.notify_one();
+        self.sync.notify_one();
+    }
+}
+
 /// Shared daemon context passed to every per-connection handler.
 ///
 /// Adding new daemon-wide resources (auth state, rate limiters, etc.) should
@@ -99,6 +119,8 @@ pub struct DaemonContext {
     /// first connect rather than waiting for the next 5-minute tick.
     /// Debounced inside `DiscoveriesScanner::spawn_loop` (10 s window).
     pub discoveries_kick: Arc<Notify>,
+    /// `sync/kick`: one discoveries tick and one sync tick, now.
+    pub tick_kicks: Arc<TickKicks>,
     /// Controller for the SSE sync subsystem. Lets `auth/reload` (re)start sync
     /// after the user authenticates against an already-running daemon, without
     /// requiring a daemon restart.
@@ -319,6 +341,15 @@ pub(crate) async fn dispatch(ctx: &DaemonContext, request: JsonRpcRequest) -> Js
             }
         }
 
+        "sync/kick" => {
+            info!("sync/kick: running one discoveries tick and one sync tick");
+            ctx.tick_kicks.kick_both();
+            JsonRpcResponse::success(
+                id,
+                serde_json::json!({ "started": true, "message": "Sync started." }),
+            )
+        }
+
         "auth/get_oauth_listener_port" => {
             handle_get_oauth_listener_port(id, ctx.listener_port).await
         }
@@ -327,7 +358,12 @@ pub(crate) async fn dispatch(ctx: &DaemonContext, request: JsonRpcRequest) -> Js
             handle_wait_for_callback(id, request.params, Arc::clone(&ctx.oauth_state)).await
         }
 
-        "auth/reload" => handle_reload(id, Arc::clone(&ctx.sync_controller)).await,
+        "auth/reload" => {
+            let resp = handle_reload(id, Arc::clone(&ctx.sync_controller)).await;
+            // A new sign-in was just picked up: tell the Mac app if it changed.
+            crate::notify::tick_finished(ctx.state.db_path.as_std_path());
+            resp
+        }
 
         "auth/get_portal_session" => {
             handle_get_portal_session(id, &ctx.state, &ctx.registry_url).await

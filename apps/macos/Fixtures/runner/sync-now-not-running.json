@@ -1,0 +1,6 @@
+{
+  "command": "sync_now",
+  "message": "The Scenery runner is not running.",
+  "schema": 1,
+  "started": false
+}
