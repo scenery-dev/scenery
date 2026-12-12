@@ -168,25 +168,25 @@ fn restore_marker_row(
 
 /// The own-skill record of `slug`'s row when the user turned it off here
 /// (row `disabled` whose record has `own`). Genuine free-mode rows (and the
-/// check's own turn off) have none. Read-only.
+/// check's own turn off) have none: `Ok(None)`. A database error is an `Err`,
+/// never "not turned off". Read-only.
 fn own_off_record(
     conn: &Connection,
     slug: &str,
-) -> Option<(local_state::LocalItem, OpRecord, OwnRec)> {
-    let row = local_state::get(conn, &super::record::row_id(slug))
-        .ok()
-        .flatten()?;
+) -> anyhow::Result<Option<(local_state::LocalItem, OpRecord, OwnRec)>> {
+    let Some(row) = local_state::get(conn, &super::record::row_id(slug))? else {
+        return Ok(None);
+    };
     if row.kind != "skill" || row.state != "disabled" {
-        return None;
+        return Ok(None);
     }
-    let rec = super::ops::parse_record(row.prev_value.as_deref())?;
-    let own = rec.own.clone()?;
-    Some((row, rec, own))
-}
-
-/// Is `slug` an own skill the user turned off here (see [`own_off_record`])?
-pub fn is_turned_off_own(conn: &Connection, slug: &str) -> bool {
-    own_off_record(conn, slug).is_some()
+    let Some(rec) = super::ops::parse_record(row.prev_value.as_deref()) else {
+        return Ok(None);
+    };
+    let Some(own) = rec.own.clone() else {
+        return Ok(None);
+    };
+    Ok(Some((row, rec, own)))
 }
 
 /// What the removal routine needs about an own skill the user turned off:
@@ -203,12 +203,16 @@ pub struct OwnOff {
     manage_record: Option<String>,
 }
 
-/// `Some` when `slug` is an own skill the user turned off here; genuine
-/// free-mode rows (and the check's own turn off) give `None`. Read-only.
-pub fn turned_off_own(conn: &Connection, slug: &str) -> Option<OwnOff> {
-    let (row, rec, own) = own_off_record(conn, slug)?;
+/// `Ok(Some)` when `slug` is an own skill the user turned off here; genuine
+/// free-mode rows (and the check's own turn off) give `Ok(None)`; a database
+/// error is an `Err` (the caller cannot tell, so it must fail safe).
+/// Read-only.
+pub fn turned_off_own(conn: &Connection, slug: &str) -> anyhow::Result<Option<OwnOff>> {
+    let Some((row, rec, own)) = own_off_record(conn, slug)? else {
+        return Ok(None);
+    };
     let m = own.marker.clone().unwrap_or_default();
-    Some(OwnOff {
+    Ok(Some(OwnOff {
         prov: Provenance {
             // No saved marker: still an own skill (that is how it was found),
             // with an unknown baseline, which counts as edited (backed up).
@@ -224,7 +228,17 @@ pub fn turned_off_own(conn: &Connection, slug: &str) -> Option<OwnOff> {
         from_synced: own.from == FROM_SYNCED,
         manage_record: rec.manage_record.clone(),
         row,
-    })
+    }))
+}
+
+/// [`still_installed`] for a skill read with [`turned_off_own`] (the removal
+/// routine calls it under the removal lock).
+pub fn turned_off_still_installed(
+    conn: &Connection,
+    slug: &str,
+    off: &OwnOff,
+) -> rusqlite::Result<bool> {
+    still_installed(conn, slug, off.prov.skill_id.as_deref())
 }
 
 /// Where the turned-off tree of `slug` is parked (outside every client folder).
@@ -253,15 +267,56 @@ pub fn finish_removal(
     }
 }
 
-/// Slugs whose unfinished removal was already warned about (once per run).
-fn warn_once(slug: &str, what: &str, e: &dyn std::fmt::Display) {
-    static WARNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
-        std::sync::Mutex::new(None);
-    let mut g = WARNED.lock().unwrap_or_else(|e| e.into_inner());
-    if g.get_or_insert_with(Default::default)
-        .insert(slug.to_string())
-    {
-        tracing::warn!(slug, error = %e, "{what}");
+/// What the daemon pass warns about (each once per slug while it lasts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Warn {
+    /// The skill's record or install could not be read; it was skipped.
+    Unreadable,
+    /// The removal did not finish; the parked copy is kept.
+    NotFinished,
+}
+
+type Warned = std::sync::Mutex<Option<std::collections::HashSet<(String, Warn)>>>;
+static WARNED: Warned = std::sync::Mutex::new(None);
+
+fn warned() -> std::sync::MutexGuard<'static, Option<std::collections::HashSet<(String, Warn)>>> {
+    WARNED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Log `kind` for `slug` unless it was already logged and has not cleared
+/// since. Returns whether it logged.
+fn warn_once(slug: &str, kind: Warn, e: &dyn std::fmt::Display) -> bool {
+    let fresh = warned()
+        .get_or_insert_with(Default::default)
+        .insert((slug.to_string(), kind));
+    if fresh {
+        match kind {
+            Warn::Unreadable => tracing::warn!(
+                slug,
+                error = %e,
+                "turned-off own skill: could not read its record or install; skipped"
+            ),
+            Warn::NotFinished => tracing::warn!(
+                slug,
+                error = %e,
+                "turned-off own skill: removal not finished (the parked copy is kept); will retry"
+            ),
+        }
+    }
+    fresh
+}
+
+/// `slug` is past `kind`: a later failure of that kind logs again.
+fn clear_warning(slug: &str, kind: Warn) {
+    if let Some(set) = warned().as_mut() {
+        set.remove(&(slug.to_string(), kind));
+    }
+}
+
+/// Forget every slug that is no longer a turned-off own skill.
+fn keep_warnings_for(slugs: &std::collections::HashSet<String>) {
+    if let Some(set) = warned().as_mut() {
+        set.retain(|(s, _)| slugs.contains(s));
     }
 }
 
@@ -270,10 +325,18 @@ fn warn_once(slug: &str, what: &str, e: &dyn std::fmt::Display) {
 /// missing) but whose teardown did not complete (a crash, or an error that
 /// only gets logged; the server does not resend the event). It acts on the
 /// daemon's own initiative, so it uses the USER-removal safety, not the
-/// kill switch: only a database query that answers "no active install" counts
-/// (a read error skips the skill), and if the backup of the parked tree fails
-/// nothing is deleted: the tree stays parked, `enable` keeps refusing, and a
-/// warning is logged once. Returns how many it completed.
+/// kill switch: if the backup of the parked tree fails nothing is deleted
+/// (the tree stays parked, `enable` keeps refusing). The reads here only pick
+/// candidates: the removal itself
+/// ([`ManagedPathsPusher::complete_turned_off_removal`](super::super::pusher::ManagedPathsPusher::complete_turned_off_removal))
+/// reads both conditions again under the removal lock and skips the skill
+/// unless it is STILL turned off and its install is DEFINITELY not active (a
+/// turn on, or IT re-activating it, in between wins); it only ever removes
+/// the parked tree. Any read error skips the skill. Each problem is logged
+/// once per slug until it clears. Returns how many it completed.
+///
+/// Like a revoke, it does not run the own-uninstall bookkeeping or queue a
+/// backend archive: the server already deactivated or purged this install.
 pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) -> usize {
     let Ok(conn) = Connection::open(&state.db_path) else {
         return 0;
@@ -283,34 +346,49 @@ pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) ->
         .into_iter()
         .filter(|r| r.kind == "skill" && r.state == "disabled")
         .collect();
+    let mut seen = std::collections::HashSet::new();
     let mut due: Vec<String> = Vec::new();
     for r in rows {
-        let Some((_, _, own)) = own_off_record(&conn, &r.slug) else {
-            continue;
+        let own = match own_off_record(&conn, &r.slug) {
+            Ok(Some((_, _, own))) => own,
+            Ok(None) => continue,
+            Err(e) => {
+                seen.insert(r.slug.clone());
+                warn_once(&r.slug, Warn::Unreadable, &format!("{e:#}"));
+                continue;
+            }
         };
-        match still_installed(&conn, &r.slug, &own) {
-            Ok(false) => due.push(r.slug),
-            Ok(true) => {}
-            Err(e) => warn_once(
-                &r.slug,
-                "turned-off own skill: could not read its install; skipped",
-                &e,
-            ),
+        seen.insert(r.slug.clone());
+        let skill_id = own.marker.as_ref().and_then(|m| m.skill_id.as_deref());
+        match still_installed(&conn, &r.slug, skill_id) {
+            Ok(false) => {
+                clear_warning(&r.slug, Warn::Unreadable);
+                due.push(r.slug);
+            }
+            Ok(true) => {
+                clear_warning(&r.slug, Warn::Unreadable);
+                clear_warning(&r.slug, Warn::NotFinished);
+            }
+            Err(e) => {
+                warn_once(&r.slug, Warn::Unreadable, &e);
+            }
         }
     }
     drop(conn);
     let pusher = super::super::pusher::ManagedPathsPusher::new(state);
     let mut done = 0;
     for slug in due {
-        match pusher.remove_skill(&slug) {
-            Ok(_) => done += 1,
-            Err(e) => warn_once(
-                &slug,
-                "turned-off own skill: removal not finished (the parked copy is kept); will retry",
-                &format!("{e:#}"),
-            ),
+        match pusher.complete_turned_off_removal(&slug) {
+            Ok(removed) => {
+                done += usize::from(removed);
+                clear_warning(&slug, Warn::NotFinished);
+            }
+            Err(e) => {
+                warn_once(&slug, Warn::NotFinished, &format!("{e:#}"));
+            }
         }
     }
+    keep_warnings_for(&seen);
     done
 }
 
@@ -320,9 +398,13 @@ pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) ->
 /// ANY other database error is an `Err` (never "not installed"). The ids are
 /// the folder name, the marker's registry id and any registry id mapped to the
 /// folder name.
-fn still_installed(conn: &Connection, slug: &str, own: &OwnRec) -> rusqlite::Result<bool> {
+fn still_installed(
+    conn: &Connection,
+    slug: &str,
+    skill_id: Option<&str>,
+) -> rusqlite::Result<bool> {
     let mut ids = vec![slug.to_string()];
-    ids.extend(own.marker.as_ref().and_then(|m| m.skill_id.clone()));
+    ids.extend(skill_id.map(str::to_string));
     let mapped: Vec<String> = conn
         .prepare("SELECT registry_id FROM skill_local_names WHERE local_slug = ?1")?
         .query_map([slug], |r| r.get::<_, String>(0))?
@@ -555,13 +637,24 @@ pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult
 /// record). See the module docs.
 pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
     // IT's word outranks the user's switch: a skill that was revoked,
-    // archived or purged while it was off must not come back.
-    // A database error refuses too: IT's word outranks the switch.
-    if !still_installed(ctx.conn, &ctx.slug, own).unwrap_or(false) {
-        return ctx.result(
-            LocalOutcome::Refused,
-            "This skill was removed by your IT team, so it can't be turned on here.",
-        );
+    // archived or purged while it was off must not come back. A database
+    // error refuses too (fail closed), with its own message.
+    let skill_id = own.marker.as_ref().and_then(|m| m.skill_id.as_deref());
+    match still_installed(ctx.conn, &ctx.slug, skill_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return ctx.result(
+                LocalOutcome::Refused,
+                "This skill was removed by your IT team, so it can't be turned on here.",
+            )
+        }
+        Err(e) => {
+            tracing::warn!(slug = %ctx.slug, error = %e, "turn on: could not read the skill's install");
+            return ctx.result(
+                LocalOutcome::Refused,
+                "Could not read this skill's install; try again. Nothing was changed.",
+            );
+        }
     }
     if !is_real_dir(&ctx.disabled) {
         return ctx.result(
@@ -652,5 +745,36 @@ pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
             ),
         ),
         Err(e) => super::toggle::undone(ctx, &rec, "Could not turn it on", anyhow::anyhow!(e)),
+    }
+}
+
+#[cfg(test)]
+mod warn_tests {
+    use super::{clear_warning, keep_warnings_for, warn_once, Warn};
+
+    #[test]
+    fn warn_once_keys_by_slug_and_kind_and_warns_again_after_recovery() {
+        let slug = "warn-once-test-slug";
+        let e = "boom";
+        assert!(warn_once(slug, Warn::Unreadable, &e));
+        assert!(
+            !warn_once(slug, Warn::Unreadable, &e),
+            "second time is silent"
+        );
+        // Another kind on the same slug still logs.
+        assert!(warn_once(slug, Warn::NotFinished, &e));
+        assert!(!warn_once(slug, Warn::NotFinished, &e));
+        // It recovered: the next failure logs again.
+        clear_warning(slug, Warn::Unreadable);
+        assert!(warn_once(slug, Warn::Unreadable, &e));
+        assert!(
+            !warn_once(slug, Warn::NotFinished, &e),
+            "the other kind is kept"
+        );
+        // No longer in the failing state at all: everything is forgotten.
+        keep_warnings_for(&Default::default());
+        assert!(warn_once(slug, Warn::NotFinished, &e));
+        assert!(warn_once(slug, Warn::Unreadable, &e));
+        keep_warnings_for(&Default::default());
     }
 }

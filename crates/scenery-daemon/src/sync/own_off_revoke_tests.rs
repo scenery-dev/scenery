@@ -600,3 +600,277 @@ fn revoke_and_uninstall_of_a_turned_off_skill_without_a_marker_snapshot() {
         }
     }
 }
+
+// ── The pass re-checks everything under the removal lock ──────────────────────
+
+fn reactivate(state: &AppState) {
+    Connection::open(&state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET deactivated = 0, current_status = 'active'",
+            [],
+        )
+        .unwrap();
+}
+
+/// What runs at the pass's `before_lock` point: IT re-activates the install,
+/// and with `true` the user also turns the skill on.
+static PASS_ACTION: std::sync::Mutex<Option<(AppState, bool)>> = std::sync::Mutex::new(None);
+
+fn pass_pause_hook(slug: &str, at: &str) {
+    if slug != SLUG || at != "before_lock" {
+        return;
+    }
+    let Some((state, turn_on)) = PASS_ACTION.lock().unwrap().take() else {
+        return;
+    };
+    reactivate(&state);
+    if turn_on {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let r = enable_skill_under_runner(&state, &home, ID);
+        assert_eq!(r.result, LocalOutcome::Enabled, "{}", r.message);
+    }
+}
+
+struct PassGuard;
+impl Drop for PassGuard {
+    fn drop(&mut self) {
+        crate::managed_paths::pusher::set_remove_pause_hook(None);
+        *PASS_ACTION.lock().unwrap() = None;
+    }
+}
+
+fn marker_count(fx: &Fx) -> i64 {
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM managed_path_markers", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// Nothing of the user's skill went into a removal backup.
+fn assert_nothing_backed_up_as_removed(fx: &Fx) {
+    let found = tree(&fx.state.root_dir.as_std_path().join("restore-backups"));
+    assert!(
+        !found
+            .keys()
+            .any(|k| k.contains("removed-own") || k.ends_with("mine.txt")),
+        "backed up as removed: {:?}",
+        found.keys()
+    );
+}
+
+#[test]
+fn the_pass_does_not_remove_a_skill_turned_on_before_it_takes_the_lock() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        deactivate(&fx);
+        *PASS_ACTION.lock().unwrap() = Some((fx.state.clone(), true));
+        crate::managed_paths::pusher::set_remove_pause_hook(Some(pass_pause_hook));
+        let _g = PassGuard;
+
+        let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+        assert!(
+            PASS_ACTION.lock().unwrap().is_none(),
+            "the hook did not run"
+        );
+        assert_eq!(done, 0);
+        let dir = fx.home.join(".agents/skills").join(SLUG);
+        assert_eq!(std::fs::read(dir.join("mine.txt")).unwrap(), b"my own edit");
+        assert_eq!(
+            std::fs::read(dir.join("SKILL.md")).unwrap(),
+            b"---\nname: notes\n---\nwritten\n"
+        );
+        assert_eq!(
+            std::fs::read_link(fx.home.join(".claude/skills").join(SLUG)).unwrap(),
+            dir
+        );
+        assert_eq!(
+            row_state(&fx).as_deref(),
+            if synced { Some("synced") } else { None }
+        );
+        assert_eq!(marker_count(&fx), 1);
+        assert_nothing_backed_up_as_removed(&fx);
+    }
+}
+
+#[test]
+fn the_pass_does_not_remove_a_parked_skill_whose_install_became_active_again() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        deactivate(&fx);
+        let parked = fx.state.root_dir.as_std_path().join("disabled");
+        let before = tree(&parked);
+        *PASS_ACTION.lock().unwrap() = Some((fx.state.clone(), false));
+        crate::managed_paths::pusher::set_remove_pause_hook(Some(pass_pause_hook));
+        let _g = PassGuard;
+
+        let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+        assert!(
+            PASS_ACTION.lock().unwrap().is_none(),
+            "the hook did not run"
+        );
+        assert_eq!(done, 0);
+        assert_eq!(tree(&parked), before);
+        assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+        assert_nothing_backed_up_as_removed(&fx);
+        let r = enable_skill_under_runner(&fx.state, &fx.home, ID);
+        assert_eq!(r.result, LocalOutcome::Enabled, "{}", r.message);
+    }
+}
+
+#[test]
+fn the_pass_still_completes_a_real_pending_removal() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        deactivate(&fx);
+
+        let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+        assert_eq!(done, 1);
+        assert_not_live(&fx);
+        assert_nothing_client_readable(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}
+
+// ── A read error on the under-lock turned-off read ────────────────────────────
+
+/// Every read of `local_items` fails (as a broken or locked database would)
+/// until [`heal_local_items`].
+fn break_local_items(state: &AppState) {
+    Connection::open(&state.db_path)
+        .unwrap()
+        .execute("ALTER TABLE local_items RENAME TO local_items_away", [])
+        .unwrap();
+}
+
+fn heal_local_items(state: &AppState) {
+    Connection::open(&state.db_path)
+        .unwrap()
+        .execute("ALTER TABLE local_items_away RENAME TO local_items", [])
+        .unwrap();
+}
+
+fn snapshot(fx: &Fx) -> (BTreeMap<String, Vec<u8>>, BTreeMap<String, Vec<u8>>) {
+    let root = fx.state.root_dir.as_std_path();
+    (
+        tree(&root.join("disabled")),
+        tree(&root.join("restore-backups")),
+    )
+}
+
+/// Breaks `local_items` at the pass's `before_lock` point: the pass found the
+/// skill due, but its read under the lock fails.
+static BREAK_AT_LOCK: std::sync::Mutex<Option<AppState>> = std::sync::Mutex::new(None);
+
+fn break_at_lock_hook(slug: &str, at: &str) {
+    if slug != SLUG || at != "before_lock" {
+        return;
+    }
+    if let Some(state) = BREAK_AT_LOCK.lock().unwrap().take() {
+        break_local_items(&state);
+    }
+}
+
+struct BreakGuard;
+impl Drop for BreakGuard {
+    fn drop(&mut self) {
+        crate::managed_paths::pusher::set_remove_pause_hook(None);
+        *BREAK_AT_LOCK.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn the_pass_skips_when_the_turned_off_state_cannot_be_read_under_the_lock() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        deactivate(&fx);
+        let before = snapshot(&fx);
+        *BREAK_AT_LOCK.lock().unwrap() = Some(fx.state.clone());
+        crate::managed_paths::pusher::set_remove_pause_hook(Some(break_at_lock_hook));
+        let _g = BreakGuard;
+
+        let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+        assert!(
+            BREAK_AT_LOCK.lock().unwrap().is_none(),
+            "the hook did not run"
+        );
+        assert_eq!(done, 0);
+        heal_local_items(&fx.state);
+        assert_eq!(snapshot(&fx), before);
+        assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+        assert_nothing_client_readable(&fx);
+    }
+}
+
+#[test]
+fn uninstall_fails_when_the_turned_off_state_cannot_be_read() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        let before = snapshot(&fx);
+        break_local_items(&fx.state);
+
+        let r = crate::managed_paths::own_uninstall::uninstall_projection_detailed(&fx.state, SLUG);
+
+        heal_local_items(&fx.state);
+        assert!(r.is_err(), "uninstall reported {r:?}");
+        assert_eq!(snapshot(&fx), before);
+        assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+        assert_nothing_client_readable(&fx);
+    }
+}
+
+/// IT revoke with a read error: anything live is torn down as before (kill
+/// switch), but a parked copy cannot be told apart, so it stays parked (no
+/// client sees it), the revoke reports an error rather than success, and the
+/// daemon pass completes it once the read works again.
+#[test]
+fn revoke_with_a_read_error_leaves_it_parked_reports_it_and_the_pass_completes_it() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        deactivate(&fx);
+        let before = snapshot(&fx);
+        break_local_items(&fx.state);
+
+        let r = ManagedPathsPusher::new(&fx.state).remove_skill_for_revoke(SLUG);
+
+        heal_local_items(&fx.state);
+        assert!(r.is_err(), "revoke reported success: {r:?}");
+        assert_eq!(snapshot(&fx), before);
+        assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+        assert_nothing_client_readable(&fx);
+
+        let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+        assert_eq!(done, 1);
+        assert_not_live(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}
+
+#[test]
+fn turn_on_reports_a_read_error_as_its_own_message() {
+    let fx = turned_off_own(false);
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute("DROP TABLE skill_local_names", [])
+        .unwrap();
+
+    let r = enable_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert!(
+        !r.message.contains("removed by your IT team"),
+        "{}",
+        r.message
+    );
+    assert!(r.message.contains("try again"), "{}", r.message);
+    assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+    assert_nothing_client_readable(&fx);
+}

@@ -242,6 +242,28 @@ pub(crate) fn own_tree_has_unuploaded_edits(skill_dir: &Path, prov: &Provenance)
     }
 }
 
+/// Which removal `remove_skill_inner` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// User uninstall: a failed edit backup stops it.
+    User,
+    /// IT revoke, archive or purge: the kill switch wins over the backup.
+    Revoke,
+    /// The daemon pass finishing an IT removal of a turned-off own skill:
+    /// user-removal safety, and only if still due under the lock.
+    PendingTurnedOff,
+}
+
+/// The revoke's error when the turned-off state could not be read: the
+/// ordinary teardown ran, a parked copy (if any) is left for the daemon pass.
+fn unread_after_teardown(slug: &str, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!(
+        "pusher: could not read whether skill {slug} is turned off; anything in a client \
+         folder was removed, a turned-off copy (if any) stays parked where no client reads it \
+         and is removed by the daemon once the database reads again"
+    ))
+}
+
 /// Result of a skill teardown.
 #[derive(Debug, Default, Clone)]
 pub struct RemoveOutcome {
@@ -945,14 +967,15 @@ impl ManagedPathsPusher {
     /// stays silent), `Ok(true)` if a link, directory or marker row was
     /// actually removed.
     pub fn remove_skill(&self, slug: &str) -> Result<bool> {
-        self.remove_skill_inner(slug, false).map(|o| o.removed)
+        self.remove_skill_inner(slug, Removal::User)
+            .map(|o| o.removed)
     }
 
     /// [`remove_skill`](Self::remove_skill) (user uninstall: fails closed on a
     /// failed edit backup), also reporting the own skill it removed, as read
     /// under the removal lock.
     pub fn remove_skill_outcome(&self, slug: &str) -> Result<RemoveOutcome> {
-        self.remove_skill_inner(slug, false)
+        self.remove_skill_inner(slug, Removal::User)
     }
 
     /// [`remove_skill`](Self::remove_skill) for a revoke or any IT-driven
@@ -962,11 +985,33 @@ impl ManagedPathsPusher {
     /// [`RemoveOutcome::backup_failure`] so the caller can report it. A
     /// user-initiated uninstall keeps using `remove_skill`, which fails
     /// closed (the user's own edits are not destroyed on their say-so).
+    ///
+    /// If whether the skill is turned off cannot be read, the ordinary
+    /// teardown still runs (anything in a client folder goes, as before) and
+    /// an `Err` is returned: a turned-off copy, if there is one, stays parked
+    /// in the data folder (no client reads it) and
+    /// [`local::complete_removals_of_turned_off`](super::local::complete_removals_of_turned_off)
+    /// finishes it once the database reads again (the install is already
+    /// deactivated or purged by then).
     pub fn remove_skill_for_revoke(&self, slug: &str) -> Result<RemoveOutcome> {
-        self.remove_skill_inner(slug, true)
+        self.remove_skill_inner(slug, Removal::Revoke)
     }
 
-    fn remove_skill_inner(&self, slug: &str, revoke: bool) -> Result<RemoveOutcome> {
+    /// The daemon pass's removal of a turned-off own skill whose install IT
+    /// removed. Under the removal lock it reads both conditions again and
+    /// removes nothing unless the skill is STILL turned off (parked) and its
+    /// install is DEFINITELY not active; otherwise (turned on meanwhile,
+    /// re-activated, already gone) it returns `Ok(false)`. A read error is an
+    /// `Err` with nothing changed. Only the parked tree is removed, with the
+    /// user-removal safety (a failed backup deletes nothing). `Ok(true)` when
+    /// it removed the skill.
+    pub fn complete_turned_off_removal(&self, slug: &str) -> Result<bool> {
+        self.remove_skill_inner(slug, Removal::PendingTurnedOff)
+            .map(|o| o.removed)
+    }
+
+    fn remove_skill_inner(&self, slug: &str, mode: Removal) -> Result<RemoveOutcome> {
+        let revoke = mode == Removal::Revoke;
         if reconciler_disabled() {
             return Ok(RemoveOutcome::default());
         }
@@ -980,10 +1025,37 @@ impl ManagedPathsPusher {
         // Everything that depends on the turned-off state is read HERE, under
         // the lock, and nothing read before it is used. An own skill the user
         // turned off here is not free mode's: IT's removal must reach it.
+        let mut unread: Option<anyhow::Error> = None;
         let own_off = {
             let conn = Connection::open(&self.db_path)
                 .context("pusher: failed to open state DB to read a skill's record")?;
-            super::local::turned_off_own(&conn, slug)
+            let read = super::local::turned_off_own(&conn, slug);
+            match (mode, read) {
+                (Removal::PendingTurnedOff, Ok(Some(off))) => {
+                    match super::local::turned_off_still_installed(&conn, slug, &off) {
+                        Ok(false) => Some(off),
+                        // IT stands behind it again: keep it parked.
+                        Ok(true) => return Ok(RemoveOutcome::default()),
+                        Err(e) => {
+                            return Err(anyhow::Error::new(e).context(format!(
+                                "pusher: could not read the install of turned-off skill {slug}; nothing was removed"
+                            )))
+                        }
+                    }
+                }
+                // Turned on meanwhile, or already removed: not this pass's.
+                (Removal::PendingTurnedOff, Ok(None)) => return Ok(RemoveOutcome::default()),
+                (Removal::PendingTurnedOff | Removal::User, Err(e)) => {
+                    return Err(e.context(format!(
+                        "pusher: could not read whether skill {slug} is turned off; nothing was removed"
+                    )))
+                }
+                (Removal::Revoke, Err(e)) => {
+                    unread = Some(e);
+                    None
+                }
+                (_, Ok(o)) => o,
+            }
         };
         if own_off.is_none() {
             self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
@@ -1074,6 +1146,9 @@ impl ManagedPathsPusher {
                     path = %skill_dir.display(),
                     "pusher: refusing to remove the directory — not Scenery-managed; left in place"
                 );
+                if let Some(e) = unread {
+                    return Err(unread_after_teardown(slug, e));
+                }
                 return Ok(RemoveOutcome {
                     removed,
                     backup_failure,
@@ -1180,6 +1255,12 @@ impl ManagedPathsPusher {
             .delete_db_marker(&path_key)
             .context("pusher: failed to delete managed_path_markers for skill")?;
 
+        if let Some(e) = unread {
+            if let Some(b) = &backup_failure {
+                tracing::error!(slug, error = %b, "pusher: backup failed during revoke");
+            }
+            return Err(unread_after_teardown(slug, e));
+        }
         Ok(RemoveOutcome {
             removed,
             backup_failure,
