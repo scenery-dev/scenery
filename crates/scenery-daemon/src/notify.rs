@@ -44,13 +44,13 @@ extern "C" {
 
 impl Poster for DarwinPoster {
     fn post(&self) {
-        // Debug builds only: test runs of the real binary turn posting off.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("SCENERY_NO_NOTIFY").is_some() {
-            return;
-        }
         #[cfg(target_os = "macos")]
         {
+            // Debug builds only: test runs of the real binary turn posting off.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("SCENERY_NO_NOTIFY").is_some() {
+                return;
+            }
             if let Ok(name) = std::ffi::CString::new(NOTIFICATION_NAME) {
                 // SAFETY: `name` is a valid NUL-terminated string for the call.
                 unsafe {
