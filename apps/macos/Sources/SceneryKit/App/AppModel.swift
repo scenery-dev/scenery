@@ -233,9 +233,10 @@ public final class AppModel: ObservableObject {
     /// tests record the URL instead of starting a browser.
     private let urlOpener: (URL) -> Void
 
-    /// Teams mode: the held copies the user asked to choose between (`perform(.chooseCopy)`). The
-    /// "Choose a copy" sheet presents from this; nothing runs until it makes a choice.
-    @Published public var chooseCopyRequest: [String]?
+    /// The folder's modification date for the "Choose a copy" sheet (display only), and revealing a copy's folder.
+    /// The app wires Finder; the default reveals nothing, so tests record the URL.
+    private let copyModified: (URL) -> Date?
+    private let revealCopy: (URL) -> Void
 
     /// "Sign in again" is waiting for the browser sign-in (the button then reads Cancel).
     @Published var signInAgainHandle: SignInHandle?
@@ -253,8 +254,12 @@ public final class AppModel: ObservableObject {
                 statusTimeout: UInt64 = 5_000_000_000,
                 presentations: PresentationCoordinator? = nil,
                 market: MarketClient? = nil, marketStore: MarketStore? = nil,
-                urlOpener: @escaping (URL) -> Void = { _ in }) {
+                urlOpener: @escaping (URL) -> Void = { _ in },
+                copyModified: @escaping (URL) -> Date? = { ChooseCopyPresentation.diskModified($0) },
+                revealCopy: @escaping (URL) -> Void = { _ in }) {
         self.urlOpener = urlOpener
+        self.copyModified = copyModified
+        self.revealCopy = revealCopy
         self.market = market
         self.marketStore = marketStore
         self.runner = runner
@@ -1257,11 +1262,50 @@ public final class AppModel: ObservableObject {
         urlOpener(PortalLinks.url(for: item, registry: portalRegistry))
     }
 
-    /// The single entry point of "Choose a copy": remembers which copies the choice is between. The sheet that
-    /// asks, and the runner command that applies the answer, present and run from here.
+    /// The single entry point of "Choose a copy": opens the sheet for the copies still in the scan. With fewer
+    /// than two left (the inventory changed), nothing opens and the scan is refreshed instead.
     public func requestChooseCopy(_ ids: [String]) {
-        guard !ids.isEmpty else { return }
-        chooseCopyRequest = ids.sorted()
+        guard !ids.isEmpty, !isBusy, let items = saved?.snapshot.inventory.items else { return }
+        let home = self.home
+        let modified = copyModified
+        guard let sheet = ChooseCopyPresentation.make(
+            ids: ids, items: items, modified: { modified(ChooseCopyPresentation.expand($0.path, home: home)) })
+        else {
+            Task { await scan() }
+            return
+        }
+        presentations.present(.chooseCopy(sheet))
+    }
+
+    public func cancelChooseCopy() { presentations.dismiss(.chooseCopy) }
+
+    /// Reveals that copy's folder in Finder. Nothing is run and the sheet stays.
+    public func showCopyInFinder(_ id: String) {
+        guard case .chooseCopy(let sheet)? = shown, let copy = sheet.copies.first(where: { $0.id == id }) else { return }
+        revealCopy(ChooseCopyPresentation.expand(copy.path, home: home))
+    }
+
+    /// `scenery sync choose --keep <id>`: keeps that copy; the runner moves the other to the restore backups.
+    public func keepCopy(_ id: String) async {
+        guard !isBusy, case .chooseCopy(let sheet)? = shown, let kept = sheet.copies.first(where: { $0.id == id }) else { return }
+        presentations.dismiss(.chooseCopy)
+        var result: LocalCommandResult?
+        await run(needsFile: false) { runner, _ in
+            let r = try await runner.chooseCopy(keep: id)
+            result = r
+            return r
+        }
+        guard let r = result, r.exitCode == 0,
+              let own = r.report.results.first(where: { $0.id == id && $0.result == .kept }) else { return }
+        // The kept line replaces "Done: 2 items": it says which copy stays and where the other went.
+        lastSummary = nil
+        var text = r.report.setAside?.first.map { Copy.format(.chooseCopyKept, kept.client, sheet.name, $0) }
+            ?? Copy.format(.chooseCopyKeptNoPath, kept.client, sheet.name)
+        // The runner's own word that it is not running (or will pick the copy up later) is kept, not dropped.
+        if RunnerMessage.saysMore(own.message), let end = own.message.range(of: #"[.!?]\s+"#, options: .regularExpression) {
+            text += " " + own.message[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        actionMessage = text
     }
 
     /// Inventory id -> catalog item id, for the whole market plugins among these inventory items.

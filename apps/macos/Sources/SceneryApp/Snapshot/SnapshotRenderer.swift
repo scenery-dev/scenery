@@ -1013,6 +1013,14 @@ enum SnapshotRenderer {
                     group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
                     onKeep: { _ in }, onCancel: {}))
             },
+            Scenario(name: "sheet-choose-copy", fit: true) {
+                let items = try inventory("inventory-teams.json").items
+                let when = Date(timeIntervalSince1970: 1_765_000_000)
+                guard let choice = ChooseCopyPresentation.make(
+                    ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items,
+                    modified: { $0.client == "shared" ? when : nil }) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
+            },
             Scenario(name: "sheet-confirm-remove", fit: true) {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 let id = try inventory("inventory-managed.json").items.first?.id ?? ""

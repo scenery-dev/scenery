@@ -433,19 +433,20 @@ struct TeamsRowActionTests {
             "https://app.scenery.dev/portal/skills/mine?source=imported"])
     }
 
-    @Test func choose_a_copy_records_the_request_and_runs_nothing() async throws {
+    @Test func choose_a_copy_opens_the_sheet_for_the_held_pair_and_runs_nothing() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
         let m = try await teams(folder, runner: f)
         let calls = f.calls
-        #expect(m.chooseCopyRequest == nil)
+        #expect(m.presentations.current == nil)
         await m.perform(.chooseCopy, on: ["skill:claude-code:notes", "skill:shared:notes", "skill:shared:mine"])
-        #expect(m.chooseCopyRequest == ["skill:claude-code:notes", "skill:shared:notes"])
+        guard case .chooseCopy(let sheet)? = m.presentations.current?.presentation else { Issue.record("no sheet"); return }
+        #expect(sheet.copies.map(\.id) == ["skill:claude-code:notes", "skill:shared:notes"])
         #expect(f.calls == calls)
         // Ids that are not a held pair are never put forward.
-        m.chooseCopyRequest = nil
+        m.cancelChooseCopy()
         await m.perform(.chooseCopy, on: ["skill:shared:mine"])
-        #expect(m.chooseCopyRequest == nil)
+        #expect(m.presentations.current == nil)
     }
 
     @Test func the_results_list_merges_a_held_pair_into_one_row_with_one_choose_action() throws {

@@ -125,9 +125,9 @@ public enum ActionSummarizer {
             notices: notices, failures: failures)
     }
 
-    /// Turn on and Turn off say why they were refused (for example IT removed the skill): shown as the runner worded it.
+    /// Turn on, Turn off and choosing a copy say why they were refused (for example IT removed the skill): shown as the runner worded it.
     private static func saysWhy(_ command: String, _ message: String) -> Bool {
-        ["enable", "disable"].contains(command) && !message.isEmpty
+        ["enable", "disable", "sync_choose"].contains(command) && !message.isEmpty
     }
 
     /// `group` was just resolved and the runner still reports it: say so as a

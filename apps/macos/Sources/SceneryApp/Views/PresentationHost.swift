@@ -52,6 +52,12 @@ struct PresentationHost: ViewModifier {
                 group: group, inventory: model.saved?.snapshot.inventory,
                 onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
                 onCancel: { model.cancelConflicts() })
+        case .chooseCopy(let sheet):
+            ChooseCopySheet(
+                presentation: sheet,
+                onKeep: { id in Task { await model.keepCopy(id) } },
+                onShow: { model.showCopyInFinder($0) },
+                onCancel: { model.cancelChooseCopy() })
         case .removeConfirm, .restoreConfirm, .statusRestoreConfirm, .removeRepositoryConfirm,
              .restartRunnerConfirm, .signOutConfirm:
             if let confirmation = model.confirmation(for: p) {

@@ -42,6 +42,8 @@ public enum CopyKey: String, CaseIterable {
     case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
+    case chooseCopyTitle, chooseCopyBody, chooseCopyKeep, chooseCopyKeepLabel, chooseCopyRevealLabel
+    case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, opensInBrowser
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
@@ -297,6 +299,14 @@ public enum Copy {
         case .holdWhyUnreadable: return "can't be read"
         case .holdWhyOther: return "held by Scenery"
         case .chooseCopy: return "Choose a copy"
+        case .chooseCopyTitle: return "Choose the copy of %@ to keep"
+        case .chooseCopyBody: return "The other copy is moved to your backups. Restore original setup puts it back."
+        case .chooseCopyKeep: return "Keep this one"
+        case .chooseCopyKeepLabel: return "Keep the %@ copy"
+        case .chooseCopyRevealLabel: return "Show the %@ copy in Finder"
+        case .chooseCopyModified: return "Last changed %@"
+        case .chooseCopyKept: return "Kept the %@ copy of %@. The other copy is in your backups (%@). Restore original setup puts it back."
+        case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
         case .openInPortal: return "Open in portal"
         case .openPortal: return "Open the portal"
         case .portalLinkShare: return "Share with your team"
