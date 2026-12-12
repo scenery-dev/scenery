@@ -1,0 +1,217 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:claude-code:github",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "github",
+      "paid_only": true,
+      "path": "~/.claude.json#github",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "discovery_id": "d-gh",
+        "own": false,
+        "request_id": "rq-gh",
+        "state": "in_review"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:claude-code:slack",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "slack",
+      "paid_only": true,
+      "path": "~/.claude.json#slack",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "discovery_id": "d-sl",
+        "own": false,
+        "request_id": "rq-sl",
+        "state": "approved"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "enabled": null,
+      "id": "plugin:claude-code:acme-toolkit@acme",
+      "kind": "plugin",
+      "marketplace": "acme",
+      "name": "acme-toolkit",
+      "paid_only": false,
+      "path": "~/.claude/plugins/cache/acme/acme-toolkit/1.0.0",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "discovery_id": "d-pl",
+        "own": false,
+        "state": "in_review"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "584c69cd33b30cba041030720cf3df6461d00407ede0db9a3d83de8fc67dcef4",
+      "enabled": null,
+      "id": "skill:claude-code:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.claude/skills/notes",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "own": false,
+        "reason": "slug_collision",
+        "state": "held"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "0eb01300795d37d16504ac95adeea7de8888e0a11f7a3d45af2f75993a66ffcc",
+      "enabled": null,
+      "id": "skill:shared:linked",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "linked",
+      "paid_only": false,
+      "path": "~/.agents/skills/linked",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "discovery_id": "d-linked",
+        "own": false,
+        "reason": "linked_repo",
+        "state": "tracked"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "28644f90ef634ff4406990bde180a3b9ece12e076d28164236120a194fcd7f80",
+      "enabled": null,
+      "id": "skill:shared:mine",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "mine",
+      "paid_only": false,
+      "path": "~/.agents/skills/mine",
+      "protected": false,
+      "state": "managed",
+      "sync": {
+        "own": true,
+        "skill_id": "sk-mine",
+        "state": "synced"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "ae99f06739a0ef0a0b45fdeb3dd41e27e559c5827751cb4253709ef7285a15c1",
+      "enabled": null,
+      "id": "skill:shared:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.agents/skills/notes",
+      "protected": false,
+      "state": "unmanaged",
+      "sync": {
+        "own": false,
+        "reason": "slug_collision",
+        "state": "held"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "e1ebd27a7c04689c2f5a471f23fd413c144bb97e517dd151023c5f779641e328",
+      "enabled": null,
+      "id": "skill:shared:parked",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "parked",
+      "paid_only": false,
+      "path": "~/.agents/skills/parked",
+      "protected": false,
+      "state": "disabled",
+      "sync": {
+        "own": false,
+        "state": "turned_off"
+      }
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

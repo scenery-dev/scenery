@@ -82,6 +82,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         source: None,
         clients: Vec::new(),
         parts: None,
+        sync: None,
     }
 }
 

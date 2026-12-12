@@ -1660,3 +1660,65 @@ mod market_plugins {
         assert!(!text.contains("note") && !text.contains("key") && !text.contains("path"));
     }
 }
+
+mod teams_sync {
+    use super::*;
+
+    fn with_sync(fx: &Fixture, db: Option<&Path>) -> Inventory {
+        collect_with_sync(&fx.home, db, OffsetDateTime::UNIX_EPOCH, true).unwrap()
+    }
+
+    #[test]
+    fn full_runner_items_carry_sync() {
+        let fx = Fixture::new();
+        let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+        skill(&fx.home.join(".agents/skills"), "other", "body");
+        let db = state_db_with_managed(&fx, &dir);
+        let inv = with_sync(&fx, Some(&db));
+        assert!(!inv.sync_unavailable);
+        let sync = |n: &str| {
+            let it = inv.items.iter().find(|i| i.name == n).unwrap();
+            it.sync.clone().unwrap_or_else(|| panic!("no sync on {n}"))
+        };
+        assert_eq!(sync("a").state, "synced");
+        assert_eq!(sync("other").state, "not_sent");
+        let json = serde_json::to_value(&inv).unwrap();
+        assert_eq!(json["items"][0]["sync"]["own"], false);
+        assert!(json.get("sync_unavailable").is_none());
+    }
+
+    #[test]
+    fn free_mode_items_have_no_sync() {
+        let fx = Fixture::new();
+        let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+        let db = state_db_with_managed(&fx, &dir);
+        let text = serde_json::to_string(&fx.collect(Some(&db))).unwrap();
+        assert!(!text.contains("\"sync"), "{text}");
+    }
+
+    #[test]
+    fn locked_db_gives_no_sync_and_no_wrong_state() {
+        let fx = Fixture::new();
+        let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+        let db = state_db_with_managed(&fx, &dir);
+        // A writer holds the whole database (rollback-journal mode).
+        let holder = rusqlite::Connection::open(&db).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let inv = with_sync(&fx, Some(&db));
+        assert!(inv.sync_unavailable);
+        assert!(inv.items.iter().all(|i| i.sync.is_none()));
+        let json = serde_json::to_value(&inv).unwrap();
+        assert_eq!(json["sync_unavailable"], true);
+        assert!(json["items"][0].get("sync").is_none());
+        drop(holder);
+    }
+
+    #[test]
+    fn missing_db_gives_no_sync() {
+        let fx = Fixture::new();
+        skill(&fx.home.join(".agents/skills"), "a", "body");
+        let inv = with_sync(&fx, None);
+        assert!(inv.sync_unavailable);
+        assert!(inv.items.iter().all(|i| i.sync.is_none()));
+    }
+}

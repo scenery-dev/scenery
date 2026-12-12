@@ -9,6 +9,7 @@
 use super::discoveries;
 use super::inventory_plugins;
 use super::marker::{db_ownership_in, is_builtin_path_in, DbOwnership};
+use super::sync_view::{self, SyncView};
 use super::{mcp_discovery, paths};
 use crate::market::adapters::{ClientId, Delivery, PartKind, PartPlan, PluginParts, SkipReason};
 use anyhow::Result;
@@ -31,6 +32,10 @@ pub struct Inventory {
     pub runner_version: String,
     pub scanned_at: String,
     pub items: Vec<InventoryItem>,
+    /// Teams mode: the sync state could not be read (`state.db` locked,
+    /// missing or broken). The items then carry no `sync`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sync_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +73,10 @@ pub struct InventoryItem {
     /// A marketplace plugin only: what the plugin holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<PluginParts>,
+    /// Teams mode only (a full runner whose `state.db` could be read): where
+    /// this item stands with the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncView>,
 }
 
 /// What one AI client got of a marketplace plugin.
@@ -159,7 +168,19 @@ fn mark_market_sources(
 /// it is opened read-only, and any open or query failure falls back to an
 /// in-memory schema (everything reads as `"unmanaged"`).
 pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Result<Inventory> {
-    let conn = open_marker_db(state_db)?;
+    collect_with_sync(home, state_db, now, false)
+}
+
+/// [`collect`], and when `with_sync` (a full runner) each item also carries its
+/// Teams-mode `sync` state. If `state.db` cannot be read then, no item gets a
+/// `sync` and `sync_unavailable` is set: never a state that might be wrong.
+pub fn collect_with_sync(
+    home: &Path,
+    state_db: Option<&Path>,
+    now: OffsetDateTime,
+    with_sync: bool,
+) -> Result<Inventory> {
+    let (conn, db_opened) = open_marker_db(state_db)?;
     let mut items = collect_skills(&conn, home);
     if let Some(root) = state_db.and_then(Path::parent) {
         items.extend(collect_disabled(&conn, root, home));
@@ -175,11 +196,18 @@ pub fn collect(home: &Path, state_db: Option<&Path>, now: OffsetDateTime) -> Res
             .cmp(&(&b.client, &b.kind, &b.name))
             .then_with(|| a.path.cmp(&b.path))
     });
+    // A database that did not open (or whose tables cannot be read right now)
+    // is "unavailable": no item gets a state it might not have.
+    let sync_unavailable = with_sync && !(db_opened && sync_view::tables_readable(&conn));
+    if with_sync && !sync_unavailable {
+        attach_sync(&conn, home, &mut items);
+    }
     Ok(Inventory {
         schema: INVENTORY_SCHEMA,
         runner_version: env!("CARGO_PKG_VERSION").to_string(),
         scanned_at: now.format(&Rfc3339)?,
         items,
+        sync_unavailable,
     })
 }
 
@@ -392,6 +420,7 @@ fn plugin_item(
         }),
         clients,
         parts: rec.parts.clone(),
+        sync: None,
     }
 }
 
@@ -419,7 +448,35 @@ fn merge_checks(list: Vec<CheckResult>) -> CheckResult {
     out
 }
 
-fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
+/// Fill `sync` on every item: the key `for_item` reads it by is the item's
+/// name and where it lives (the inventory's `~`-masked path, made absolute
+/// again for skills and MCP entries, which the runner records unmasked; a
+/// Claude Code plugin by its `installed_plugins.json#<key>` entry).
+fn attach_sync(conn: &Connection, home: &Path, items: &mut [InventoryItem]) {
+    let unmask = |p: &str| match p.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(p),
+    };
+    for it in items {
+        let (slug, path) = match it.kind.as_str() {
+            "plugin" => {
+                let key = it.id.splitn(3, ':').nth(2).unwrap_or(&it.name).to_string();
+                let path = if it.client == "claude-code" {
+                    home.join(format!(".claude/plugins/installed_plugins.json#{key}"))
+                } else {
+                    unmask(&it.path)
+                };
+                (key, path)
+            }
+            _ => (it.name.clone(), unmask(&it.path)),
+        };
+        it.sync = Some(sync_view::for_item(conn, &it.kind, &slug, &path));
+    }
+}
+
+/// The connection and whether it is the real `state.db` (`false`: the empty
+/// in-memory stand-in).
+fn open_marker_db(state_db: Option<&Path>) -> Result<(Connection, bool)> {
     if let Some(path) = state_db {
         let opened = Connection::open_with_flags(
             path,
@@ -434,11 +491,11 @@ fn open_marker_db(state_db: Option<&Path>) -> Result<Connection> {
             .map(|_| c)
         });
         match opened {
-            Ok(conn) => return Ok(conn),
+            Ok(conn) => return Ok((conn, true)),
             Err(e) => debug!(error = %e, "inventory: state.db unusable, treating all as unmanaged"),
         }
     }
-    scenery_core::state::ephemeral_schema_connection()
+    Ok((scenery_core::state::ephemeral_schema_connection()?, false))
 }
 
 /// Skill directories directly under `root`, symlinks followed. Each entry is
@@ -512,6 +569,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 source: None,
                 clients: Vec::new(),
                 parts: None,
+                sync: None,
             });
         }
     }
@@ -590,6 +648,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             source: None,
             clients: Vec::new(),
             parts: None,
+            sync: None,
         });
     }
     out
@@ -623,6 +682,7 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 source: None,
                 clients: Vec::new(),
                 parts: None,
+                sync: None,
             }
         })
         .collect()

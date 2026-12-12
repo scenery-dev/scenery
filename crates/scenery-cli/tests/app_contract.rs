@@ -568,6 +568,88 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
 }
 
+/// A signed-in full runner with one item in each Teams state the app shows:
+/// a handed-over own skill, a differing pair held by the runner, a skill the
+/// user turned off, a linked-repo skill the server only tracks, an MCP server
+/// waiting for IT review, an approved one and a plugin. Everything the sync
+/// state reads is written straight into `state.db` (no network, no daemon).
+fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
+    let home = new_home(tmp_path, "teams");
+    write(
+        &home.join("Library/LaunchAgents/dev.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    skill(&home, ".agents/skills", "mine", "My own.", "Mine.");
+    skill(
+        &home,
+        ".claude/skills",
+        "notes",
+        "Take notes.",
+        "Claude copy.",
+    );
+    skill(
+        &home,
+        ".agents/skills",
+        "notes",
+        "Take notes.",
+        "Shared copy.",
+    );
+    skill(&home, ".agents/skills", "linked", "From a repo.", "Linked.");
+    write(
+        &data_dir(&home).join("disabled/parked/SKILL.md"),
+        "---\nname: parked\ndescription: Turned off.\n---\nParked.\n",
+    );
+    plugins(&home, &["acme-toolkit@acme"]);
+    write(
+        &home.join(".claude.json"),
+        r#"{"mcpServers":{"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/"},"slack":{"type":"http","url":"https://slack.example/mcp"}}}"#,
+    );
+    let state = runner_state(&home);
+    sign_in(&state, "https://dev.scenery.dev", true);
+    let h = home.to_string_lossy().to_string();
+    let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin, skill_id)
+           VALUES ('{h}/.agents/skills/mine', 'skill', 'mine', 'x', 'now', 'auto_managed', 'sk-mine');
+         INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
+           VALUES ('notes', '{h}/.claude/skills/notes', 'h', 'held', 'slug_collision', 0, 't', 0);
+         INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
+           VALUES ('notes', '{h}/.agents/skills/notes', 'h', 'held', 'slug_collision', 0, 't', 0);
+         INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, prev_value, changed_at)
+           VALUES ('skill:shared:parked', 'skill', 'parked', 'disabled', '{h}/.agents/skills/parked', '[]', NULL, 't');
+         INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, tracked_reason)
+           VALUES ('skill', 'linked', '~/.agents/skills/linked', 'd-linked', 'tracked', 'linked_repo');
+         INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, request_id, request_status)
+           VALUES ('mcp', 'Claude Code:github', '~/.claude.json#github', 'd-gh', 'submitted', 'rq-gh', 'pending');
+         INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, request_id, request_status)
+           VALUES ('mcp', 'Claude Code:slack', '~/.claude.json#slack', 'd-sl', 'approved', 'rq-sl', 'approved');
+         INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status)
+           VALUES ('plugin', 'acme-toolkit@acme', '~/.claude/plugins/installed_plugins.json#acme-toolkit@acme', 'd-pl', 'submitted');"
+    ))
+    .unwrap();
+    drop(c);
+    drop(state);
+    let v = rec.capture(&home, "inventory-teams.json", &["inventory", "--json"], 0);
+    assert!(v.get("sync_unavailable").is_none(), "{v}");
+    let sync = |id: &str| item(&v, id)["sync"].clone();
+    assert_eq!(sync("skill:shared:mine")["state"], "synced");
+    assert_eq!(sync("skill:shared:mine")["own"], true);
+    assert_eq!(sync("skill:shared:mine")["skill_id"], "sk-mine");
+    for id in ["skill:claude-code:notes", "skill:shared:notes"] {
+        assert_eq!(sync(id)["state"], "held", "{id}");
+        assert_eq!(sync(id)["reason"], "slug_collision", "{id}");
+    }
+    assert_eq!(sync("skill:shared:parked")["state"], "turned_off");
+    assert_eq!(sync("skill:shared:linked")["state"], "tracked");
+    assert_eq!(sync("mcp:claude-code:github")["state"], "in_review");
+    assert_eq!(sync("mcp:claude-code:github")["request_id"], "rq-gh");
+    assert_eq!(sync("mcp:claude-code:slack")["state"], "approved");
+    assert_eq!(
+        sync("plugin:claude-code:acme-toolkit@acme")["state"],
+        "in_review"
+    );
+}
+
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg
 /// agent and the MDM managed preferences), if this Mac has any.
 fn system_scenery_files() -> Option<String> {
@@ -1677,6 +1759,15 @@ fn app_fixtures_match_the_runner() {
         item(&v, "skill:claude-code:fetcher")["check"]["status"],
         "findings"
     );
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i.get("sync").is_none()),
+        "free mode prints no sync state: {v}"
+    );
+    assert!(v.get("sync_unavailable").is_none());
     let fetcher = item(&v, "skill:claude-code:fetcher");
     for f in fetcher["check"]["findings"].as_array().unwrap() {
         assert!(
@@ -1872,6 +1963,8 @@ fn app_fixtures_match_the_runner() {
         &["local", "restore", "--json"],
         2,
     );
+
+    teams_scenario(&mut rec, &tmp_path);
 
     // Claude Code's settings file cannot be read.
     let broken = new_home(&tmp_path, "broken");

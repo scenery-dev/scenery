@@ -5,12 +5,13 @@
 //! runner, in free mode and with the full runner (`state.db`, when present,
 //! is opened read-only by the collector).
 
+use crate::install::presence::{self, RunnerPresence};
 use anyhow::{Context, Result};
 use clap::Args;
 use scenery_core::basic_check::CheckStatus;
-use scenery_daemon::managed_paths::inventory::{collect, Inventory};
+use scenery_daemon::managed_paths::inventory::{collect_with_sync, Inventory};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, Args)]
@@ -62,11 +63,23 @@ pub(crate) fn run_to(
         return Ok(2);
     }
     // Resolved only to learn whether state.db exists; nothing is created.
-    let state_db = scenery_core::state::AppState::resolve_root_dir()
-        .ok()
+    let root = scenery_core::state::AppState::resolve_root_dir().ok();
+    let state_db = root
+        .as_ref()
         .map(|r| r.join("state.db").into_std_path_buf())
         .filter(|p| p.is_file());
-    let inv = match collect(&env.home, state_db.as_deref(), env.now) {
+    // A full runner (the same answer `status --json` gives) also reports each
+    // item's sync state; free mode and no runner print exactly what they did.
+    let full_runner = root.as_ref().is_some_and(|r| {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        presence::detect_in_immutable(
+            r.as_std_path(),
+            &env.home,
+            Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH),
+            xdg.as_deref(),
+        ) == RunnerPresence::FullRunner
+    });
+    let inv = match collect_with_sync(&env.home, state_db.as_deref(), env.now, full_runner) {
         Ok(inv) => inv,
         Err(e) => {
             eprintln!("scenery inventory: {e:#}");
@@ -180,6 +193,7 @@ mod tests {
             runner_version: "x".into(),
             scanned_at: "t".into(),
             items: vec![],
+            sync_unavailable: false,
         };
         let s = summary(&inv).to_lowercase();
         assert!(!s.contains("clean") && !s.contains("safe"));
@@ -210,6 +224,7 @@ mod tests {
             source: None,
             clients: Vec::new(),
             parts: None,
+            sync: None,
         }
     }
 
@@ -229,6 +244,7 @@ mod tests {
             runner_version: "x".into(),
             scanned_at: "t".into(),
             items,
+            sync_unavailable: false,
         }
     }
 
