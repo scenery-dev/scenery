@@ -908,11 +908,25 @@ impl ManagedPathsPusher {
         }
         scenery_core::safe_path::validate_single_component("skill slug", slug)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        // Before the lock and before any link is touched.
-        self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
+        // Before the lock and before any link is touched. An own skill the
+        // user turned off here is not free mode's: IT's removal must reach it.
+        let own_off = Connection::open(&self.db_path)
+            .map(|c| super::local::is_turned_off_own(&c, slug))
+            .unwrap_or(false);
+        if !own_off {
+            self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
+        }
         // Held to the end: drift must not see the directory gone while the
         // row is still present (it would report a false "deleted").
         let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;
+        if own_off {
+            // Bring the turned-off tree back as a live own skill without
+            // links; the removal below then treats it like any other.
+            let conn = Connection::open(&self.db_path)
+                .context("pusher: failed to open state DB to release a turned-off skill")?;
+            super::local::release_for_removal(&conn, self.root_dir.as_std_path(), slug)
+                .context("pusher: could not release the turned-off skill for removal")?;
+        }
         let mut removed = false;
         let mut backup_failure: Option<String> = None;
 

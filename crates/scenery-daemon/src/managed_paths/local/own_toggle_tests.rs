@@ -73,6 +73,13 @@ fn own_skill(env: &Env, kind: Kind) -> PathBuf {
     )
     .unwrap();
     set_marker_provenance(&conn, &key, &prov).unwrap();
+    // The registry still stands behind it.
+    conn.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES ('sk-notes','1.0.0','/nowhere','stable','active')",
+        [],
+    )
+    .unwrap();
     fs::create_dir_all(env.home.join(".claude/skills")).unwrap();
     symlink(&dir, env.claude(SLUG)).unwrap();
     if kind == Kind::Synced {
@@ -387,7 +394,100 @@ fn restore_of_a_turned_off_handed_over_skill_forgets_the_paid_copy() {
     assert!(!env.root().join("disabled").join(SLUG).exists());
     let paid: i64 = env
         .conn()
-        .query_row("SELECT COUNT(*) FROM installed_skills", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'notes'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(paid, 0, "the paid copy must be forgotten");
+}
+
+#[test]
+fn turn_on_refuses_a_deactivated_skill() {
+    each_kind(|kind| {
+        let env = Env::new();
+        own_skill(&env, kind);
+        assert_eq!(
+            disable_own_skill(&env.state, &env.home, ID).result,
+            LocalOutcome::Disabled
+        );
+        // IT deactivated it while it was off; the row is left by hand.
+        env.conn()
+            .execute(
+                "UPDATE installed_skills SET deactivated = 1, current_status = 'deactivated'",
+                [],
+            )
+            .unwrap();
+        let before = (snapshot(&env.home), snapshot(&env.root().join("disabled")));
+
+        let r = enable_skill_under_runner(&env.state, &env.home, ID);
+
+        assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+        assert!(
+            r.message.contains("removed by your IT team"),
+            "{}",
+            r.message
+        );
+        assert_eq!(
+            (snapshot(&env.home), snapshot(&env.root().join("disabled"))),
+            before
+        );
+        assert_eq!(row(&env).unwrap().state, "disabled");
+        // A purged install (no row at all) is refused the same way.
+        env.conn()
+            .execute("DELETE FROM installed_skills", [])
+            .unwrap();
+        assert_eq!(
+            enable_skill_under_runner(&env.state, &env.home, ID).result,
+            LocalOutcome::Refused
+        );
+    });
+}
+
+#[test]
+fn a_free_mode_skill_is_still_refused_by_the_gate() {
+    // A genuine free-mode `disabled` row (no own-skill record) and a
+    // `managed` one: IT removal of the same name is refused, nothing moves.
+    for state in ["disabled", "managed"] {
+        let env = Env::new();
+        let dir = env.agents(SLUG);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: notes\n---\nfree\n").unwrap();
+        let (live, off) = (state == "managed", env.root().join("disabled").join(SLUG));
+        if !live {
+            fs::create_dir_all(&off).unwrap();
+            fs::rename(dir.join("SKILL.md"), off.join("SKILL.md")).unwrap();
+            fs::remove_dir(&dir).unwrap();
+        }
+        local_state::upsert(
+            &env.conn(),
+            &LocalItem {
+                id: ID.into(),
+                kind: "skill".into(),
+                slug: SLUG.into(),
+                state: state.into(),
+                canonical_path: Some(dir.to_string_lossy().to_string()),
+                original_paths: vec![env.claude(SLUG).to_string_lossy().to_string()],
+                prev_value: None,
+                changed_at: "t".into(),
+            },
+        )
+        .unwrap();
+        fs::create_dir_all(env.home.join(".claude/skills")).unwrap();
+        let before = snapshot(&env.home);
+        let off_before = snapshot(&env.root().join("disabled"));
+
+        let err = ManagedPathsPusher::new(&env.state)
+            .remove_skill_for_revoke(SLUG)
+            .unwrap_err();
+
+        assert!(
+            err.downcast_ref::<FreeModeSkill>().is_some(),
+            "{state}: {err:#}"
+        );
+        assert_eq!(snapshot(&env.home), before);
+        assert_eq!(snapshot(&env.root().join("disabled")), off_before);
+        assert_eq!(row(&env).unwrap().state, state);
+    }
 }

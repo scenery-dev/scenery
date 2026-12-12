@@ -4919,6 +4919,10 @@ mod plugin_tests;
 mod revoke_tests;
 
 #[cfg(test)]
+#[path = "own_off_revoke_tests.rs"]
+mod own_off_revoke_tests;
+
+#[cfg(test)]
 #[path = "revocation_scope_tests.rs"]
 mod revocation_scope_tests;
 

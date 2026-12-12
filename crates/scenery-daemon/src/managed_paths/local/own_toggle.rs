@@ -15,7 +15,17 @@
 //! `removed` or `synced`) is refused, so neither the reconciler's push nor the
 //! heal pass links it back, and the discovery report lists it as tracked
 //! `turned_off` (`report.rs`). The row is written FIRST (before anything
-//! moves), so there is no window in which a daemon tick could write it back.
+//! moves). A push that passed that check just before the row was written may
+//! still land; turn off removes the links once more after the move, and
+//! turn on refuses a canonical path that is taken.
+//!
+//! # IT removal while off
+//!
+//! `pusher::remove_skill_inner` (revoke, archive, purge, user uninstall)
+//! calls [`release_for_removal`] for such a skill: the tree comes back to
+//! `~/.agents/skills/<slug>` with its marker (and `synced` row) but no links,
+//! and the ordinary removal then backs it up and deletes it. Turn on also
+//! checks `installed_skills` (deactivated, not active or missing = refused).
 //!
 //! # Turn off
 //!
@@ -117,20 +127,29 @@ fn read_marker(conn: &Connection, path: &str) -> Option<MarkerSnap> {
 
 /// Write the marker row back, exactly as it was. Leaves a row that is there.
 pub(super) fn restore_marker(ctx: &OpCtx, snap: &MarkerSnap) -> anyhow::Result<()> {
-    let key = skey(&ctx.canonical);
+    restore_marker_row(ctx.conn, &ctx.canonical, &ctx.slug, snap)
+}
+
+fn restore_marker_row(
+    conn: &Connection,
+    canonical: &Path,
+    slug: &str,
+    snap: &MarkerSnap,
+) -> anyhow::Result<()> {
+    let key = skey(canonical);
     insert_db_marker(
-        ctx.conn,
+        conn,
         &ManagedPathMarker {
             path: key.clone(),
             kind: "skill".into(),
-            slug: ctx.slug.clone(),
+            slug: slug.to_string(),
             installation_id: snap.installation_id.clone(),
             source_sha256: snap.source_sha256.clone(),
             migrated_at: snap.migrated_at.clone(),
         },
     )?;
     set_marker_provenance(
-        ctx.conn,
+        conn,
         &key,
         &Provenance {
             origin: snap.origin.clone(),
@@ -140,6 +159,104 @@ pub(super) fn restore_marker(ctx: &OpCtx, snap: &MarkerSnap) -> anyhow::Result<(
             hash_version: snap.hash_version,
         },
     )
+}
+
+/// The own-skill record of `slug`'s row when the user turned it off here
+/// (row `disabled` whose record has `own`). Genuine free-mode rows (and the
+/// check's own turn off) have none. Read-only.
+fn own_off_record(
+    conn: &Connection,
+    slug: &str,
+) -> Option<(local_state::LocalItem, OpRecord, OwnRec)> {
+    let row = local_state::get(conn, &super::record::row_id(slug))
+        .ok()
+        .flatten()?;
+    if row.kind != "skill" || row.state != "disabled" {
+        return None;
+    }
+    let rec = super::ops::parse_record(row.prev_value.as_deref())?;
+    let own = rec.own.clone()?;
+    Some((row, rec, own))
+}
+
+/// Is `slug` an own skill the user turned off here (see [`own_off_record`])?
+pub fn is_turned_off_own(conn: &Connection, slug: &str) -> bool {
+    own_off_record(conn, slug).is_some()
+}
+
+/// An IT removal (revoke, archive, purge) of an own skill that is turned off:
+/// put it back where the removal routine expects a live own skill (tree at
+/// `~/.agents/skills/<slug>`, its marker row, and for a handed-over skill its
+/// `synced` row), with NO client link, so the existing removal (edit backup,
+/// journal, `retire_synced`, delete) runs on it unchanged. The caller holds
+/// the command lock. Idempotent: a retry after a crash finds the tree already
+/// back. `Ok(false)` when this is not such a skill.
+pub fn release_for_removal(conn: &Connection, root: &Path, slug: &str) -> anyhow::Result<bool> {
+    let Some((row, rec, own)) = own_off_record(conn, slug) else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        scenery_core::safe_path::validate_single_component("skill name", slug).is_ok(),
+        "not a plain skill name"
+    );
+    let home = dirs::home_dir().context("no home directory")?;
+    let canonical = super::paths::canonical_path(&home, slug);
+    let disabled = root.join("disabled").join(slug);
+    if is_real_dir(&disabled) {
+        anyhow::ensure!(
+            !exists_no_follow(&canonical),
+            "something else is at {}; the turned-off copy was left where it is",
+            canonical.display()
+        );
+        if let Some(parent) = canonical.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        move_dir(&super::Hooks::real(), &disabled, &canonical)?;
+    }
+    if let Some(snap) = &own.marker {
+        if is_real_dir(&canonical) {
+            restore_marker_row(conn, &canonical, slug, snap)?;
+        }
+    }
+    if own.from == FROM_SYNCED {
+        local_state::upsert(
+            conn,
+            &local_state::LocalItem {
+                state: STATE_SYNCED.into(),
+                prev_value: rec.manage_record.clone(),
+                changed_at: scenery_core::timefmt::now_rfc3339(),
+                ..row
+            },
+        )?;
+    } else {
+        local_state::delete(conn, &row.id)?;
+    }
+    Ok(true)
+}
+
+/// Does the registry still stand behind this skill on this Mac? False when
+/// every `installed_skills` row for it is deactivated or not `active`, or
+/// when there is none (purged). The ids are the folder name, the marker's
+/// registry id and any registry id mapped to the folder name.
+fn still_installed(conn: &Connection, slug: &str, own: &OwnRec) -> bool {
+    let mut ids = vec![slug.to_string()];
+    ids.extend(own.marker.as_ref().and_then(|m| m.skill_id.clone()));
+    if let Ok(mut st) =
+        conn.prepare("SELECT registry_id FROM skill_local_names WHERE local_slug = ?1")
+    {
+        if let Ok(rows) = st.query_map([slug], |r| r.get::<_, String>(0)) {
+            ids.extend(rows.flatten());
+        }
+    }
+    ids.into_iter().any(|id| {
+        conn.query_row(
+            "SELECT 1 FROM installed_skills WHERE skill_id = ?1 \
+             AND current_status = 'active' AND COALESCE(deactivated, 0) = 0",
+            [id],
+            |_| Ok(()),
+        )
+        .is_ok()
+    })
 }
 
 /// Where this skill may be linked for a client: Claude Code, and Antigravity
@@ -318,7 +435,7 @@ pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult
         return crashed(ctx);
     }
     if let Err(e) = remove_links(ctx, &own) {
-        return undone(ctx, &rec, "Could not turn it off", anyhow::anyhow!(e));
+        return super::toggle::undone(ctx, &rec, "Could not turn it off", anyhow::anyhow!(e));
     }
     if ctx.crash(OpStage::AfterUnlink) {
         return crashed(ctx);
@@ -327,13 +444,13 @@ pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult
         .context("could not create Scenery's turned-off folder")
         .and_then(|()| move_dir(&ctx.hooks.base, &ctx.canonical, &ctx.disabled));
     if let Err(e) = moved {
-        return undone(ctx, &rec, "Could not turn it off", e);
+        return super::toggle::undone(ctx, &rec, "Could not turn it off", e);
     }
     if ctx.crash(OpStage::AfterMove) {
         return crashed(ctx);
     }
     if let Err(e) = delete_marker_row(ctx.conn, &skey(&ctx.canonical)) {
-        return undone(ctx, &rec, "Could not turn it off", e);
+        return super::toggle::undone(ctx, &rec, "Could not turn it off", e);
     }
     if ctx.crash(OpStage::AfterMarker) {
         return crashed(ctx);
@@ -346,13 +463,21 @@ pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult
                 ctx.t(&ctx.disabled)
             ),
         ),
-        Err(e) => undone(ctx, &rec, "Could not turn it off", e),
+        Err(e) => super::toggle::undone(ctx, &rec, "Could not turn it off", e),
     }
 }
 
 /// Turn on an own skill that was turned off here (`old` is its settled
 /// record). See the module docs.
 pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
+    // IT's word outranks the user's switch: a skill that was revoked,
+    // archived or purged while it was off must not come back.
+    if !still_installed(ctx.conn, &ctx.slug, own) {
+        return ctx.result(
+            LocalOutcome::Refused,
+            "This skill was removed by your IT team, so it can't be turned on here.",
+        );
+    }
     if !is_real_dir(&ctx.disabled) {
         return ctx.result(
             LocalOutcome::Failed,
@@ -407,14 +532,14 @@ pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
         .context("could not create ~/.agents/skills")
         .and_then(|()| move_dir(&ctx.hooks.base, &ctx.disabled, &ctx.canonical));
     if let Err(e) = moved {
-        return undone(ctx, &rec, "Could not turn it on", e);
+        return super::toggle::undone(ctx, &rec, "Could not turn it on", e);
     }
     if ctx.crash(OpStage::AfterMove) {
         return crashed(ctx);
     }
     if let Some(snap) = &own.marker {
         if let Err(e) = restore_marker(ctx, snap) {
-            return undone(ctx, &rec, "Could not turn it on", e);
+            return super::toggle::undone(ctx, &rec, "Could not turn it on", e);
         }
     }
     if ctx.crash(OpStage::AfterMarker) {
@@ -422,13 +547,13 @@ pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
     }
     rec.link_created = true;
     if let Err(e) = ctx.write_intent("disabled", &rec) {
-        return undone(ctx, &rec, "Could not turn it on", e);
+        return super::toggle::undone(ctx, &rec, "Could not turn it on", e);
     }
     if ctx.crash(OpStage::AfterLinkRecorded) {
         return crashed(ctx);
     }
     if let Err(e) = relink_all(ctx, own) {
-        return undone(ctx, &rec, "Could not turn it on", anyhow::anyhow!(e));
+        return super::toggle::undone(ctx, &rec, "Could not turn it on", anyhow::anyhow!(e));
     }
     if ctx.crash(OpStage::AfterLink) {
         return crashed(ctx);
@@ -441,41 +566,6 @@ pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
                 ctx.t(&ctx.canonical)
             ),
         ),
-        Err(e) => undone(ctx, &rec, "Could not turn it on", anyhow::anyhow!(e)),
-    }
-}
-
-/// A failure part-way: run the recovery a later command would, and say how
-/// it ended (same wording rules as free mode's `toggle::undone`).
-fn undone(ctx: &OpCtx, rec: &OpRecord, what: &str, e: anyhow::Error) -> LocalResult {
-    let why = ctx.m(&e);
-    let rec_op = rec.op;
-    let after = match rec_op {
-        Some(Op::Enable) => super::toggle::recover_enable(ctx, rec),
-        _ => super::toggle::recover_disable(ctx, rec),
-    };
-    match after {
-        Ok(state) => {
-            let now = match state {
-                LocalOutcome::Disabled => "turned off",
-                _ => "turned on",
-            };
-            ctx.result(
-                if (rec_op == Some(Op::Disable) && state == LocalOutcome::Disabled)
-                    || (rec_op == Some(Op::Enable) && state == LocalOutcome::Managed)
-                {
-                    state
-                } else {
-                    LocalOutcome::Failed
-                },
-                format!("{what}: {why}. The skill is {now}, with its files intact."),
-            )
-        }
-        Err(e2) => ctx.result(
-            LocalOutcome::Failed,
-            format!(
-                "{what}: {why}. Putting things back did not fully work ({e2}); your files are intact and the next Scenery command will try again."
-            ),
-        ),
+        Err(e) => super::toggle::undone(ctx, &rec, "Could not turn it on", anyhow::anyhow!(e)),
     }
 }

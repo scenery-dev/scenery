@@ -613,6 +613,8 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     c.execute_batch(&format!(
         "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin, skill_id)
            VALUES ('{h}/.agents/skills/mine', 'skill', 'mine', 'x', 'now', 'auto_managed', 'sk-mine');
+         INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status)
+           VALUES ('sk-mine', '1.0.0', '/nowhere', 'stable', 'active');
          INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
            VALUES ('notes', '{h}/.claude/skills/notes', 'h', 'held', 'slug_collision', 0, 't', 0);
          INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)

@@ -932,6 +932,13 @@ fn runner_skill(env: &LocalEnv, own: bool) -> (PathBuf, AppState) {
         },
     )
     .unwrap();
+    // The registry still stands behind an own skill.
+    c.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES ('sk-a','1.0.0','/nowhere','stable','active')",
+        [],
+    )
+    .unwrap();
     (dir, state)
 }
 

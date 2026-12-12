@@ -1,0 +1,249 @@
+//! IT removes an own skill the user turned off: it must not come back when the
+//! user turns it on. Real code paths: `handle_deactivate_with` (the revoke /
+//! deactivate event), `purge_skill_blocking` (the purge event),
+//! `disable_own_skill` and `enable_skill_under_runner`. Fake HOME, temp data dir.
+#![allow(clippy::unwrap_used, clippy::await_holding_lock)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use scenery_core::{local_state, state::AppState};
+use uuid::Uuid;
+
+use crate::managed_paths::local::{disable_own_skill, enable_skill_under_runner, LocalOutcome};
+use crate::managed_paths::marker::{
+    insert_db_marker, set_marker_provenance, write_file_marker_with, ManagedPathMarker, Provenance,
+};
+use crate::managed_paths::{ManagedPathsPusher, ENV_MUTEX};
+
+const SLUG: &str = "notes";
+const ID: &str = "skill:shared:notes";
+const REGISTRY_ID: &str = "sk-notes";
+
+struct Fx {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    state: AppState,
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_home: Option<std::ffi::OsString>,
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        match &self.prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
+
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().to_string();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                walk(base, &p, out);
+            } else if m.is_file() {
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// An own skill the user has edited (so the removal must back it up), turned
+/// off by the user. `synced`: handed over from free mode.
+fn turned_off_own(synced: bool) -> Fx {
+    let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    let state = AppState::bootstrap_in(root).unwrap();
+    let dir = home.join(".agents/skills").join(SLUG);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "---\nname: notes\n---\nwritten\n").unwrap();
+    let tree_hash = scenery_core::skill_tree::survey(&dir).unwrap().tree_hash;
+    let prov = Provenance {
+        origin: Some("auto_managed".into()),
+        skill_id: Some(REGISTRY_ID.into()),
+        skill_uuid: None,
+        tree_hash: Some(tree_hash),
+        hash_version: Some(2),
+    };
+    write_file_marker_with(&dir, Some("inst-1"), "abc", "2026-12-11T00:00:00Z", &prov).unwrap();
+    // The user's edit since Scenery last wrote it.
+    std::fs::write(dir.join("mine.txt"), "my own edit").unwrap();
+    let conn = Connection::open(&state.db_path).unwrap();
+    let key = dir.to_string_lossy().to_string();
+    insert_db_marker(
+        &conn,
+        &ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: SLUG.into(),
+            installation_id: Some("inst-1".into()),
+            source_sha256: "abc".into(),
+            migrated_at: "2026-12-11T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    set_marker_provenance(&conn, &key, &prov).unwrap();
+    conn.execute(
+        "INSERT INTO installed_skills(skill_id, active_version, install_root, channel, current_status) \
+         VALUES (?1,'1.0.0',?2,'stable','active')",
+        rusqlite::params![
+            REGISTRY_ID,
+            state.root_dir.join("skills").join(REGISTRY_ID).to_string()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO skill_local_names(registry_id, local_slug) VALUES (?1, ?2)",
+        [REGISTRY_ID, SLUG],
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(&dir, home.join(".claude/skills").join(SLUG)).unwrap();
+    if synced {
+        local_state::upsert(
+            &conn,
+            &local_state::LocalItem {
+                id: ID.into(),
+                kind: "skill".into(),
+                slug: SLUG.into(),
+                state: "synced".into(),
+                canonical_path: Some(key),
+                original_paths: vec![home
+                    .join(".claude/skills")
+                    .join(SLUG)
+                    .to_string_lossy()
+                    .to_string()],
+                prev_value: None,
+                changed_at: "t".into(),
+            },
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let fx = Fx {
+        _tmp: tmp,
+        home,
+        state,
+        _lock: lock,
+        prev_home,
+    };
+    let r = disable_own_skill(&fx.state, &fx.home, ID);
+    assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    fx
+}
+
+fn row_state(fx: &Fx) -> Option<String> {
+    local_state::get(&Connection::open(&fx.state.db_path).unwrap(), ID)
+        .unwrap()
+        .map(|r| r.state)
+}
+
+/// What the user must still be able to get back: the edited file, found in a
+/// backup the revoke path made (byte for byte).
+fn assert_edit_recoverable(fx: &Fx) {
+    let backups = fx.state.root_dir.as_std_path().join("restore-backups");
+    let found = tree(&backups);
+    let hit = found
+        .iter()
+        .find(|(k, _)| k.ends_with("mine.txt"))
+        .unwrap_or_else(|| panic!("no backup of the user's edit: {:?}", found.keys()));
+    assert_eq!(hit.1, b"my own edit");
+    let skill_md = found
+        .iter()
+        .find(|(k, _)| k.ends_with("SKILL.md") && k.contains(SLUG))
+        .unwrap();
+    assert_eq!(skill_md.1, b"---\nname: notes\n---\nwritten\n");
+}
+
+fn assert_not_live(fx: &Fx) {
+    assert!(!fx.home.join(".agents/skills").join(SLUG).exists());
+    assert!(std::fs::symlink_metadata(fx.home.join(".claude/skills").join(SLUG)).is_err());
+    assert!(!fx
+        .state
+        .root_dir
+        .as_std_path()
+        .join("disabled")
+        .join(SLUG)
+        .exists());
+    assert_ne!(row_state(fx).as_deref(), Some("disabled"));
+    let conn = Connection::open(&fx.state.db_path).unwrap();
+    let markers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM managed_path_markers", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(markers, 0);
+}
+
+fn assert_turn_on_does_nothing(fx: &Fx) {
+    let r = enable_skill_under_runner(&fx.state, &fx.home, ID);
+    assert!(
+        matches!(r.result, LocalOutcome::Refused | LocalOutcome::NotFound),
+        "{:?} {}",
+        r.result,
+        r.message
+    );
+    assert_not_live(fx);
+}
+
+#[tokio::test]
+async fn revoke_while_off_then_turn_on_is_not_live() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+        let state = Arc::new(fx.state.clone());
+        let pusher = ManagedPathsPusher::new(&fx.state);
+        let mut server = mockito::Server::new_async().await;
+        let iid = Uuid::new_v4();
+        let _m = server
+            .mock("PATCH", format!("/api/installations/{iid}").as_str())
+            .with_status(200)
+            .with_body("{}")
+            .create_async()
+            .await;
+
+        let changed = super::handle_deactivate_with(
+            iid,
+            REGISTRY_ID,
+            false,
+            &state,
+            &server.url(),
+            Some(&pusher),
+        )
+        .await;
+
+        assert!(changed);
+        assert_not_live(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}
+
+#[test]
+fn purge_while_off_then_turn_on_is_not_live() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+
+        super::purge_skill_blocking(&fx.state, REGISTRY_ID).expect("purge must complete");
+
+        assert_not_live(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}

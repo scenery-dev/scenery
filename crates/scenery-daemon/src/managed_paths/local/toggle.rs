@@ -259,7 +259,7 @@ fn crashed(ctx: &OpCtx) -> LocalResult {
 /// A failure during turn off / turn on: run the same recovery a later
 /// command would, and say how it ended. A copy that changed while it was
 /// being moved across disks is `Changed`.
-fn undone(ctx: &OpCtx, rec: &OpRecord, what: &str, e: anyhow::Error) -> LocalResult {
+pub(super) fn undone(ctx: &OpCtx, rec: &OpRecord, what: &str, e: anyhow::Error) -> LocalResult {
     let changed = e.downcast_ref::<SourceChangedDuringCopy>().is_some();
     let why = ctx.m(&e);
     let rec_op = rec.op;

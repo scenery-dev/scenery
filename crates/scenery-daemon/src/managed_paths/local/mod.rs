@@ -77,6 +77,7 @@ mod market_install;
 mod market_plugin;
 mod ops;
 mod own_toggle;
+pub use own_toggle::{is_turned_off_own, release_for_removal};
 mod paths;
 mod plugins;
 mod record;

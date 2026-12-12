@@ -478,7 +478,12 @@ fn toggle(ids: &[String], on: bool, env: &LocalEnv) -> Done {
             IdKind::Skill => match state.get() {
                 // A running daemon owns its conversions in flight: leave them.
                 Ok(s) if on && env.presence == RunnerPresence::FullRunner => {
-                    enable_skill_under_runner(s, &env.home, id)
+                    let mut r = enable_skill_under_runner(s, &env.home, id);
+                    if r.result == LocalOutcome::Refused {
+                        refused_any = true;
+                    }
+                    r.message = mask_text(env, &r.message);
+                    r
                 }
                 Ok(s) if on => enable_skill(s, &env.home, id),
                 // Under a runner only the user's OWN skills can be turned off

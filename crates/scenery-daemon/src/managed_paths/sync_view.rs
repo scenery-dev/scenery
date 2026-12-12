@@ -6,6 +6,12 @@
 //! not guess (the inventory) check the tables with [`tables_readable`] first.
 //! An `auto_manage_attempts` row in status `revoked` or `skipped` matches no
 //! rule, so the item falls through to the later ones.
+//!
+//! While the user has an own skill turned off (`scenery local disable` under a
+//! runner) its marker row is gone and its `local_items` row is `disabled`, so
+//! `own` is FALSE and `state` is `turned_off`. A consumer must offer "Turn on"
+//! from `state == turned_off`, never from `own`; turn on itself refuses a
+//! skill IT removed meanwhile.
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
