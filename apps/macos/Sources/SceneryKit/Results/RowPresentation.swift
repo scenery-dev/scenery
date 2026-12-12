@@ -55,6 +55,8 @@ public struct RowPresentation: Equatable, Identifiable {
     public let stateControl: StateControl
     /// For the "..." menu: always `.details` first, then `.shareWithTeam` (when offered), then `.remove` last (when offered).
     public let moreActions: [RowAction]
+    /// Teams mode: the sync state of the copy the row shows (the worst copy's, for a merged row).
+    public var sync: ItemSync? = nil
     /// The "..." menu: Details, then a plugin's Update and Finish install (each opens the plugin's card), then the rest.
     public var menuActions: [RowAction] {
         let plugin = actions.filter { $0 == .update || $0 == .finishInstall }
@@ -87,8 +89,13 @@ public enum RowPresenter {
         return RowPresentation(
             id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
-            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts),
-            moreActions: more(acts))
+            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts, sync: teamsSync(item, teamsMode)),
+            moreActions: more(acts), sync: teamsSync(item, teamsMode))
+    }
+
+    /// The item's sync state in Teams mode, when it has a known one.
+    private static func teamsSync(_ item: InventoryItem, _ teamsMode: Bool) -> ItemSync? {
+        teamsMode && TeamsStatePresenter.chip(item.sync) != nil ? item.sync : nil
     }
 
     private static func more(_ acts: [RowAction]) -> [RowAction] {
@@ -111,7 +118,12 @@ public enum RowPresenter {
         if all.contains(.remove) { acts.append(.remove) }
         if all.contains(.shareWithTeam) { acts.append(.shareWithTeam) }
         // The state text of a copy that offers the primary action, else the first copy's.
-        let source = primary.flatMap { p in rows.first { $0.actions.contains(p) } } ?? first
+        var source = primary.flatMap { p in rows.first { $0.actions.contains(p) } } ?? first
+        // Teams mode: the state shown is the worst copy's, but a row that offers Enable keeps it.
+        let worstSync = rows.reduce(nil as RowPresentation?) { best, r in
+            TeamsStatePresenter.rank(r.sync) > TeamsStatePresenter.rank(best?.sync) ? r : best
+        }
+        if let worstSync, worstSync.sync != nil { source = worstSync }
         func rank(_ v: CheckVerdict) -> Int {
             switch v {
             case .fail(.critical): return 4
@@ -124,13 +136,15 @@ public enum RowPresenter {
         return RowPresentation(
             id: first.id, ids: rows.map(\.id), name: first.name, kindLabel: first.kindLabel, path: first.path,
             checkText: worst.checkText, checkTone: worst.checkTone, stateText: source.stateText, actions: acts,
-            verdict: worst.verdict, stateControl: stateControl(text: source.stateText, actions: acts),
-            moreActions: more(acts))
+            verdict: worst.verdict, stateControl: stateControl(text: source.stateText, actions: acts, sync: source.sync),
+            moreActions: more(acts), sync: source.sync)
     }
 
-    private static func stateControl(text: String, actions: [RowAction]) -> StateControl {
+    private static func stateControl(text: String, actions: [RowAction], sync: ItemSync? = nil) -> StateControl {
         if actions.contains(.manage) { return .manage }
         if actions.contains(.turnOn) { return .enable }
+        // Teams mode: a row with a known sync state shows it (Task 9 adds the actions).
+        if let chip = TeamsStatePresenter.chip(sync) { return .label(chip.text, chip.tone) }
         if actions.contains(.turnOff) { return .disable }
         if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
         let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
@@ -191,6 +205,8 @@ public enum RowPresenter {
     private static func stateText(_ item: InventoryItem, teamsMode: Bool) -> String {
         if item.protected { return Copy.text(.stateProtected) }
         if isTeamsFeature(item, teamsMode: teamsMode) { return Copy.text(.stateTeamsFeature) }
+        // Teams mode: the state is the sync state, or nothing (no sync state, or the runner could not read it).
+        if teamsMode { return TeamsStatePresenter.chip(item.sync)?.text ?? "" }
         switch item.kind {
         case .skill:
             switch item.state {

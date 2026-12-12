@@ -225,6 +225,124 @@ struct HandoverAppModelTests {
         #expect(m.upgradePrompt == .mcp(name: "github"))
     }
 
+    private func teamsModel(_ statusFile: String = "status-user-agent-signed-in.json",
+                            inventory: String = "inventory-teams.json",
+                            folder: AppFolder) async throws -> AppModel {
+        try saveScan(folder, inventory)
+        let h = FakeHandoverClient(status: .success(try Fixtures.status(statusFile)))
+        let m = model(try FakeRunnerClient(), h, folder)
+        await m.start()
+        return m
+    }
+
+    @Test func teams_mode_hides_the_basic_check_footer() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let teams = try await teamsModel(folder: folder)
+        #expect(teams.isTeamsMode)
+        #expect(!teams.basicCheckFooterVisible)
+        teams.showDetail("skill:shared:mine")
+        #expect(teams.detail?.scopeNote == "")
+        let folder2 = tempFolder()
+        defer { cleanUp(folder2) }
+        try saveScan(folder2)
+        let free = model(try FakeRunnerClient(), FakeHandoverClient(status: .success(makeStatus())), folder2)
+        await free.start()
+        #expect(free.basicCheckFooterVisible)
+        free.showDetail("skill:claude-code:notes")
+        #expect(free.detail?.scopeNote == Copy.text(.basicCheckScope))
+    }
+
+    @Test func teams_attention_line_says_choose_a_copy() {
+        #expect(Copy.text(.attentionNeedsChoiceTeams)
+            == "Needs your choice (its copies differ, so open it and choose the one to keep):")
+        #expect(Copy.text(.attentionNeedsChoice).contains("pick one to manage"))
+    }
+
+    @Test func sync_unavailable_shows_a_notice() async throws {
+        #expect(Copy.text(.syncStateUnavailable) == "Scenery couldn't read the runner's state. Refresh to try again.")
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let ok = try await teamsModel(folder: folder)
+        #expect(!ok.syncUnavailableNoticeVisible)
+        let folder2 = tempFolder()
+        defer { cleanUp(folder2) }
+        var object = try #require(JSONSerialization.jsonObject(
+            with: Fixtures.data("inventory-teams.json")) as? [String: Any])
+        object["sync_unavailable"] = true
+        // The runner sends no per-item state when it could not read it.
+        object["items"] = (object["items"] as? [[String: Any]])?.map { var i = $0; i["sync"] = nil; return i }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let inv = try RunnerJSON.decoder().decode(Inventory.self, from: data)
+        _ = try ScanStore(folder: folder2).save(InventorySnapshot(inventory: inv, raw: data))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let m = model(try FakeRunnerClient(), h, folder2)
+        await m.start()
+        #expect(m.isTeamsMode && m.syncUnavailableNoticeVisible)
+        let rows = ResultsSections.rows(inv, managementAllowed: false, teamsMode: true)
+        #expect(rows.allSatisfy { $0.stateText.isEmpty })
+    }
+
+    @Test func see_whats_on_this_mac_shows_the_list() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = try await teamsModel(folder: folder)
+        m.selectSidebar(.settings)
+        #expect(m.settingsShowing)
+        m.showStatus()
+        #expect(m.route == .status)
+        m.closeStatus()
+        #expect(!m.settingsShowing)
+        #expect(m.route == .results)
+    }
+
+    @Test func unreadable_sign_in_shows_a_notice_that_opens_runner_settings() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = try await teamsModel("status-user-agent-sign-in-unreadable.json", folder: folder)
+        let notice = try #require(m.signInNotice)
+        #expect(notice.text == "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing.")
+        #expect(notice.opensSettings)
+        m.closeStatus()
+        m.openSignInNotice()
+        #expect(m.settingsShowing && m.route == .results)
+        for missing in [SignInState.missing] {
+            #expect(SignInNotice.make(missing)?.opensSettings == true)
+        }
+    }
+
+    @Test func locked_sign_in_says_the_keychain_is_locked_with_no_button() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = try await teamsModel("status-user-agent-sign-in-locked.json", folder: folder)
+        let notice = try #require(m.signInNotice)
+        #expect(notice.text == "The Mac's keychain is locked. Sync resumes when it is unlocked.")
+        #expect(!notice.opensSettings)
+    }
+
+    @Test func no_notice_when_sign_in_is_fine_or_unreported() async throws {
+        let folder = tempFolder()
+        defer { cleanUp(folder) }
+        let m = try await teamsModel(folder: folder)
+        #expect(m.signInNotice == nil)
+        for state in [SignInState.ok, .none, .unknown] { #expect(SignInNotice.make(state) == nil) }
+        #expect(SignInNotice.make(nil) == nil)
+    }
+
+    @Test func status_screen_does_not_say_signed_in_when_unreadable() throws {
+        for file in ["status-user-agent-sign-in-unreadable.json", "status-user-agent-sign-in-locked.json"] {
+            let s = try Fixtures.status(file)
+            let account = StatusPresentation.make(s).account
+            #expect(!account.hasPrefix("Signed in"), "\(file): \(account)")
+        }
+        // Even when the runner still reports signed_in true.
+        var s = try Fixtures.status("status-user-agent-signed-in.json")
+        s = RunnerStatus(schema: s.schema, presence: s.presence, signedIn: true, user: "ada@example.com", org: nil,
+                         registry: s.registry, daemonRunning: true, installKind: s.installKind, mdmManaged: false,
+                         managed: s.managed, lastSync: nil, backupLocation: nil, signIn: .unreadable)
+        #expect(!StatusPresentation.make(s).account.hasPrefix("Signed in"))
+    }
+
     @Test func upgrade_sheet_enable_opens_the_enable_screen() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -371,7 +489,7 @@ struct ProcessExecutorCancelTests {
 
 struct HandoverCopyTests {
     @Test func enable_screen_copy() {
-        #expect(Copy.text(.enableLine1) == "Scenery signs you in, then manages the AI tools listed above.")
+        #expect(Copy.text(.enableLine1) == "Scenery signs you in, then manages the AI tools counted above.")
         #expect(Copy.text(.enableLine2) == "Before managing anything it backs up the originals on this Mac.")
         #expect(Copy.text(.enableLine3) == "Restore original setup in this app puts everything back and stops Scenery.")
         #expect(Copy.text(.enableLine4) == "Enable is for people whose company already uses Scenery. Not yet? Request a demo.")

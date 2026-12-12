@@ -60,6 +60,14 @@ struct ResultsView: View {
                             ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                              onDismiss: model.dismissSummary)
                         }
+                        if model.syncUnavailableNoticeVisible {
+                            Text(Copy.text(.syncStateUnavailable))
+                                .font(Theme.Font.small)
+                                .foregroundColor(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .scnNotice(tone: .orange)
+                        }
                         AdoptionReportCard(model: model)
                         BulkBar(model: model)
                         content(inventory, rows, contentWidth)
@@ -133,10 +141,12 @@ struct ResultsView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(Copy.text(.basicCheckScope))
-                .font(Theme.Font.note)
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if model.basicCheckFooterVisible {
+                Text(Copy.text(.basicCheckScope))
+                    .font(Theme.Font.note)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if saveFailed {
                 Text(Copy.text(.saveFailedNote))
                     .font(Theme.Font.note)

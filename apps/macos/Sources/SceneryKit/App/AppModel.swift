@@ -463,6 +463,25 @@ public final class AppModel: ObservableObject {
 
     public var restoreOnStatusVisible: Bool { LaunchRouter.restoreOnStatusVisible(status) }
 
+    /// The basic check's scope line closes the results page in free mode; Teams has the full scan, so it is dropped.
+    public var basicCheckFooterVisible: Bool { !isTeamsMode }
+
+    /// The runner could not read the state of the tools (Teams mode): a notice, and rows show no state.
+    public var syncUnavailableNoticeVisible: Bool {
+        isTeamsMode && saved?.snapshot.inventory.syncUnavailable == true
+    }
+
+    /// The notice for a sign-in the runner cannot read or reach (Teams mode); nil when there is nothing to say.
+    public var signInNotice: SignInNotice? {
+        isTeamsMode ? SignInNotice.make(status?.signIn) : nil
+    }
+
+    /// The sign-in notice's button: the runner section of Settings.
+    public func openSignInNotice() {
+        guard signInNotice?.opensSettings == true, !isBusy else { return }
+        if route == .status { openSettingsFromStatus() } else { selectSidebar(.settings) }
+    }
+
     public func showStatus() {
         guard !isBusy else { return }
         route = .status
@@ -1394,6 +1413,8 @@ public final class AppModel: ObservableObject {
     public func closeStatus() {
         guard !isBusy else { return }
         actionMessage = nil
+        // "See what's on this Mac" shows the list, never Settings left open behind the Status screen.
+        settingsShowing = false
         route = saved == nil ? .welcome : .results
     }
 

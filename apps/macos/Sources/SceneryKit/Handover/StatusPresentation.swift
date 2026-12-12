@@ -34,6 +34,10 @@ public struct StatusPresentation: Equatable {
 
     /// "Signed in as ada@example.com · Example Co", or what is known of it.
     static func accountText(_ s: RunnerStatus) -> String {
+        // The runner could not read its sign-in: never claim "Signed in" (or "Not signed in") from it.
+        if let signIn = s.signIn, [.unreadable, .locked, .missing].contains(signIn) {
+            return Copy.text(.statusSignInUnavailable)
+        }
         if !s.signedIn { return Copy.text(.statusNotSignedIn) }
         guard let user = s.user, !user.isEmpty else { return Copy.text(.statusSignedIn) }
         if let org = s.org, !org.isEmpty { return Copy.format(.statusSignedInAsOrg, user, org) }

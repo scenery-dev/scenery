@@ -173,4 +173,31 @@ struct CopyTests {
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }
+
+    @Test func teams_state_strings_are_exact() {
+        let expected: [(CopyKey, String)] = [
+            (.syncChipTurnedOff, "Turned off"), (.syncChipHeld, "Held: %@"), (.syncChipBlocked, "Blocked by IT"),
+            (.syncChipFailed, "Couldn't sync"), (.syncChipRejected, "Not approved by IT"),
+            (.syncChipInReview, "Waiting for IT review"), (.syncChipApproved, "Approved by IT"),
+            (.syncChipSynced, "Synced"), (.syncChipTracked, "Seen on this Mac"), (.syncChipNotSent, "Not sent yet"),
+            (.holdWhyCopiesDiffer, "copies differ"), (.holdWhySecret, "contains a secret"),
+            (.holdWhyLink, "links to a file elsewhere"), (.holdWhySuspicious, "flagged by the check"),
+            (.holdWhyDuplicate, "same name as another skill"), (.holdWhyUnreadable, "can't be read"),
+            (.holdWhyOther, "held by Scenery"),
+            (.holdFixChoose, "Choose the copy to keep."),
+            (.holdFixSecret, "Remove the secret from the skill, then refresh."),
+            (.holdFixLink, "Replace the link with the file itself, then refresh."),
+            (.holdFixSuspicious, "Open the check's findings below."),
+            (.holdFixRename, "Rename one of the skills, then refresh."),
+            (.holdFixPermissions, "Check the folder's permissions, then refresh."),
+            (.holdFixAskIT, "Ask IT about this skill in the portal."),
+            (.attentionNeedsChoiceTeams,
+             "Needs your choice (its copies differ, so open it and choose the one to keep):"),
+            (.syncStateUnavailable, "Scenery couldn't read the runner's state. Refresh to try again."),
+            (.signInNoticeUnreadable, "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing."),
+            (.signInNoticeLocked, "The Mac's keychain is locked. Sync resumes when it is unlocked."),
+            (.statusSignInUnavailable, "Sign-in can't be read"),
+        ]
+        for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
+    }
 }

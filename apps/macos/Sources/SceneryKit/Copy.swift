@@ -37,6 +37,12 @@ public enum CopyKey: String, CaseIterable {
     case setupManagedOne, setupManagedMany, setupNone, setupCheckedOnly
     case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
     case attentionNeedsChoice, attentionTurnedOff, attentionMore
+    // Teams mode: a state for every tool, what clears a hold, sign-in notices
+    case syncChipTurnedOff, syncChipHeld, syncChipBlocked, syncChipFailed, syncChipRejected, syncChipInReview
+    case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
+    case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
+    case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
+    case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
@@ -271,6 +277,36 @@ public enum Copy {
         case .setupNeedsChoiceMany: return "%d need your choice."
         case .openSettings: return "Open Settings"
         case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to manage):"
+        case .syncChipTurnedOff: return "Turned off"
+        case .syncChipHeld: return "Held: %@"
+        case .syncChipBlocked: return "Blocked by IT"
+        case .syncChipFailed: return "Couldn't sync"
+        case .syncChipRejected: return "Not approved by IT"
+        case .syncChipInReview: return "Waiting for IT review"
+        case .syncChipApproved: return "Approved by IT"
+        case .syncChipSynced: return "Synced"
+        case .syncChipTracked: return "Seen on this Mac"
+        case .syncChipNotSent: return "Not sent yet"
+        case .holdWhyCopiesDiffer: return "copies differ"
+        case .holdWhySecret: return "contains a secret"
+        case .holdWhyLink: return "links to a file elsewhere"
+        case .holdWhySuspicious: return "flagged by the check"
+        case .holdWhyDuplicate: return "same name as another skill"
+        case .holdWhyUnreadable: return "can't be read"
+        case .holdWhyOther: return "held by Scenery"
+        case .holdFixChoose: return "Choose the copy to keep."
+        case .holdFixSecret: return "Remove the secret from the skill, then refresh."
+        case .holdFixLink: return "Replace the link with the file itself, then refresh."
+        case .holdFixSuspicious: return "Open the check's findings below."
+        case .holdFixRename: return "Rename one of the skills, then refresh."
+        case .holdFixPermissions: return "Check the folder's permissions, then refresh."
+        case .holdFixAskIT: return "Ask IT about this skill in the portal."
+        case .attentionNeedsChoiceTeams:
+            return "Needs your choice (its copies differ, so open it and choose the one to keep):"
+        case .syncStateUnavailable: return "Scenery couldn't read the runner's state. Refresh to try again."
+        case .signInNoticeUnreadable: return "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing."
+        case .signInNoticeLocked: return "The Mac's keychain is locked. Sync resumes when it is unlocked."
+        case .statusSignInUnavailable: return "Sign-in can't be read"
         case .attentionTurnedOff: return "Turned off by the check (open it to see why):"
         case .attentionMore: return "and %d more on the Skills page"
         case .sidebarSettings: return "Settings"
@@ -396,7 +432,7 @@ public enum Copy {
         case .restoreBackToResults: return "Close"
         case .restoreDone: return "Done"
 
-        case .enableLine1: return "Scenery signs you in, then manages the AI tools listed above."
+        case .enableLine1: return "Scenery signs you in, then manages the AI tools counted above."
         case .enableLine2: return "Before managing anything it backs up the originals on this Mac."
         case .enableLine3: return "Restore original setup in this app puts everything back and stops Scenery."
         case .enableLine4: return "Enable is for people whose company already uses Scenery. Not yet? Request a demo."

@@ -21,7 +21,7 @@ struct AdoptionReportCard: View {
                         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 }
                 if let attention = model.adoptionAttention {
-                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool)
+                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool, teamsMode: model.isTeamsMode)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

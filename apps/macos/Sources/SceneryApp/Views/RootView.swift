@@ -26,6 +26,23 @@ struct RootView: View {
                 .scnNotice(tone: .blue)
                 .padding([.horizontal, .top], Theme.Metric.pagePadding)
             }
+            if let notice = model.signInNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(notice.text)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    if notice.opensSettings {
+                        Button(Copy.text(.openSettings)) { model.openSignInNotice() }
+                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                            .disabled(model.isBusy)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .orange)
+                .padding([.horizontal, .top], Theme.Metric.pagePadding)
+            }
             screen
         }
         .frame(minWidth: 560, minHeight: 400)

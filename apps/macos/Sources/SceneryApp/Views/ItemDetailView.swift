@@ -17,6 +17,18 @@ struct ItemDetailView<Banners: View>: View {
             titleRow
             banners()
             detailsCard
+            if !detail.holdLines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(detail.holdLines, id: \.self) { line in
+                        Text(line)
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .orange)
+            }
             if !detail.findings.isEmpty || detail.verdict == .none { findingsCard }
             if let note = detail.notFullyCheckedNote {
                 Text(note)
@@ -27,10 +39,12 @@ struct ItemDetailView<Banners: View>: View {
                     .scnNotice(tone: .orange)
             }
             actionsRow
-            Text(detail.scopeNote)
-                .font(Theme.Font.note)
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if !detail.scopeNote.isEmpty {
+                Text(detail.scopeNote)
+                    .font(Theme.Font.note)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         // Escape returns to the table; zero size and hidden from VoiceOver.
         .background(

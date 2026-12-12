@@ -6,11 +6,13 @@ import SwiftUI
 struct SetupAttentionLines: View {
     let attention: SetupAttention
     let onOpen: (String) -> Void
+    /// Teams mode: a differing pair is resolved by choosing the copy to keep (not by managing one).
+    var teamsMode = false
 
     var body: some View {
         if !attention.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                list(.attentionNeedsChoice, attention.needsChoice)
+                list(teamsMode ? .attentionNeedsChoiceTeams : .attentionNeedsChoice, attention.needsChoice)
                 list(.attentionTurnedOff, attention.turnedOff)
             }
         }

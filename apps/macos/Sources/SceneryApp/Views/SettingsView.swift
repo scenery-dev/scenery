@@ -21,7 +21,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let attention = model.setupAttention {
-                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool)
+                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool, teamsMode: model.isTeamsMode)
                 }
                 if let path = model.backupFolderPath {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {

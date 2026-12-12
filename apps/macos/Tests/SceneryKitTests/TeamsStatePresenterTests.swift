@@ -1,0 +1,151 @@
+import Foundation
+import Testing
+@testable import SceneryKit
+
+private func sync(_ state: SyncState, reason: String? = nil) -> ItemSync {
+    ItemSync(state: state, reason: reason, own: false)
+}
+
+private func teamsItem(_ state: SyncState, reason: String? = nil, client: String = "claude-code",
+                       kind: ItemKind = .skill, name: String = "thing", itemState: ItemState = .unmanaged) -> InventoryItem {
+    let base = makeItem(kind: kind, client: client, name: name, state: itemState)
+    return InventoryItem(id: base.id, kind: base.kind, client: base.client, name: base.name, path: base.path,
+                         contentHash: nil, state: base.state, enabled: base.enabled, marketplace: nil,
+                         protected: false, paidOnly: false, check: base.check, sync: sync(state, reason: reason))
+}
+
+private extension RowPresentation {
+    func withSync(_ s: ItemSync?) -> RowPresentation { var r = self; r.sync = s; return r }
+}
+
+struct TeamsStatePresenterTests {
+    @Test func chip_for_each_state_matches_the_table() {
+        let table: [(SyncState, String, ChipTone)] = [
+            (.turnedOff, "Turned off", .gray), (.blocked, "Blocked by IT", .red), (.failed, "Couldn't sync", .red),
+            (.rejected, "Not approved by IT", .red), (.inReview, "Waiting for IT review", .orange),
+            (.approved, "Approved by IT", .green), (.synced, "Synced", .green), (.tracked, "Seen on this Mac", .gray),
+            (.notSent, "Not sent yet", .gray),
+        ]
+        for (state, text, tone) in table {
+            let chip = TeamsStatePresenter.chip(sync(state))
+            #expect(chip?.text == text, "\(state)")
+            #expect(chip?.tone == tone, "\(state)")
+        }
+    }
+
+    @Test func chip_for_held_names_the_reason() {
+        let chip = TeamsStatePresenter.chip(sync(.held, reason: "slug_collision"))
+        #expect(chip?.text == "Held: copies differ")
+        #expect(chip?.tone == .orange)
+        let words: [(String?, String)] = [
+            ("secrets_detected", "Held: contains a secret"), ("contains_symlink", "Held: links to a file elsewhere"),
+            ("pack_refused", "Held: links to a file elsewhere"), ("suspicious", "Held: flagged by the check"),
+            ("duplicate_slug", "Held: same name as another skill"), ("unreadable", "Held: can't be read"),
+            ("whatever", "Held: held by Scenery"), (nil, "Held: held by Scenery"),
+        ]
+        for (reason, text) in words {
+            #expect(TeamsStatePresenter.chip(sync(.held, reason: reason))?.text == text, "\(reason ?? "nil")")
+        }
+    }
+
+    @Test func no_sync_and_unknown_state_give_no_chip() {
+        #expect(TeamsStatePresenter.chip(nil) == nil)
+        #expect(TeamsStatePresenter.chip(sync(.unknown)) == nil)
+    }
+
+    @Test func teams_row_shows_the_chip_as_a_label() {
+        let r = RowPresenter.make(teamsItem(.inReview, kind: .mcp, name: "github"), managementAllowed: false,
+                                  teamsMode: true)
+        #expect(r.stateText == "Waiting for IT review")
+        #expect(r.stateControl == .label("Waiting for IT review", .orange))
+        let held = RowPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
+        #expect(held.stateControl == .label("Held: copies differ", .orange))
+    }
+
+    @Test func turned_off_row_that_offers_turn_on_keeps_its_enable_control() {
+        let r = RowPresenter.make(teamsItem(.turnedOff, itemState: .disabled), managementAllowed: false, teamsMode: true)
+        #expect(r.actions == [.turnOn])
+        #expect(r.stateText == "Turned off")
+        #expect(r.stateControl == .enable)
+    }
+
+    @Test func teams_row_without_sync_shows_no_state() {
+        let r = RowPresenter.make(makeItem(kind: .mcp, name: "github"), managementAllowed: false, teamsMode: true)
+        #expect(r.stateText.isEmpty)
+        let unknown = RowPresenter.make(teamsItem(.unknown, kind: .mcp, name: "x"), managementAllowed: false,
+                                        teamsMode: true)
+        #expect(unknown.stateText.isEmpty)
+    }
+
+    @Test func merged_row_shows_the_worst_copy_state() {
+        let order: [SyncState] = [.held, .failed, .blocked, .rejected, .inReview, .turnedOff, .notSent, .tracked,
+                                  .approved, .synced]
+        for i in 0..<order.count - 1 {
+            let worse = RowPresenter.make(teamsItem(order[i], reason: "slug_collision", client: "a"),
+                                          managementAllowed: false, teamsMode: true)
+            let better = RowPresenter.make(teamsItem(order[i + 1], client: "b"), managementAllowed: false, teamsMode: true)
+            for pair in [[worse, better], [better, worse]] {
+                let merged = RowPresenter.merge(pair)
+                #expect(merged.stateText == worse.stateText, "\(order[i]) over \(order[i + 1])")
+            }
+        }
+    }
+
+    @Test func free_mode_rows_are_unchanged() {
+        let item = teamsItem(.synced, kind: .skill, itemState: .managed)
+        let plain = makeItem(name: "thing", state: .managed)
+        let free = RowPresenter.make(item, managementAllowed: true)
+        #expect(free == RowPresenter.make(plain, managementAllowed: true).withSync(free.sync))
+        #expect(free.sync == nil)
+        #expect(free.stateText == RowPresenter.make(plain, managementAllowed: true).stateText)
+        #expect(free.actions == [.turnOff, .remove, .shareWithTeam])
+        let mcp = RowPresenter.make(teamsItem(.approved, kind: .mcp, name: "g"), managementAllowed: true)
+        #expect(mcp.stateText == "Teams feature")
+    }
+
+    @Test func teams_fixture_rows() throws {
+        let inv = try Fixtures.inventory("inventory-teams.json")
+        let rows = ResultsSections.rows(inv, managementAllowed: false, teamsMode: true)
+        let texts = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0.stateText) })
+        #expect(texts["github"] == "Waiting for IT review")
+        #expect(texts["slack"] == "Approved by IT")
+        #expect(texts["mine"] == "Synced")
+        #expect(texts["parked"] == "Turned off")
+        #expect(texts["linked"] == "Seen on this Mac")
+        #expect(texts["notes"] == "Held: copies differ")
+    }
+
+    @Test func held_detail_says_what_clears_it() {
+        let table: [(String?, String)] = [
+            ("slug_collision", "Choose the copy to keep."),
+            ("secrets_detected", "Remove the secret from the skill, then refresh."),
+            ("contains_symlink", "Replace the link with the file itself, then refresh."),
+            ("pack_refused", "Replace the link with the file itself, then refresh."),
+            ("suspicious", "Open the check's findings below."),
+            ("duplicate_slug", "Rename one of the skills, then refresh."),
+            ("unreadable", "Check the folder's permissions, then refresh."),
+            ("other_reason", "Ask IT about this skill in the portal."), (nil, "Ask IT about this skill in the portal."),
+        ]
+        for (reason, line) in table {
+            let d = DetailPresenter.make(teamsItem(.held, reason: reason), managementAllowed: false, teamsMode: true)
+            #expect(d.holdLines == [line], "\(reason ?? "nil")")
+        }
+    }
+
+    @Test func held_detail_gives_one_line_per_reason_and_none_for_other_states() throws {
+        let a = teamsItem(.held, reason: "slug_collision", client: "a")
+        let b = teamsItem(.held, reason: "slug_collision", client: "b")
+        let c = teamsItem(.held, reason: "secrets_detected", client: "c")
+        let d = try #require(DetailPresenter.make(copies: [a, b, c], managementAllowed: false, teamsMode: true))
+        #expect(d.holdLines == ["Choose the copy to keep.", "Remove the secret from the skill, then refresh."])
+        let synced = DetailPresenter.make(teamsItem(.synced), managementAllowed: false, teamsMode: true)
+        #expect(synced.holdLines.isEmpty)
+        let free = DetailPresenter.make(a, managementAllowed: false)
+        #expect(free.holdLines.isEmpty)
+    }
+
+    @Test func hold_lines_are_not_offered_when_the_state_is_unreadable() {
+        let item = makeItem()
+        #expect(DetailPresenter.make(item, managementAllowed: false, teamsMode: true).holdLines.isEmpty)
+    }
+}

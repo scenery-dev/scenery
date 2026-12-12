@@ -70,12 +70,15 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let mcpServers: [String]
     /// What Scenery did for this skill: managed (original backed up), turned off by the check, or waiting for a choice. Nil otherwise.
     public let sceneryNote: String?
+    /// Teams mode, a held skill: one line per hold reason saying what clears it. Empty otherwise.
+    public var holdLines: [String] = []
 }
 
 public enum DetailPresenter {
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
-                            market: [String: PluginMarketState] = [:]) -> DetailPresentation {
-        make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed, market: market)!
+                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false) -> DetailPresentation {
+        make(copies: [item], managementAllowed: managementAllowed, actionsAllowed: actionsAllowed, market: market,
+             teamsMode: teamsMode)!
     }
 
     /// The page of one tool from all its copies (non-empty; nil when empty).
@@ -109,7 +112,7 @@ public enum DetailPresenter {
             id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
-            notFullyCheckedNote: note, scopeNote: Copy.text(.basicCheckScope),
+            notFullyCheckedNote: note, scopeNote: teamsMode ? "" : Copy.text(.basicCheckScope),
             stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
@@ -119,7 +122,8 @@ public enum DetailPresenter {
                 return Copy.text(.pluginTurnOnNote)
             },
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
-            sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)))
+            sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)),
+            holdLines: teamsMode ? TeamsStatePresenter.holdLines(items) : [])
     }
 
     /// Commands, Agents, Skills, Hooks, MCP servers, then Language servers when there are any: the catalog

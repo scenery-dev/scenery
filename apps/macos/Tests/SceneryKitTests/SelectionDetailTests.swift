@@ -368,7 +368,7 @@ struct StateControlTests {
     }
 
     @Test func copy_has_no_old_labels() {
-        for key in CopyKey.allCases where key != .conflictTitle {  // "Choose the one to keep" stays
+        for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose {  // "Choose the one to keep" stays
             let t = Copy.text(key)
             for banned in ["Turn off", "Turn on", "Scan again", "Scan Again", "Choose", "Select..."] {
                 #expect(!t.contains(banned), "\(key): \(t)")

@@ -771,6 +771,7 @@ enum SnapshotRenderer {
             },
             Scenario(name: "detail-no-findings") {
                 let m = try await c.model(inventory: "inventory-managed.json")
+                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
@@ -837,6 +838,25 @@ enum SnapshotRenderer {
             Scenario(name: "results-error") {
                 let m = try await c.model()
                 m.error = .timedOut(command: "inventory")
+                return root(m)
+            },
+            Scenario(name: "results-teams") {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
+            Scenario(name: "results-teams-sign-in-unreadable") {
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
+            Scenario(name: "detail-teams-held") {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:notes")
                 return root(m)
             },
             Scenario(name: "status-signed-in") {
