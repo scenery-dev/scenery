@@ -52,8 +52,18 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Runs once, inside the first `inventory` call (a test clicks the menu while a scan is running).
+    var onInventory: (@MainActor () -> Void)?
+    /// Whether the task running `inventory` was cancelled (it would be SIGTERM to the real process).
+    private(set) var inventoryObservedCancellation = false
+
     func inventory() async throws -> InventorySnapshot {
         record(.inventory)
+        if let hook = onInventory {
+            onInventory = nil
+            await MainActor.run { hook() }
+        }
+        if Task.isCancelled { inventoryObservedCancellation = true }
         return try inventoryResult.get()
     }
 

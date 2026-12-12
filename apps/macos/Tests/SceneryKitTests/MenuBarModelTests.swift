@@ -169,7 +169,7 @@ struct MenuBarModelTests {
         await r.menu.settle()
         let afterFirst = r.attentionCalls
         #expect(afterFirst == 1, "once when the item first appears")
-        try await Task.sleep(nanoseconds: 200_000_000)
+        for _ in 0..<20 { await Task.yield() }
         #expect(r.attentionCalls == afterFirst, "nothing runs by itself")
         r.observer.fire()
         await r.menu.settle()
@@ -396,7 +396,7 @@ struct MenuBarModelTests {
         await r.menu.reload()
         r.app.isBusy = true
         r.menu.open(try #require(r.menu.items.first))
-        try await Task.sleep(nanoseconds: 100_000_000)
+        for _ in 0..<20 { await Task.yield() }
         #expect(r.app.detailItemID == nil, "nothing navigates in the middle of a run")
         r.app.isBusy = false
         await r.menu.settle()
@@ -430,20 +430,39 @@ struct MenuBarModelTests {
         #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
     }
 
-    @Test func a_pending_open_is_dropped_when_the_user_navigates() async throws {
+    @Test func a_pending_open_fires_after_a_run_that_changes_the_route() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, _, _, _) = try await twoClicks(r)
-        r.app.route = .results
-        r.app.isBusy = true
-        r.menu.open(first)
-        // The user picks Settings in the window while the run goes on.
-        r.app.selectSidebar(.settings)
-        r.app.isBusy = false
+        let (first, _, firstID, _) = try await twoClicks(r)
+        r.app.route = .status
+        // The click arrives while a scan runs from Status; the scan ends by routing to the results.
+        r.runner.onInventory = { r.menu.open(first) }
+        await r.app.scan()
+        #expect(r.app.route == .results)
         await r.menu.settle()
-        #expect(r.app.detailItemID == nil, "the old click does not pull the user away")
-        #expect(r.app.settingsShowing)
+        #expect(r.app.detailItemID == firstID, "the page the user asked for opens when the run ends")
+    }
+
+    @Test func a_superseding_click_does_not_cancel_the_rescan() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.app.saved == nil)
+        let ids = Array(Set(try Fixtures.inventory("inventory-unmanaged.json").items.filter { $0.kind == .skill }.map(\.id))).sorted()
+        try #require(ids.count >= 2)
+        r.attention([held(ids[0], "alpha"), held(ids[1], "beta")])
+        await r.menu.reload()
+        let (first, second) = (r.menu.items[0], r.menu.items[1])
+        // While the first click's rescan is running, a second click replaces it.
+        r.runner.onInventory = { r.menu.open(second) }
+        r.menu.open(first)
+        await r.menu.settle()
+        await r.menu.settle()
+        #expect(!r.runner.inventoryObservedCancellation, "the rescan is not cancelled with the navigation")
+        #expect(r.app.error == nil)
+        #expect(r.runner.calls.filter { $0 == .inventory }.count == 1)
+        #expect(r.app.detailItemID == ids[1], "the newer click decides the page")
     }
 
     @Test func a_pending_open_is_dropped_when_the_item_goes_away() async throws {
@@ -468,10 +487,16 @@ struct MenuBarModelTests {
         let (first, _, firstID, _) = try await twoClicks(r)
         r.app.isBusy = true
         r.menu.open(first)
-        // One step ends and the next begins in the same turn: the model is never idle.
-        r.app.isBusy = false
-        r.app.isBusy = true
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // One step ends and the next begins in the same turn: the model is never idle. Wait until the click has
+        // noticed (it starts a second wait), without sleeping.
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            r.menu.onIdleWaiterCreated = { count in
+                if count == 2, !resumed { resumed = true; c.resume() }
+            }
+            r.app.isBusy = false
+            r.app.isBusy = true
+        }
         #expect(r.app.detailItemID == nil, "still mid-run")
         r.app.isBusy = false
         await r.menu.settle()

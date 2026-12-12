@@ -58,6 +58,8 @@ public final class MenuBarModel: ObservableObject {
     private var pendingWaiter: IdleWaiter?
     /// Every wait for idle that was started (tests check each one ended exactly once with nothing subscribed).
     private(set) var idleWaiters: [IdleWaiter] = []
+    /// Tests wait on this (with the new count) instead of sleeping.
+    var onIdleWaiterCreated: ((Int) -> Void)?
 
     public init(app: AppModel, runner: RunnerClient, observer: RunnerChangeObserving,
                 now: @escaping () -> Date = Date.init, locale: Locale = .current, showWindow: @escaping () -> Void) {
@@ -268,10 +270,9 @@ public final class MenuBarModel: ObservableObject {
         showWindow()
         cancelPending()
         let id = pendingID
-        let marker = app.navigationMarker
         // Waiting starts now, so a later click can end it (and nothing is left subscribed).
         if app.isBusy { pendingWaiter = makeWaiter() }
-        openTask = Task { [weak self] in await self?.run(item, id: id, marker: marker) }
+        openTask = Task { [weak self] in await self?.run(item, id: id) }
     }
 
     /// Drops the pending navigation (a newer click, or the item going away): its task is cancelled and its wait
@@ -290,12 +291,13 @@ public final class MenuBarModel: ObservableObject {
         waiter.attach(app.$isBusy.filter { !$0 }.first().receive(on: DispatchQueue.main)
             .sink { [weak waiter] _ in waiter?.finish() })
         idleWaiters.append(waiter)
+        onIdleWaiterCreated?(idleWaiters.count)
         return waiter
     }
 
     private func isCurrent(_ id: Int) -> Bool { id == pendingID && !Task.isCancelled }
 
-    private func run(_ item: MenuItem, id: Int, marker: AppModel.NavigationMarker) async {
+    private func run(_ item: MenuItem, id: Int) async {
         // Never navigate in the middle of a run. The model can be busy again right after it went idle
         // (chained steps), so look again after every wait.
         while app.isBusy {
@@ -304,9 +306,8 @@ public final class MenuBarModel: ObservableObject {
             guard let waiter = pendingWaiter else { return }
             await waiter.wait()
         }
-        // From here to the selection nothing else runs ahead of a newer click, and the user's own navigation in
-        // the window since the click wins.
-        guard isCurrent(id), app.navigationMarker == marker else { return }
+        // The latest click wins and fires when the model is idle, wherever the run left the window.
+        guard isCurrent(id) else { return }
         switch item.action {
         case .settings:
             app.showSettings()
@@ -314,7 +315,9 @@ public final class MenuBarModel: ObservableObject {
             app.selectSidebar(.category(.all))
         case .tool(let toolID):
             if !app.scanListsItem(toolID) {
-                await app.scan()
+                // Unstructured, so cancelling this navigation never reaches the inventory process (the executor
+                // turns a cancelled task into SIGTERM and the scan would fail with an error banner).
+                await Task { await app.scan() }.value
                 // A newer click came while the rescan ran: it, not this one, decides the page.
                 guard isCurrent(id) else { return }
             }
