@@ -514,6 +514,61 @@ async fn only_a_link_to_the_same_names_canonical_copy_releases_a_collision() {
     assert_eq!(held_rows(&env), 4, "{:?}", attention_list(&env.state));
 }
 
+/// The canonical copy is itself a link (a dev skill linked into
+/// `~/.agents/skills`) and a differing stray copy exists: the canonical link is
+/// held for `slug_collision` at its own path. That row is not "a stray replaced
+/// by Scenery's link": it stays, with one audit event across two ticks.
+#[tokio::test]
+async fn a_held_canonical_link_is_not_released_and_does_not_flap() {
+    let mut env = Env::new().await;
+    let dev = env.home.join("code/notes");
+    fs::create_dir_all(&dev).unwrap();
+    fs::write(
+        dev.join("SKILL.md"),
+        "---\nname: notes\ndescription: dev\n---\nDEV\n",
+    )
+    .unwrap();
+    fs::create_dir_all(env.agents()).unwrap();
+    let canonical = env.agents().join("notes");
+    std::os::unix::fs::symlink(&dev, &canonical).unwrap();
+    let stray = env.user_skill(&env.claude(), "notes");
+    fs::write(
+        stray.join("SKILL.md"),
+        "---\nname: notes\ndescription: other\n---\nSTRAY\n",
+    )
+    .unwrap();
+    let _m = env.managed_response("adam~notes", "0.1.0", "manage", 0);
+    full_tick(&mut env).await;
+    let held_canonical = |env: &Env| {
+        attention_list(&env.state)
+            .into_iter()
+            .filter(|r| Path::new(&r.source_path) == canonical && r.status == "held")
+            .count()
+    };
+    assert_eq!(held_canonical(&env), 1, "{:?}", attention_list(&env.state));
+    let events = skill_held_events(&env);
+    full_tick(&mut env).await;
+    assert_eq!(held_canonical(&env), 1, "{:?}", attention_list(&env.state));
+    assert_eq!(
+        skill_held_events(&env),
+        events,
+        "no new hold, no new audit event"
+    );
+}
+
+/// A held row whose path is a link to a canonical folder that does not exist
+/// is not released by the relink rule.
+#[tokio::test]
+async fn a_dangling_link_to_the_canonical_path_is_not_released() {
+    let env = Env::new().await;
+    fs::create_dir_all(env.claude()).unwrap();
+    let link = env.claude().join("ghost");
+    std::os::unix::fs::symlink(env.agents().join("ghost"), &link).unwrap();
+    held_row(&env, "ghost", &link, "slug_collision");
+    release_relinked_collisions(&env.state);
+    assert_eq!(held_rows(&env), 1);
+}
+
 /// Regression (round 4): a skill held for an inner link is not re-tried every
 /// tick. Two ticks: one hold, one `skill_held` audit event, the row stays.
 #[tokio::test]

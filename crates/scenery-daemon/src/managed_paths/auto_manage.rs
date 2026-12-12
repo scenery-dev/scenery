@@ -1343,6 +1343,18 @@ pub fn release_relinked_collisions(state: &AppState) {
         if !std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
             continue;
         }
+        // A row inside the canonical root is the canonical copy itself (a
+        // linked dev skill held against a stray), never a replaced stray.
+        let in_canonical_root = p.parent().is_some_and(|d| {
+            d == agents
+                || matches!(
+                    (std::fs::canonicalize(d), std::fs::canonicalize(&agents)),
+                    (Ok(a), Ok(b)) if a == b
+                )
+        });
+        if in_canonical_root {
+            continue;
+        }
         let canonical = agents.join(&slug);
         let relinked = matches!(
             (std::fs::canonicalize(p), std::fs::canonicalize(&canonical)),
