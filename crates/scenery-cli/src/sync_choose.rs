@@ -66,7 +66,8 @@
 //! copy of this skill. To use this copy instead, copy its files into the
 //! synced one." After the synced copy is kept, Claude Code's link to it is
 //! put back at the set-aside stray's path when that is
-//! `~/.claude/skills/<name>`.
+//! `~/.claude/skills/<name>` (one `symlink` call; anything found there is left
+//! alone and the kept result says the link could not be put back).
 //!
 //! Exit 0 done, 2 refused (not a full runner, not signed in, the id is not in
 //! a held `slug_collision` pair, or run as root), 1 failed.
@@ -92,6 +93,10 @@ pub(crate) struct ChooseEnv {
     /// removed (the moment a crash or a late edit would hit). `Err` aborts
     /// that copy.
     pub after_backup: Option<fn(&Path) -> Result<()>>,
+    /// Tests only: called with Claude Code's link path after the strays are
+    /// set aside and before the link to the kept synced copy is made (where
+    /// something else could appear at that path).
+    pub before_relink: Option<fn(&Path)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,8 +271,10 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
     )];
     let mut set_aside = Vec::new();
     let (moved, failed) = set_all_aside(env, &journal, &others, &mut results, &mut set_aside);
-    if keeping_synced {
-        relink_set_aside(env, kept, &others);
+    if keeping_synced && moved {
+        if let Some(note) = relink_set_aside(env, kept, &others) {
+            results[0].message = format!("{} {note}", results[0].message);
+        }
     }
     Chosen {
         report: ChooseReport {
@@ -334,19 +341,38 @@ fn set_all_aside(
 }
 
 /// The user kept their own synced copy: put Claude Code's link to it back at
-/// the path a set-aside stray folder held (the link the user's folder had
-/// replaced), the way `scenery local enable` relinks an own skill in-process
-/// (`links::link_dir`). A path that is not free is left alone; a failure
-/// leaves it unlinked and is logged.
-fn relink_set_aside(env: &ChooseEnv, kept: &InventoryItem, others: &[&InventoryItem]) {
+/// `~/.claude/skills/<name>` when a set-aside stray held that exact path (the
+/// link the user's folder had replaced). One `symlink` call: it fails
+/// atomically when anything is at the path (never copies, merges or writes
+/// through a link), and on any error the path is left alone and nothing is
+/// removed. Returns a line for the kept result when the link could not be
+/// made. Only the Claude Code link: strays are set aside only from
+/// `~/.agents/skills`, `~/.claude/skills` and `~/.pi/agent/skills`, so an
+/// Antigravity link path is never one a stray held.
+fn relink_set_aside(
+    env: &ChooseEnv,
+    kept: &InventoryItem,
+    others: &[&InventoryItem],
+) -> Option<String> {
     let home = &env.status.home;
-    let canonical = unmask(&kept.path, home);
     let claude = home.join(".claude").join("skills").join(&kept.name);
-    let freed = others.iter().any(|o| unmask(&o.path, home) == claude)
-        && std::fs::symlink_metadata(&claude).is_err();
-    if freed {
-        if let Err(e) = scenery_daemon::managed_paths::links::link_dir(&canonical, &claude, false) {
+    if !others.iter().any(|o| unmask(&o.path, home) == claude) {
+        return None;
+    }
+    if let Some(hook) = env.before_relink {
+        hook(&claude);
+    }
+    let canonical = unmask(&kept.path, home);
+    match std::os::unix::fs::symlink(&canonical, &claude) {
+        Ok(()) => None,
+        Err(e) => {
             tracing::warn!(error = %e, "sync choose: could not link Claude Code to the kept copy");
+            Some(format!(
+                "Claude Code's link to it could not be put back at {} ({}), so Claude Code does not \
+                 load this skill from there; whatever is at that path was left as it is.",
+                status::mask_home(home, &claude.to_string_lossy()),
+                e.kind()
+            ))
         }
     }
 }
@@ -493,6 +519,7 @@ pub(crate) async fn run(keep: &str, json: bool) -> Result<i32> {
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         },
         after_backup: None,
+        before_relink: None,
     };
     run_in(&env, keep, json, &mut std::io::stdout()).await
 }

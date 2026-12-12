@@ -229,6 +229,26 @@ fn a_stale_server_hold_for_a_set_aside_path_is_not_listed() {
     );
 }
 
+/// A handed-over own skill IT removed: its `local_items` row is `removed` and
+/// the server's stale `revoked` row remains. A removed skill is not present on
+/// this device, so it is not listed.
+#[test]
+fn a_removed_skill_with_a_stale_revoked_row_is_not_listed() {
+    let f = fx();
+    let _home = home_guard(&f);
+    let c = db(&f);
+    let path = f.home.join(".agents/skills/gone");
+    local(&c, "skill:shared:gone", "skill", "removed", None);
+    c.execute(
+        "INSERT INTO discovery_status (kind, slug, source_path, status, blocked_reason, fetched_at) \
+         VALUES ('skill', 'gone', ?1, 'blocked', 'revoked', 1)",
+        [path.to_string_lossy()],
+    )
+    .unwrap();
+    let r = collect(&c, &f.home, &f.root).unwrap();
+    assert!(r.items.is_empty(), "{:?}", pairs(&r));
+}
+
 #[test]
 fn a_plugin_turned_off_is_not_listed() {
     let f = fx();

@@ -77,6 +77,7 @@ fn fx(full_runner: bool) -> Fx {
             xdg_config_home: None,
         },
         after_backup: None,
+        before_relink: None,
     };
     Fx {
         _t: t,
@@ -1064,6 +1065,59 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
         tree(Path::new(aside.backup_path.as_deref().unwrap())),
         m.stray_tree
     );
+}
+
+/// Claude Code's link is made with one `symlink` call: something that appears
+/// at the path first (a folder, a link elsewhere) is left exactly as it is,
+/// nothing is copied or merged into it, and the choice still succeeds with a
+/// plain line saying the link could not be put back.
+#[test]
+fn the_relink_never_writes_into_or_over_something_at_the_path() {
+    fn folder(p: &Path) {
+        fs::create_dir_all(p.join("inner")).unwrap();
+        fs::write(p.join("SKILL.md"), "someone else's").unwrap();
+        fs::write(p.join("inner/x.txt"), "x").unwrap();
+    }
+    fn elsewhere(p: &Path) {
+        std::os::unix::fs::symlink("/tmp/somewhere-else", p).unwrap();
+    }
+    for (label, hook) in [
+        ("folder", folder as fn(&Path)),
+        ("link", elsewhere as fn(&Path)),
+    ] {
+        let mut f = fx(true);
+        let m = mixed(&f, true);
+        f.env.before_relink = Some(hook);
+        let c = choose(&f.env, &m.canonical_id);
+        assert_eq!(c.exit, 0, "{label}: {:?}", c.report.results);
+        let kept = c
+            .report
+            .results
+            .iter()
+            .find(|r| r.id == m.canonical_id)
+            .unwrap();
+        assert!(
+            kept.message.contains(
+                "Claude Code's link to it could not be put back at ~/.claude/skills/notes"
+            ),
+            "{label}: {}",
+            kept.message
+        );
+        if label == "folder" {
+            assert!(!m.stray.is_symlink());
+            assert_eq!(
+                fs::read(m.stray.join("SKILL.md")).unwrap(),
+                b"someone else's"
+            );
+            assert_eq!(names(&m.stray), vec!["SKILL.md", "inner"]);
+            assert_eq!(fs::read(m.stray.join("inner/x.txt")).unwrap(), b"x");
+        } else {
+            assert_eq!(
+                fs::read_link(&m.stray).unwrap(),
+                PathBuf::from("/tmp/somewhere-else")
+            );
+        }
+    }
 }
 
 /// Keeping the stray beside the user's own synced copy is refused before

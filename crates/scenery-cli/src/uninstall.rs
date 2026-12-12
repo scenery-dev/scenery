@@ -1527,6 +1527,24 @@ fn restore_choice_original(
                         restored(report);
                         return Ok(());
                     }
+                    // A copy the user set aside with `sync choose` never goes
+                    // over a different folder now at its path (for example
+                    // the skill free mode just put back there): it is kept in
+                    // the report folder instead.
+                    if chosen.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose") {
+                        if let Some(kept) = keep_edited_copy(
+                            backup,
+                            &slug,
+                            &chosen.target_path,
+                            "a copy you set aside when choosing between copies; another folder \
+                             is at its path now and was left as it is",
+                            originals_dir,
+                            report,
+                        ) {
+                            report.preserved.push(kept);
+                        }
+                        return Ok(());
+                    }
                 }
             }
         }

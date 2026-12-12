@@ -182,10 +182,9 @@ fn off_by_user(conn: &Connection, slug: &str) -> rusqlite::Result<bool> {
     }))
 }
 
-/// Reads everything from `conn` (the caller keeps one read transaction open).
 /// Does this device have a record of the skill at this path: an attempt row,
-/// a marker row, or a `local_items` row for the slug? (Rows are matched by
-/// the path as stored and as unmasked.)
+/// a marker row, or a `local_items` row for the slug that is not `removed`?
+/// (Rows are matched by the path as stored and as unmasked.)
 fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Path) -> Result<bool> {
     let abs = abs.to_string_lossy();
     let q = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
@@ -204,11 +203,12 @@ fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Pat
          WHERE kind = 'skill' AND path IN (?1, ?2) AND slug = ?3",
         &at,
     )? || q(
-        "SELECT COUNT(*) FROM local_items WHERE kind = 'skill' AND slug = ?1",
+        "SELECT COUNT(*) FROM local_items WHERE kind = 'skill' AND slug = ?1 AND state != 'removed'",
         &[&slug],
     )?)
 }
 
+/// Reads everything from `conn` (the caller keeps one read transaction open).
 pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result<AttentionReport> {
     let has_row = rows(conn, "SELECT COUNT(*) FROM auth_tokens", |r| {
         r.get::<_, i64>(0)

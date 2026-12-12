@@ -818,6 +818,94 @@ async fn full_uninstall_after_handover_restores_originals() {
     assert_eq!(leftovers, NO_LEFTOVERS, "no paid-side leftovers");
 }
 
+/// A handed-over own skill (no `ArtifactPush` journal entry: free mode's
+/// backups are its restore source) beside a differing folder the user put
+/// where Claude Code's link was. `sync choose` keeps the synced copy, sets the
+/// folder aside and puts the link back; then the full `scenery uninstall`
+/// (free restore, replay, sweep). The skill's own content is back at its
+/// original path, the set-aside folder is not lost, and nothing of Scenery's
+/// is left.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn full_uninstall_after_choosing_a_handed_over_copy_over_a_stray() {
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("handed-over-mixed");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let edited = handed_over(&home, &state, "a");
+    let claude = home.join(".claude/skills/a");
+    let canonical = home.join(".agents/skills/a");
+    // The user replaces Claude Code's link with a differing folder of their
+    // own; the daemon holds it.
+    fs::remove_file(&claude).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("SKILL.md"),
+        "---\nname: a\ndescription: d\n---\nstray\n",
+    )
+    .unwrap();
+    fs::write(claude.join("stray.md"), "the stray").unwrap();
+    Connection::open(state.db_path.as_std_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO auto_manage_attempts (slug, source_path, status, reason, last_try) \
+             VALUES ('a', ?1, 'held', 'slug_collision', 'now')",
+            [claude.to_string_lossy()],
+        )
+        .unwrap();
+    let env = crate::sync_choose::ChooseEnv {
+        status: crate::status::StatusEnv {
+            euid: 501,
+            home: home.clone(),
+            socket: state.root_dir.join("agent.sock").into_std_path_buf(),
+            root: state.root_dir.clone(),
+            system_plist: no_system_plist(&home),
+            managed_prefs_plist: home.join("no-managed-prefs.plist"),
+            xdg_config_home: None,
+        },
+        after_backup: None,
+        before_relink: None,
+    };
+    let chosen = crate::sync_choose::choose(&env, "skill:shared:a");
+    let linked = fs::symlink_metadata(&claude).is_ok_and(|m| m.file_type().is_symlink());
+
+    let result = uninstall(&home, true).await;
+
+    let a_real = fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir());
+    let skill_md = fs::read_to_string(claude.join("SKILL.md")).ok();
+    let notes = copies_of(&home, &root, "edited a");
+    let stray = copies_of(&home, &root, "the stray");
+    let shared = fs::symlink_metadata(&canonical).is_ok();
+    let _ = fs::remove_dir_all(&home);
+
+    assert_eq!(chosen.exit, 0, "{:?}", chosen.report.results);
+    assert!(
+        linked,
+        "the link to the kept copy is back before the uninstall"
+    );
+    result.expect("the uninstall succeeds");
+    assert!(a_real, "~/.claude/skills/a is a real folder again");
+    assert_eq!(
+        skill_md.as_deref(),
+        Some(edited.as_str()),
+        "the skill's own content"
+    );
+    assert_eq!(
+        notes,
+        vec![claude.join("notes.md")],
+        "edited content exactly once, at its path"
+    );
+    assert_eq!(
+        stray.len(),
+        1,
+        "the set-aside folder is kept once: {stray:?}"
+    );
+    assert!(
+        !stray[0].starts_with(&claude),
+        "and not over the skill: {stray:?}"
+    );
+    assert!(!shared, "~/.agents/skills/a is gone");
+}
+
 /// Fix round 1, I1: two handed-over skills, the second cannot be restored.
 /// After the first run the first skill's files are back and its paid-side
 /// copy is gone; the second keeps everything. Once the cause is cleared, a
