@@ -29,6 +29,18 @@ Launching writes nothing and runs nothing: a saved scan is shown as it was, othe
 
 With a runner (paid mode) the Status screen has Open Settings, and Settings shows a Runner section instead of the Teams and Report cards: the runner's state, account, server, last sync, version, who installed it and tools with errors, with Run a check (`doctor --json`, then `sync status --json`), Restart runner (`daemon restart --json`), Refresh and Sign out (`auth logout --json`). Sign out is offered only for a runner this app installed; it removes that runner too. Nothing runs on a timer. The launchd label is `dev.scenery.agent`; the runner removes the old `com.scenery.agent` job when it installs or uninstalls.
 
+## Teams mode
+
+A Mac with a full runner signed in to Scenery Teams. Free mode is unchanged and never shows any of this.
+
+- **State column:** one chip per tool from the runner's sync state: Turned off, Held (with the reason), Blocked by IT, Couldn't sync, Not approved by IT, Waiting for IT review, Approved by IT, Synced, Seen on this Mac, Not sent yet. A Claude Code plugin the user turned off reads "disabled" in place of the chip. A merged row shows its worst copy.
+- **Choose a copy:** when copies of a skill differ the runner holds them all. The sheet lists each copy with its last change; picking one runs `sync choose --keep`. The other copy goes to the restore backups and comes back with Restore original setup or `scenery uninstall`.
+- **Disable and Enable:** for the user's own skills only (`local disable|enable`); the portal manages everything else.
+- **Portal links:** Open in portal on each row, plus Open the portal, Share with your team and Request an MCP server.
+- **Sign in again:** in Settings, Runner section, when the runner cannot read its sign-in. It uses the runner's own server and only when that is a `scenery.dev` https origin; otherwise a line says why. Sign out is disabled for the same reason.
+- **Menu bar item:** Teams mode only. It shows when something needs the user (a dot), the last sync, "Needs you" lines that open the tool's page, Sync now, Open Scenery, Open the portal and Quit. It re-reads `sync attention --json` when the menu opens and on `dev.scenery.agent.changed`; there are no timers. Closing the window keeps the app running with no Dock icon; Quit is in the menu.
+- **Start at login:** on macOS 13 and later, Teams mode registers the app as a login item (`SMAppService`). A login launch shows no window. Never in free mode; a Mac that is no longer on Teams turns it off.
+
 ## Packaging notes
 
 - The build is arm64 only. A universal build needs: `rustup target add x86_64-apple-darwin`; `cargo build --release --target x86_64-apple-darwin`; `swift build -c release --triple x86_64-apple-macosx12.0` (multi-`--arch` needs XCBuild, which needs Xcode); then `lipo -create` for both executables, and a `-universal` dmg name.
