@@ -65,7 +65,12 @@ public struct UninstallOutcome: Equatable {
 public final class AppModel: ObservableObject {
     @Published public internal(set) var route: Route = .welcome
     @Published public private(set) var saved: SavedScan? { didSet { followScan(from: oldValue) } }
-    @Published public internal(set) var isBusy = false
+    @Published public internal(set) var isBusy = false {
+        didSet { if isBusy && !oldValue { busyStarts += 1 } }
+    }
+    /// Counts every start of user work (`isBusy` going true); an automatic rescan drops its result when one
+    /// started while it ran.
+    private var busyStarts = 0
     /// The last scan is on screen but could not be written to disk.
     @Published public private(set) var saveFailed = false
     @Published public var error: RunnerError?
@@ -551,12 +556,14 @@ public final class AppModel: ObservableObject {
 
     /// Teams mode's automatic rescan (`TeamsRescan`): reads the inventory and shows it without moving the user.
     /// The page, the sidebar filter, the open tool and the ticks stay (a tool that is gone falls back to the
-    /// list, see `followScan`). A failure keeps the previous scan and shows no error: nobody asked for this read.
+    /// list, see `followScan`). It never sets `isBusy`, so no control is disabled and no spinner shows; a user
+    /// action started meanwhile runs at once and wins (this result is then dropped: that action reads the runner
+    /// itself). A failure keeps the previous scan and shows no error: nobody asked for this read.
     public func quietRescan() async {
         guard !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
-        if let snapshot = try? await runner.inventory() { adopt(snapshot) }
+        let started = busyStarts
+        guard let snapshot = try? await runner.inventory(), !isBusy, busyStarts == started else { return }
+        adopt(snapshot)
     }
 
     func adopt(_ snapshot: InventorySnapshot) {
@@ -1337,7 +1344,8 @@ public final class AppModel: ObservableObject {
 
     /// `scenery sync choose --keep <id>`: keeps that copy; the runner moves the other to the restore backups.
     public func keepCopy(_ id: String) async {
-        guard !isBusy, case .chooseCopy(let sheet)? = shown, let kept = sheet.copies.first(where: { $0.id == id }) else { return }
+        guard !isBusy, case .chooseCopy(let sheet)? = shown, let kept = sheet.copies.first(where: { $0.id == id }),
+              sheet.canKeep(kept) else { return }
         presentations.dismiss(.chooseCopy)
         var result: LocalCommandResult?
         await run(needsFile: false) { runner, _ in

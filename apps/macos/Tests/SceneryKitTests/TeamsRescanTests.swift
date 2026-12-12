@@ -118,6 +118,38 @@ struct TeamsRescanTests {
         #expect(scans(f) == 3)
     }
 
+    /// An automatic rescan never disables the controls, and a user action started during it runs at once; the
+    /// automatic result is then dropped (the user's action reads the runner itself).
+    @Test func a_quiet_rescan_never_blocks_the_user() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try runner()
+        let m = try await teams(folder, f)
+        m.route = .results
+        let before = try #require(m.saved?.snapshot.inventory.scannedAt)
+        final class Seen { var busy: Bool?; var canScan: Bool? }
+        let seen = Seen()
+        f.onInventory = {
+            seen.busy = m.isBusy
+            seen.canScan = m.canScanAgain
+            // The user starts something while the automatic read runs.
+            m.isBusy = true
+        }
+        let raw = try Fixtures.data("inventory-teams.json")
+        var object = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        object["scanned_at"] = "2030-01-01T00:00:00Z"
+        let newer = try JSONSerialization.data(withJSONObject: object)
+        f.inventoryResult = .success(InventorySnapshot(
+            inventory: try RunnerJSON.decoder().decode(Inventory.self, from: newer), raw: newer))
+        await m.quietRescan()
+        #expect(seen.busy == false, "controls stay enabled during an automatic rescan")
+        #expect(seen.canScan == true, "Refresh stays available")
+        #expect(m.saved?.snapshot.inventory.scannedAt == before, "the user's action wins")
+        m.isBusy = false
+        // With nothing started meanwhile, the automatic result is shown.
+        await m.quietRescan()
+        #expect(m.saved?.snapshot.inventory.scannedAt == "2030-01-01T00:00:00Z")
+    }
+
     @Test func a_runner_change_with_no_window_does_not_rescan() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try runner()

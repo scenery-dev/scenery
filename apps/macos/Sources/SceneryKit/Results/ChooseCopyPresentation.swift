@@ -49,6 +49,12 @@ public struct ChooseCopyPresentation: Equatable {
         path.hasPrefix("~/") ? home.appendingPathComponent(String(path.dropFirst(2))) : URL(fileURLWithPath: path)
     }
 
+    /// One copy is the user's own synced copy: only it can be kept (the runner refuses a stray).
+    public var isMixed: Bool { copies.contains { $0.synced } }
+
+    /// Whether this copy offers "Keep this one".
+    public func canKeep(_ copy: Candidate) -> Bool { !isMixed || copy.synced }
+
     /// More than one copy would be set aside (three or more differ).
     public var hasSeveralOthers: Bool { copies.count > 2 }
 

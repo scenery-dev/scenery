@@ -45,7 +45,7 @@ public enum CopyKey: String, CaseIterable {
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
     case chooseCopyTitle, chooseCopyBody, chooseCopyKeep, chooseCopyKeepLabel, chooseCopyRevealLabel
     case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath, chooseCopyBodyMany, chooseCopyKeptMany
-    case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped, chooseCopySynced
+    case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped, chooseCopySynced, chooseCopyUseSynced
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
     // Menu bar item (Teams mode)
@@ -318,6 +318,7 @@ public enum Copy {
         case .chooseCopyKeptManyCount: return "Kept the %@ copy of %@. The other copies are in your backups (%d folders). Restore original setup puts them back."
         case .chooseCopyRunnerStopped: return "The runner isn't running, so this finishes when it starts."
         case .chooseCopySynced: return "Scenery syncs this copy."
+        case .chooseCopyUseSynced: return "To use this copy instead, copy its files into the synced one."
         case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
         case .openInPortal: return "Open in portal"
         case .openPortal: return "Open the portal"

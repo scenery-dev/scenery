@@ -76,6 +76,33 @@ struct ChooseCopyTests {
         #expect(Copy.text(.chooseCopySynced) == "Scenery syncs this copy.")
     }
 
+    /// Beside the user's own synced copy only that copy can be kept: the stray's card has no Keep button and
+    /// says how to use it instead.
+    @Test func a_mixed_pair_offers_keep_only_on_the_synced_copy() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(folder, try fake(), syncedCanonical: true)
+        _ = await m.perform(.chooseCopy, on: pair)
+        let p = try #require(presented(m))
+        #expect(p.isMixed)
+        #expect(p.copies.map { p.canKeep($0) } == [false, true])
+        #expect(Copy.text(.chooseCopyUseSynced) == "To use this copy instead, copy its files into the synced one.")
+        // An all-held pair keeps Keep on every copy.
+        let plain = ChooseCopyPresentation(name: "x", copies: [
+            .init(id: "a", client: "A", path: "~/a", modified: nil), .init(id: "b", client: "B", path: "~/b", modified: nil)])
+        #expect(!plain.isMixed && plain.copies.allSatisfy { plain.canKeep($0) })
+    }
+
+    @Test func keep_with_a_stray_id_in_a_mixed_pair_runs_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try fake()
+        let m = try await model(folder, f, syncedCanonical: true)
+        _ = await m.perform(.chooseCopy, on: pair)
+        let calls = f.calls
+        await m.keepCopy("skill:claude-code:notes")
+        #expect(f.calls == calls)
+        #expect(presented(m) != nil, "the sheet stays")
+    }
+
     @Test func keep_runs_sync_choose_then_rescans() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try fake()

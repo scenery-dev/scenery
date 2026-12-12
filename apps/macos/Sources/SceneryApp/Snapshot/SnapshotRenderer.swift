@@ -1022,6 +1022,17 @@ enum SnapshotRenderer {
                     modified: { $0.client == "shared" ? when : nil }) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
             },
+            Scenario(name: "sheet-choose-copy-mixed", fit: true) {
+                // The user's own synced copy beside a differing stray folder: only the synced copy can be kept.
+                let when = Date(timeIntervalSince1970: 1_765_000_000)
+                let choice = ChooseCopyPresentation(name: "notes", copies: [
+                    .init(id: "skill:claude-code:notes", client: "Claude Code", path: "~/.claude/skills/notes",
+                          modified: when),
+                    .init(id: "skill:shared:notes", client: "Shared", path: "~/.agents/skills/notes",
+                          modified: when, synced: true),
+                ])
+                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
+            },
             Scenario(name: "sheet-confirm-remove", fit: true) {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 let id = try inventory("inventory-managed.json").items.first?.id ?? ""

@@ -29,6 +29,10 @@ struct ChooseCopySheet: View {
                         if copy.synced {
                             Text(Copy.text(.chooseCopySynced))
                                 .font(Theme.Font.small).foregroundColor(Theme.text)
+                        } else if presentation.isMixed {
+                            Text(Copy.text(.chooseCopyUseSynced))
+                                .font(Theme.Font.small).foregroundColor(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -37,9 +41,11 @@ struct ChooseCopySheet: View {
                         Button(Copy.text(.showInFinder)) { onShow(copy.id) }
                             .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                             .accessibilityLabel(Copy.format(.chooseCopyRevealLabel, copy.client))
-                        Button(Copy.text(.chooseCopyKeep)) { onKeep(copy.id) }
-                            .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                            .accessibilityLabel(Copy.format(.chooseCopyKeepLabel, copy.client))
+                        if presentation.canKeep(copy) {
+                            Button(Copy.text(.chooseCopyKeep)) { onKeep(copy.id) }
+                                .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                                .accessibilityLabel(Copy.format(.chooseCopyKeepLabel, copy.client))
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
