@@ -385,6 +385,14 @@ fn choose_refuses_a_copy_outside_the_client_skill_folders() {
     let f = fx(true);
     let extra = home(&f).join("elsewhere");
     std::env::set_var("SCENERY_EXTRA_SKILL_ROOTS", &extra);
+    // Cleared on drop, so a failing assertion cannot leak it into other tests.
+    struct ClearExtraRoots;
+    impl Drop for ClearExtraRoots {
+        fn drop(&mut self) {
+            std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
+        }
+    }
+    let _clear = ClearExtraRoots;
     let outside = skill(home(&f), "elsewhere", "notes", "outside copy");
     let shared = skill(home(&f), ".agents/skills", "notes", "shared copy");
     hold(&f, "notes", &outside);
@@ -393,7 +401,6 @@ fn choose_refuses_a_copy_outside_the_client_skill_folders() {
 
     let c = choose(&f.env, &skill_item_id("shared", "notes"));
 
-    std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
     assert_eq!(c.exit, 2, "{:?}", c.report.results);
     assert!(c
         .report
@@ -587,4 +594,62 @@ fn choosing_a_different_copy_after_an_interrupted_run_still_restores_both() {
     assert_eq!(tree(&claude), claude_original);
     assert_eq!(tree(&shared), shared_original);
     assert_eq!(names(&home(&f).join(".claude/skills")), vec!["notes"]);
+}
+
+#[test]
+fn restore_never_removes_edits_it_could_not_save() {
+    let f = fx(true);
+    let (_claude, _shared, claude_id, _s) = pair(&f);
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    simulate_tick(&f, &home(&f).join(".claude/skills/notes"), true);
+    let canonical = home(&f).join(".agents/skills/notes");
+    let edited_before = tree(&canonical);
+    // The report folder cannot be created: a file sits where its parent goes.
+    fs::write(home(&f).join("blocked"), "a file").unwrap();
+    let report_dir = home(&f).join("blocked/report");
+
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::restore_from_journal_in(&journal(&f), &mut report, &report_dir);
+
+    assert!(!report.failed.is_empty(), "{:?}", report.warnings);
+    // The user's edits are exactly where they were.
+    assert_eq!(tree(&canonical), edited_before);
+    assert_eq!(
+        fs::read(canonical.join("mine.txt")).unwrap(),
+        b"my own edit"
+    );
+}
+
+#[test]
+fn a_folder_the_user_made_at_the_path_is_not_called_an_edit_of_the_managed_copy() {
+    let f = fx(true);
+    let (_claude, _shared, claude_id, _s) = pair(&f);
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    simulate_tick(&f, &home(&f).join(".claude/skills/notes"), false);
+    let canonical = home(&f).join(".agents/skills/notes");
+    // The user replaces the managed copy with a folder of their own.
+    fs::remove_dir_all(&canonical).unwrap();
+    fs::create_dir_all(&canonical).unwrap();
+    fs::write(canonical.join("mine.txt"), "made by me").unwrap();
+
+    let report_dir = home(&f).join("report");
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::restore_from_journal_in(&journal(&f), &mut report, &report_dir);
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        fs::read(report_dir.join("edited/notes/mine.txt")).unwrap(),
+        b"made by me"
+    );
+    let item = report
+        .preserved
+        .iter()
+        .find(|p| p.current_copy_at.contains("edited/notes"))
+        .unwrap();
+    assert!(
+        item.reason.contains("found at that path"),
+        "{}",
+        item.reason
+    );
+    assert!(!item.reason.contains("managed copy"), "{}", item.reason);
 }

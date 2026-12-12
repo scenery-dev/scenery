@@ -1125,17 +1125,29 @@ fn save_edited_canonical_of_own_skill(
     if pristine {
         return None;
     }
-    keep_edited_copy(canonical, slug, &adopted.target_path, originals_dir, report)
+    keep_edited_copy(
+        canonical,
+        slug,
+        &adopted.target_path,
+        "you edited the managed copy after Scenery converted it",
+        originals_dir,
+        report,
+    )
 }
 
 /// Copy the user's edited managed copy at `canonical` to
 /// `<originals_dir>/edited/<slug>` (a numbered sibling when that is taken)
 /// before something removes it. `None` plus a `report.failed` entry when the
 /// copy could not be made (the edits are then left where they are, unmanaged).
+/// Unchanged by the extraction: when `<originals_dir>/edited` cannot be
+/// created it still only warns and returns `None` (as the old caller always
+/// did); a caller that goes on to delete `canonical` must therefore treat
+/// every `None` as failure and confirm the copy itself ([`edits_saved`]).
 fn keep_edited_copy(
     canonical: &Path,
     slug: &str,
     restored_original_at: &str,
+    reason: &str,
     originals_dir: &Path,
     report: &mut RestoreReport,
 ) -> Option<PreservedItem> {
@@ -1163,7 +1175,7 @@ fn keep_edited_copy(
                 name: slug.to_string(),
                 restored_original_at: restored_original_at.to_string(),
                 current_copy_at: dest.display().to_string(),
-                reason: "you edited the managed copy after Scenery converted it".into(),
+                reason: reason.to_string(),
             })
         }
         Err(e) => {
@@ -1180,6 +1192,22 @@ fn keep_edited_copy(
             None
         }
     }
+}
+
+/// Positive confirmation that `saved` holds what is at `managed`: it exists
+/// and has the same tree fingerprint (the Scenery marker, which the saved copy
+/// no longer carries, is left out of both).
+fn edits_saved(managed: &Path, saved: &Path) -> bool {
+    use scenery_core::safe_copy::tree_fingerprint;
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+    std::fs::symlink_metadata(saved).is_ok()
+        && matches!(
+            (
+                tree_fingerprint(managed, &[MANAGED_MARKER_FILENAME]),
+                tree_fingerprint(saved, &[MANAGED_MARKER_FILENAME]),
+            ),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// Slugs for which `scenery sync choose` set a copy aside (its journal entry
@@ -1275,44 +1303,62 @@ fn restore_choice_original(
                 std::fs::remove_file(target).map_err(|e| fail(&e))?;
             }
         }
-        Ok(m) if m.is_dir() => match managed_push_at(entries, &chosen.target_path) {
-            Some(push) => {
-                let pristine = push
-                    .detail
-                    .get("tree_sha256")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|h| {
-                        tree_fingerprint(target, &[MANAGED_MARKER_FILENAME])
-                            .map(|cur| cur == h)
-                            .unwrap_or(false)
-                    });
-                if !pristine {
-                    let before = report.failed.len();
-                    if let Some(kept) =
-                        keep_edited_copy(target, &slug, &chosen.target_path, originals_dir, report)
-                    {
-                        report.preserved.push(kept);
-                    } else if report.failed.len() > before {
-                        // The edits could not be copied: leave them where they are.
-                        return Err(fail(&"your edits could not be kept first"));
+        Ok(m) if m.is_dir() => {
+            match managed_push_at(entries, &chosen.target_path) {
+                Some(push) => {
+                    let pristine = push
+                        .detail
+                        .get("tree_sha256")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|h| {
+                            tree_fingerprint(target, &[MANAGED_MARKER_FILENAME])
+                                .map(|cur| cur == h)
+                                .unwrap_or(false)
+                        });
+                    if !pristine {
+                        // A tree with no Scenery marker is not the managed copy:
+                        // the user put a folder there.
+                        let reason = if target.join(MANAGED_MARKER_FILENAME).exists() {
+                            "you edited the managed copy after Scenery took it over"
+                        } else {
+                            "a folder was found at that path that Scenery did not write"
+                        };
+                        // The managed copy is removed only once the saved copy is
+                        // confirmed: any failure to save leaves it untouched.
+                        let saved = keep_edited_copy(
+                            target,
+                            &slug,
+                            &chosen.target_path,
+                            reason,
+                            originals_dir,
+                            report,
+                        );
+                        match saved {
+                            Some(kept) if edits_saved(target, Path::new(&kept.current_copy_at)) => {
+                                report.preserved.push(kept);
+                            }
+                            _ => return Err(fail(
+                                &"your edits could not be saved first, so they were left in place",
+                            )),
+                        }
+                    }
+                    std::fs::remove_dir_all(target).map_err(|e| fail(&e))?;
+                }
+                None => {
+                    let same = matches!(
+                        (
+                            tree_fingerprint(target, &[MANAGED_MARKER_FILENAME]),
+                            tree_fingerprint(backup, &[MANAGED_MARKER_FILENAME]),
+                        ),
+                        (Ok(a), Ok(b)) if a == b
+                    );
+                    if same {
+                        restored(report);
+                        return Ok(());
                     }
                 }
-                std::fs::remove_dir_all(target).map_err(|e| fail(&e))?;
             }
-            None => {
-                let same = matches!(
-                    (
-                        tree_fingerprint(target, &[MANAGED_MARKER_FILENAME]),
-                        tree_fingerprint(backup, &[MANAGED_MARKER_FILENAME]),
-                    ),
-                    (Ok(a), Ok(b)) if a == b
-                );
-                if same {
-                    restored(report);
-                    return Ok(());
-                }
-            }
-        },
+        }
         _ => {}
     }
 
