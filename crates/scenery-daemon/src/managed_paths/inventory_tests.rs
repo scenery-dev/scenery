@@ -1714,6 +1714,25 @@ mod teams_sync {
     }
 
     #[test]
+    fn a_read_failing_after_the_precheck_makes_every_item_unavailable() {
+        let fx = Fixture::new();
+        let dir = skill(&fx.home.join(".agents/skills"), "a", "body");
+        skill(&fx.home.join(".agents/skills"), "other", "body");
+        let db = state_db_with_managed(&fx, &dir);
+        // Readable table (the pre-check passes) whose shape the read cannot
+        // use: the failure comes part-way through, never as a guessed state.
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch(
+            "DROP TABLE auto_manage_attempts; CREATE TABLE auto_manage_attempts (slug TEXT);",
+        )
+        .unwrap();
+        drop(c);
+        let inv = with_sync(&fx, Some(&db));
+        assert!(inv.sync_unavailable);
+        assert!(inv.items.iter().all(|i| i.sync.is_none()));
+    }
+
+    #[test]
     fn missing_db_gives_no_sync() {
         let fx = Fixture::new();
         skill(&fx.home.join(".agents/skills"), "a", "body");

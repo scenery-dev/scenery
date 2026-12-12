@@ -56,7 +56,7 @@ fn server(
 }
 
 fn skill(c: &Connection) -> SyncView {
-    for_item(c, "skill", "notes", Path::new(SKILL))
+    for_item(c, "skill", "notes", Path::new(SKILL)).unwrap()
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn state_blocked_from_server() {
         None,
         None,
     );
-    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes"));
+    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes")).unwrap();
     assert_eq!(v.state, "blocked");
     assert_eq!(v.reason.as_deref(), Some("policy"));
     assert_eq!(v.discovery_id.as_deref(), Some("disc-1"));
@@ -121,7 +121,7 @@ fn state_rejected() {
         None,
         Some(("rq-1", "rejected")),
     );
-    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github"));
+    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github")).unwrap();
     assert_eq!(v.state, "rejected");
     assert_eq!(v.request_id.as_deref(), Some("rq-1"));
 }
@@ -138,7 +138,7 @@ fn mcp_in_review_from_request_status() {
         None,
         Some(("rq-1", "pending")),
     );
-    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github"));
+    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github")).unwrap();
     assert_eq!(v.state, "in_review");
     assert_eq!(v.request_id.as_deref(), Some("rq-1"));
     assert!(!v.own);
@@ -156,7 +156,7 @@ fn state_in_review_from_discovery_status() {
         None,
         None,
     );
-    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes"));
+    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes")).unwrap();
     assert_eq!(v.state, "in_review");
 }
 
@@ -172,7 +172,7 @@ fn state_approved() {
         None,
         Some(("rq-1", "approved")),
     );
-    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github"));
+    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github")).unwrap();
     assert_eq!(v.state, "approved");
 }
 
@@ -221,7 +221,7 @@ fn state_tracked_from_server_reason() {
         Some("linked_repo"),
         None,
     );
-    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes"));
+    let v = for_item(&c, "skill", "notes", Path::new("~/.agents/skills/notes")).unwrap();
     assert_eq!(v.state, "tracked");
     assert_eq!(v.reason.as_deref(), Some("linked_repo"));
 }
@@ -279,7 +279,11 @@ fn own_is_true_only_for_handed_over_skills() {
     assert!(skill(&c).own);
     // A plugin or MCP never is, even with the same slug and a synced row.
     local(&c, "plugin", "notes", "synced");
-    assert!(!for_item(&c, "plugin", "notes", Path::new("/p")).own);
+    assert!(
+        !for_item(&c, "plugin", "notes", Path::new("/p"))
+            .unwrap()
+            .own
+    );
     let c = db();
     marker(&c, SKILL, "notes", Some("builtin"), None);
     assert!(!skill(&c).own);
@@ -294,6 +298,146 @@ fn plugin_key_matches_local_row_by_name() {
         "plugin",
         "acme@mkt",
         Path::new("~/.claude/plugins/installed_plugins.json#acme@mkt"),
-    );
+    )
+    .unwrap();
     assert_eq!(v.state, "turned_off");
+}
+
+#[test]
+fn an_approved_request_wins_over_a_submitted_discovery() {
+    let c = db();
+    server(
+        &c,
+        "mcp",
+        "github",
+        "~/.claude.json#github",
+        Some("submitted"),
+        None,
+        Some(("rq-1", "approved")),
+    );
+    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github")).unwrap();
+    assert_eq!(v.state, "approved");
+}
+
+#[test]
+fn rejected_wins_over_in_review() {
+    let c = db();
+    server(
+        &c,
+        "mcp",
+        "github",
+        "~/.claude.json#github",
+        Some("submitted"),
+        None,
+        Some(("rq-1", "rejected")),
+    );
+    let v = for_item(&c, "mcp", "github", Path::new("~/.claude.json#github")).unwrap();
+    assert_eq!(v.state, "rejected");
+}
+
+#[test]
+fn blocked_wins_over_failed() {
+    let c = db();
+    attempt(&c, "notes", SKILL, "blocked", None);
+    server(&c, "skill", "notes", SKILL, None, None, None);
+    c.execute("INSERT INTO auto_manage_attempts (slug, source_path, status, last_try) VALUES ('notes', '/other', 'failed', 't')", []).unwrap();
+    assert_eq!(skill(&c).state, "blocked");
+    let c = db();
+    server(&c, "skill", "notes", SKILL, Some("blocked"), None, None);
+    attempt(&c, "notes", SKILL, "failed", Some("network"));
+    assert_eq!(skill(&c).state, "blocked");
+}
+
+#[test]
+fn failed_wins_over_rejected() {
+    let c = db();
+    attempt(
+        &c,
+        "github",
+        "/h/.claude.json#github",
+        "failed",
+        Some("network"),
+    );
+    server(
+        &c,
+        "mcp",
+        "github",
+        "/h/.claude.json#github",
+        None,
+        None,
+        Some(("rq-1", "rejected")),
+    );
+    let v = for_item(&c, "mcp", "github", Path::new("/h/.claude.json#github")).unwrap();
+    assert_eq!(v.state, "failed");
+}
+
+#[test]
+fn tracked_reason_falls_back_to_the_server_row() {
+    let c = db();
+    attempt(&c, "notes", SKILL, "tracked", None);
+    server(
+        &c,
+        "skill",
+        "notes",
+        SKILL,
+        Some("tracked"),
+        Some("linked_repo"),
+        None,
+    );
+    let v = skill(&c);
+    assert_eq!(v.state, "tracked");
+    assert_eq!(v.reason.as_deref(), Some("linked_repo"));
+}
+
+#[test]
+fn an_mcp_marker_is_found_by_its_config_colon_key_path() {
+    // The pusher writes MCP markers at `<config>:<key>` with slug = the key
+    // (pusher.rs `path_key`); the inventory path is `<config>#<key>`.
+    let c = db();
+    c.execute(
+        "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at) \
+         VALUES ('/h/.claude.json:github', 'mcp', 'github', 'x', 'now')",
+        [],
+    )
+    .unwrap();
+    let v = for_item(&c, "mcp", "github", Path::new("/h/.claude.json#github")).unwrap();
+    assert_eq!(v.state, "synced");
+}
+
+#[test]
+fn an_attempt_under_the_canonical_path_is_found_from_the_link() {
+    let t = tempfile::tempdir().unwrap();
+    let real = t.path().canonicalize().unwrap();
+    let shared = real.join("shared/notes");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(real.join("claude")).unwrap();
+    let link = real.join("claude/notes");
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    let c = db();
+    attempt(
+        &c,
+        "notes",
+        &shared.to_string_lossy(),
+        "held",
+        Some("slug_collision"),
+    );
+    let v = for_item(&c, "skill", "notes", &link).unwrap();
+    assert_eq!(v.state, "held");
+}
+
+#[test]
+fn a_locked_database_is_an_error_not_a_state() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("state.db");
+    scenery_core::state::ephemeral_schema_connection()
+        .unwrap()
+        .execute("VACUUM INTO ?1", [path.to_string_lossy()])
+        .unwrap();
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let ro =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    ro.busy_timeout(std::time::Duration::from_millis(50))
+        .unwrap();
+    assert!(for_item(&ro, "skill", "notes", Path::new(SKILL)).is_err());
 }

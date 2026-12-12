@@ -33,7 +33,9 @@ pub struct Inventory {
     pub scanned_at: String,
     pub items: Vec<InventoryItem>,
     /// Teams mode: the sync state could not be read (`state.db` locked,
-    /// missing or broken). The items then carry no `sync`.
+    /// missing or broken). The items then carry no `sync`, and their `state`
+    /// is NOT reliable either: a database that would not open reads every item
+    /// as `unmanaged`. A consumer must not act on any item while this is true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sync_unavailable: bool,
 }
@@ -199,8 +201,15 @@ pub fn collect_with_sync(
     // A database that did not open (or whose tables cannot be read right now)
     // is "unavailable": no item gets a state it might not have.
     let sync_unavailable = with_sync && !(db_opened && sync_view::tables_readable(&conn));
+    let mut sync_unavailable = sync_unavailable;
     if with_sync && !sync_unavailable {
-        attach_sync(&conn, home, &mut items);
+        // One read transaction (one snapshot for every item). Any error drops
+        // every item's `sync`: a partial or guessed answer is never shown.
+        if let Err(e) = attach_sync(&conn, home, &mut items) {
+            debug!(error = %e, "inventory: sync state unreadable");
+            items.iter_mut().for_each(|i| i.sync = None);
+            sync_unavailable = true;
+        }
     }
     Ok(Inventory {
         schema: INVENTORY_SCHEMA,
@@ -452,7 +461,8 @@ fn merge_checks(list: Vec<CheckResult>) -> CheckResult {
 /// name and where it lives (the inventory's `~`-masked path, made absolute
 /// again for skills and MCP entries, which the runner records unmasked; a
 /// Claude Code plugin by its `installed_plugins.json#<key>` entry).
-fn attach_sync(conn: &Connection, home: &Path, items: &mut [InventoryItem]) {
+fn attach_sync(conn: &Connection, home: &Path, items: &mut [InventoryItem]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
     let unmask = |p: &str| match p.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => PathBuf::from(p),
@@ -470,8 +480,9 @@ fn attach_sync(conn: &Connection, home: &Path, items: &mut [InventoryItem]) {
             }
             _ => (it.name.clone(), unmask(&it.path)),
         };
-        it.sync = Some(sync_view::for_item(conn, &it.kind, &slug, &path));
+        it.sync = Some(sync_view::for_item(&tx, &it.kind, &slug, &path)?);
     }
+    Ok(())
 }
 
 /// The connection and whether it is the real `state.db` (`false`: the empty

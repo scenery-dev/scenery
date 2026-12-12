@@ -6,6 +6,7 @@
 //! not guess (the inventory) check the tables with [`tables_readable`] first.
 //! An `auto_manage_attempts` row in status `revoked` or `skipped` matches no
 //! rule, so the item falls through to the later ones.
+use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::Path;
@@ -62,14 +63,31 @@ struct Server {
     request_status: Option<String>,
 }
 
+/// `Ok(None)` for no row and for a table an older database does not have yet;
+/// any other failure (a lock, a broken file, a column that is not there) is an
+/// error, never "no row".
+fn found<T>(r: rusqlite::Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) if e.to_string().contains("no such table") => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The sync state of one item. `slug` is the item's name (a plugin: its
 /// `name@marketplace` key); `source_path` is where it lives (a skill: the
 /// entry in the client's folder, an MCP server: `<config>#<key>`, a Claude
 /// Code plugin: `<installed_plugins.json>#<key>`).
-pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> SyncView {
+///
+/// Any read error is returned: the caller must then show no state at all.
+pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> Result<SyncView> {
     let raw = source_path.to_string_lossy().into_owned();
     let masked = scenery_core::path_mask::mask_user_paths(&raw);
-    let paths = [raw.as_str(), masked.as_str()];
+    // The same item can be recorded under its link or its real path.
+    let real = std::fs::canonicalize(source_path)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
 
     // Local records are keyed by name; a plugin's is its name alone.
     let local_name = if kind == "plugin" {
@@ -77,81 +95,85 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
     } else {
         slug
     };
-    let local: Vec<String> = db
+    let local: Vec<String> = match db
         .prepare("SELECT state FROM local_items WHERE kind = ?1 AND (slug = ?2 OR slug = ?3)")
         .and_then(|mut st| {
             st.query_map([kind, slug, local_name], |r| r.get::<_, String>(0))?
                 .collect()
-        })
-        .unwrap_or_default();
+        }) {
+        Ok(v) => v,
+        Err(e) if e.to_string().contains("no such table") => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     let local_is = |s: &[&str]| local.iter().any(|l| s.contains(&l.as_str()));
 
-    let attempt: Option<Attempt> = db
-        .query_row(
+    // Exact path first, then its `~` form, then the real path.
+    let mut attempt: Option<Attempt> = None;
+    for p in [Some(&raw), Some(&masked), real.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        let row = found(db.query_row(
             "SELECT status, reason FROM auto_manage_attempts \
-             WHERE slug = ?1 AND source_path IN (?2, ?3) \
-             ORDER BY last_try DESC LIMIT 1",
-            [slug, paths[0], paths[1]],
+             WHERE slug = ?1 AND source_path = ?2",
+            [slug, p.as_str()],
             |r| {
                 Ok(Attempt {
                     status: r.get(0)?,
                     reason: r.get(1)?,
                 })
             },
-        )
-        .ok()
-        // Only the statuses the table names; the rest fall through.
-        .filter(|a| {
+        ))?;
+        // Only the statuses the table names; `revoked` and `skipped` fall through.
+        if let Some(a) = row.filter(|a| {
             matches!(
                 a.status.as_str(),
                 "managed" | "tracked" | "held" | "blocked" | "failed"
             )
-        });
+        }) {
+            attempt = Some(a);
+            break;
+        }
+    }
     let att = |s: &str| attempt.as_ref().filter(|a| a.status == s);
 
-    let server = db
-        .query_row(
-            "SELECT discovery_id, status, tracked_reason, blocked_reason, skill_id, \
-                    request_id, request_status \
-             FROM discovery_status WHERE kind = ?1 AND source_path IN (?2, ?3) \
-             ORDER BY fetched_at DESC LIMIT 1",
-            [kind, paths[0], paths[1]],
-            |r| {
-                Ok(Server {
-                    discovery_id: r.get(0)?,
-                    status: r.get(1)?,
-                    tracked_reason: r.get(2)?,
-                    blocked_reason: r.get(3)?,
-                    skill_id: r.get(4)?,
-                    request_id: r.get(5)?,
-                    request_status: r.get(6)?,
-                })
-            },
-        )
-        .ok()
-        .unwrap_or_default();
+    let server = found(db.query_row(
+        "SELECT discovery_id, status, tracked_reason, blocked_reason, skill_id, \
+                request_id, request_status \
+         FROM discovery_status WHERE kind = ?1 AND source_path IN (?2, ?3) \
+         ORDER BY fetched_at DESC LIMIT 1",
+        [kind, raw.as_str(), masked.as_str()],
+        |r| {
+            Ok(Server {
+                discovery_id: r.get(0)?,
+                status: r.get(1)?,
+                tracked_reason: r.get(2)?,
+                blocked_reason: r.get(3)?,
+                skill_id: r.get(4)?,
+                request_id: r.get(5)?,
+                request_status: r.get(6)?,
+            })
+        },
+    ))?
+    .unwrap_or_default();
     let request = server.request_status.as_deref();
     let server_status = server.status.as_deref();
 
     // A marker at the item's path or its real path (a link into the shared
-    // folder), or for an MCP server the `<config>:<key>` form.
+    // folder), or for an MCP server the `<config>:<key>` form the pusher writes.
     let mut marker_paths = vec![raw.clone()];
-    if let Ok(real) = std::fs::canonicalize(source_path) {
-        marker_paths.push(real.to_string_lossy().into_owned());
-    }
+    marker_paths.extend(real.clone());
     if let Some((cfg, key)) = raw.rsplit_once('#') {
         marker_paths.push(format!("{cfg}:{key}"));
     }
     let mut marker: Option<(Option<String>, Option<String>)> = None;
     for p in &marker_paths {
-        let row = db
-            .query_row(
-                "SELECT origin, skill_id FROM managed_path_markers \
-                 WHERE kind = ?1 AND slug = ?2 AND path = ?3",
-                [kind, slug, p.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
+        let row = found(db.query_row(
+            "SELECT origin, skill_id FROM managed_path_markers \
+             WHERE kind = ?1 AND slug = ?2 AND path = ?3",
+            [kind, slug, p.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ))?;
         if row.is_some() {
             marker = row;
             break;
@@ -177,7 +199,11 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         ("failed", a.reason.clone())
     } else if request == Some("rejected") {
         ("rejected", None)
-    } else if request == Some("pending") || server_status == Some("submitted") {
+    } else if request == Some("pending")
+        || (server_status == Some("submitted") && request != Some("approved"))
+    {
+        // An approved request outranks a discovery status the server has not
+        // moved on from `submitted` yet.
         ("in_review", None)
     } else if request == Some("approved") {
         ("approved", None)
@@ -198,14 +224,14 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         ("not_sent", None)
     };
 
-    SyncView {
+    Ok(SyncView {
         state,
         reason,
         skill_id: server.skill_id.clone().or_else(|| marker.and_then(|m| m.1)),
         discovery_id: server.discovery_id,
         request_id: server.request_id,
         own,
-    }
+    })
 }
 
 #[cfg(test)]
