@@ -436,6 +436,82 @@ async fn a_released_hold_reports_convert_and_ignores_the_stale_echo() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+/// One discovery tick as the daemon runs it, with the roots that scanned.
+fn scanned_tick(env: &Env, ok_roots: Option<Vec<PathBuf>>) -> Vec<DiscoveryItem> {
+    let (items, scanned) = crate::managed_paths::discoveries::collect_discoveries_scanned(
+        &crate::managed_paths::discoveries::extra_roots(),
+        &env.state,
+    );
+    note_local_holds_scanned(&env.state, &items, &ok_roots.unwrap_or(scanned));
+    items
+}
+
+fn held_row(env: &Env, slug: &str, path: &Path, reason: &str) {
+    Connection::open(&env.state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at) \
+             VALUES (?1, ?2, 'h', 'held', ?3, 0, 'now', 0)",
+            rusqlite::params![slug, path.to_string_lossy(), reason],
+        )
+        .unwrap();
+}
+
+/// The stray at `~/.claude/skills/notes` was set aside and the path is now
+/// Scenery's link to the canonical copy: the link is deduped out of the scan,
+/// so the path is neither re-classified nor gone. A runner-local hold is valid
+/// only while this tick held that exact path, so the row goes.
+#[tokio::test]
+async fn a_held_path_that_became_scenerys_link_is_released_on_the_next_tick() {
+    let env = Env::new().await;
+    let canonical = env.user_skill(&env.agents(), "notes");
+    let link = env.claude().join("notes");
+    held_row(&env, "notes", &link, "slug_collision");
+    fs::create_dir_all(env.claude()).unwrap();
+    std::os::unix::fs::symlink(&canonical, &link).unwrap();
+    scanned_tick(&env, None);
+    assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
+}
+
+#[tokio::test]
+async fn a_stray_that_still_collides_keeps_its_hold() {
+    let env = Env::new().await;
+    let (_a, _c) = differing_pair(&env);
+    scanned_tick(&env, None);
+    scanned_tick(&env, None);
+    assert_eq!(held_rows(&env), 2);
+}
+
+/// A root whose scan failed this tick releases nothing under it.
+#[tokio::test]
+async fn a_root_that_failed_to_scan_releases_nothing() {
+    let env = Env::new().await;
+    let canonical = env.user_skill(&env.agents(), "notes");
+    let link = env.claude().join("notes");
+    held_row(&env, "notes", &link, "slug_collision");
+    fs::create_dir_all(env.claude()).unwrap();
+    std::os::unix::fs::symlink(&canonical, &link).unwrap();
+    scanned_tick(&env, Some(vec![env.agents()]));
+    assert_eq!(held_rows(&env), 1);
+}
+
+/// A hold the backend decided on keeps its own lifecycle.
+#[tokio::test]
+async fn a_backend_originated_hold_is_not_released_by_the_scan() {
+    let env = Env::new().await;
+    let dir = env.user_skill(&env.agents(), "plain");
+    held_row(&env, "plain", &dir, "held_by_admin");
+    held_row(
+        &env,
+        "plain2",
+        &env.agents().join("plain2"),
+        "suspicious_managed_hash_mismatch",
+    );
+    env.user_skill(&env.agents(), "plain2");
+    scanned_tick(&env, None);
+    assert_eq!(held_rows(&env), 2, "{:?}", attention_list(&env.state));
+}
+
 /// The once-only log of a stale echo is forgotten when the item is next held
 /// locally or is gone, so the set stays bounded and a later echo logs again.
 #[tokio::test]

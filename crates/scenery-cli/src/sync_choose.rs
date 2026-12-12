@@ -312,6 +312,7 @@ fn set_all_aside(
         }
         match set_one_aside(env, journal, other) {
             Ok(backup) => {
+                forget_hold(env, other);
                 results.push(LocalResult::new(
                     &other.id,
                     LocalOutcome::SetAside,
@@ -374,6 +375,27 @@ fn relink_set_aside(
                 e.kind()
             ))
         }
+    }
+}
+
+/// The copy is confirmed set aside: drop its own `held` / `slug_collision`
+/// attempt row now, so `sync attention` clears without waiting for the next
+/// tick (which would release it anyway). Best effort.
+fn forget_hold(env: &ChooseEnv, item: &InventoryItem) {
+    let path = unmask(&item.path, &env.status.home);
+    let db = env.status.root.as_std_path().join("state.db");
+    let Ok(conn) =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+    else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    if let Err(e) = conn.execute(
+        "DELETE FROM auto_manage_attempts \
+         WHERE slug = ?1 AND source_path = ?2 AND status = 'held' AND reason = 'slug_collision'",
+        rusqlite::params![item.name, path.to_string_lossy()],
+    ) {
+        tracing::warn!(error = %e, "sync choose: could not clear the set-aside copy's hold row");
     }
 }
 

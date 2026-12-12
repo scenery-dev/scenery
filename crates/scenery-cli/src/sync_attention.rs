@@ -77,6 +77,9 @@ struct Candidate {
     /// What `for_item` is keyed by (a plugin: `name@marketplace`).
     slug: String,
     path: PathBuf,
+    /// Built from the skill's `local_items` row (the source of truth for a
+    /// turned-off skill and its id).
+    from_local_row: bool,
 }
 
 /// `~/x` as an absolute path under `home` (the database may hold either form).
@@ -102,6 +105,7 @@ fn skill_candidate(slug: &str, path: &str, home: &Path) -> Option<Candidate> {
         name: slug.to_string(),
         slug: slug.to_string(),
         path: abs,
+        from_local_row: false,
     })
 }
 
@@ -118,6 +122,7 @@ fn mcp_candidate(slug: &str, path: &str, home: &Path) -> Option<Candidate> {
         name: key.to_string(),
         slug: key.to_string(),
         path: unmask(path, home),
+        from_local_row: false,
     })
 }
 
@@ -141,6 +146,7 @@ fn plugin_candidate(slug: &str, path: &str, home: &Path) -> Option<Option<Candid
         name: name.to_string(),
         slug: slug.to_string(),
         path: unmask(path, home),
+        from_local_row: false,
     }))
 }
 
@@ -272,6 +278,10 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
             // skill: a cached row for a path it no longer has (a copy set
             // aside) is never listed, whatever the server's reason.
             "skill" => match skill_candidate(&slug, &path, home) {
+                // A path in the runner's own data folder (a turned-off skill's
+                // parked copy, `<data>/disabled/<slug>`) is the same skill as
+                // its `local_items` row, never another item.
+                Some(c) if c.path.starts_with(root.as_std_path()) => {}
                 Some(c) if !has_local_skill_record(conn, &slug, &path, &c.path)? => {}
                 other => take(&mut cands, &mut skipped, other),
             },
@@ -301,6 +311,7 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
             name: slug.clone(),
             slug,
             path: PathBuf::new(),
+            from_local_row: true,
         });
     }
 
@@ -314,8 +325,11 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
             continue;
         }
         if view.state == "turned_off" {
-            // A plugin that is off is never something that needs the user.
-            if c.kind != "skill" || off_by_user(conn, &c.slug)? {
+            // A plugin that is off is never something that needs the user. A
+            // turned-off skill is listed once, from its `local_items` row
+            // (its id): any other candidate of that slug reads turned off by
+            // name only.
+            if c.kind != "skill" || !c.from_local_row || off_by_user(conn, &c.slug)? {
                 continue;
             }
         }

@@ -3,6 +3,7 @@
 use super::*;
 use camino::Utf8PathBuf;
 use scenery_core::state::AppState;
+use scenery_daemon::managed_paths::local::LocalOutcome;
 use std::fs;
 
 struct Fx {
@@ -369,9 +370,37 @@ fn attention_ids_match_inventory_ids() {
         Some("rejected"),
     );
 
+    // Turned off by the basic check (listed) and an own skill the user turned
+    // off (never listed), each with a server row naming the parked folder.
+    turned_off_by_the_check(&f, "quick-setup");
+    let mine = f.root.join("disabled/mine-off");
+    fs::create_dir_all(mine.as_std_path()).unwrap();
+    fs::write(
+        mine.join("SKILL.md").as_std_path(),
+        "---\nname: mine-off\n---\nx\n",
+    )
+    .unwrap();
+    local(
+        &c,
+        "skill:shared:mine-off",
+        "skill",
+        "disabled",
+        Some(r#"{"by":"user"}"#),
+    );
+    server(
+        &c,
+        "skill",
+        "mine-off",
+        &scenery_core::path_mask::mask_user_paths_in(mine.as_str(), Some(&f.home)),
+        "pending",
+        None,
+    );
+
     let att = collect(&c, &f.home, &f.root).unwrap();
     let mut got: Vec<String> = att.items.iter().map(|i| i.id.clone()).collect();
     got.sort();
+    let unique: std::collections::BTreeSet<&String> = got.iter().collect();
+    assert_eq!(unique.len(), got.len(), "each id once: {got:?}");
 
     let inv = scenery_daemon::managed_paths::inventory::collect_with_sync(
         &f.home,
@@ -389,12 +418,78 @@ fn attention_ids_match_inventory_ids() {
             })
         })
         .map(|i| i.id.clone())
+        // A skill the user turned off is their own choice: never listed.
+        .filter(|id| id != "skill:shared:mine-off")
         .collect();
     want.sort();
 
+    // Every listed id is an item of the inventory for the same home, and the
+    // turned-off skill is one item there too.
+    let ids: Vec<&String> = inv.items.iter().map(|i| &i.id).collect();
+    for id in &got {
+        assert!(ids.contains(&id), "{id} is not in the inventory: {ids:?}");
+    }
+    assert_eq!(
+        ids.iter().filter(|i| i.ends_with(":quick-setup")).count(),
+        1,
+        "{ids:?}"
+    );
     assert!(!want.is_empty());
+    assert!(
+        got.contains(&"skill:shared:quick-setup".to_string()),
+        "{got:?}"
+    );
     assert_eq!(got, want);
     assert_eq!(att.skipped, None);
+}
+
+/// A skill the basic check turned off in free mode: the files are parked in
+/// `<data>/disabled/<slug>` and the server's cached row names that parked
+/// folder (the daemon reports where it found the skill). It is one skill:
+/// listed once, with its `local_items` id, never a second id derived from the
+/// runner's own data folder.
+fn turned_off_by_the_check(f: &Fx, slug: &str) {
+    use scenery_daemon::managed_paths::local::{disable_skill, manage_skill, SkillSource};
+    let state = AppState::bootstrap_in(f.root.clone()).unwrap();
+    let d = f.home.join(".claude/skills").join(slug);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("SKILL.md"), format!("---\nname: {slug}\n---\nx\n")).unwrap();
+    let r = manage_skill(
+        &state,
+        &f.home,
+        slug,
+        &[SkillSource {
+            id: format!("skill:claude-code:{slug}"),
+            path: d,
+            expected_hash: None,
+        }],
+        None,
+    );
+    assert!(r.iter().all(|r| r.result == LocalOutcome::Managed), "{r:?}");
+    let off = disable_skill(&state, &f.home, &format!("skill:shared:{slug}"));
+    assert_eq!(off.result, LocalOutcome::Disabled, "{}", off.message);
+    let parked = f.root.join("disabled").join(slug);
+    assert!(parked.as_std_path().is_dir());
+    server(
+        &db(f),
+        "skill",
+        slug,
+        &scenery_core::path_mask::mask_user_paths_in(parked.as_str(), Some(&f.home)),
+        "pending",
+        None,
+    );
+}
+
+#[test]
+fn a_turned_off_skill_is_listed_once_with_its_own_id() {
+    let f = fx();
+    let _home = home_guard(&f);
+    turned_off_by_the_check(&f, "quick-setup");
+    let r = collect(&db(&f), &f.home, &f.root).unwrap();
+    assert_eq!(
+        pairs(&r),
+        vec![("skill:shared:quick-setup".to_string(), "turned_off")]
+    );
 }
 
 #[test]

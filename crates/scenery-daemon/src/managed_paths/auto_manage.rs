@@ -642,6 +642,60 @@ fn release_ended_collisions(state: &AppState, items: &[DiscoveryItem]) {
 /// held/blocked/failed rows whose skill is gone from disk. A held skill must
 /// never be silent.
 pub fn note_local_holds(state: &AppState, items: &[DiscoveryItem]) {
+    note_local_holds_scanned(state, items, &[]);
+}
+
+/// [`note_local_holds`] for a tick that read `scanned_roots` in full.
+///
+/// Invariant: a `held` row with a runner-local reason
+/// ([`super::foreign::LOCAL_HOLD_REASONS`]) is valid only while this tick's
+/// scan held that exact path. After noting the current holds, every such row
+/// whose path sits directly under a root this tick read in full and that was
+/// not held this tick is deleted (for example a stray folder the user set
+/// aside, now Scenery's own link: the link is deduped out of the scan, so it
+/// is neither re-classified nor gone). A root that did not scan releases
+/// nothing; backend-originated holds keep their own lifecycle.
+pub fn note_local_holds_scanned(
+    state: &AppState,
+    items: &[DiscoveryItem],
+    scanned_roots: &[PathBuf],
+) {
+    note_local_holds_inner(state, items);
+    if scanned_roots.is_empty() {
+        return;
+    }
+    let held_now: std::collections::HashSet<(&str, &str)> = items
+        .iter()
+        .filter(|i| i.kind == "skill" && local_hold(i).is_some())
+        .map(|i| (i.slug.as_str(), i.source_path.as_str()))
+        .collect();
+    let Ok(conn) = open(state) else {
+        return;
+    };
+    for a in attention_list(state) {
+        let local_reason = a
+            .reason
+            .as_deref()
+            .is_some_and(|r| super::foreign::LOCAL_HOLD_REASONS.contains(&r));
+        let under_scanned = Path::new(&a.source_path)
+            .parent()
+            .is_some_and(|p| scanned_roots.iter().any(|r| r == p));
+        if a.status == "held"
+            && local_reason
+            && under_scanned
+            && !held_now.contains(&(a.slug.as_str(), a.source_path.as_str()))
+        {
+            info!(slug = %a.slug, path = %a.source_path, "auto-manage: local hold no longer held by the scan — released");
+            let _ = conn.execute(
+                "DELETE FROM auto_manage_attempts \
+                 WHERE slug = ?1 AND source_path = ?2 AND status = 'held'",
+                [&a.slug, &a.source_path],
+            );
+        }
+    }
+}
+
+fn note_local_holds_inner(state: &AppState, items: &[DiscoveryItem]) {
     // A `slug_collision` hold ends when the scan no longer holds the item for
     // it (the user deleted a copy or made the two identical): drop the row now,
     // so the skill is acted on this tick instead of waiting out the terminal

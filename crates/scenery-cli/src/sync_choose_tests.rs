@@ -1067,6 +1067,52 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
     );
 }
 
+fn held_paths(f: &Fx) -> Vec<String> {
+    let c = db(f);
+    let mut st = c
+        .prepare("SELECT source_path FROM auto_manage_attempts WHERE status = 'held'")
+        .unwrap();
+    let mut v: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    v.sort();
+    v
+}
+
+/// The set-aside copy's own hold row goes as soon as the copy is confirmed set
+/// aside, so `sync attention` (and the menu) clears without waiting for a tick.
+#[test]
+fn a_set_aside_copy_loses_its_hold_row_at_once() {
+    // Mixed pair: the stray row goes; nothing else held is left.
+    {
+        let f = fx(true);
+        let m = mixed(&f, true);
+        assert_eq!(held_paths(&f), vec![m.stray.to_string_lossy().to_string()]);
+        assert_eq!(choose(&f.env, &m.canonical_id).exit, 0);
+        assert!(held_paths(&f).is_empty(), "{:?}", held_paths(&f));
+        // (No sign-in row for this read: `collect` would probe the keychain.)
+        let c = db(&f);
+        c.execute("DELETE FROM auth_tokens", []).unwrap();
+        let att =
+            crate::sync_attention::collect(&c, &f.env.status.home, &f.env.status.root).unwrap();
+        assert!(
+            att.items.is_empty(),
+            "{:?}",
+            att.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+        );
+    }
+
+    // All-held pair: the set-aside copy's row goes, the kept copy's stays for
+    // the next tick to release.
+    let f = fx(true);
+    let (claude, shared, _claude_id, shared_id) = pair(&f);
+    assert_eq!(choose(&f.env, &shared_id).exit, 0);
+    assert_eq!(held_paths(&f), vec![shared.to_string_lossy().to_string()]);
+    assert!(!held_paths(&f).contains(&claude.to_string_lossy().to_string()));
+}
+
 /// Claude Code's link is made with one `symlink` call: something that appears
 /// at the path first (a folder, a link elsewhere) is left exactly as it is,
 /// nothing is copied or merged into it, and the choice still succeeds with a
