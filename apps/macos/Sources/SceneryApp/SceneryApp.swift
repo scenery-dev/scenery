@@ -133,6 +133,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 loginItemRegistered: model.loginItemRegistered) {
                 model.turnLoginItemOff()
             }
+            if AppLifecyclePolicy.shouldRegisterLoginItem(
+                isTeamsMode: model.isTeamsMode, statusKnown: model.runnerStatusKnown,
+                loginItemRegistered: model.loginItemRegistered) {
+                model.turnLoginItemOn()
+            }
             let outcome = AppLifecyclePolicy.launchOutcome(
                 launchedAsLoginItem: loginLaunch, isTeamsMode: model.isTeamsMode, statusKnown: model.runnerStatusKnown)
             if AppLifecyclePolicy.showsWithheldWindow(launchedAsLoginItem: loginLaunch, outcome: outcome) {

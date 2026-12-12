@@ -20,7 +20,8 @@ struct SystemLoginItem: LoginItemControlling {
         let service = SMAppService.mainApp
         do {
             if on {
-                if service.status != .enabled { try service.register() }
+                // `.requiresApproval` is also what a user's own "off" in Login Items looks like: leave it alone.
+                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
             } else if service.status == .enabled || service.status == .requiresApproval {
                 try service.unregister()
             }

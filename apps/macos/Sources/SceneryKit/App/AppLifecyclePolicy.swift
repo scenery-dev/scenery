@@ -45,6 +45,13 @@ public enum AppLifecyclePolicy {
         !isTeamsMode && statusKnown && loginItemRegistered
     }
 
+    /// At EVERY launch once the status is known: a Mac on Teams starts at login (covers a Mac signed in by an older
+    /// build or a runner installed another way). A registered item, including one the user switched off in System
+    /// Settings (still "registered", awaiting approval), is never touched again.
+    public static func shouldRegisterLoginItem(isTeamsMode: Bool, statusKnown: Bool, loginItemRegistered: Bool) -> Bool {
+        isTeamsMode && statusKnown && !loginItemRegistered
+    }
+
     /// Free mode: closing the last window quits. While the status item exists the app keeps running.
     public static func shouldTerminateAfterLastWindowClosed(hasStatusItem: Bool) -> Bool { !hasStatusItem }
 

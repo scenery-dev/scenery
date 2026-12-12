@@ -145,6 +145,8 @@ extension AppModel {
             return
         }
         await refreshStatus()
+        // Signed in again on a Teams Mac: start at login again (sign out turned it off).
+        if isTeamsMode && runnerStatusKnown { turnLoginItemOn() }
         do {
             adopt(try await runner.inventory())
         } catch let e as RunnerError {

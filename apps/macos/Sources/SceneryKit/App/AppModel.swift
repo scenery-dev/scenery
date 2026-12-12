@@ -473,6 +473,9 @@ public final class AppModel: ObservableObject {
     /// Turns start at login off (the lifecycle policy, or a login launch that finds the Mac signed out).
     public func turnLoginItemOff() { loginItem.set(false) }
 
+    /// Turns start at login on (the lifecycle policy, on a Teams Mac that is not registered yet).
+    public func turnLoginItemOn() { loginItem.set(true) }
+
     /// The runner version this app bundles (the app and its helper share it), for the Status screen.
     public var bundledRunnerVersion: String { appVersion }
 

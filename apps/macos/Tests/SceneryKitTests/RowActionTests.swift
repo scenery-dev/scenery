@@ -477,13 +477,15 @@ struct TeamsRowActionTests {
     // MARK: Sign in again
 
     private func signInAgainModel(_ folder: AppFolder, status: String, handover: FakeHandoverClient? = nil,
-                                  runner: FakeRunnerClient? = nil) async throws -> (AppModel, FakeHandoverClient, FakeRunnerClient) {
+                                  runner: FakeRunnerClient? = nil,
+                                  loginItem: LoginItemControlling = NoLoginItem()) async throws -> (AppModel, FakeHandoverClient, FakeRunnerClient) {
         let h = try handover ?? FakeHandoverClient(status: .success(try Fixtures.status(status)))
         let f = try runner ?? FakeRunnerClient(inventory: "inventory-teams.json", local: "local-disable-teams.json")
         try saveScan(folder)
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
-                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator())
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator(),
+                         loginItem: loginItem)
         await m.start()
         return (m, h, f)
     }
@@ -538,6 +540,27 @@ struct TeamsRowActionTests {
         #expect(m.runnerSection?.signInAgainVisible == false)
         #expect(runner.calls.filter { $0 == .inventory }.count == scans + 1)
         #expect(m.runnerMessage == nil && !m.isBusy)
+    }
+
+    @Test func a_successful_sign_in_again_turns_the_login_item_on() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-sign-in-unreadable.json")))
+        h.statusAfterSignIn = try Fixtures.status("status-user-agent-signed-in.json")
+        let login = FakeLoginItem()
+        let (m, _, _) = try await signInAgainModel(folder, status: "", handover: h, loginItem: login)
+        #expect(login.calls.isEmpty)
+        await m.signInAgain()
+        #expect(login.calls == [true])
+    }
+
+    @Test func a_failed_sign_in_again_leaves_the_login_item_alone() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-sign-in-unreadable.json")))
+        h.signInExit = 1
+        let login = FakeLoginItem()
+        let (m, _, _) = try await signInAgainModel(folder, status: "", handover: h, loginItem: login)
+        await m.signInAgain()
+        #expect(login.calls.isEmpty)
     }
 
     @Test func a_failed_sign_in_again_says_so_and_changes_nothing() async throws {

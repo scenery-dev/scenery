@@ -57,6 +57,17 @@ struct AppLifecyclePolicyTests {
         #expect(!P.shouldUnregisterLoginItem(isTeamsMode: false, statusKnown: false, loginItemRegistered: true))
     }
 
+    @Test func a_teams_mac_with_no_login_item_registers_it_and_nothing_else_does() {
+        #expect(P.shouldRegisterLoginItem(isTeamsMode: true, statusKnown: true, loginItemRegistered: false))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: true, statusKnown: true, loginItemRegistered: true))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: true, statusKnown: false, loginItemRegistered: false))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: true, statusKnown: false, loginItemRegistered: true))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: false, statusKnown: true, loginItemRegistered: false))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: false, statusKnown: true, loginItemRegistered: true))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: false, statusKnown: false, loginItemRegistered: false))
+        #expect(!P.shouldRegisterLoginItem(isTeamsMode: false, statusKnown: false, loginItemRegistered: true))
+    }
+
     @Test func a_login_launch_starts_with_no_window_in_the_menu_bar_policy() {
         #expect(P.initialPresentation(launchedAsLoginItem: true) == .menuBarOnly)
         #expect(P.initialPresentation(launchedAsLoginItem: false) == .window)
