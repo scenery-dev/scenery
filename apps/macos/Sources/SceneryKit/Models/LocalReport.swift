@@ -6,7 +6,7 @@ public struct LocalReport: Codable, Equatable {
     public let command: String
     public let presence: Presence
     public let results: [LocalItemResult]
-    /// `restore` only: `~`-masked folders Scenery's copy went to because the
+    /// `restore` and `sync choose`: `~`-masked folders Scenery's copy went to because the
     /// original path holds something else.
     public let setAside: [String]?
     /// `restore` only (always present there: null or a path): whether
@@ -92,6 +92,10 @@ public enum LocalOutcome: String, Codable {
     case unsupported
     case notFound = "not_found"
     case failed, unknown
+    /// `sync choose`: the copy the user kept, and the other one put aside.
+    /// `enable` can also answer `refused` when IT removed the skill.
+    case kept
+    case setAside = "set_aside"
 
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
 }

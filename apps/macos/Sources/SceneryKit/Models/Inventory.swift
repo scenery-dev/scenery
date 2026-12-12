@@ -6,16 +6,34 @@ public struct Inventory: Codable, Equatable {
     public let runnerVersion: String
     public let scannedAt: String
     public let items: [InventoryItem]
+    /// Teams mode: the runner could not read its sync state, so no item has
+    /// `sync` and item `state` values are not reliable.
+    public let syncUnavailable: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, runnerVersion, scannedAt, items, syncUnavailable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        runnerVersion = try c.decode(String.self, forKey: .runnerVersion)
+        scannedAt = try c.decode(String.self, forKey: .scannedAt)
+        items = try c.decode([InventoryItem].self, forKey: .items)
+        syncUnavailable = try c.decodeIfPresent(Bool.self, forKey: .syncUnavailable) ?? false
+    }
 
     /// `scannedAt` as a date: ISO 8601 with fractional seconds (any number of
     /// digits), or without them. Nil when it does not parse.
     public var scannedDate: Date? { RunnerJSON.parseDate(scannedAt) }
 
-    public init(schema: Int, runnerVersion: String, scannedAt: String, items: [InventoryItem]) {
+    public init(schema: Int, runnerVersion: String, scannedAt: String, items: [InventoryItem],
+                syncUnavailable: Bool = false) {
         self.schema = schema
         self.runnerVersion = runnerVersion
         self.scannedAt = scannedAt
         self.items = items
+        self.syncUnavailable = syncUnavailable
     }
 }
 
@@ -40,11 +58,13 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     public let clients: [InventoryClient]?
     /// The same plugin's contents. Nil for any other item.
     public let parts: PluginParts?
+    /// Teams sync state; nil outside Teams mode or when `Inventory.syncUnavailable`.
+    public let sync: ItemSync?
 
     public init(id: String, kind: ItemKind, client: String, name: String, path: String,
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
                 protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil,
-                clients: [InventoryClient]? = nil, parts: PluginParts? = nil) {
+                clients: [InventoryClient]? = nil, parts: PluginParts? = nil, sync: ItemSync? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -60,6 +80,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.source = source
         self.clients = clients
         self.parts = parts
+        self.sync = sync
     }
 }
 

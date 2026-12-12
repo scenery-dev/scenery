@@ -9,6 +9,7 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     static let localTimeout: TimeInterval = 300
     static let doctorTimeout: TimeInterval = 60
     static let syncStatusTimeout: TimeInterval = 30
+    static let syncNowTimeout: TimeInterval = 30
     static let restartTimeout: TimeInterval = 60
     static let signOutTimeout: TimeInterval = 60
     /// `market add` and `market refresh` download a repository.
@@ -114,6 +115,38 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         if out.terminatedBySignal { throw unreadable(out) }
         guard out.exitCode == 0 else { throw failure(out) }
         return try decode(SyncStatusReport.self, out)
+    }
+
+    /// Exit 0 with the report; anything else is unreadable output.
+    public func syncAttention() async throws -> SyncAttentionReport {
+        let out = try await executor.run(
+            helper, ["sync", "attention", "--json"], environment: environment, timeout: Self.syncStatusTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        guard out.exitCode == 0 else { throw failure(out) }
+        return try decode(SyncAttentionReport.self, out)
+    }
+
+    /// Exit 0 started, 1 the runner is not running: both carry a result.
+    public func syncNow() async throws -> SyncNowResult {
+        let out = try await executor.run(
+            helper, ["sync", "now", "--json"], environment: environment, timeout: Self.syncNowTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        guard (0...1).contains(out.exitCode) else { throw failure(out) }
+        return try decode(SyncNowResult.self, out)
+    }
+
+    /// Exit 0 to 3 carry a report (2 refused, 1 failed); exit 2 with nothing
+    /// on stdout is a usage error.
+    public func chooseCopy(keep id: String) async throws -> LocalCommandResult {
+        let out = try await executor.run(
+            helper, ["sync", "choose", "--keep", id, "--json"], environment: environment, timeout: Self.localTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 && isBlank(out.stdout) {
+            throw RunnerError.usage(stderr: text(out.stderr))
+        }
+        let report = try decode(LocalReport.self, out)
+        guard (0...3).contains(out.exitCode) else { throw unreadable(out) }
+        return LocalCommandResult(report: report, exitCode: out.exitCode)
     }
 
     public func restartRunner() async throws -> RestartResult {

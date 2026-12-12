@@ -9,7 +9,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         case manage(URL, ManageSelection, [String])
         case disable([String]), enable([String]), remove([String])
         case restore
-        case doctor(String?), syncStatus, restartRunner, signOut(String?)
+        case doctor(String?), syncStatus, syncAttention, syncNow, chooseCopy(String), restartRunner, signOut(String?)
     }
 
     private let lock = NSLock()
@@ -19,6 +19,9 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var localResult: Result<LocalCommandResult, RunnerError>
     var doctorResult: Result<DoctorReport, RunnerError> = .failure(.helperMissing)
     var syncStatusResult: Result<SyncStatusReport, RunnerError> = .failure(.helperMissing)
+    var syncAttentionResult: Result<SyncAttentionReport, RunnerError> = .failure(.helperMissing)
+    var syncNowResult: Result<SyncNowResult, RunnerError> = .failure(.helperMissing)
+    var chooseCopyResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     var restartResult: Result<RestartResult, RunnerError> = .failure(.helperMissing)
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
     /// `restartRunner()` waits here first when set.
@@ -83,6 +86,21 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     func syncStatus() async throws -> SyncStatusReport {
         record(.syncStatus)
         return try syncStatusResult.get()
+    }
+
+    func syncAttention() async throws -> SyncAttentionReport {
+        record(.syncAttention)
+        return try syncAttentionResult.get()
+    }
+
+    func syncNow() async throws -> SyncNowResult {
+        record(.syncNow)
+        return try syncNowResult.get()
+    }
+
+    func chooseCopy(keep id: String) async throws -> LocalCommandResult {
+        record(.chooseCopy(id))
+        return try chooseCopyResult.get()
     }
 
     func restartRunner() async throws -> RestartResult {

@@ -41,18 +41,20 @@ public struct RunnerStatus: Codable, Equatable {
     /// The version the daemon recorded at its last start. Nil for a daemon
     /// older than `scenery status`, or one that never started.
     public let daemonVersion: String?
+    /// Whether the runner can read its sign-in. Nil from a runner that does not say.
+    public let signIn: SignInState?
     /// False when the status was guessed from files (the fallback): only
     /// `presence` and `installKind` are then known. Never in the JSON.
     public var detailsKnown = true
 
     enum CodingKeys: String, CodingKey {
         case schema, presence, signedIn, user, org, registry, daemonRunning, installKind, mdmManaged, managed
-        case lastSync, backupLocation, daemonVersion
+        case lastSync, backupLocation, daemonVersion, signIn
     }
 
     public init(schema: Int, presence: Presence, signedIn: Bool, user: String?, org: String?, registry: String?,
                 daemonRunning: Bool, installKind: InstallKind?, mdmManaged: Bool, managed: ManagedCounts,
-                lastSync: String?, backupLocation: String?, daemonVersion: String? = nil,
+                lastSync: String?, backupLocation: String?, daemonVersion: String? = nil, signIn: SignInState? = nil,
                 detailsKnown: Bool = true) {
         self.schema = schema
         self.presence = presence
@@ -67,6 +69,7 @@ public struct RunnerStatus: Codable, Equatable {
         self.lastSync = lastSync
         self.backupLocation = backupLocation
         self.daemonVersion = daemonVersion
+        self.signIn = signIn
         self.detailsKnown = detailsKnown
     }
 

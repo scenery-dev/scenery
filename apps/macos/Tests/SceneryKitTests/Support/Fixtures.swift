@@ -129,3 +129,18 @@ extension Fixtures {
         return r
     }
 }
+
+extension Fixtures {
+    static func syncAttention(_ file: String) throws -> SyncAttentionReport {
+        try RunnerJSON.decoder().decode(SyncAttentionReport.self, from: data(file))
+    }
+
+    static func syncNow(_ file: String) throws -> SyncNowResult {
+        try RunnerJSON.decoder().decode(SyncNowResult.self, from: data(file))
+    }
+
+    /// `scenery sync choose … --json`, with the exit code the manifest recorded.
+    static func syncChoose(_ file: String) throws -> LocalCommandResult {
+        LocalCommandResult(report: try report(file), exitCode: try entry(file).exit)
+    }
+}

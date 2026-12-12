@@ -13,10 +13,22 @@ struct ModelDecodingTests {
             if entry.file.hasPrefix("doctor-") { continue }
             // `sync status` and `daemon restart` reports likewise.
             if entry.file.hasPrefix("sync-status-") || entry.file.hasPrefix("restart-") { continue }
-            // `sync attention` and `sync now` reports have no Swift model yet.
-            if entry.file.hasPrefix("sync-attention") || entry.file.hasPrefix("sync-now-") { continue }
-            // `sync choose` reports use the new `kept` / `set_aside` outcomes (Swift model comes later).
-            if entry.file.hasPrefix("sync-choose") { continue }
+            if entry.argv.prefix(2) == ["sync", "attention"] {
+                let r = try Fixtures.syncAttention(entry.file)
+                #expect(r.signIn != .unknown, "\(entry.file)")
+                continue
+            }
+            if entry.argv.prefix(2) == ["sync", "now"] {
+                #expect(!(try Fixtures.syncNow(entry.file)).message.isEmpty, "\(entry.file)")
+                #expect((0...1).contains(entry.exit))
+                continue
+            }
+            if entry.argv.prefix(2) == ["sync", "choose"] {
+                let r = try Fixtures.report(entry.file)
+                #expect(r.schema == 1 && r.command == "sync_choose", "\(entry.file)")
+                #expect(r.setAside != nil, "\(entry.file)")
+                continue
+            }
             // `sign out` reports likewise.
             if entry.file.hasPrefix("sign-out") { continue }
             if entry.argv.first == "inventory" {

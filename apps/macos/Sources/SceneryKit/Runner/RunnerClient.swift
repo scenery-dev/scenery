@@ -59,6 +59,12 @@ public protocol RunnerClient: Sendable {
     func doctor(registry: String?) async throws -> DoctorReport
     /// `scenery sync status --json`.
     func syncStatus() async throws -> SyncStatusReport
+    /// `scenery sync attention --json`; exit 0.
+    func syncAttention() async throws -> SyncAttentionReport
+    /// `scenery sync now --json`; exit 0 (started) and 1 (runner not running) carry a result.
+    func syncNow() async throws -> SyncNowResult
+    /// `scenery sync choose --keep <id> --json`; exit 0 done, 1 failed, 2 refused.
+    func chooseCopy(keep id: String) async throws -> LocalCommandResult
     /// `scenery daemon restart --json`; exit 0, 1 and 2 all carry a result.
     func restartRunner() async throws -> RestartResult
     /// `scenery auth logout --json`; exit 0 and 1 carry a result.
@@ -69,6 +75,9 @@ public extension RunnerClient {
     func runnerVersion() async -> String? { nil }
     func doctor(registry: String?) async throws -> DoctorReport { throw RunnerError.helperMissing }
     func syncStatus() async throws -> SyncStatusReport { throw RunnerError.helperMissing }
+    func syncAttention() async throws -> SyncAttentionReport { throw RunnerError.helperMissing }
+    func syncNow() async throws -> SyncNowResult { throw RunnerError.helperMissing }
+    func chooseCopy(keep id: String) async throws -> LocalCommandResult { throw RunnerError.helperMissing }
     func restartRunner() async throws -> RestartResult { throw RunnerError.helperMissing }
     func signOut(registry: String?) async throws -> SignOutResult { throw RunnerError.helperMissing }
 }

@@ -62,7 +62,7 @@ public enum ActionSummarizer {
 
         for item in r.report.results {
             switch item.result {
-            case .managed, .disabled, .enabled, .removed, .off, .on, .restored:
+            case .managed, .disabled, .enabled, .removed, .off, .on, .restored, .kept, .setAside:
                 succeeded.append(item.id)
                 // A whole plugin's Turn on or off that says more than a confirmation (a part left out, files kept
                 // after finishing an earlier command) is shown in the runner's own words.
