@@ -3,10 +3,12 @@
 use super::*;
 use camino::Utf8PathBuf;
 use rusqlite::Connection;
-use scenery_core::restore_journal::RestoreJournal;
+use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource, RestoreJournal};
+use scenery_core::safe_copy::{copy_tree, tree_fingerprint};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::inventory::skill_item_id;
 use scenery_daemon::managed_paths::local::LocalOutcome;
+use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +76,7 @@ fn fx(full_runner: bool) -> Fx {
             managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
             xdg_config_home: None,
         },
-        fail_after_backup: false,
+        after_backup: None,
     };
     Fx {
         _t: t,
@@ -100,6 +102,11 @@ fn skill(home: &Path, root: &str, slug: &str, body: &str) -> PathBuf {
     )
     .unwrap();
     fs::write(d.join("extra.txt"), body).unwrap();
+    // A nested folder with an executable file.
+    fs::create_dir_all(d.join("scripts/deep")).unwrap();
+    let run = d.join("scripts/deep/run.sh");
+    fs::write(&run, format!("#!/bin/sh\necho {body}\n")).unwrap();
+    fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     d
 }
 
@@ -127,17 +134,39 @@ fn pair(f: &Fx) -> (PathBuf, PathBuf, String, String) {
     )
 }
 
-fn tree(p: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut v: Vec<_> = fs::read_dir(p)
-        .unwrap()
-        .map(|e| {
+/// Every entry under `p`, recursively: relative path, kind, exec bit and
+/// content (a link's target for a link).
+fn tree(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String, bool, Vec<u8>)>) {
+        for e in fs::read_dir(dir).unwrap() {
             let e = e.unwrap();
-            (
-                e.file_name().to_string_lossy().into_owned(),
-                fs::read(e.path()).unwrap(),
-            )
-        })
-        .collect();
+            let rel = e
+                .path()
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let m = fs::symlink_metadata(e.path()).unwrap();
+            let exec = m.permissions().mode() & 0o111 != 0;
+            if m.file_type().is_symlink() {
+                let t = fs::read_link(e.path()).unwrap();
+                out.push((
+                    rel,
+                    "l".into(),
+                    exec,
+                    t.to_string_lossy().into_owned().into_bytes(),
+                ));
+            } else if m.is_dir() {
+                out.push((rel, "d".into(), exec, Vec::new()));
+                walk(base, &e.path(), out);
+            } else {
+                out.push((rel, "f".into(), exec, fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(p, p, &mut v);
     v.sort();
     v
 }
@@ -205,6 +234,7 @@ fn choose_twice_is_a_no_op() {
     assert_eq!(first.exit, 0);
     let after_first = tree(&shared);
     let journal_len = journal(&f).len();
+    let backups = tree(f.env.status.root.join("restore-backups").as_std_path());
 
     let second = choose(&f.env, &shared_id);
 
@@ -213,6 +243,10 @@ fn choose_twice_is_a_no_op() {
     assert!(!claude.exists());
     assert_eq!(tree(&shared), after_first);
     assert_eq!(journal(&f).len(), journal_len);
+    assert_eq!(
+        tree(f.env.status.root.join("restore-backups").as_std_path()),
+        backups
+    );
 }
 
 #[test]
@@ -221,6 +255,7 @@ fn choose_refuses_an_id_that_is_not_held() {
     let (claude, shared, _c, _s) = pair(&f);
     let lone = skill(home(&f), ".agents/skills", "solo", "alone");
     let lone_id = skill_item_id("shared", "solo");
+    let before = (tree(&claude), tree(&shared), tree(&lone));
 
     let c = choose(&f.env, &lone_id);
     assert_eq!(c.exit, 2);
@@ -228,7 +263,7 @@ fn choose_refuses_an_id_that_is_not_held() {
     let nowhere = choose(&f.env, "skill:shared:nothing-here");
     assert_eq!(nowhere.exit, 2);
 
-    assert!(claude.exists() && shared.exists() && lone.exists());
+    assert_eq!((tree(&claude), tree(&shared), tree(&lone)), before);
     assert!(journal(&f).is_empty());
 }
 
@@ -236,13 +271,14 @@ fn choose_refuses_an_id_that_is_not_held() {
 fn choose_refuses_in_free_mode() {
     let f = fx(false);
     let (claude, shared, _c, shared_id) = pair(&f);
+    let before = (tree(&claude), tree(&shared));
 
     let c = choose(&f.env, &shared_id);
 
     assert_eq!(c.exit, 2);
     assert_eq!(c.report.presence, "free_mode");
     assert_eq!(outcome(&c, &shared_id), LocalOutcome::Refused);
-    assert!(claude.exists() && shared.exists());
+    assert_eq!((tree(&claude), tree(&shared)), before);
     assert!(journal(&f).is_empty());
 }
 
@@ -250,6 +286,7 @@ fn choose_refuses_in_free_mode() {
 fn choose_refuses_when_the_sign_in_is_unreadable() {
     let f = fx(true);
     let (claude, shared, _c, shared_id) = pair(&f);
+    let before = (tree(&claude), tree(&shared));
     crate::doctor::TEST_SIGN_IN_ACCESS.lock().unwrap().push((
         "https://r.example".to_string(),
         scenery_core::auth::KeychainAccess::Refused,
@@ -259,7 +296,7 @@ fn choose_refuses_when_the_sign_in_is_unreadable() {
 
     crate::doctor::TEST_SIGN_IN_ACCESS.lock().unwrap().clear();
     assert_eq!(c.exit, 2);
-    assert!(claude.exists() && shared.exists());
+    assert_eq!((tree(&claude), tree(&shared)), before);
     assert!(journal(&f).is_empty());
 }
 
@@ -290,7 +327,7 @@ fn interrupted_choose_is_recorded_for_restore() {
     let mut f = fx(true);
     let (claude, shared, _claude_id, shared_id) = pair(&f);
     let aside_before = tree(&claude);
-    f.env.fail_after_backup = true;
+    f.env.after_backup = Some(|_| anyhow::bail!("simulated crash after the backup"));
 
     let c = choose(&f.env, &shared_id);
 
@@ -306,8 +343,248 @@ fn interrupted_choose_is_recorded_for_restore() {
     assert!(shared.exists());
     assert!(c.report.set_aside.is_empty());
     // A rerun without the failure finishes the job.
-    f.env.fail_after_backup = false;
+    f.env.after_backup = None;
     let again = choose(&f.env, &shared_id);
     assert_eq!(again.exit, 0);
     assert!(!claude.exists());
+}
+
+// ── Concurrency: the backup is checked before anything is removed ────────────
+
+#[test]
+fn choose_refuses_a_copy_changed_after_the_backup() {
+    let mut f = fx(true);
+    let (claude, shared, claude_id, shared_id) = pair(&f);
+    let shared_before = tree(&shared);
+    // The user edits the copy that is about to be set aside, after its backup
+    // was taken and before it is removed.
+    f.env.after_backup = Some(|p| {
+        fs::write(p.join("late.txt"), "a late edit")?;
+        Ok(())
+    });
+
+    let c = choose(&f.env, &shared_id);
+
+    assert_eq!(c.exit, 1, "{:?}", c.report.results);
+    assert_eq!(outcome(&c, &claude_id), LocalOutcome::Failed);
+    assert!(!c.moved);
+    assert!(c.report.set_aside.is_empty());
+    // Nothing was removed: the late edit is still there.
+    assert_eq!(fs::read(claude.join("late.txt")).unwrap(), b"a late edit");
+    assert_eq!(tree(&shared), shared_before);
+    // The backup (and its record) is left in place.
+    let entries = journal(&f);
+    assert_eq!(entries.len(), 1);
+    assert!(PathBuf::from(entries[0].backup_path.clone().unwrap()).exists());
+}
+
+// ── Only the client skill folders ────────────────────────────────────────────
+
+#[test]
+fn choose_refuses_a_copy_outside_the_client_skill_folders() {
+    let f = fx(true);
+    let extra = home(&f).join("elsewhere");
+    std::env::set_var("SCENERY_EXTRA_SKILL_ROOTS", &extra);
+    let outside = skill(home(&f), "elsewhere", "notes", "outside copy");
+    let shared = skill(home(&f), ".agents/skills", "notes", "shared copy");
+    hold(&f, "notes", &outside);
+    hold(&f, "notes", &shared);
+    let before = (tree(&outside), tree(&shared));
+
+    let c = choose(&f.env, &skill_item_id("shared", "notes"));
+
+    std::env::remove_var("SCENERY_EXTRA_SKILL_ROOTS");
+    assert_eq!(c.exit, 2, "{:?}", c.report.results);
+    assert!(c
+        .report
+        .results
+        .iter()
+        .any(|r| r.result == LocalOutcome::Refused));
+    assert!(!c.moved);
+    assert_eq!((tree(&outside), tree(&shared)), before);
+    assert!(journal(&f).is_empty());
+}
+
+#[test]
+fn a_linked_copy_is_unlinked_and_its_target_is_untouched() {
+    let f = fx(true);
+    let shared = skill(home(&f), ".agents/skills", "notes", "shared copy");
+    let dev = skill(home(&f), "dev", "notes", "dev copy");
+    let link = home(&f).join(".claude/skills/notes");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&dev, &link).unwrap();
+    hold(&f, "notes", &link);
+    hold(&f, "notes", &shared);
+    let dev_before = tree(&dev);
+
+    let c = choose(&f.env, &skill_item_id("shared", "notes"));
+
+    assert_eq!(c.exit, 0, "{:?}", c.report.results);
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(tree(&dev), dev_before);
+}
+
+// ── As root ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn root_gets_the_same_json_status_prints() {
+    let mut f = fx(true);
+    f.env.status.euid = 0;
+    let mut out = Vec::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let code = rt
+        .block_on(run_in(&f.env, "skill:shared:notes", true, &mut out))
+        .unwrap();
+    assert_eq!(code, 2);
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "sync_choose");
+    assert_eq!(v["error"], "run_as_root");
+}
+
+// ── Restore after the next tick ──────────────────────────────────────────────
+
+/// What the daemon does to the kept copy on the next tick: back it up (the
+/// `adopted` entry), make it Scenery's copy at the canonical folder (marker
+/// included), journal the push (`origin: auto_managed`, tree fingerprint), and
+/// link the Claude Code folder to it. `edited`: the user then edits the
+/// managed copy.
+fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
+    let h = home(f);
+    let canonical = h.join(".agents/skills/notes");
+    let claude = h.join(".claude/skills/notes");
+    let j = RestoreJournal::new(f.env.status.root.clone());
+    let kept_backup =
+        scenery_daemon::managed_paths::takeover::back_up_before_delete(&j, "notes", kept).unwrap();
+    if kept != canonical {
+        copy_tree(kept, &canonical).unwrap();
+        fs::remove_dir_all(kept).unwrap();
+    }
+    fs::write(canonical.join(MANAGED_MARKER_FILENAME), "{}").unwrap();
+    let hash = tree_fingerprint(&canonical, &[MANAGED_MARKER_FILENAME]).unwrap();
+    j.append(
+        JournalEntry::new(
+            JournalOp::ArtifactPush,
+            JournalSource::Managed,
+            canonical.to_string_lossy(),
+        )
+        .with_slug("notes")
+        .with_client("all")
+        .with_detail(serde_json::json!({
+            "installation_id": null,
+            "tree_sha256": hash,
+            "origin": "auto_managed",
+            "skill_id": "sk-notes",
+            "adopted_backup": kept_backup.to_string(),
+        })),
+    )
+    .unwrap();
+    if fs::symlink_metadata(&claude).is_err() {
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&canonical, &claude).unwrap();
+    }
+    if edited {
+        fs::write(canonical.join("mine.txt"), "my own edit").unwrap();
+        fs::write(
+            canonical.join("SKILL.md"),
+            "---\nname: notes\ndescription: test\n---\nedited\n",
+        )
+        .unwrap();
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Choose (`keep_shared`: keep the shared copy, else the Claude Code one),
+/// run the tick, edit or not, then the real full-runner restore replay; both
+/// originals must be back at their own paths, byte for byte.
+fn restore_after_tick(keep_shared: bool, edited: bool) {
+    let f = fx(true);
+    let (claude, shared, claude_id, shared_id) = pair(&f);
+    let claude_original = tree(&claude);
+    let shared_original = tree(&shared);
+    let keep = if keep_shared { &shared_id } else { &claude_id };
+    let c = choose(&f.env, keep);
+    assert_eq!(c.exit, 0, "{:?}", c.report.results);
+    simulate_tick(&f, if keep_shared { &shared } else { &claude }, edited);
+
+    let report_dir = home(&f).join("report");
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::restore_from_journal_in(&journal(&f), &mut report, &report_dir);
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    // Each original is back at its own path, exactly as it was.
+    assert_eq!(tree(&claude), claude_original, "claude copy");
+    assert_eq!(tree(&shared), shared_original, "shared copy");
+    // Nothing else was left in the client folders (no moved-aside links).
+    assert_eq!(names(&home(&f).join(".claude/skills")), vec!["notes"]);
+    assert_eq!(names(&home(&f).join(".agents/skills")), vec!["notes"]);
+    // The set-aside original is never parked in the report folder only.
+    assert!(
+        !report_dir.join("originals").exists(),
+        "{:?}",
+        report.kept_own
+    );
+    if edited {
+        // The user's edits are kept where restore puts such edits, and are
+        // not labelled as the set-aside copy.
+        let kept = report_dir.join("edited/notes");
+        assert_eq!(fs::read(kept.join("mine.txt")).unwrap(), b"my own edit");
+        assert_eq!(names(&report_dir.join("edited")), vec!["notes"]);
+    } else {
+        assert!(!report_dir.join("edited").exists());
+    }
+}
+
+#[test]
+fn restore_after_the_tick_keep_shared_unedited() {
+    restore_after_tick(true, false);
+}
+
+#[test]
+fn restore_after_the_tick_keep_shared_edited() {
+    restore_after_tick(true, true);
+}
+
+#[test]
+fn restore_after_the_tick_keep_claude_unedited() {
+    restore_after_tick(false, false);
+}
+
+#[test]
+fn restore_after_the_tick_keep_claude_edited() {
+    restore_after_tick(false, true);
+}
+
+#[test]
+fn choosing_a_different_copy_after_an_interrupted_run_still_restores_both() {
+    let mut f = fx(true);
+    let (claude, shared, claude_id, shared_id) = pair(&f);
+    let claude_original = tree(&claude);
+    let shared_original = tree(&shared);
+    // First run: keep shared, interrupted after the Claude copy's backup.
+    f.env.after_backup = Some(|_| anyhow::bail!("simulated crash after the backup"));
+    assert_eq!(choose(&f.env, &shared_id).exit, 1);
+    f.env.after_backup = None;
+    // Second run: the user changes their mind and keeps the Claude copy.
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    assert!(!shared.exists() && claude.exists());
+
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::restore_from_journal_in(&journal(&f), &mut report, &home(&f).join("report"));
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(tree(&claude), claude_original);
+    assert_eq!(tree(&shared), shared_original);
+    assert_eq!(names(&home(&f).join(".claude/skills")), vec!["notes"]);
 }

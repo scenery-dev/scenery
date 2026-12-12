@@ -923,6 +923,7 @@ pub(crate) fn restore_from_journal_in(
         .cloned()
         .collect();
     let entries = entries.as_slice();
+    let choice_slugs = choice_slugs(entries);
     let mut handled: HashSet<&str> = HashSet::new();
 
     for newest in entries.iter().rev() {
@@ -946,6 +947,21 @@ pub(crate) fn restore_from_journal_in(
                 continue;
             }
         };
+
+        // A skill the user chose between (`scenery sync choose`): every
+        // original goes back to its own path, whatever the daemon did since.
+        if chosen.backup_path.is_some()
+            && chosen
+                .slug
+                .as_deref()
+                .is_some_and(|slug| choice_slugs.contains(slug))
+        {
+            if let Err(msg) = restore_choice_original(entries, chosen, originals_dir, report) {
+                report.warnings.push(msg.clone());
+                report.failed.push(msg);
+            }
+            continue;
+        }
 
         let pristine = installed_tree_hash(entries, &chosen.target_path);
         // The user's OWN skill (auto-managed): later edits win over the old
@@ -1085,7 +1101,7 @@ fn save_edited_canonical_of_own_skill(
     report: &mut RestoreReport,
 ) -> Option<PreservedItem> {
     use scenery_core::restore_journal::JournalSource;
-    use scenery_core::safe_copy::{copy_tree, tree_fingerprint, unique_token};
+    use scenery_core::safe_copy::tree_fingerprint;
     use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
 
     let slug = adopted.slug.as_deref()?;
@@ -1109,6 +1125,23 @@ fn save_edited_canonical_of_own_skill(
     if pristine {
         return None;
     }
+    keep_edited_copy(canonical, slug, &adopted.target_path, originals_dir, report)
+}
+
+/// Copy the user's edited managed copy at `canonical` to
+/// `<originals_dir>/edited/<slug>` (a numbered sibling when that is taken)
+/// before something removes it. `None` plus a `report.failed` entry when the
+/// copy could not be made (the edits are then left where they are, unmanaged).
+fn keep_edited_copy(
+    canonical: &Path,
+    slug: &str,
+    restored_original_at: &str,
+    originals_dir: &Path,
+    report: &mut RestoreReport,
+) -> Option<PreservedItem> {
+    use scenery_core::safe_copy::{copy_tree, unique_token};
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+
     let mut dest = originals_dir.join("edited").join(slug);
     if std::fs::symlink_metadata(&dest).is_ok() {
         dest = originals_dir
@@ -1128,7 +1161,7 @@ fn save_edited_canonical_of_own_skill(
             let _ = std::fs::remove_file(dest.join(MANAGED_MARKER_FILENAME));
             Some(PreservedItem {
                 name: slug.to_string(),
-                restored_original_at: adopted.target_path.clone(),
+                restored_original_at: restored_original_at.to_string(),
                 current_copy_at: dest.display().to_string(),
                 reason: "you edited the managed copy after Scenery converted it".into(),
             })
@@ -1147,6 +1180,153 @@ fn save_edited_canonical_of_own_skill(
             None
         }
     }
+}
+
+/// Slugs for which `scenery sync choose` set a copy aside (its journal entry
+/// carries `detail.reason = "sync_choose"`).
+fn choice_slugs(entries: &[JournalEntry]) -> std::collections::HashSet<String> {
+    use scenery_core::restore_journal::JournalSource;
+    entries
+        .iter()
+        .filter(|e| {
+            e.source == JournalSource::Adopted
+                && e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose")
+        })
+        .filter_map(|e| e.slug.clone())
+        .collect()
+}
+
+/// The newest push entry of a managed copy at `target`.
+fn managed_push_at<'a>(entries: &'a [JournalEntry], target: &str) -> Option<&'a JournalEntry> {
+    use scenery_core::restore_journal::JournalSource;
+    entries.iter().rev().find(|e| {
+        e.target_path == target
+            && e.source == JournalSource::Managed
+            && e.op == JournalOp::ArtifactPush
+    })
+}
+
+/// Is `link` a symlink Scenery made to a managed copy (one a push entry
+/// names)? Compared by path and, when both resolve, by what they resolve to.
+fn is_link_to_managed_copy(entries: &[JournalEntry], link: &Path) -> bool {
+    use scenery_core::restore_journal::JournalSource;
+    let literal = std::fs::read_link(link).ok();
+    let resolved = std::fs::canonicalize(link).ok();
+    entries
+        .iter()
+        .filter(|e| e.source == JournalSource::Managed && e.op == JournalOp::ArtifactPush)
+        .any(|e| {
+            let t = Path::new(&e.target_path);
+            literal.as_deref() == Some(t)
+                || resolved
+                    .as_ref()
+                    .is_some_and(|r| std::fs::canonicalize(t).ok().as_ref() == Some(r))
+        })
+}
+
+/// Put one original of a skill the user chose between back at its own path,
+/// whatever the daemon made of the kept copy since (`scenery sync choose`
+/// records its copies with `detail.reason = "sync_choose"`, and the kept copy's
+/// conversion backup shares the slug):
+///
+/// - a link at the path that Scenery made to its managed copy is removed;
+/// - the managed copy at the path (Scenery's own, named by a push entry) is
+///   removed, after the user's edits of it (when it no longer matches what
+///   Scenery wrote) were copied to `<report>/edited/<slug>`;
+/// - a folder already there that equals the backup stays as it is; any other
+///   folder is moved aside next to it by the ordinary restore, never deleted.
+///
+/// Nothing here keeps "the current version in place and the original in the
+/// report folder": both originals end at their own paths.
+fn restore_choice_original(
+    entries: &[JournalEntry],
+    chosen: &JournalEntry,
+    originals_dir: &Path,
+    report: &mut RestoreReport,
+) -> std::result::Result<(), String> {
+    use scenery_core::safe_copy::tree_fingerprint;
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+
+    let fail = |e: &dyn std::fmt::Display| {
+        format!(
+            "could not restore '{}' from the restore journal: {e}",
+            chosen.target_path
+        )
+    };
+    let target = Path::new(&chosen.target_path);
+    let slug = chosen.slug.clone().unwrap_or_else(|| "skill".to_string());
+    let backup = Path::new(chosen.backup_path.as_deref().unwrap_or_default());
+    let name = chosen
+        .slug
+        .clone()
+        .unwrap_or_else(|| chosen.target_path.clone());
+    let restored = |report: &mut RestoreReport| {
+        report.restored.push(RestoredItem {
+            client: chosen.client.clone().unwrap_or_else(|| "Scenery".into()),
+            name: name.clone(),
+            restored_to: chosen.target_path.clone(),
+            from_backup: chosen.backup_path.clone().unwrap_or_default(),
+        });
+    };
+
+    match std::fs::symlink_metadata(target) {
+        Ok(m) if m.file_type().is_symlink() => {
+            if is_link_to_managed_copy(entries, target) {
+                std::fs::remove_file(target).map_err(|e| fail(&e))?;
+            }
+        }
+        Ok(m) if m.is_dir() => match managed_push_at(entries, &chosen.target_path) {
+            Some(push) => {
+                let pristine = push
+                    .detail
+                    .get("tree_sha256")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|h| {
+                        tree_fingerprint(target, &[MANAGED_MARKER_FILENAME])
+                            .map(|cur| cur == h)
+                            .unwrap_or(false)
+                    });
+                if !pristine {
+                    let before = report.failed.len();
+                    if let Some(kept) =
+                        keep_edited_copy(target, &slug, &chosen.target_path, originals_dir, report)
+                    {
+                        report.preserved.push(kept);
+                    } else if report.failed.len() > before {
+                        // The edits could not be copied: leave them where they are.
+                        return Err(fail(&"your edits could not be kept first"));
+                    }
+                }
+                std::fs::remove_dir_all(target).map_err(|e| fail(&e))?;
+            }
+            None => {
+                let same = matches!(
+                    (
+                        tree_fingerprint(target, &[MANAGED_MARKER_FILENAME]),
+                        tree_fingerprint(backup, &[MANAGED_MARKER_FILENAME]),
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                );
+                if same {
+                    restored(report);
+                    return Ok(());
+                }
+            }
+        },
+        _ => {}
+    }
+
+    let outcome = restore_one_entry(chosen, None, None).map_err(|e| fail(&format!("{e:#}")))?;
+    if let Some(kept) = outcome.preserved_current_at {
+        report.preserved.push(PreservedItem {
+            name: name.clone(),
+            restored_original_at: chosen.target_path.clone(),
+            current_copy_at: kept.display().to_string(),
+            reason: outcome.preserved_reason,
+        });
+    }
+    restored(report);
+    Ok(())
 }
 
 /// Did Scenery convert this path from the user's own skill (`origin =

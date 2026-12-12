@@ -22,10 +22,33 @@
 //! 3. After every copy is done, `sync/kick` is sent. A runner that is not
 //!    running does not fail the command: the files already moved.
 //!
+//! Between steps 1 and 2 the backup is checked: the source and the backup must
+//! have the same `tree_fingerprint`, and the journal file (and its folder) is
+//! flushed to disk. A copy that differs from its backup (the user edited it
+//! in that moment) is not removed: it is reported `failed`, the backup stays.
+//!
+//! No lock against the daemon is needed: the daemon does not touch a copy it
+//! has held for `slug_collision` (both copies are left alone until the hold
+//! ends), so nothing but the user can change one. The fingerprint check
+//! covers the user's own edit, up to the removal itself: an edit in the few
+//! microseconds between the check and `remove_dir_all` is not detected (the
+//! backup then has the version before that edit).
+//!
+//! Only copies in the known client skill folders (`~/.agents/skills`,
+//! `~/.claude/skills`, `~/.pi/agent/skills`) are moved; anything else the
+//! inventory lists (an extra root a developer configured) is refused and
+//! nothing at all moves.
+//!
 //! A copy is never deleted without its backup and journal entry existing. An
 //! interruption after step 1 leaves the record and the copy in place; a
 //! second run backs it up again and finishes. A second run after success has
-//! nothing to choose between and changes nothing (exit 2).
+//! nothing to choose between and changes nothing (exit 2). After an
+//! interrupted run, choosing the OTHER copy leaves an older entry for the
+//! first path (the copy that is now kept). Restore of a skill with a
+//! `sync_choose` entry (`uninstall.rs` `restore_choice_original`) uses the
+//! oldest existing backup per path, which is that copy as it was before
+//! Scenery touched anything, and leaves a copy that is already identical to it
+//! as it is.
 //!
 //! ```json
 //! {"schema": 1, "command": "sync_choose", "presence": "full_runner",
@@ -41,9 +64,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use scenery_core::restore_journal::RestoreJournal;
+use scenery_core::safe_copy::tree_fingerprint;
 use scenery_daemon::managed_paths::inventory::{collect_with_sync, InventoryItem};
 use scenery_daemon::managed_paths::local::{LocalOutcome, LocalResult};
-use scenery_daemon::managed_paths::takeover::{back_up_before_delete, remove_backed_up_copy};
+use scenery_daemon::managed_paths::takeover::{back_up_before_delete_as, remove_backed_up_copy};
 use serde::Serialize;
 use time::OffsetDateTime;
 
@@ -52,9 +76,11 @@ use crate::status::{self, StatusEnv};
 /// Everything the command reads from the machine, injected for tests.
 pub(crate) struct ChooseEnv {
     pub status: StatusEnv,
-    /// Tests only: fail after a copy's backup and journal entry are written
-    /// and before the copy is removed (the moment a crash would hit).
-    pub fail_after_backup: bool,
+    /// Tests only: called with the copy's path after its backup and journal
+    /// entry are written and before the backup is checked and the copy
+    /// removed (the moment a crash or a late edit would hit). `Err` aborts
+    /// that copy.
+    pub after_backup: Option<fn(&Path) -> Result<()>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -174,6 +200,20 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
         );
     }
 
+    // Only the client skill folders; one other copy means nothing moves.
+    if let Some(odd) = others
+        .iter()
+        .find(|o| !in_client_skill_folder(&unmask(&o.path, &s.home), &s.home))
+    {
+        return refuse(
+            presence,
+            &odd.id,
+            LocalOutcome::Refused,
+            "This copy is not in a client skills folder, so Scenery will not move it; \
+             nothing was changed.",
+        );
+    }
+
     let journal = RestoreJournal::new(s.root.clone());
     let mut results = vec![LocalResult::new(
         keep,
@@ -233,7 +273,35 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
     }
 }
 
-/// Backup and journal entry first, then the removal.
+/// The skill folders Scenery moves copies out of.
+fn in_client_skill_folder(path: &Path, home: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    [
+        home.join(".agents").join("skills"),
+        home.join(".claude").join("skills"),
+        home.join(".pi").join("agent").join("skills"),
+    ]
+    .iter()
+    .any(|r| r == parent)
+}
+
+/// Flushes the journal file and its folder to disk, so the record of a
+/// backup survives a power loss that follows the removal.
+fn sync_journal(root: &camino::Utf8Path) -> Result<()> {
+    let file = root.join("restore-journal.json");
+    std::fs::File::open(file.as_std_path())
+        .and_then(|f| f.sync_all())
+        .context("could not flush the restore journal")?;
+    std::fs::File::open(root.as_std_path())
+        .and_then(|d| d.sync_all())
+        .context("could not flush the restore journal's folder")?;
+    Ok(())
+}
+
+/// Backup and journal entry first, then the backup is checked against the
+/// source, the journal flushed, and only then the removal.
 fn set_one_aside(
     env: &ChooseEnv,
     journal: &RestoreJournal,
@@ -251,8 +319,17 @@ fn set_one_aside(
             && path.file_name().is_some_and(|n| n == item.name.as_str()),
         "not a skill folder inside the home folder"
     );
-    let backup = back_up_before_delete(journal, &item.name, &path)?;
-    anyhow::ensure!(!env.fail_after_backup, "simulated failure after the backup");
+    let backup = back_up_before_delete_as(journal, &item.name, &path, "sync_choose")?;
+    if let Some(hook) = env.after_backup {
+        hook(&path)?;
+    }
+    let now = tree_fingerprint(&path, &[]).context("could not read the copy again")?;
+    let saved = tree_fingerprint(backup.as_std_path(), &[]).context("could not read the backup")?;
+    anyhow::ensure!(
+        now == saved,
+        "it changed while it was being backed up, so it was left in place (the backup is kept)"
+    );
+    sync_journal(&env.status.root)?;
     remove_backed_up_copy(&path).context("the backup was kept")?;
     Ok(backup)
 }
@@ -278,10 +355,17 @@ pub(crate) async fn run_in(
     out: &mut dyn std::io::Write,
 ) -> Result<i32> {
     if env.status.euid == 0 {
-        eprintln!(
-            "scenery sync choose: refusing to run as root. Run it as the user whose \
-             skills you want to choose between, not with sudo."
-        );
+        if json {
+            writeln!(
+                out,
+                r#"{{"schema": 1, "command": "sync_choose", "error": "run_as_root"}}"#
+            )?;
+        } else {
+            eprintln!(
+                "scenery sync choose: refusing to run as root. Run it as the user whose \
+                 skills you want to choose between, not with sudo."
+            );
+        }
         return Ok(2);
     }
     let mut c = choose(env, keep);
@@ -330,7 +414,7 @@ pub(crate) async fn run(keep: &str, json: bool) -> Result<i32> {
             socket,
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         },
-        fail_after_backup: false,
+        after_backup: None,
     };
     run_in(&env, keep, json, &mut std::io::stdout()).await
 }

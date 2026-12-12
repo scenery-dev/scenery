@@ -309,8 +309,21 @@ pub fn back_up_before_delete(
     slug: &str,
     path: &Path,
 ) -> Result<camino::Utf8PathBuf> {
+    back_up_before_delete_as(journal, slug, path, "adopt_takeover")
+}
+
+/// [`back_up_before_delete`] with the `reason` the journal entry carries in
+/// its `detail` (`adopt_takeover` for a conversion, `sync_choose` for a copy
+/// the user chose not to keep). Same entry shape either way: `file_delete`,
+/// `adopted`, never tagged `local_managed`.
+pub fn back_up_before_delete_as(
+    journal: &RestoreJournal,
+    slug: &str,
+    path: &Path,
+    reason: &str,
+) -> Result<camino::Utf8PathBuf> {
     let dest = journal.new_backup_dest("adopted", slug);
-    back_up_before_delete_to(journal, slug, path, &dest)?;
+    back_up_to(journal, slug, path, &dest, reason)?;
     Ok(dest)
 }
 
@@ -322,6 +335,16 @@ pub(super) fn back_up_before_delete_to(
     slug: &str,
     path: &Path,
     dest: &camino::Utf8Path,
+) -> Result<()> {
+    back_up_to(journal, slug, path, dest, "adopt_takeover")
+}
+
+fn back_up_to(
+    journal: &RestoreJournal,
+    slug: &str,
+    path: &Path,
+    dest: &camino::Utf8Path,
+    reason: &str,
 ) -> Result<()> {
     let src = camino::Utf8Path::from_path(path)
         .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", path.display()))?;
@@ -337,7 +360,7 @@ pub(super) fn back_up_before_delete_to(
         )
         .with_slug(slug)
         .with_backup_path(dest.to_string())
-        .with_detail(serde_json::json!({"reason": "adopt_takeover"})),
+        .with_detail(serde_json::json!({"reason": reason})),
     ) {
         return Err(e).context("failed to append restore-journal entry for adopt takeover backup");
     }
