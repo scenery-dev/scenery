@@ -470,7 +470,14 @@ fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
         copy_tree(kept, &canonical).unwrap();
         fs::remove_dir_all(kept).unwrap();
     }
-    fs::write(canonical.join(MANAGED_MARKER_FILENAME), "{}").unwrap();
+    // The marker production writes (a parseable one, so the sweep sees it).
+    scenery_daemon::managed_paths::marker::write_file_marker(
+        &canonical,
+        None,
+        "deadbeef",
+        "2026-12-11T00:00:00Z",
+    )
+    .unwrap();
     let hash = tree_fingerprint(&canonical, &[MANAGED_MARKER_FILENAME]).unwrap();
     j.append(
         JournalEntry::new(
@@ -597,30 +604,6 @@ fn choosing_a_different_copy_after_an_interrupted_run_still_restores_both() {
 }
 
 #[test]
-fn restore_never_removes_edits_it_could_not_save() {
-    let f = fx(true);
-    let (_claude, _shared, claude_id, _s) = pair(&f);
-    assert_eq!(choose(&f.env, &claude_id).exit, 0);
-    simulate_tick(&f, &home(&f).join(".claude/skills/notes"), true);
-    let canonical = home(&f).join(".agents/skills/notes");
-    let edited_before = tree(&canonical);
-    // The report folder cannot be created: a file sits where its parent goes.
-    fs::write(home(&f).join("blocked"), "a file").unwrap();
-    let report_dir = home(&f).join("blocked/report");
-
-    let mut report = crate::uninstall::RestoreReport::default();
-    crate::uninstall::restore_from_journal_in(&journal(&f), &mut report, &report_dir);
-
-    assert!(!report.failed.is_empty(), "{:?}", report.warnings);
-    // The user's edits are exactly where they were.
-    assert_eq!(tree(&canonical), edited_before);
-    assert_eq!(
-        fs::read(canonical.join("mine.txt")).unwrap(),
-        b"my own edit"
-    );
-}
-
-#[test]
 fn a_folder_the_user_made_at_the_path_is_not_called_an_edit_of_the_managed_copy() {
     let f = fx(true);
     let (_claude, _shared, claude_id, _s) = pair(&f);
@@ -652,4 +635,164 @@ fn a_folder_the_user_made_at_the_path_is_not_called_an_edit_of_the_managed_copy(
         item.reason
     );
     assert!(!item.reason.contains("managed copy"), "{}", item.reason);
+}
+
+// ── Edits that could not be saved are never removed, whole uninstall order ───
+
+struct HookGuard;
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        crate::uninstall::tests_after_save::set(None);
+    }
+}
+
+/// A fixture where the user chose to keep the Claude copy, the tick ran and
+/// they then edited the managed copy. Returns the canonical path.
+fn edited_managed_copy(f: &Fx) -> PathBuf {
+    let (_claude, _shared, claude_id, _s) = pair(f);
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    simulate_tick(f, &home(f).join(".claude/skills/notes"), true);
+    home(f).join(".agents/skills/notes")
+}
+
+fn journal_file(f: &Fx) -> PathBuf {
+    f.env
+        .status
+        .root
+        .join("restore-journal.json")
+        .into_std_path_buf()
+}
+
+/// After a first run that could not save the edits: they are byte for byte
+/// where they were, the run failed, and the journal is kept; a second run
+/// with the problem gone saves them, restores both originals and completes.
+fn assert_unsaved_then_second_run(
+    f: &Fx,
+    canonical: &Path,
+    edited_before: &[(String, String, bool, Vec<u8>)],
+    first: &crate::uninstall::RestoreReport,
+) {
+    assert!(!first.failed.is_empty(), "{:?}", first.warnings);
+    assert_eq!(tree(canonical), edited_before);
+    assert!(!crate::uninstall::journal_would_be_cleared(first));
+    assert!(journal_file(f).exists());
+
+    let report_dir = home(f).join("report-ok");
+    let mut second = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(f), &mut second, &report_dir);
+    assert!(second.failed.is_empty(), "{:?}", second.failed);
+    assert!(crate::uninstall::journal_would_be_cleared(&second));
+    assert_eq!(
+        fs::read(report_dir.join("edited/notes/mine.txt")).unwrap(),
+        b"my own edit"
+    );
+    let kept = second
+        .preserved
+        .iter()
+        .find(|p| p.current_copy_at.contains("edited/notes"))
+        .unwrap();
+    assert!(
+        kept.reason.contains("edited the managed copy"),
+        "{}",
+        kept.reason
+    );
+    // Both originals are back and nothing else is left in the client folders.
+    assert!(canonical.join("scripts/deep/run.sh").exists());
+    assert!(!canonical.join(MANAGED_MARKER_FILENAME).exists());
+    assert_eq!(names(&home(f).join(".agents/skills")), vec!["notes"]);
+}
+
+#[test]
+fn an_unwritable_report_folder_never_costs_the_edits_in_the_full_order() {
+    let f = fx(true);
+    let canonical = edited_managed_copy(&f);
+    let edited_before = tree(&canonical);
+    // The report folder cannot be created: a file sits where its parent goes.
+    fs::write(home(&f).join("blocked"), "a file").unwrap();
+
+    let mut first = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut first, &home(&f).join("blocked/report"));
+
+    assert_unsaved_then_second_run(&f, &canonical, &edited_before, &first);
+}
+
+#[test]
+fn a_saved_copy_that_does_not_match_never_costs_the_edits_in_the_full_order() {
+    let f = fx(true);
+    let canonical = edited_managed_copy(&f);
+    let edited_before = tree(&canonical);
+    crate::uninstall::tests_after_save::set(Some(|saved| {
+        fs::write(saved.join("garbage.txt"), "not in the original").unwrap();
+    }));
+    let _guard = HookGuard;
+
+    let mut first = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut first, &home(&f).join("report"));
+
+    // The bad copy was removed again; the edits are untouched.
+    assert!(!home(&f).join("report/edited/notes").exists());
+    crate::uninstall::tests_after_save::set(None);
+    assert_unsaved_then_second_run(&f, &canonical, &edited_before, &first);
+}
+
+#[test]
+fn an_unwritable_report_folder_never_costs_the_edits_of_an_own_skill() {
+    // The pre-existing path (`save_edited_canonical_of_own_skill`): an own
+    // skill taken over from the Claude folder, edited at the canonical path.
+    let f = fx(true);
+    let claude = skill(home(&f), ".claude/skills", "notes", "claude copy");
+    let canonical = home(&f).join(".agents/skills/notes");
+    simulate_tick(&f, &claude, true);
+    let edited_before = tree(&canonical);
+    fs::write(home(&f).join("blocked"), "a file").unwrap();
+
+    let mut first = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut first, &home(&f).join("blocked/report"));
+
+    assert!(!first.failed.is_empty(), "{:?}", first.warnings);
+    // Byte for byte, except the sidecar: this older path's ordinary restore
+    // of the Claude link (`restore_dir` moving a symlink aside) strips the
+    // sidecar of the copy it points at, as it always did.
+    let without_marker = |t: Vec<(String, String, bool, Vec<u8>)>| -> Vec<_> {
+        t.into_iter()
+            .filter(|e| e.0 != MANAGED_MARKER_FILENAME)
+            .collect()
+    };
+    assert_eq!(
+        without_marker(tree(&canonical)),
+        without_marker(edited_before)
+    );
+    assert!(!crate::uninstall::journal_would_be_cleared(&first));
+    assert!(journal_file(&f).exists());
+    // Second run, folder writable: edits saved, the original is back.
+    let report_dir = home(&f).join("report-ok");
+    let mut second = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut second, &report_dir);
+    assert!(second.failed.is_empty(), "{:?}", second.failed);
+    assert_eq!(
+        fs::read(report_dir.join("edited/notes/mine.txt")).unwrap(),
+        b"my own edit"
+    );
+}
+
+#[test]
+fn an_unmarked_folder_keeps_every_file_including_a_sidecar_named_one() {
+    let f = fx(true);
+    let (_claude, _shared, claude_id, _s) = pair(&f);
+    assert_eq!(choose(&f.env, &claude_id).exit, 0);
+    simulate_tick(&f, &home(&f).join(".claude/skills/notes"), false);
+    let canonical = home(&f).join(".agents/skills/notes");
+    // The user's own folder: not Scenery's marker, just a file with that name.
+    fs::remove_dir_all(&canonical).unwrap();
+    fs::create_dir_all(&canonical).unwrap();
+    fs::write(canonical.join(MANAGED_MARKER_FILENAME), "my own notes").unwrap();
+    fs::write(canonical.join("mine.txt"), "made by me").unwrap();
+    let before = tree(&canonical);
+
+    let report_dir = home(&f).join("report");
+    let mut report = crate::uninstall::RestoreReport::default();
+    crate::uninstall::replay_then_sweep(&journal(&f), &mut report, &report_dir);
+
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(tree(&report_dir.join("edited/notes")), before);
 }

@@ -124,6 +124,11 @@ pub struct RestoreReport {
     /// the original is kept in the uninstall report folder. Restoring the old
     /// original over newer work would be data loss.
     pub kept_own: Vec<KeptOwnItem>,
+    /// Managed copies whose edits could not be confirmed saved. No step of
+    /// the uninstall may remove or move these (the sweep skips them), and each
+    /// has a `failed` entry, so the journal is kept and a second run finishes.
+    #[serde(skip)]
+    pub unsaved_edits: Vec<PathBuf>,
 }
 
 /// A skill of the user's own whose later edits were kept (plan 4.5.5).
@@ -265,7 +270,7 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
 
     // A fully successful uninstall starts the next install from a clean
     // ledger; otherwise keep it so a re-run can finish the job.
-    if report.failed.is_empty() {
+    if journal_clearable(&report) {
         clear_journal(&mut report);
     }
 
@@ -320,6 +325,36 @@ fn failure_result(report: &RestoreReport) -> Result<()> {
         "{} item(s) could not be restored — see the report and warnings above",
         report.failed.len()
     )
+}
+
+/// Tests: steps 3 and 5 of [`run`] in order (the restore replay, then the
+/// managed-artifact sweep), without the daemon, sign-out or journal steps.
+#[cfg(test)]
+pub(crate) fn replay_then_sweep(
+    entries: &[JournalEntry],
+    report: &mut RestoreReport,
+    originals_dir: &Path,
+) {
+    restore_from_journal_in(entries, report, originals_dir);
+    remove_managed_artifacts(
+        &Plan {
+            brokered: vec![],
+            clients: vec![],
+        },
+        report,
+    );
+}
+
+/// Tests: would `run` clear the journal for this report?
+#[cfg(test)]
+pub(crate) fn journal_would_be_cleared(report: &RestoreReport) -> bool {
+    journal_clearable(report)
+}
+
+/// The journal is cleared only when nothing failed (a failed item, such as
+/// edits that could not be saved first, needs it for the second run).
+fn journal_clearable(report: &RestoreReport) -> bool {
+    report.failed.is_empty()
 }
 
 /// Empty the restore journal (best effort, reported as a warning).
@@ -770,6 +805,14 @@ fn remove_marked_dirs(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
+        // Edits that could not be saved first are never removed.
+        if !is_link && is_protected(report, &path) {
+            report.warnings.push(format!(
+                "left {location}/{name} as it is: your edits of it could not be saved first"
+            ));
+            continue;
+        }
+
         let marker = read_file_marker(&path);
         // A free-mode (`local_managed`) folder, or a link to one, is the
         // user's own skill: left exactly as it is.
@@ -825,6 +868,17 @@ fn remove_marked_dirs(
             )),
         }
     }
+}
+
+/// Is `path` one of the managed copies whose edits are not confirmed saved?
+fn is_protected(report: &RestoreReport, path: &Path) -> bool {
+    report.unsaved_edits.iter().any(|p| {
+        p == path
+            || matches!(
+                (std::fs::canonicalize(p), std::fs::canonicalize(path)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    })
 }
 
 /// Paths whose marker row says free mode (`local_managed`) manages them.
@@ -1137,12 +1191,18 @@ fn save_edited_canonical_of_own_skill(
 
 /// Copy the user's edited managed copy at `canonical` to
 /// `<originals_dir>/edited/<slug>` (a numbered sibling when that is taken)
-/// before something removes it. `None` plus a `report.failed` entry when the
-/// copy could not be made (the edits are then left where they are, unmanaged).
-/// Unchanged by the extraction: when `<originals_dir>/edited` cannot be
-/// created it still only warns and returns `None` (as the old caller always
-/// did); a caller that goes on to delete `canonical` must therefore treat
-/// every `None` as failure and confirm the copy itself ([`edits_saved`]).
+/// before something removes it, and confirm the copy: it exists and its tree
+/// fingerprint equals `canonical`'s. `Some` means confirmed saved. On EVERY
+/// other exit (the folder cannot be made, the copy fails, the copy does not
+/// match) it returns `None` and: records `canonical` in
+/// `report.unsaved_edits` (no later step removes it; the marker is left
+/// alone so a second run still knows it is the managed copy), adds a
+/// `report.failed` entry saying where the edits are and that the uninstall
+/// can be run again (so the journal is kept), and never touches `canonical`.
+///
+/// The Scenery sidecar is dropped from the saved copy and ignored by the
+/// fingerprint only when `canonical` really is Scenery's managed copy (the
+/// marker parses); in a folder without a real marker every file is kept.
 fn keep_edited_copy(
     canonical: &Path,
     slug: &str,
@@ -1152,7 +1212,20 @@ fn keep_edited_copy(
     report: &mut RestoreReport,
 ) -> Option<PreservedItem> {
     use scenery_core::safe_copy::{copy_tree, unique_token};
+    use scenery_daemon::managed_paths::marker::read_file_marker;
     use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+
+    let managed = matches!(read_file_marker(canonical), Ok(Some(_)));
+    let unsaved = |report: &mut RestoreReport, why: String| {
+        report.unsaved_edits.push(canonical.to_path_buf());
+        let msg = format!(
+            "could not keep your edited '{slug}' before removing it: {why}. Your edits are \
+             still at {} and were not removed; run `scenery uninstall` again.",
+            canonical.display()
+        );
+        report.warnings.push(msg.clone());
+        report.failed.push(msg);
+    };
 
     let mut dest = originals_dir.join("edited").join(slug);
     if std::fs::symlink_metadata(&dest).is_ok() {
@@ -1162,50 +1235,65 @@ fn keep_edited_copy(
     }
     if let Some(parent) = dest.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
-            report
-                .warnings
-                .push(format!("could not keep your edited '{slug}': {e}"));
+            unsaved(report, e.to_string());
             return None;
         }
     }
-    match copy_tree(canonical, &dest) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(dest.join(MANAGED_MARKER_FILENAME));
-            Some(PreservedItem {
-                name: slug.to_string(),
-                restored_original_at: restored_original_at.to_string(),
-                current_copy_at: dest.display().to_string(),
-                reason: reason.to_string(),
-            })
-        }
-        Err(e) => {
-            // The sweep would delete the only copy of the edits: say so loudly
-            // and fail the item rather than lose them silently.
-            let msg = format!(
-                "could not copy your edited '{slug}' out of {} before removing it: {e:#}",
-                canonical.display()
-            );
-            report.warnings.push(msg.clone());
-            report.failed.push(msg);
-            // Leave the edits where they are, unmanaged, so the sweep keeps its hands off.
-            let _ = std::fs::remove_file(canonical.join(MANAGED_MARKER_FILENAME));
-            None
-        }
+    if let Err(e) = copy_tree(canonical, &dest) {
+        let _ = std::fs::remove_dir_all(&dest); // our own partial copy
+        unsaved(report, format!("{e:#}"));
+        return None;
+    }
+    if managed {
+        let _ = std::fs::remove_file(dest.join(MANAGED_MARKER_FILENAME));
+    }
+    #[cfg(test)]
+    if let Some(hook) = tests_after_save::get() {
+        hook(&dest);
+    }
+    if !edits_saved(canonical, &dest, managed) {
+        let _ = std::fs::remove_dir_all(&dest); // our own copy, which does not match
+        unsaved(report, "the saved copy did not match".to_string());
+        return None;
+    }
+    Some(PreservedItem {
+        name: slug.to_string(),
+        restored_original_at: restored_original_at.to_string(),
+        current_copy_at: dest.display().to_string(),
+        reason: reason.to_string(),
+    })
+}
+
+/// Test hook: runs on the saved copy right after it was made.
+#[cfg(test)]
+pub(crate) mod tests_after_save {
+    use std::cell::Cell;
+    use std::path::Path;
+    thread_local! {
+        static HOOK: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+    }
+    pub(crate) fn set(h: Option<fn(&Path)>) {
+        HOOK.with(|c| c.set(h));
+    }
+    pub(super) fn get() -> Option<fn(&Path)> {
+        HOOK.with(|c| c.get())
     }
 }
 
-/// Positive confirmation that `saved` holds what is at `managed`: it exists
-/// and has the same tree fingerprint (the Scenery marker, which the saved copy
-/// no longer carries, is left out of both).
-fn edits_saved(managed: &Path, saved: &Path) -> bool {
+/// Positive confirmation that `saved` holds what is at `original`: it exists
+/// and has the same tree fingerprint (`managed`: Scenery's marker, which the
+/// saved copy no longer carries, is left out of both).
+fn edits_saved(original: &Path, saved: &Path, managed: bool) -> bool {
     use scenery_core::safe_copy::tree_fingerprint;
     use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+    let skip: &[&str] = if managed {
+        &[MANAGED_MARKER_FILENAME]
+    } else {
+        &[]
+    };
     std::fs::symlink_metadata(saved).is_ok()
         && matches!(
-            (
-                tree_fingerprint(managed, &[MANAGED_MARKER_FILENAME]),
-                tree_fingerprint(saved, &[MANAGED_MARKER_FILENAME]),
-            ),
+            (tree_fingerprint(original, skip), tree_fingerprint(saved, skip)),
             (Ok(a), Ok(b)) if a == b
         )
 }
@@ -1316,30 +1404,29 @@ fn restore_choice_original(
                                 .unwrap_or(false)
                         });
                     if !pristine {
-                        // A tree with no Scenery marker is not the managed copy:
-                        // the user put a folder there.
-                        let reason = if target.join(MANAGED_MARKER_FILENAME).exists() {
+                        // A tree with no real Scenery marker is not the
+                        // managed copy: the user put a folder there.
+                        let reason = if matches!(
+                            scenery_daemon::managed_paths::marker::read_file_marker(target),
+                            Ok(Some(_))
+                        ) {
                             "you edited the managed copy after Scenery took it over"
                         } else {
                             "a folder was found at that path that Scenery did not write"
                         };
-                        // The managed copy is removed only once the saved copy is
-                        // confirmed: any failure to save leaves it untouched.
-                        let saved = keep_edited_copy(
+                        // The copy is removed only once the saved copy is
+                        // confirmed. `keep_edited_copy` has already protected
+                        // the path and recorded the failure on `None`.
+                        match keep_edited_copy(
                             target,
                             &slug,
                             &chosen.target_path,
                             reason,
                             originals_dir,
                             report,
-                        );
-                        match saved {
-                            Some(kept) if edits_saved(target, Path::new(&kept.current_copy_at)) => {
-                                report.preserved.push(kept);
-                            }
-                            _ => return Err(fail(
-                                &"your edits could not be saved first, so they were left in place",
-                            )),
+                        ) {
+                            Some(kept) => report.preserved.push(kept),
+                            None => return Ok(()),
                         }
                     }
                     std::fs::remove_dir_all(target).map_err(|e| fail(&e))?;
