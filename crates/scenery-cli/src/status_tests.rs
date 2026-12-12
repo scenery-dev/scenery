@@ -121,6 +121,38 @@ fn status_counts_free_mode_items() {
     );
 }
 
+/// Skills installed as members of a linked-repo plugin show as part of that
+/// plugin, so they are not counted as skills; a standalone linked-repo skill is.
+#[test]
+fn plugin_member_skills_are_not_counted_as_skills() {
+    let f = fx();
+    let c = db(&f);
+    for n in ["a", "b", "c", "d"] {
+        marker(&c, &format!("/h/skills/{n}"), "skill", Some("auto_managed"));
+    }
+    let with_prev = |id: &str, prev: &str| {
+        let slug = id.rsplit(':').next().unwrap();
+        c.execute(
+            "INSERT INTO local_items (id, kind, slug, state, canonical_path, original_paths, prev_value, changed_at) \
+             VALUES (?1, 'skill', ?2, 'managed', NULL, '[]', ?3, 'now')",
+            rusqlite::params![id, slug, prev],
+        )
+        .unwrap();
+    };
+    with_prev("skill:shared:b", r#"{"market":{"repo":"o/r"}}"#);
+    with_prev(
+        "skill:shared:c",
+        r#"{"market":{"part_of":"plugin:shared:p@scn-o-r"}}"#,
+    );
+    with_prev(
+        "skill:shared:d",
+        r#"{"market":{"part_of":"plugin:shared:p@scn-o-r"}}"#,
+    );
+    drop(c);
+    let r = collect(&f.env);
+    assert_eq!(r.managed.skills, 2, "{:?}", r.managed);
+}
+
 /// A plugin installed from a linked repo is one managed plugin, whatever its
 /// state; the records beside it (marketplace, ledgers) are not plugins.
 #[test]

@@ -355,6 +355,16 @@ impl Db {
         self.read(|c| c.query_row(sql, [], |r| r.get::<_, String>(0)))
     }
 
+    fn rows2(&self, sql: &str) -> Vec<(String, String)> {
+        self.read(|c| {
+            let mut stmt = c.prepare(sql)?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+    }
+
     fn strings(&self, sql: &str) -> Vec<String> {
         self.read(|c| {
             let mut stmt = c.prepare(sql)?;
@@ -369,7 +379,7 @@ impl Db {
 /// free-mode skills (managed or turned off), the user's own skills Scenery
 /// took over, and catalog skills installed from the registry (active
 /// `installed_skills` rows, named by their local folder). Scenery's built-in
-/// skill is not counted.
+/// skill and skills installed as members of a linked-repo plugin (`market.part_of`) are not counted.
 fn managed_skills(db: &Db) -> u64 {
     let mut names: BTreeSet<String> = BTreeSet::new();
     names.extend(db.strings(
@@ -379,6 +389,12 @@ fn managed_skills(db: &Db) -> u64 {
     names.extend(
         db.strings("SELECT slug FROM local_items WHERE kind = 'skill' AND state = 'disabled'"),
     );
+    let members: BTreeSet<String> = db
+        .rows2("SELECT slug, prev_value FROM local_items WHERE kind = 'skill' AND prev_value IS NOT NULL")
+        .into_iter()
+        .filter(|(_, prev)| is_plugin_member(prev))
+        .map(|(slug, _)| slug)
+        .collect();
     let local_names: BTreeMap<String, String> = db
         .strings("SELECT registry_id || char(31) || local_slug FROM skill_local_names")
         .into_iter()
@@ -394,7 +410,20 @@ fn managed_skills(db: &Db) -> u64 {
         });
         names.insert(name);
     }
+    names.retain(|n| !members.contains(n));
     names.len() as u64
+}
+
+/// True when a `local_items` `prev_value` carries a non-empty `market.part_of`.
+fn is_plugin_member(prev_value: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(prev_value)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/market/part_of")?
+                .as_str()
+                .map(|s| !s.is_empty())
+        })
+        .unwrap_or(false)
 }
 
 /// Every MCP server Scenery manages or brokers on this Mac, each once (by
