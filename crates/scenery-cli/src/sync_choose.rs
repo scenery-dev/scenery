@@ -57,6 +57,21 @@
 //!  "set_aside": ["~/Library/Application Support/Scenery/restore-backups/.../notes"]}
 //! ```
 //!
+//! A mixed pair is accepted too: ONE synced own copy at `~/.agents/skills/<name>`
+//! (`sync.state == synced`, `own`) plus one or more held `slug_collision`
+//! stray copies (a folder the user re-created by hand beside the managed
+//! one). `--keep <the synced id>` sets the strays aside as above and leaves
+//! the managed copy alone. `--keep <a stray id>`, in this order, under the
+//! skill-removal lock: (1) the synced copy is backed up with the runner's own
+//! record (`managed`, reason `replaced_by_chosen_copy`, checked by
+//! fingerprint, journal flushed); (2) its content is replaced with the
+//! stray's, Scenery's sidecar kept (built and checked beside it, swapped in
+//! with two renames), so the daemon's drift pass reads an `EditedOwn` skill
+//! and uploads it as a new private version; (3) the stray(s) are set aside as
+//! above; (4) the runner is kicked. It is refused before anything changes
+//! when the synced copy is not the user's own, has edits that are not synced
+//! yet, carries no real marker, or either copy is or contains a link.
+//!
 //! Exit 0 done, 2 refused (not a full runner, not signed in, the id is not in
 //! a held `slug_collision` pair, or run as root), 1 failed.
 
@@ -178,20 +193,43 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
             "No skill with this id; nothing was changed.",
         );
     };
-    if !is_held_collision(kept) {
-        return refuse(
-            presence,
-            keep,
-            LocalOutcome::Refused,
-            "This skill is not waiting for a choice; nothing was changed.",
-        );
-    }
-    let others: Vec<&InventoryItem> = inv
+    let canonical_root = s.home.join(".agents").join("skills");
+    let is_managed_own = |i: &InventoryItem| {
+        i.kind == "skill"
+            && i.sync
+                .as_ref()
+                .is_some_and(|v| v.state == "synced" && v.own)
+            && unmask(&i.path, &s.home).parent() == Some(canonical_root.as_path())
+    };
+    let same_name = |i: &&InventoryItem| i.id != keep && i.name == kept.name;
+    let held_others: Vec<&InventoryItem> = inv
         .items
         .iter()
-        .filter(|i| i.id != keep && i.name == kept.name && is_held_collision(i))
+        .filter(same_name)
+        .filter(|i| is_held_collision(i))
         .collect();
-    if others.is_empty() {
+    let managed: Vec<&InventoryItem> = inv
+        .items
+        .iter()
+        .filter(same_name)
+        .filter(|i| is_managed_own(i))
+        .collect();
+    // A pair is either all held copies, or one synced own copy at the
+    // canonical folder plus held stray copies.
+    let (others, managed_copy): (Vec<&InventoryItem>, Option<&InventoryItem>) =
+        if is_held_collision(kept) {
+            (held_others, managed.first().copied())
+        } else if is_managed_own(kept) && !held_others.is_empty() {
+            (held_others, None)
+        } else {
+            return refuse(
+                presence,
+                keep,
+                LocalOutcome::Refused,
+                "This skill is not waiting for a choice; nothing was changed.",
+            );
+        };
+    if others.is_empty() && managed_copy.is_none() {
         return refuse(
             presence,
             keep,
@@ -214,6 +252,10 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
         );
     }
 
+    if let Some(managed) = managed_copy {
+        return keep_stray(env, presence, kept, managed, &others);
+    }
+
     let journal = RestoreJournal::new(s.root.clone());
     let mut results = vec![LocalResult::new(
         keep,
@@ -221,45 +263,7 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
         format!("Kept {}.", status::mask_home(&s.home, &kept.path)),
     )];
     let mut set_aside = Vec::new();
-    let mut moved = false;
-    let mut failed = false;
-    for other in others {
-        if failed {
-            results.push(LocalResult::new(
-                &other.id,
-                LocalOutcome::Failed,
-                "Not moved, because an earlier copy could not be set aside.",
-            ));
-            continue;
-        }
-        match set_one_aside(env, &journal, other) {
-            Ok(backup) => {
-                let at = status::mask_home(&s.home, backup.as_ref());
-                results.push(LocalResult::new(
-                    &other.id,
-                    LocalOutcome::SetAside,
-                    format!(
-                        "Set aside {}. Restore original setup brings it back.",
-                        status::mask_home(&s.home, &other.path)
-                    ),
-                ));
-                set_aside.push(at);
-                moved = true;
-            }
-            Err(e) => {
-                failed = true;
-                results.push(LocalResult::new(
-                    &other.id,
-                    LocalOutcome::Failed,
-                    format!(
-                        "Could not set {} aside: {}. Nothing was lost.",
-                        status::mask_home(&s.home, &other.path),
-                        status::mask_home(&s.home, &format!("{e:#}"))
-                    ),
-                ));
-            }
-        }
-    }
+    let (moved, failed) = set_all_aside(env, &journal, &others, &mut results, &mut set_aside);
     Chosen {
         report: ChooseReport {
             schema: 1,
@@ -271,6 +275,57 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
         exit: if failed { 1 } else { 0 },
         moved,
     }
+}
+
+/// Sets each copy aside in turn ([`set_one_aside`]); after a failure the rest
+/// are not moved. Returns (anything moved, anything failed).
+fn set_all_aside(
+    env: &ChooseEnv,
+    journal: &RestoreJournal,
+    others: &[&InventoryItem],
+    results: &mut Vec<LocalResult>,
+    set_aside: &mut Vec<String>,
+) -> (bool, bool) {
+    let home = &env.status.home;
+    let mut moved = false;
+    let mut failed = false;
+    for other in others {
+        if failed {
+            results.push(LocalResult::new(
+                &other.id,
+                LocalOutcome::Failed,
+                "Not moved, because an earlier copy could not be set aside.",
+            ));
+            continue;
+        }
+        match set_one_aside(env, journal, other) {
+            Ok(backup) => {
+                results.push(LocalResult::new(
+                    &other.id,
+                    LocalOutcome::SetAside,
+                    format!(
+                        "Set aside {}. Restore original setup brings it back.",
+                        status::mask_home(home, &other.path)
+                    ),
+                ));
+                set_aside.push(status::mask_home(home, backup.as_ref()));
+                moved = true;
+            }
+            Err(e) => {
+                failed = true;
+                results.push(LocalResult::new(
+                    &other.id,
+                    LocalOutcome::Failed,
+                    format!(
+                        "Could not set {} aside: {}. Nothing was lost.",
+                        status::mask_home(home, &other.path),
+                        status::mask_home(home, &format!("{e:#}"))
+                    ),
+                ));
+            }
+        }
+    }
+    (moved, failed)
 }
 
 /// The skill folders Scenery moves copies out of.
@@ -332,6 +387,274 @@ fn set_one_aside(
     sync_journal(&env.status.root)?;
     remove_backed_up_copy(&path).context("the backup was kept")?;
     Ok(backup)
+}
+
+// ── Keeping a stray copy over the user's own synced copy ─────────────────────
+
+/// Any symlink in `dir` (the folder itself included)? A walk that fails
+/// counts as one: nothing is replaced on a guess.
+fn has_link(dir: &Path) -> bool {
+    fn walk(d: &Path) -> std::io::Result<bool> {
+        for e in std::fs::read_dir(d)? {
+            let e = e?;
+            let m = std::fs::symlink_metadata(e.path())?;
+            if m.file_type().is_symlink() || (m.is_dir() && walk(&e.path())?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => walk(dir).unwrap_or(true),
+        _ => true,
+    }
+}
+
+/// Why the user's own synced copy at `canonical` cannot take another copy's
+/// content right now, if it cannot. Read-only.
+fn replace_refusal(
+    env: &ChooseEnv,
+    canonical: &Path,
+    stray: &Path,
+    name: &str,
+) -> Option<&'static str> {
+    use scenery_daemon::managed_paths::marker::{
+        marker_provenance, read_file_marker, HASH_VERSION_TREE,
+    };
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+    let home = &env.status.home;
+    if canonical != home.join(".agents").join("skills").join(name) {
+        return Some("The synced copy is not in Scenery's shared skills folder, so Scenery will not change it; nothing was changed.");
+    }
+    if has_link(canonical) || has_link(stray) {
+        return Some("One of the copies is or contains a link to a file elsewhere, so Scenery will not copy it; nothing was changed.");
+    }
+    if std::fs::symlink_metadata(stray.join(MANAGED_MARKER_FILENAME)).is_ok() {
+        return Some("The copy you chose carries a Scenery marker file, so Scenery will not copy it; nothing was changed.");
+    }
+    if !matches!(read_file_marker(canonical), Ok(Some(_))) {
+        return Some("The synced copy is not Scenery's own copy, so Scenery will not change it; nothing was changed.");
+    }
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        env.status.root.as_std_path().join("state.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Some("Could not read Scenery's data; nothing was changed.");
+    };
+    let prov = marker_provenance(&conn, &canonical.to_string_lossy());
+    if !prov.is_auto_managed() {
+        return Some("The synced copy is not your own skill, so Scenery will not change it; nothing was changed.");
+    }
+    // Everything in the synced copy must already be synced: its tree equals
+    // the baseline the last upload recorded.
+    let current = scenery_core::skill_tree::survey(canonical).map(|s| s.tree_hash);
+    let synced = matches!(
+        (prov.hash_version, prov.tree_hash.as_deref(), current.as_ref()),
+        (Some(v), Some(base), Ok(cur)) if v >= HASH_VERSION_TREE && base == cur
+    );
+    if !synced {
+        return Some("The synced copy has changes that have not synced yet. Try again after the next sync; nothing was changed.");
+    }
+    None
+}
+
+/// Back up the synced copy's current content with the runner's own backup
+/// record (`managed`, reason `replaced_by_chosen_copy`: Restore never puts
+/// it back over newer work, the copy stays on disk and in the skill's
+/// history), then check the backup.
+fn back_up_managed(
+    env: &ChooseEnv,
+    journal: &RestoreJournal,
+    name: &str,
+    canonical: &Path,
+) -> Result<camino::Utf8PathBuf> {
+    use scenery_core::restore_journal::{JournalEntry, JournalOp, JournalSource};
+    let src = camino::Utf8Path::from_path(canonical)
+        .ok_or_else(|| anyhow::anyhow!("the path is not valid UTF-8"))?;
+    let backup = journal
+        .backup_tree_unique("replaced-own", name, src)
+        .context("could not back up the synced copy")?;
+    journal
+        .append(
+            JournalEntry::new(
+                JournalOp::FileDelete,
+                JournalSource::Managed,
+                canonical.to_string_lossy().to_string(),
+            )
+            .with_slug(name)
+            .with_backup_path(backup.to_string())
+            .with_detail(serde_json::json!({"reason": "replaced_by_chosen_copy"})),
+        )
+        .context("could not record the synced copy's backup")?;
+    if let Some(hook) = env.after_backup {
+        hook(canonical)?;
+    }
+    let now = tree_fingerprint(canonical, &[]).context("could not read the synced copy again")?;
+    let saved = tree_fingerprint(backup.as_std_path(), &[]).context("could not read the backup")?;
+    anyhow::ensure!(
+        now == saved,
+        "the synced copy changed while it was being backed up, so nothing was replaced (the backup is kept)"
+    );
+    sync_journal(&env.status.root)?;
+    Ok(backup)
+}
+
+/// Replace the content of the synced copy at `canonical` with `stray`'s,
+/// keeping Scenery's sidecar, so the daemon still knows it as the user's own
+/// skill and its drift pass uploads the change as a new private version.
+/// The new tree is built and checked next to it, then swapped in with two
+/// renames; the old tree (already backed up) is removed last.
+fn replace_content(canonical: &Path, stray: &Path) -> Result<()> {
+    use scenery_core::safe_copy::{copy_tree, unique_token};
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("no parent folder"))?;
+    let name = canonical
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("no folder name"))?
+        .to_string_lossy()
+        .into_owned();
+    let token = unique_token();
+    let staging = parent.join(format!(".{name}.scenery-choose-{token}"));
+    let old = parent.join(format!(".{name}.scenery-old-{token}"));
+    let built = (|| -> Result<()> {
+        copy_tree(stray, &staging).context("could not copy the chosen copy")?;
+        std::fs::copy(
+            canonical.join(MANAGED_MARKER_FILENAME),
+            staging.join(MANAGED_MARKER_FILENAME),
+        )
+        .context("could not keep Scenery's marker")?;
+        let want = tree_fingerprint(stray, &[MANAGED_MARKER_FILENAME])?;
+        let got = tree_fingerprint(&staging, &[MANAGED_MARKER_FILENAME])?;
+        anyhow::ensure!(want == got, "the copy did not match the chosen copy");
+        Ok(())
+    })();
+    if let Err(e) = built {
+        let _ = std::fs::remove_dir_all(&staging); // our own partial copy
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(canonical, &old) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e).context("could not move the synced copy");
+    }
+    if let Err(e) = std::fs::rename(&staging, canonical) {
+        let _ = std::fs::rename(&old, canonical);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e).context("could not put the chosen copy in place");
+    }
+    // The old tree is in the backups (checked), so it can go.
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// `--keep <a stray copy>` while the other copy is the user's own synced
+/// copy: back up the synced copy, give it the stray's content (sidecar
+/// kept), then set the stray copy (and any other held copy) aside. Refused
+/// before anything changes when the replacement cannot be done safely.
+fn keep_stray(
+    env: &ChooseEnv,
+    presence: &str,
+    kept: &InventoryItem,
+    managed: &InventoryItem,
+    others: &[&InventoryItem],
+) -> Chosen {
+    let s = &env.status;
+    let stray = unmask(&kept.path, &s.home);
+    let canonical = unmask(&managed.path, &s.home);
+    if !in_client_skill_folder(&stray, &s.home) {
+        return refuse(
+            presence,
+            &kept.id,
+            LocalOutcome::Refused,
+            "This copy is not in a client skills folder, so Scenery will not move it; \
+             nothing was changed.",
+        );
+    }
+    if let Some(why) = replace_refusal(env, &canonical, &stray, &kept.name) {
+        return refuse(presence, &kept.id, LocalOutcome::Refused, why);
+    }
+    // Serialise with the daemon's skill removals and free-mode commands.
+    let db = s.root.as_std_path().join("state.db");
+    let _lock = match scenery_daemon::managed_paths::marker::try_lock_skill_removal(&db) {
+        Ok(Some(l)) => l,
+        _ => return refuse(
+            presence,
+            &kept.id,
+            LocalOutcome::Refused,
+            "Scenery is busy with this Mac's skills. Try again in a moment; nothing was changed.",
+        ),
+    };
+
+    let journal = RestoreJournal::new(s.root.clone());
+    let failed_now = |msg: String| {
+        let mut c = refuse(presence, &kept.id, LocalOutcome::Failed, &msg);
+        c.exit = 1;
+        c
+    };
+    let backup = match back_up_managed(env, &journal, &kept.name, &canonical) {
+        Ok(b) => b,
+        Err(e) => {
+            return failed_now(format!(
+                "Could not back up the synced copy: {}. Nothing was changed.",
+                status::mask_home(&s.home, &format!("{e:#}"))
+            ))
+        }
+    };
+    if let Err(e) = replace_content(&canonical, &stray) {
+        return failed_now(format!(
+            "Could not copy {} into the synced copy: {}. Nothing was lost.",
+            status::mask_home(&s.home, &kept.path),
+            status::mask_home(&s.home, &format!("{e:#}"))
+        ));
+    }
+
+    let mut results = vec![
+        LocalResult::new(
+            &kept.id,
+            LocalOutcome::Kept,
+            format!(
+                "Kept the copy from {}. Scenery now syncs it from {} as a new version.",
+                status::mask_home(&s.home, &kept.path),
+                status::mask_home(&s.home, &managed.path)
+            ),
+        ),
+        LocalResult::new(
+            &managed.id,
+            LocalOutcome::SetAside,
+            format!(
+                "The earlier content of {} was backed up; the skill's history keeps it.",
+                status::mask_home(&s.home, &managed.path)
+            ),
+        ),
+    ];
+    let mut set_aside = vec![status::mask_home(&s.home, backup.as_ref())];
+    // The chosen folder now lives on as the synced copy: set it aside like any
+    // other copy (its record lets Restore return it to its own path).
+    let mut strays: Vec<&InventoryItem> = vec![kept];
+    strays.extend(others.iter().copied());
+    let mut aside_results = Vec::new();
+    let (_, failed) = set_all_aside(env, &journal, &strays, &mut aside_results, &mut set_aside);
+    for r in aside_results {
+        if r.id == kept.id {
+            if r.result == LocalOutcome::Failed {
+                results[0] = r;
+            }
+        } else {
+            results.push(r);
+        }
+    }
+    Chosen {
+        report: ChooseReport {
+            schema: 1,
+            command: "sync_choose",
+            presence: presence.to_string(),
+            results,
+            set_aside,
+        },
+        exit: if failed { 1 } else { 0 },
+        moved: true,
+    }
 }
 
 fn render_text(c: &Chosen) -> String {

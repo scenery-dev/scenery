@@ -1014,6 +1014,17 @@ pub(crate) fn restore_from_journal_in(
                 report.warnings.push(msg.clone());
                 report.failed.push(msg);
             }
+            keep_newer_choices_at(entries, chosen, originals_dir, report);
+            // The managed copy of the skill lives at another path that has no
+            // original of its own to restore (the original was at this path):
+            // the sweep removes it next, so edits of it are saved first.
+            if !has_adopted_entry_at_managed_copy(entries, chosen) {
+                if let Some(kept) =
+                    save_edited_canonical_of_own_skill(entries, chosen, originals_dir, report)
+                {
+                    report.preserved.push(kept);
+                }
+            }
             continue;
         }
 
@@ -1296,6 +1307,79 @@ fn edits_saved(original: &Path, saved: &Path, managed: bool) -> bool {
             (tree_fingerprint(original, skip), tree_fingerprint(saved, skip)),
             (Ok(a), Ok(b)) if a == b
         )
+}
+
+/// A copy the user set aside with `scenery sync choose` at the same path as
+/// `chosen` but newer than it (the original from before Scenery took that
+/// path back): it is not put at the path, so when it differs from what was
+/// restored it is copied to `<report>/edited/<slug>` instead of being left
+/// only in the backups.
+fn keep_newer_choices_at(
+    entries: &[JournalEntry],
+    chosen: &JournalEntry,
+    originals_dir: &Path,
+    report: &mut RestoreReport,
+) {
+    use scenery_core::restore_journal::JournalSource;
+    use scenery_core::safe_copy::tree_fingerprint;
+    let Some(pos) = entries.iter().position(|e| std::ptr::eq(e, chosen)) else {
+        return;
+    };
+    let restored = chosen
+        .backup_path
+        .as_deref()
+        .and_then(|b| tree_fingerprint(Path::new(b), &[]).ok());
+    let slug = chosen.slug.clone().unwrap_or_else(|| "skill".to_string());
+    for e in &entries[pos + 1..] {
+        if e.target_path != chosen.target_path
+            || e.source != JournalSource::Adopted
+            || e.detail.get("reason").and_then(|v| v.as_str()) != Some("sync_choose")
+        {
+            continue;
+        }
+        let Some(b) = e.backup_path.as_deref().map(Path::new) else {
+            continue;
+        };
+        if std::fs::symlink_metadata(b).is_err() {
+            continue;
+        }
+        if tree_fingerprint(b, &[]).ok() == restored {
+            continue;
+        }
+        if let Some(kept) = keep_edited_copy(
+            b,
+            &slug,
+            &chosen.target_path,
+            "a copy you set aside when choosing between copies; the original from before \
+             Scenery is back at its path",
+            originals_dir,
+            report,
+        ) {
+            report.preserved.push(kept);
+        }
+    }
+}
+
+/// Does the auto-managed copy of `adopted`'s skill (at another path) have an
+/// adopted entry of its own? Then its own restore saves its edits.
+fn has_adopted_entry_at_managed_copy(entries: &[JournalEntry], adopted: &JournalEntry) -> bool {
+    use scenery_core::restore_journal::JournalSource;
+    let Some(slug) = adopted.slug.as_deref() else {
+        return true;
+    };
+    let Some(push) = entries.iter().rev().find(|e| {
+        e.source == JournalSource::Managed
+            && e.op == JournalOp::ArtifactPush
+            && e.slug.as_deref() == Some(slug)
+            && e.target_path != adopted.target_path
+    }) else {
+        return true;
+    };
+    entries.iter().any(|e| {
+        e.target_path == push.target_path
+            && e.source == JournalSource::Adopted
+            && e.backup_path.is_some()
+    })
 }
 
 /// Slugs for which `scenery sync choose` set a copy aside (its journal entry
