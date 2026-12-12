@@ -247,3 +247,129 @@ fn purge_while_off_then_turn_on_is_not_live() {
         assert_turn_on_does_nothing(&fx);
     }
 }
+
+// ── Crash injection: the tree is never in a client-readable folder ────────────
+
+fn crash_after_backup(slug: &str, at: &str) -> bool {
+    slug == SLUG && at == "after_backup"
+}
+fn crash_after_delete(slug: &str, at: &str) -> bool {
+    slug == SLUG && at == "after_delete"
+}
+fn crash_after_row_clear(slug: &str, at: &str) -> bool {
+    slug == SLUG && at == "after_row_clear"
+}
+
+struct HookGuard;
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        crate::managed_paths::pusher::set_remove_crash_hook(None);
+    }
+}
+
+/// The user's edit, byte for byte, somewhere recoverable: still parked in the
+/// data folder or in a backup.
+fn assert_content_recoverable(fx: &Fx) {
+    let root = fx.state.root_dir.as_std_path();
+    let mut all = tree(&root.join("restore-backups"));
+    all.extend(
+        tree(&root.join("disabled"))
+            .into_iter()
+            .map(|(k, v)| (format!("disabled/{k}"), v)),
+    );
+    let hit = all
+        .iter()
+        .find(|(k, _)| k.ends_with("mine.txt"))
+        .unwrap_or_else(|| panic!("the user's edit is nowhere: {:?}", all.keys()));
+    assert_eq!(hit.1, b"my own edit");
+}
+
+/// Nothing a client reads: no tree in the shared folder, no link anywhere.
+fn assert_nothing_client_readable(fx: &Fx) {
+    assert!(std::fs::symlink_metadata(fx.home.join(".agents/skills").join(SLUG)).is_err());
+    assert!(std::fs::symlink_metadata(fx.home.join(".claude/skills").join(SLUG)).is_err());
+}
+
+fn crash_run(synced: bool, purge: bool, hook: fn(&str, &str) -> bool) {
+    let fx = turned_off_own(synced);
+    {
+        let conn = Connection::open(&fx.state.db_path).unwrap();
+        if purge {
+            conn.execute("DELETE FROM installed_skills", []).unwrap();
+        } else {
+            conn.execute(
+                "UPDATE installed_skills SET deactivated = 1, current_status = 'deactivated'",
+                [],
+            )
+            .unwrap();
+        }
+    }
+    let _guard = HookGuard;
+    crate::managed_paths::pusher::set_remove_crash_hook(Some(hook));
+    let pusher = ManagedPathsPusher::new(&fx.state);
+    let crashed = pusher.remove_skill_for_revoke(SLUG);
+    crate::managed_paths::pusher::set_remove_crash_hook(None);
+    assert!(crashed.is_err(), "the hook did not fire");
+
+    assert_nothing_client_readable(&fx);
+    assert_content_recoverable(&fx);
+    // Turning it on leaves nothing live.
+    let r = enable_skill_under_runner(&fx.state, &fx.home, ID);
+    assert_ne!(r.result, LocalOutcome::Enabled, "{}", r.message);
+    assert_nothing_client_readable(&fx);
+    assert_content_recoverable(&fx);
+    // The daemon's own pass finishes the removal.
+    let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+    assert!(done <= 1);
+    assert_nothing_client_readable(&fx);
+    assert_content_recoverable(&fx);
+    assert_not_live(&fx);
+}
+
+#[test]
+fn a_crash_during_the_revoke_of_a_turned_off_skill_never_makes_it_live() {
+    for synced in [false, true] {
+        for hook in [
+            crash_after_backup,
+            crash_after_delete,
+            crash_after_row_clear,
+        ] {
+            crash_run(synced, false, hook);
+        }
+    }
+}
+
+#[test]
+fn a_crash_during_the_purge_of_a_turned_off_skill_never_makes_it_live() {
+    for synced in [false, true] {
+        for hook in [
+            crash_after_backup,
+            crash_after_delete,
+            crash_after_row_clear,
+        ] {
+            crash_run(synced, true, hook);
+        }
+    }
+}
+
+/// `scenery skill uninstall` of a turned-off own skill: an ordinary own-skill
+/// uninstall (removed, reported for the backend archive, edits backed up).
+#[test]
+fn user_uninstall_of_a_turned_off_own_skill_is_an_ordinary_own_uninstall() {
+    for synced in [false, true] {
+        let fx = turned_off_own(synced);
+
+        let (removed, own) =
+            crate::managed_paths::own_uninstall::uninstall_projection_detailed(&fx.state, SLUG)
+                .unwrap();
+
+        assert!(removed);
+        let own = own.expect("reported as an own skill for the backend archive");
+        assert!(own.local_edits, "the unuploaded edit is reported");
+        assert_eq!(own.skill_id, REGISTRY_ID);
+        assert_eq!(own.installation_id.as_deref(), Some("inst-1"));
+        assert_nothing_client_readable(&fx);
+        assert_not_live(&fx);
+        assert_edit_recoverable(&fx);
+    }
+}

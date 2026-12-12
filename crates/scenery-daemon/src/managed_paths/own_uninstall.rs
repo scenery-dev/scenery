@@ -60,10 +60,23 @@ pub fn uninstall_projection_detailed(
         .as_ref()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    let prov = {
+    // An own skill the user turned off is parked in the data folder with its
+    // marker row set aside: its provenance and installation come from there,
+    // and the tree to check for edits is the parked one.
+    let (prov, off_install, tree_dir) = {
         let conn =
             rusqlite::Connection::open(&state.db_path).context("own-uninstall: open state DB")?;
-        marker_provenance(&conn, &key)
+        match super::local::turned_off_own(&conn, &slug) {
+            Some(off) => (
+                off.prov,
+                Some(off.installation_id),
+                Some(super::local::parked_dir(
+                    state.root_dir.as_std_path(),
+                    &slug,
+                )),
+            ),
+            None => (marker_provenance(&conn, &key), None, None),
+        }
     };
     if !prov.is_auto_managed() {
         // Not an auto-managed own skill (catalog install, tracked, user
@@ -71,21 +84,24 @@ pub fn uninstall_projection_detailed(
         return Ok((pusher.remove_skill(&slug)?, None));
     }
 
-    let installation_id: Option<String> = rusqlite::Connection::open(&state.db_path)
-        .ok()
-        .and_then(|c| {
-            c.query_row(
-                "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-                [&key],
-                |r| r.get::<_, Option<String>>(0),
-            )
+    let installation_id: Option<String> = off_install.unwrap_or_else(|| {
+        rusqlite::Connection::open(&state.db_path)
             .ok()
-            .flatten()
-        })
-        .filter(|i| !i.is_empty());
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
+                    [&key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .ok()
+                .flatten()
+            })
+            .filter(|i| !i.is_empty())
+    });
     // Decide before anything is deleted; `remove_skill` takes the backup.
-    let local_edits = canonical
+    let local_edits = tree_dir
         .as_deref()
+        .or(canonical.as_deref())
         .is_some_and(|dir| super::pusher::own_tree_has_unuploaded_edits(dir, &prov));
     let removed = pusher.remove_skill(&slug)?;
     finish(state, &slug);

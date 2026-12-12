@@ -307,6 +307,14 @@ pub async fn run_once_with(
     }
     // First sign-in setup (built-in skill, migration) finishes first.
     let _setup_done = super::setup_gate().read().await;
+    // An own skill the user turned off whose install IT removed, with the
+    // teardown cut short: finish it (the server does not resend the event).
+    {
+        let st = Arc::clone(&state);
+        let _ =
+            tokio::task::spawn_blocking(move || super::local::complete_removals_of_turned_off(&st))
+                .await;
+    }
     // Free-mode skills become the user's own private skills (a no-op with no
     // free-mode data). Runs even when nothing new is discovered. With no
     // cached policy yet (first tick after sign-in) it waits for this tick's

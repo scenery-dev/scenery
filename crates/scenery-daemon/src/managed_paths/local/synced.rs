@@ -94,6 +94,16 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
     if !is_real_dir(dir) {
         return Ok(());
     }
+    let backup = back_up_whole_tree(root, slug, dir)?;
+    mark_removed(&conn, row, Some(&backup), None)?;
+    forget_handover(&conn, root, slug);
+    Ok(())
+}
+
+/// Back the whole tree at `dir` up (every file, no exclusions) through the
+/// restore journal and check the copy against it. `Err` means the tree must
+/// not be removed. The caller holds the skill-removal lock.
+pub(crate) fn back_up_whole_tree(root: &Path, slug: &str, dir: &Path) -> Result<PathBuf> {
     let utf8_root = camino::Utf8PathBuf::from_path_buf(root.to_path_buf())
         .map_err(|p| anyhow::anyhow!("non-UTF-8 data dir: {}", p.display()))?;
     let journal = RestoreJournal::new(utf8_root);
@@ -105,14 +115,27 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
         let _ = drop_backup(&journal, &backup);
         anyhow::bail!("the skill changed while it was being backed up");
     }
+    Ok(backup)
+}
+
+/// Turn `row` `removed`, naming `backup` (none: the tree was already gone, so
+/// restore rebuilds it from the manage backups). `manage_record` replaces the
+/// row's own `prev_value` as the record carried along.
+pub(crate) fn mark_removed(
+    conn: &Connection,
+    row: LocalItem,
+    backup: Option<&Path>,
+    manage_record: Option<String>,
+) -> Result<()> {
     let rec = OpRecord {
         schema: 1,
-        removed_backup: Some(backup.to_string_lossy().to_string()),
-        manage_record: row.prev_value.clone(),
+        removed_backup: backup.map(|b| b.to_string_lossy().to_string()),
+        manage_record: manage_record.or_else(|| row.prev_value.clone()),
         ..Default::default()
     };
+    let slug = row.slug.clone();
     local_state::upsert(
-        &conn,
+        conn,
         &LocalItem {
             state: "removed".into(),
             prev_value: Some(serde_json::to_string(&rec)?),
@@ -120,8 +143,7 @@ pub(crate) fn retire_synced(db_path: &Path, root: &Path, slug: &str, dir: &Path)
             ..row
         },
     )?;
-    forget_handover(&conn, root, slug);
-    info!(slug, backup = %backup.display(), "free mode: handed-over skill backed up before removal");
+    info!(slug, "free mode: handed-over skill recorded as removed");
     Ok(())
 }
 

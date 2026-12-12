@@ -163,6 +163,29 @@ impl std::error::Error for FreeModeBusy {}
 #[cfg(test)]
 static BEFORE_WRITE_HOOK: std::sync::Mutex<Option<fn(&Path)>> = std::sync::Mutex::new(None);
 
+/// Tests only: pretend the process died at a named point of
+/// `remove_skill_inner` (`after_backup`, `after_delete`, `after_row_clear`):
+/// the hook (given the slug and the point) returns `true` to stop there with an error, undoing nothing.
+#[cfg(test)]
+static REMOVE_CRASH: std::sync::Mutex<Option<fn(&str, &str) -> bool>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
+    *REMOVE_CRASH.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+}
+
+fn crash_point(_slug: &str, _name: &str) -> Result<()> {
+    #[cfg(test)]
+    if REMOVE_CRASH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|h| h(_slug, _name))
+    {
+        anyhow::bail!("simulated crash at {_name}");
+    }
+    Ok(())
+}
+
 /// Tests only: run `hook` with the state DB path right before a push writes
 /// into the tree.
 #[cfg(test)]
@@ -911,28 +934,29 @@ impl ManagedPathsPusher {
         // Before the lock and before any link is touched. An own skill the
         // user turned off here is not free mode's: IT's removal must reach it.
         let own_off = Connection::open(&self.db_path)
-            .map(|c| super::local::is_turned_off_own(&c, slug))
-            .unwrap_or(false);
-        if !own_off {
+            .ok()
+            .and_then(|c| super::local::turned_off_own(&c, slug));
+        if own_off.is_none() {
             self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
         }
         // Held to the end: drift must not see the directory gone while the
         // row is still present (it would report a false "deleted").
         let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;
-        if own_off {
-            // Bring the turned-off tree back as a live own skill without
-            // links; the removal below then treats it like any other.
-            let conn = Connection::open(&self.db_path)
-                .context("pusher: failed to open state DB to release a turned-off skill")?;
-            super::local::release_for_removal(&conn, self.root_dir.as_std_path(), slug)
-                .context("pusher: could not release the turned-off skill for removal")?;
-        }
         let mut removed = false;
         let mut backup_failure: Option<String> = None;
 
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
         let path_key = skill_dir.to_string_lossy().to_string();
+        // Where the tree to remove is. A skill the user turned off is parked
+        // in the data folder, outside every client folder, and is removed
+        // THERE (never moved back into `~/.agents/skills`, which Codex and
+        // Cursor read): the same steps, another source path.
+        let tree_dir = match &own_off {
+            Some(_) => super::local::parked_dir(self.root_dir.as_std_path(), slug),
+            None => skill_dir.clone(),
+        };
+        let mut synced_backup: Option<PathBuf> = None;
 
         // Drop Claude Code's link before removing the canonical directory, so
         // a crash between the two leaves a dangling link rather than a live
@@ -960,9 +984,9 @@ impl ManagedPathsPusher {
         }
 
         // Remove the canonical directory.
-        if skill_dir.exists() {
+        if tree_dir.exists() || tree_dir.is_symlink() {
             // Defense-in-depth: never delete Anthropic-native content.
-            ownership::ensure_not_native(&skill_dir)?;
+            ownership::ensure_not_native(&tree_dir)?;
             // Same ownership rule as push_skill's guard and `links::unlink_dir`:
             // a real directory here is removed only when our own DB row sits
             // at this exact path (a retry after a crash may find the marker
@@ -971,7 +995,7 @@ impl ManagedPathsPusher {
             // would still be destroyed here. A legacy row or no row: refuse
             // rather than delete; the caller already treats `remove_skill`
             // failures as non-fatal (warn-and-continue).
-            if !skill_dir.is_symlink() && !self.owns_path(&skill_dir) {
+            if own_off.is_none() && !skill_dir.is_symlink() && !self.owns_path(&skill_dir) {
                 // User content that is not ours is not something a teardown
                 // is supposed to remove, so this is not a failure: leave it
                 // and report what we did remove.
@@ -985,27 +1009,56 @@ impl ManagedPathsPusher {
                     backup_failure,
                 });
             }
-            if !skill_dir.is_symlink() {
-                // A free-mode skill handed over to sync holds files no upload
-                // carries (`.git`, `node_modules`, secret-named and noise
-                // files) and that the baseline does not see: back the whole
-                // tree up and hand it back to free mode's record first. If
-                // that fails the tree stays (the links are already gone).
-                super::local::retire_synced(
-                    self.db_path.as_std_path(),
-                    self.root_dir.as_std_path(),
-                    slug,
-                    &skill_dir,
-                )
-                .with_context(|| {
-                    format!(
-                        "pusher: refusing to remove {}: the user's own skill could not be backed up",
-                        skill_dir.display()
-                    )
-                })?;
-                // The user's OWN skill may hold edits nothing else has: back
-                // them up first, and refuse to delete if that fails.
-                if let Err(e) = self.back_up_own_skill_before_removal(slug, &skill_dir, &path_key) {
+            if own_off.is_some() && tree_dir.is_symlink() {
+                anyhow::bail!(
+                    "pusher: refusing to remove {}: the parked copy is a link",
+                    tree_dir.display()
+                );
+            }
+            if !tree_dir.is_symlink() {
+                // A whole-tree backup of a handed-over skill must succeed
+                // (the tree stays otherwise, even for a revoke); a failed
+                // edit backup of an auto-managed own skill does not stop a
+                // revoke (kill switch), only a user uninstall.
+                let whole_tree = |r: Result<()>| {
+                    r.with_context(|| {
+                        format!(
+                            "pusher: refusing to remove {}: the user's own skill could not be backed up",
+                            tree_dir.display()
+                        )
+                    })
+                };
+                let edit_backup = match &own_off {
+                    Some(off) if off.from_synced => {
+                        whole_tree(
+                            super::local::back_up_whole_tree(
+                                self.root_dir.as_std_path(),
+                                slug,
+                                &tree_dir,
+                            )
+                            .map(|b| synced_backup = Some(b)),
+                        )?;
+                        Ok(())
+                    }
+                    Some(off) => self.back_up_own_skill_before_removal(
+                        slug,
+                        &tree_dir,
+                        &path_key,
+                        Some(&off.prov),
+                    ),
+                    None => {
+                        whole_tree(super::local::retire_synced(
+                            self.db_path.as_std_path(),
+                            self.root_dir.as_std_path(),
+                            slug,
+                            &skill_dir,
+                        ))?;
+                        // The user's OWN skill may hold edits nothing else
+                        // has: back them up first.
+                        self.back_up_own_skill_before_removal(slug, &skill_dir, &path_key, None)
+                    }
+                };
+                if let Err(e) = edit_backup {
                     if !revoke {
                         return Err(e);
                     }
@@ -1018,18 +1071,17 @@ impl ManagedPathsPusher {
                     backup_failure = Some(msg);
                 }
             }
-            if skill_dir.is_symlink() {
-                fs::remove_file(&skill_dir)
+            crash_point(slug, "after_backup")?;
+            if tree_dir.is_symlink() {
+                fs::remove_file(&tree_dir)
             } else {
-                fs::remove_dir_all(&skill_dir)
+                fs::remove_dir_all(&tree_dir)
             }
             .with_context(|| {
-                format!(
-                    "pusher: failed to remove skill dir: {}",
-                    skill_dir.display()
-                )
+                format!("pusher: failed to remove skill dir: {}", tree_dir.display())
             })?;
             removed = true;
+            crash_point(slug, "after_delete")?;
             info!(slug, "pusher: skill removed from ~/.agents/skills/");
         } else {
             debug!(
@@ -1038,7 +1090,21 @@ impl ManagedPathsPusher {
             );
         }
 
-        // Only now that nothing of ours is left on disk, drop the row.
+        // Only now that nothing of ours is left on disk, close the record of a
+        // turned-off skill and drop the marker row.
+        if let Some(off) = own_off {
+            let conn = Connection::open(&self.db_path)
+                .context("pusher: failed to open state DB to close a turned-off skill")?;
+            super::local::finish_removal(
+                &conn,
+                self.root_dir.as_std_path(),
+                off,
+                synced_backup.as_deref(),
+            )
+            .context("pusher: could not close the record of a turned-off skill")?;
+            removed = true;
+        }
+        crash_point(slug, "after_row_clear")?;
         removed |= self
             .delete_db_marker(&path_key)
             .context("pusher: failed to delete managed_path_markers for skill")?;
@@ -1060,11 +1126,15 @@ impl ManagedPathsPusher {
         slug: &str,
         skill_dir: &Path,
         path_key: &str,
+        prov_override: Option<&Provenance>,
     ) -> Result<()> {
-        let prov = {
-            let conn = Connection::open(&self.db_path)
-                .context("pusher: failed to open state DB for provenance")?;
-            marker_provenance(&conn, path_key)
+        let prov = match prov_override {
+            Some(p) => p.clone(),
+            None => {
+                let conn = Connection::open(&self.db_path)
+                    .context("pusher: failed to open state DB for provenance")?;
+                marker_provenance(&conn, path_key)
+            }
         };
         if !prov.is_auto_managed() {
             return Ok(());

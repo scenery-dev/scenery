@@ -21,11 +21,16 @@
 //!
 //! # IT removal while off
 //!
-//! `pusher::remove_skill_inner` (revoke, archive, purge, user uninstall)
-//! calls [`release_for_removal`] for such a skill: the tree comes back to
-//! `~/.agents/skills/<slug>` with its marker (and `synced` row) but no links,
-//! and the ordinary removal then backs it up and deletes it. Turn on also
-//! checks `installed_skills` (deactivated, not active or missing = refused).
+//! `pusher::remove_skill_inner` (revoke, archive, purge, user uninstall) runs
+//! its ordinary steps on the tree where it is PARKED (`<data>/disabled/<slug>`),
+//! with the marker's provenance from the saved snapshot: edit backup (or the
+//! whole-tree backup of a handed-over skill), delete, then [`finish_removal`]
+//! closes the row. The tree is never moved back into `~/.agents/skills`
+//! (Codex and Cursor read it directly), so a crash leaves it parked with its
+//! row or backed up and gone. The discoveries tick calls
+//! [`complete_removals_of_turned_off`] for any such skill whose install is
+//! deactivated or missing (no event is resent), and turn on refuses it
+//! (`installed_skills` deactivated, not active or missing).
 //!
 //! # Turn off
 //!
@@ -184,54 +189,97 @@ pub fn is_turned_off_own(conn: &Connection, slug: &str) -> bool {
     own_off_record(conn, slug).is_some()
 }
 
-/// An IT removal (revoke, archive, purge) of an own skill that is turned off:
-/// put it back where the removal routine expects a live own skill (tree at
-/// `~/.agents/skills/<slug>`, its marker row, and for a handed-over skill its
-/// `synced` row), with NO client link, so the existing removal (edit backup,
-/// journal, `retire_synced`, delete) runs on it unchanged. The caller holds
-/// the command lock. Idempotent: a retry after a crash finds the tree already
-/// back. `Ok(false)` when this is not such a skill.
-pub fn release_for_removal(conn: &Connection, root: &Path, slug: &str) -> anyhow::Result<bool> {
-    let Some((row, rec, own)) = own_off_record(conn, slug) else {
-        return Ok(false);
-    };
-    anyhow::ensure!(
-        scenery_core::safe_path::validate_single_component("skill name", slug).is_ok(),
-        "not a plain skill name"
-    );
-    let home = dirs::home_dir().context("no home directory")?;
-    let canonical = super::paths::canonical_path(&home, slug);
-    let disabled = root.join("disabled").join(slug);
-    if is_real_dir(&disabled) {
-        anyhow::ensure!(
-            !exists_no_follow(&canonical),
-            "something else is at {}; the turned-off copy was left where it is",
-            canonical.display()
-        );
-        if let Some(parent) = canonical.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        move_dir(&super::Hooks::real(), &disabled, &canonical)?;
-    }
-    if let Some(snap) = &own.marker {
-        if is_real_dir(&canonical) {
-            restore_marker_row(conn, &canonical, slug, snap)?;
-        }
-    }
-    if own.from == FROM_SYNCED {
-        local_state::upsert(
-            conn,
-            &local_state::LocalItem {
-                state: STATE_SYNCED.into(),
-                prev_value: rec.manage_record.clone(),
-                changed_at: scenery_core::timefmt::now_rfc3339(),
-                ..row
-            },
-        )?;
+/// What the removal routine needs about an own skill the user turned off:
+/// where its tree is parked, what its marker said, and how to close its row.
+pub struct OwnOff {
+    /// The marker row's provenance as it was before turn off (baseline for the
+    /// "unuploaded edits" backup test, registry ids).
+    pub prov: Provenance,
+    /// The marker row's installation id.
+    pub installation_id: Option<String>,
+    /// Handed over from free mode (the row ends `removed`, whole tree backed up).
+    pub from_synced: bool,
+    row: local_state::LocalItem,
+    manage_record: Option<String>,
+}
+
+/// `Some` when `slug` is an own skill the user turned off here; genuine
+/// free-mode rows (and the check's own turn off) give `None`. Read-only.
+pub fn turned_off_own(conn: &Connection, slug: &str) -> Option<OwnOff> {
+    let (row, rec, own) = own_off_record(conn, slug)?;
+    let m = own.marker.clone().unwrap_or_default();
+    Some(OwnOff {
+        prov: Provenance {
+            origin: m.origin,
+            skill_id: m.skill_id,
+            skill_uuid: m.skill_uuid,
+            tree_hash: m.tree_hash,
+            hash_version: m.hash_version,
+        },
+        installation_id: m.installation_id,
+        from_synced: own.from == FROM_SYNCED,
+        manage_record: rec.manage_record.clone(),
+        row,
+    })
+}
+
+/// Where the turned-off tree of `slug` is parked (outside every client folder).
+pub fn parked_dir(root: &Path, slug: &str) -> std::path::PathBuf {
+    root.join("disabled").join(slug)
+}
+
+/// The last step of an IT or user removal of a turned-off own skill, after the
+/// parked tree is backed up and deleted: close the row. A handed-over skill's
+/// row becomes `removed` (naming `backup`, or none if the tree was already
+/// gone: restore then rebuilds it from the manage backups); an auto-managed
+/// skill had no row, so it is deleted. The caller holds the removal lock.
+pub fn finish_removal(
+    conn: &Connection,
+    root: &Path,
+    off: OwnOff,
+    backup: Option<&Path>,
+) -> anyhow::Result<()> {
+    if off.from_synced {
+        let slug = off.row.slug.clone();
+        super::synced::mark_removed(conn, off.row, backup, off.manage_record)?;
+        super::handover::forget_handover(conn, root, &slug);
+        Ok(())
     } else {
-        local_state::delete(conn, &row.id)?;
+        local_state::delete(conn, &off.row.id)
     }
-    Ok(true)
+}
+
+/// The daemon's discoveries tick calls this: finish the removal of every
+/// turned-off own skill whose install IT removed (deactivated, not active or
+/// missing) but whose teardown did not complete (a crash, or an error that
+/// only gets logged; the server does not resend the event). It goes through
+/// the same routine as the revoke (`remove_skill_for_revoke`). Returns how
+/// many it completed.
+pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) -> usize {
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return 0;
+    };
+    let due: Vec<String> = local_state::list(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.kind == "skill" && r.state == "disabled")
+        .filter_map(|r| {
+            let (_, _, own) = own_off_record(&conn, &r.slug)?;
+            (!still_installed(&conn, &r.slug, &own)).then_some(r.slug)
+        })
+        .collect();
+    drop(conn);
+    let pusher = super::super::pusher::ManagedPathsPusher::new(state);
+    let mut done = 0;
+    for slug in due {
+        match pusher.remove_skill_for_revoke(&slug) {
+            Ok(_) => done += 1,
+            Err(e) => {
+                tracing::warn!(slug, error = %e, "turned-off own skill: removal not finished; will retry")
+            }
+        }
+    }
+    done
 }
 
 /// Does the registry still stand behind this skill on this Mac? False when

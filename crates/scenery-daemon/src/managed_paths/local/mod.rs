@@ -77,7 +77,11 @@ mod market_install;
 mod market_plugin;
 mod ops;
 mod own_toggle;
-pub use own_toggle::{is_turned_off_own, release_for_removal};
+pub use own_toggle::{
+    complete_removals_of_turned_off, finish_removal, is_turned_off_own, parked_dir, turned_off_own,
+    OwnOff,
+};
+pub(crate) use synced::back_up_whole_tree;
 mod paths;
 mod plugins;
 mod record;
