@@ -62,7 +62,8 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// An own skill the user has edited (so the removal must back it up), turned
 /// off by the user. `synced`: handed over from free mode.
-fn turned_off_own(synced: bool) -> Fx {
+/// An own skill that is live (not turned off yet).
+fn live_own(synced: bool) -> Fx {
     let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -144,6 +145,11 @@ fn turned_off_own(synced: bool) -> Fx {
         _lock: lock,
         prev_home,
     };
+    fx
+}
+
+fn turned_off_own(synced: bool) -> Fx {
+    let fx = live_own(synced);
     let r = disable_own_skill(&fx.state, &fx.home, ID);
     assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
     fx
@@ -371,5 +377,226 @@ fn user_uninstall_of_a_turned_off_own_skill_is_an_ordinary_own_uninstall() {
         assert_nothing_client_readable(&fx);
         assert_not_live(&fx);
         assert_edit_recoverable(&fx);
+    }
+}
+
+// ── Interleaving with a turn on / turn off that holds the lock first ──────────
+
+static PAUSE_ACTION: std::sync::Mutex<Option<(AppState, bool)>> = std::sync::Mutex::new(None);
+
+/// Runs at the removal's `before_lock` point: with `true` the user turns the
+/// skill ON (and IT has deactivated it by now), with `false` OFF.
+fn pause_hook(slug: &str, at: &str) {
+    if slug != SLUG || at != "before_lock" {
+        return;
+    }
+    let Some((state, turn_on)) = PAUSE_ACTION.lock().unwrap().take() else {
+        return;
+    };
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    if turn_on {
+        let r = enable_skill_under_runner(&state, &home, ID);
+        assert_eq!(r.result, LocalOutcome::Enabled, "{}", r.message);
+    } else {
+        let r = disable_own_skill(&state, &home, ID);
+        assert_eq!(r.result, LocalOutcome::Disabled, "{}", r.message);
+    }
+    Connection::open(&state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET deactivated = 1, current_status = 'deactivated'",
+            [],
+        )
+        .unwrap();
+}
+
+struct PauseGuard;
+impl Drop for PauseGuard {
+    fn drop(&mut self) {
+        crate::managed_paths::pusher::set_remove_pause_hook(None);
+        *PAUSE_ACTION.lock().unwrap() = None;
+    }
+}
+
+/// `turn_on`: start turned off and let the user turn it on between the
+/// removal's entry and its lock; else start live and let them turn it off.
+fn interleaved(synced: bool, turn_on: bool) -> Fx {
+    let fx = if turn_on {
+        turned_off_own(synced)
+    } else {
+        live_own(synced)
+    };
+    if !turn_on {
+        // IT deactivated it before the removal began (the user turns it off
+        // meanwhile); `disable` does not look at the install.
+        Connection::open(&fx.state.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE installed_skills SET deactivated = 1, current_status = 'deactivated'",
+                [],
+            )
+            .unwrap();
+    }
+    *PAUSE_ACTION.lock().unwrap() = Some((fx.state.clone(), turn_on));
+    crate::managed_paths::pusher::set_remove_pause_hook(Some(pause_hook));
+    fx
+}
+
+#[test]
+fn a_turn_on_that_wins_the_lock_never_leaves_a_revoked_skill_live() {
+    for synced in [false, true] {
+        let fx = interleaved(synced, true);
+        let _g = PauseGuard;
+        let pusher = ManagedPathsPusher::new(&fx.state);
+
+        pusher.remove_skill_for_revoke(SLUG).unwrap();
+
+        assert!(
+            PAUSE_ACTION.lock().unwrap().is_none(),
+            "the hook did not run"
+        );
+        assert_not_live(&fx);
+        assert_nothing_client_readable(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}
+
+#[test]
+fn a_turn_off_that_wins_the_lock_has_its_parked_tree_removed() {
+    for synced in [false, true] {
+        let fx = interleaved(synced, false);
+        let _g = PauseGuard;
+        let pusher = ManagedPathsPusher::new(&fx.state);
+
+        pusher.remove_skill_for_revoke(SLUG).unwrap();
+
+        assert!(
+            PAUSE_ACTION.lock().unwrap().is_none(),
+            "the hook did not run"
+        );
+        assert_not_live(&fx);
+        assert_nothing_client_readable(&fx);
+        assert_edit_recoverable(&fx);
+        assert_turn_on_does_nothing(&fx);
+    }
+}
+
+#[test]
+fn the_same_two_interleavings_for_a_user_uninstall() {
+    for synced in [false, true] {
+        for turn_on in [true, false] {
+            let fx = interleaved(synced, turn_on);
+            let _g = PauseGuard;
+
+            let (removed, own) =
+                crate::managed_paths::own_uninstall::uninstall_projection_detailed(&fx.state, SLUG)
+                    .unwrap();
+
+            assert!(removed);
+            let own = own.expect("reported as an own skill");
+            assert!(own.local_edits);
+            assert_eq!(own.installation_id.as_deref(), Some("inst-1"));
+            assert_not_live(&fx);
+            assert_nothing_client_readable(&fx);
+            assert_edit_recoverable(&fx);
+        }
+    }
+}
+
+// ── The daemon's own pass ─────────────────────────────────────────────────────
+
+fn deactivate(fx: &Fx) {
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET deactivated = 1, current_status = 'deactivated'",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_pass_does_nothing_when_the_install_cannot_be_read() {
+    let fx = turned_off_own(false);
+    deactivate(&fx);
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute("DROP TABLE skill_local_names", [])
+        .unwrap();
+    let before = tree(fx.state.root_dir.as_std_path().join("disabled").as_path());
+
+    let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+    assert_eq!(done, 0);
+    assert_eq!(
+        tree(fx.state.root_dir.as_std_path().join("disabled").as_path()),
+        before
+    );
+    assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+    assert_nothing_client_readable(&fx);
+}
+
+#[test]
+fn the_pass_keeps_the_parked_tree_when_its_backup_fails() {
+    let fx = turned_off_own(false);
+    deactivate(&fx);
+    // A file where the backup folder goes: no backup can be made.
+    std::fs::write(fx.state.root_dir.as_std_path().join("restore-backups"), "x").unwrap();
+    let before = tree(fx.state.root_dir.as_std_path().join("disabled").as_path());
+
+    let done = crate::managed_paths::local::complete_removals_of_turned_off(&fx.state);
+
+    assert_eq!(done, 0);
+    assert_eq!(
+        tree(fx.state.root_dir.as_std_path().join("disabled").as_path()),
+        before
+    );
+    assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
+    assert_nothing_client_readable(&fx);
+    assert_turn_on_does_nothing_but_keep(&fx);
+}
+
+fn assert_turn_on_does_nothing_but_keep(fx: &Fx) {
+    let r = enable_skill_under_runner(&fx.state, &fx.home, ID);
+    assert_ne!(r.result, LocalOutcome::Enabled, "{}", r.message);
+    assert_nothing_client_readable(fx);
+    assert_eq!(row_state(fx).as_deref(), Some("disabled"));
+}
+
+// ── A turned-off skill with no saved marker ───────────────────────────────────
+
+/// Drop the saved marker snapshot from the row's record by hand.
+fn forget_marker_snapshot(fx: &Fx) {
+    let conn = Connection::open(&fx.state.db_path).unwrap();
+    let mut row = local_state::get(&conn, ID).unwrap().unwrap();
+    let mut v: serde_json::Value =
+        serde_json::from_str(row.prev_value.as_deref().unwrap()).unwrap();
+    v["own"].as_object_mut().unwrap().remove("marker");
+    row.prev_value = Some(v.to_string());
+    local_state::upsert(&conn, &row).unwrap();
+}
+
+#[test]
+fn revoke_and_uninstall_of_a_turned_off_skill_without_a_marker_snapshot() {
+    for synced in [false, true] {
+        for uninstall in [false, true] {
+            let fx = turned_off_own(synced);
+            forget_marker_snapshot(&fx);
+            deactivate(&fx);
+            if uninstall {
+                crate::managed_paths::own_uninstall::uninstall_projection_detailed(&fx.state, SLUG)
+                    .unwrap();
+            } else {
+                ManagedPathsPusher::new(&fx.state)
+                    .remove_skill_for_revoke(SLUG)
+                    .unwrap();
+            }
+            assert_not_live(&fx);
+            assert_nothing_client_readable(&fx);
+            // No baseline counts as edited: the whole tree is backed up.
+            assert_edit_recoverable(&fx);
+            assert_turn_on_does_nothing(&fx);
+        }
     }
 }

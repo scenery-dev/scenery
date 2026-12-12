@@ -174,6 +174,26 @@ pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
     *REMOVE_CRASH.lock().unwrap_or_else(|e| e.into_inner()) = hook;
 }
 
+/// Tests only: run code at a named point (`before_lock`) of
+/// `remove_skill_inner`, to interleave another command deterministically.
+#[cfg(test)]
+static REMOVE_PAUSE: std::sync::Mutex<Option<fn(&str, &str)>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_remove_pause_hook(hook: Option<fn(&str, &str)>) {
+    *REMOVE_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+}
+
+fn pause_point(_slug: &str, _name: &str) {
+    #[cfg(test)]
+    {
+        let hook = *REMOVE_PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = hook {
+            h(_slug, _name);
+        }
+    }
+}
+
 fn crash_point(_slug: &str, _name: &str) -> Result<()> {
     #[cfg(test)]
     if REMOVE_CRASH
@@ -229,6 +249,20 @@ pub struct RemoveOutcome {
     pub removed: bool,
     /// Revoke only: the safety backup failed and the skill was removed anyway.
     pub backup_failure: Option<String>,
+    /// The own auto-managed skill this teardown removed (or tried to), read
+    /// under the removal lock before anything was deleted. `None` for any
+    /// other skill.
+    pub own: Option<OwnRemoved>,
+}
+
+/// What a teardown found out about an own skill under the removal lock.
+#[derive(Debug, Clone)]
+pub struct OwnRemoved {
+    pub prov: Provenance,
+    /// The marker row's installation id (empty counts as none).
+    pub installation_id: Option<String>,
+    /// The tree held edits that were not uploaded.
+    pub local_edits: bool,
 }
 
 impl ManagedPathsPusher {
@@ -914,6 +948,13 @@ impl ManagedPathsPusher {
         self.remove_skill_inner(slug, false).map(|o| o.removed)
     }
 
+    /// [`remove_skill`](Self::remove_skill) (user uninstall: fails closed on a
+    /// failed edit backup), also reporting the own skill it removed, as read
+    /// under the removal lock.
+    pub fn remove_skill_outcome(&self, slug: &str) -> Result<RemoveOutcome> {
+        self.remove_skill_inner(slug, false)
+    }
+
     /// [`remove_skill`](Self::remove_skill) for a revoke or any IT-driven
     /// removal: the kill switch wins over the safety backup. If the backup of
     /// a folder that may hold edits fails, the skill is removed anyway, the
@@ -931,17 +972,22 @@ impl ManagedPathsPusher {
         }
         scenery_core::safe_path::validate_single_component("skill slug", slug)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        // Before the lock and before any link is touched. An own skill the
-        // user turned off here is not free mode's: IT's removal must reach it.
-        let own_off = Connection::open(&self.db_path)
-            .ok()
-            .and_then(|c| super::local::turned_off_own(&c, slug));
+        pause_point(slug, "before_lock");
+        // Held to the end: drift must not see the directory gone while the
+        // row is still present (it would report a false "deleted"), and a
+        // turn off or turn on of this skill cannot interleave.
+        let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;
+        // Everything that depends on the turned-off state is read HERE, under
+        // the lock, and nothing read before it is used. An own skill the user
+        // turned off here is not free mode's: IT's removal must reach it.
+        let own_off = {
+            let conn = Connection::open(&self.db_path)
+                .context("pusher: failed to open state DB to read a skill's record")?;
+            super::local::turned_off_own(&conn, slug)
+        };
         if own_off.is_none() {
             self.refuse_free_mode(slug, &resolve_skills_dir()?.join(slug))?;
         }
-        // Held to the end: drift must not see the directory gone while the
-        // row is still present (it would report a false "deleted").
-        let _removal_lock = super::marker::lock_skill_removal(self.db_path.as_std_path())?;
         let mut removed = false;
         let mut backup_failure: Option<String> = None;
 
@@ -957,6 +1003,30 @@ impl ManagedPathsPusher {
             None => skill_dir.clone(),
         };
         let mut synced_backup: Option<PathBuf> = None;
+        // What an own-skill uninstall reports, taken before anything changes.
+        let own_info = {
+            let (prov, installation_id) = match &own_off {
+                Some(off) => (off.prov.clone(), off.installation_id.clone()),
+                None => match Connection::open(&self.db_path) {
+                    Ok(c) => (
+                        marker_provenance(&c, &path_key),
+                        c.query_row(
+                            "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
+                            [&path_key],
+                            |r| r.get::<_, Option<String>>(0),
+                        )
+                        .ok()
+                        .flatten(),
+                    ),
+                    Err(_) => (Provenance::default(), None),
+                },
+            };
+            prov.is_auto_managed().then(|| OwnRemoved {
+                local_edits: tree_dir.is_dir() && own_tree_has_unuploaded_edits(&tree_dir, &prov),
+                installation_id: installation_id.filter(|i| !i.is_empty()),
+                prov,
+            })
+        };
 
         // Drop Claude Code's link before removing the canonical directory, so
         // a crash between the two leaves a dangling link rather than a live
@@ -984,7 +1054,7 @@ impl ManagedPathsPusher {
         }
 
         // Remove the canonical directory.
-        if tree_dir.exists() || tree_dir.is_symlink() {
+        if tree_dir.exists() || (own_off.is_some() && tree_dir.is_symlink()) {
             // Defense-in-depth: never delete Anthropic-native content.
             ownership::ensure_not_native(&tree_dir)?;
             // Same ownership rule as push_skill's guard and `links::unlink_dir`:
@@ -1007,6 +1077,7 @@ impl ManagedPathsPusher {
                 return Ok(RemoveOutcome {
                     removed,
                     backup_failure,
+                    own: None,
                 });
             }
             if own_off.is_some() && tree_dir.is_symlink() {
@@ -1112,6 +1183,7 @@ impl ManagedPathsPusher {
         Ok(RemoveOutcome {
             removed,
             backup_failure,
+            own: own_info,
         })
     }
 

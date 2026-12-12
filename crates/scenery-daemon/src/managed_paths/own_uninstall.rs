@@ -30,8 +30,8 @@
 //!   marker: this never touches their files, links or tracking row; the report
 //!   says nothing was removed.
 
-use super::{marker::marker_provenance, pusher::ManagedPathsPusher};
-use anyhow::{Context, Result};
+use super::pusher::ManagedPathsPusher;
+use anyhow::Result;
 use scenery_core::{
     installer::OwnSkillUninstall,
     restore_journal::{JournalOp, JournalSource, RestoreJournal},
@@ -55,69 +55,36 @@ pub fn uninstall_projection_detailed(
     scenery_core::safe_path::validate_single_component("skill slug", &slug)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let pusher = ManagedPathsPusher::new(state);
-    let canonical = super::paths::agents_skills_dir().map(|d| d.join(&slug));
-    let key = canonical
-        .as_ref()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    // An own skill the user turned off is parked in the data folder with its
-    // marker row set aside: its provenance and installation come from there,
-    // and the tree to check for edits is the parked one.
-    let (prov, off_install, tree_dir) = {
-        let conn =
-            rusqlite::Connection::open(&state.db_path).context("own-uninstall: open state DB")?;
-        match super::local::turned_off_own(&conn, &slug) {
-            Some(off) => (
-                off.prov,
-                Some(off.installation_id),
-                Some(super::local::parked_dir(
-                    state.root_dir.as_std_path(),
-                    &slug,
-                )),
-            ),
-            None => (marker_provenance(&conn, &key), None, None),
-        }
-    };
-    if !prov.is_auto_managed() {
+    // Everything about the skill (is it an auto-managed own skill, its
+    // provenance and installation, whether it holds unuploaded edits, whether
+    // the user turned it off and its tree is parked) is read by the removal
+    // itself under the removal lock, right before it deletes anything, and
+    // the backup (`removed-own`) is taken there. Nothing is read here first.
+    let out = pusher.remove_skill_outcome(&slug)?;
+    let Some(own) = out.own else {
         // Not an auto-managed own skill (catalog install, tracked, user
         // content): the ordinary teardown, which leaves anything not ours.
-        return Ok((pusher.remove_skill(&slug)?, None));
-    }
-
-    let installation_id: Option<String> = off_install.unwrap_or_else(|| {
-        rusqlite::Connection::open(&state.db_path)
-            .ok()
-            .and_then(|c| {
-                c.query_row(
-                    "SELECT installation_id FROM managed_path_markers WHERE path = ?1",
-                    [&key],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .ok()
-                .flatten()
-            })
-            .filter(|i| !i.is_empty())
-    });
-    // Decide before anything is deleted; `remove_skill` takes the backup.
-    let local_edits = tree_dir
-        .as_deref()
-        .or(canonical.as_deref())
-        .is_some_and(|dir| super::pusher::own_tree_has_unuploaded_edits(dir, &prov));
-    let removed = pusher.remove_skill(&slug)?;
+        return Ok((out.removed, None));
+    };
     finish(state, &slug);
-    info!(slug, local_edits, "own-uninstall: own skill removed");
-    let skill_id = prov
+    info!(
+        slug,
+        local_edits = own.local_edits,
+        "own-uninstall: own skill removed"
+    );
+    let skill_id = own
+        .prov
         .skill_id
         .clone()
-        .or_else(|| prov.skill_uuid.clone())
+        .or_else(|| own.prov.skill_uuid.clone())
         .unwrap_or_else(|| id.to_string());
     Ok((
-        removed,
+        out.removed,
         Some(OwnSkillUninstall {
             skill_id,
-            local_edits,
+            local_edits: own.local_edits,
             local_slug: slug,
-            installation_id,
+            installation_id: own.installation_id,
         }),
     ))
 }

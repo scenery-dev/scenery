@@ -210,7 +210,11 @@ pub fn turned_off_own(conn: &Connection, slug: &str) -> Option<OwnOff> {
     let m = own.marker.clone().unwrap_or_default();
     Some(OwnOff {
         prov: Provenance {
-            origin: m.origin,
+            // No saved marker: still an own skill (that is how it was found),
+            // with an unknown baseline, which counts as edited (backed up).
+            origin: m
+                .origin
+                .or_else(|| Some(super::super::marker::ORIGIN_AUTO_MANAGED.to_string())),
             skill_id: m.skill_id,
             skill_uuid: m.skill_uuid,
             tree_hash: m.tree_hash,
@@ -249,62 +253,94 @@ pub fn finish_removal(
     }
 }
 
+/// Slugs whose unfinished removal was already warned about (once per run).
+fn warn_once(slug: &str, what: &str, e: &dyn std::fmt::Display) {
+    static WARNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    let mut g = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if g.get_or_insert_with(Default::default)
+        .insert(slug.to_string())
+    {
+        tracing::warn!(slug, error = %e, "{what}");
+    }
+}
+
 /// The daemon's discoveries tick calls this: finish the removal of every
 /// turned-off own skill whose install IT removed (deactivated, not active or
 /// missing) but whose teardown did not complete (a crash, or an error that
-/// only gets logged; the server does not resend the event). It goes through
-/// the same routine as the revoke (`remove_skill_for_revoke`). Returns how
-/// many it completed.
+/// only gets logged; the server does not resend the event). It acts on the
+/// daemon's own initiative, so it uses the USER-removal safety, not the
+/// kill switch: only a database query that answers "no active install" counts
+/// (a read error skips the skill), and if the backup of the parked tree fails
+/// nothing is deleted: the tree stays parked, `enable` keeps refusing, and a
+/// warning is logged once. Returns how many it completed.
 pub fn complete_removals_of_turned_off(state: &scenery_core::state::AppState) -> usize {
     let Ok(conn) = Connection::open(&state.db_path) else {
         return 0;
     };
-    let due: Vec<String> = local_state::list(&conn)
+    let rows: Vec<_> = local_state::list(&conn)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.kind == "skill" && r.state == "disabled")
-        .filter_map(|r| {
-            let (_, _, own) = own_off_record(&conn, &r.slug)?;
-            (!still_installed(&conn, &r.slug, &own)).then_some(r.slug)
-        })
         .collect();
+    let mut due: Vec<String> = Vec::new();
+    for r in rows {
+        let Some((_, _, own)) = own_off_record(&conn, &r.slug) else {
+            continue;
+        };
+        match still_installed(&conn, &r.slug, &own) {
+            Ok(false) => due.push(r.slug),
+            Ok(true) => {}
+            Err(e) => warn_once(
+                &r.slug,
+                "turned-off own skill: could not read its install; skipped",
+                &e,
+            ),
+        }
+    }
     drop(conn);
     let pusher = super::super::pusher::ManagedPathsPusher::new(state);
     let mut done = 0;
     for slug in due {
-        match pusher.remove_skill_for_revoke(&slug) {
+        match pusher.remove_skill(&slug) {
             Ok(_) => done += 1,
-            Err(e) => {
-                tracing::warn!(slug, error = %e, "turned-off own skill: removal not finished; will retry")
-            }
+            Err(e) => warn_once(
+                &slug,
+                "turned-off own skill: removal not finished (the parked copy is kept); will retry",
+                &format!("{e:#}"),
+            ),
         }
     }
     done
 }
 
-/// Does the registry still stand behind this skill on this Mac? False when
-/// every `installed_skills` row for it is deactivated or not `active`, or
-/// when there is none (purged). The ids are the folder name, the marker's
-/// registry id and any registry id mapped to the folder name.
-fn still_installed(conn: &Connection, slug: &str, own: &OwnRec) -> bool {
+/// Does the registry still stand behind this skill on this Mac? `Ok(false)`
+/// only when every `installed_skills` row for it is deactivated or not
+/// `active`, or when there is none (purged): a query that returns no row.
+/// ANY other database error is an `Err` (never "not installed"). The ids are
+/// the folder name, the marker's registry id and any registry id mapped to the
+/// folder name.
+fn still_installed(conn: &Connection, slug: &str, own: &OwnRec) -> rusqlite::Result<bool> {
     let mut ids = vec![slug.to_string()];
     ids.extend(own.marker.as_ref().and_then(|m| m.skill_id.clone()));
-    if let Ok(mut st) =
-        conn.prepare("SELECT registry_id FROM skill_local_names WHERE local_slug = ?1")
-    {
-        if let Ok(rows) = st.query_map([slug], |r| r.get::<_, String>(0)) {
-            ids.extend(rows.flatten());
-        }
-    }
-    ids.into_iter().any(|id| {
-        conn.query_row(
+    let mapped: Vec<String> = conn
+        .prepare("SELECT registry_id FROM skill_local_names WHERE local_slug = ?1")?
+        .query_map([slug], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.extend(mapped);
+    for id in ids {
+        match conn.query_row(
             "SELECT 1 FROM installed_skills WHERE skill_id = ?1 \
              AND current_status = 'active' AND COALESCE(deactivated, 0) = 0",
             [id],
             |_| Ok(()),
-        )
-        .is_ok()
-    })
+        ) {
+            Ok(()) => return Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// Where this skill may be linked for a client: Claude Code, and Antigravity
@@ -520,7 +556,8 @@ pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult
 pub(super) fn enable(ctx: &OpCtx, old: &OpRecord, own: &OwnRec) -> LocalResult {
     // IT's word outranks the user's switch: a skill that was revoked,
     // archived or purged while it was off must not come back.
-    if !still_installed(ctx.conn, &ctx.slug, own) {
+    // A database error refuses too: IT's word outranks the switch.
+    if !still_installed(ctx.conn, &ctx.slug, own).unwrap_or(false) {
         return ctx.result(
             LocalOutcome::Refused,
             "This skill was removed by your IT team, so it can't be turned on here.",
