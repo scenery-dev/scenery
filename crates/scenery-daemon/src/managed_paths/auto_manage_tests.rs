@@ -436,6 +436,27 @@ async fn a_released_hold_reports_convert_and_ignores_the_stale_echo() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+/// The once-only log of a stale echo is forgotten when the item is next held
+/// locally or is gone, so the set stays bounded and a later echo logs again.
+#[tokio::test]
+async fn the_stale_echo_log_set_forgets_items_held_again_or_gone() {
+    let env = Env::new().await;
+    let dir = env.user_skill(&env.agents(), "echo-once");
+    let path = dir.to_string_lossy().to_string();
+    assert!(super::first_stale_echo(&path, Some("slug_collision")));
+    assert!(!super::first_stale_echo(&path, Some("slug_collision")));
+    // Still present and not held: remembered.
+    note_local_holds(&env.state, &env.scan());
+    assert!(!super::first_stale_echo(&path, Some("slug_collision")));
+    // Gone from the scan: forgotten.
+    note_local_holds(&env.state, &[]);
+    assert!(super::first_stale_echo(&path, Some("slug_collision")));
+    // Held locally again: forgotten.
+    fs::write(dir.join(".env"), "T=1").unwrap();
+    note_local_holds(&env.state, &env.scan());
+    assert!(super::first_stale_echo(&path, Some("slug_collision")));
+}
+
 /// A hold the backend decided on (not one of the runner's own reasons) is
 /// still written as a held row although the local classifier converts.
 #[tokio::test]

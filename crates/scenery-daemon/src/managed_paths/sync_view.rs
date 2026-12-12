@@ -211,7 +211,13 @@ pub fn for_item(db: &Connection, kind: &str, slug: &str, source_path: &Path) -> 
         Some(o) if kind == "skill" => o == "auto_managed",
         Some(o) => o != "local_managed",
     };
-    let catalog_installed = kind == "skill" && {
+    // Keyed by name, so it counts only for the item at the canonical folder
+    // (or a link to it): a same-named copy in another client folder is not
+    // the catalog install.
+    let in_canonical = |p: &Path| p.parent().is_some_and(|d| d.ends_with(".agents/skills"));
+    let at_canonical =
+        in_canonical(source_path) || real.as_deref().is_some_and(|r| in_canonical(Path::new(r)));
+    let catalog_installed = kind == "skill" && at_canonical && {
         let skill_id = marker.as_ref().and_then(|m| m.1.as_deref());
         match super::local::still_installed(db, slug, skill_id) {
             Ok(b) => b,

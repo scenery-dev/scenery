@@ -203,9 +203,25 @@ fn a_stale_server_hold_for_a_set_aside_path_is_not_listed() {
     let r = collect(&c, &f.home, &f.root).unwrap();
     assert!(r.items.is_empty(), "{:?}", pairs(&r));
 
-    // IT's revoke on the same kind of row is listed.
+    // Whatever the server's reason: a path the device no longer has is never
+    // listed, a revoke or an ingest refusal included.
+    for reason in ["revoked", "scan_rejected", "invalid_skill"] {
+        c.execute("UPDATE discovery_status SET blocked_reason = ?1", [reason])
+            .unwrap();
+        let r = collect(&c, &f.home, &f.root).unwrap();
+        assert!(r.items.is_empty(), "{reason}: {:?}", pairs(&r));
+    }
+
+    // A revoked skill that IS still on the Mac is listed through its local row.
     c.execute("UPDATE discovery_status SET blocked_reason = 'revoked'", [])
         .unwrap();
+    attempt(
+        &c,
+        "t6-pair",
+        &path.to_string_lossy(),
+        "revoked",
+        Some("revoked"),
+    );
     let r = collect(&c, &f.home, &f.root).unwrap();
     assert_eq!(
         pairs(&r),

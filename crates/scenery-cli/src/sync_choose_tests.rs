@@ -1047,7 +1047,14 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
         canonical_before,
         "managed copy untouched"
     );
-    assert!(!m.stray.exists());
+    // The stray folder is gone and Claude Code's link to the synced copy is
+    // back at its path, so Claude Code loads the copy the user kept.
+    let link = fs::symlink_metadata(&m.stray).expect("the Claude Code link is back");
+    assert!(link.file_type().is_symlink());
+    assert_eq!(
+        fs::canonicalize(&m.stray).unwrap(),
+        fs::canonicalize(&m.canonical).unwrap()
+    );
     let aside = journal(&f)
         .into_iter()
         .rfind(|e| e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose"))
@@ -1059,192 +1066,36 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
     );
 }
 
+/// Keeping the stray beside the user's own synced copy is refused before
+/// anything changes: the user copies its files into the synced one instead.
 #[test]
-fn mixed_keep_the_stray_copy_moves_its_content_into_the_managed_copy() {
+fn mixed_keep_the_stray_is_refused_and_changes_nothing() {
     let f = fx(true);
     let m = mixed(&f, true);
-    let marker_before = fs::read(m.canonical.join(MANAGED_MARKER_FILENAME)).unwrap();
-    let managed_before = tree(&m.canonical);
-    let state = std::sync::Arc::new(AppState::bootstrap_in(f.env.status.root.clone()).unwrap());
-    let drift = scenery_daemon::managed_paths::drift::DriftScanner::new(
-        state.clone(),
-        "https://r.example".into(),
-    )
-    .unwrap();
-    let status_of = |d: &scenery_daemon::managed_paths::drift::DriftScanner| {
-        d.scan_once()
-            .unwrap()
-            .into_iter()
-            .find(|o| Path::new(&o.path) == m.canonical)
-            .unwrap()
-            .status
-    };
-    assert_eq!(
-        status_of(&drift),
-        scenery_daemon::managed_paths::drift::DriftStatus::Clean
-    );
-
-    let c = choose(&f.env, &m.stray_id);
-
-    assert_eq!(c.exit, 0, "{:?}", c.report.results);
-    assert_eq!(outcome(&c, &m.stray_id), LocalOutcome::Kept);
-    assert_eq!(outcome(&c, &m.canonical_id), LocalOutcome::SetAside);
-    assert!(c.moved);
-    // The managed copy now holds the stray's content; its sidecar survives.
-    assert_eq!(content(&m.canonical), m.stray_tree);
-    assert_eq!(
-        fs::read(m.canonical.join(MANAGED_MARKER_FILENAME)).unwrap(),
-        marker_before
-    );
-    // The stray folder is set aside, recorded for Restore.
-    assert!(!m.stray.exists());
-    let entries = journal(&f);
-    let aside = entries
-        .iter()
-        .rfind(|e| e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose"))
-        .unwrap();
-    assert_eq!(PathBuf::from(&aside.target_path), m.stray);
-    assert_eq!(
-        tree(Path::new(aside.backup_path.as_deref().unwrap())),
-        m.stray_tree
-    );
-    // The managed copy's earlier content is in the runner's own backup record
-    // (`managed`, so Restore never puts it over newer work).
-    let replaced = entries
-        .iter()
-        .find(|e| {
-            e.detail.get("reason").and_then(|v| v.as_str()) == Some("replaced_by_chosen_copy")
-        })
-        .unwrap();
-    assert_eq!(replaced.source, JournalSource::Managed);
-    assert_eq!(PathBuf::from(&replaced.target_path), m.canonical);
-    assert_eq!(
-        tree(Path::new(replaced.backup_path.as_deref().unwrap())),
-        managed_before
-    );
-    // No staging or old folder is left in the shared folder.
-    assert_eq!(names(&home(&f).join(".agents/skills")), vec!["notes"]);
-    // The daemon now reads it as an edit of the user's own skill: its drift
-    // pass uploads it as a new private version.
-    assert_eq!(
-        status_of(&drift),
-        scenery_daemon::managed_paths::drift::DriftStatus::EditedOwn
-    );
-    assert_eq!(c.report.set_aside.len(), 2, "{:?}", c.report.set_aside);
-    assert!(c.report.set_aside.iter().all(|p| p.starts_with("~/")));
-}
-
-/// Everything about the pair as it is on disk and in the journal.
-fn untouched(
-    f: &Fx,
-    m: &Mixed,
-) -> (
-    Vec<(String, String, bool, Vec<u8>)>,
-    Vec<(String, String, bool, Vec<u8>)>,
-    usize,
-) {
-    (tree(&m.canonical), tree(&m.stray), journal(f).len())
-}
-
-#[test]
-fn mixed_keep_the_stray_refuses_when_the_managed_copy_has_unsynced_edits() {
-    let f = fx(true);
-    let m = mixed(&f, true);
-    fs::write(m.canonical.join("mine.txt"), "not uploaded yet").unwrap();
-    let before = untouched(&f, &m);
+    let before = (tree(&m.canonical), tree(&m.stray), journal(&f).len());
     let c = choose(&f.env, &m.stray_id);
     assert_eq!(c.exit, 2, "{:?}", c.report.results);
     assert!(!c.moved);
-    assert_eq!(untouched(&f, &m), before);
-}
-
-#[test]
-fn mixed_keep_the_stray_refuses_a_link_in_either_copy() {
-    for in_stray in [true, false] {
-        let f = fx(true);
-        let m = mixed(&f, true);
-        let dir = if in_stray { &m.stray } else { &m.canonical };
-        std::os::unix::fs::symlink("/etc/hosts", dir.join("hosts")).unwrap();
-        if !in_stray {
-            mark_own_synced(&f, &m.canonical); // a synced link, so only the link refuses
-        }
-        let before = untouched(&f, &m);
-        let c = choose(&f.env, &m.stray_id);
-        assert_eq!(c.exit, 2, "in_stray={in_stray}: {:?}", c.report.results);
-        assert_eq!(untouched(&f, &m), before);
-    }
-}
-
-#[test]
-fn mixed_keep_the_stray_refuses_when_the_managed_copy_is_not_the_users_own() {
-    let f = fx(true);
-    let m = mixed(&f, true);
-    db(&f)
-        .execute(
-            "UPDATE managed_path_markers SET origin = NULL WHERE path = ?1",
-            [m.canonical.to_string_lossy()],
-        )
-        .unwrap();
-    let before = untouched(&f, &m);
-    let c = choose(&f.env, &m.stray_id);
-    assert_eq!(c.exit, 2, "{:?}", c.report.results);
-    assert_eq!(untouched(&f, &m), before);
-}
-
-#[test]
-fn mixed_keep_the_stray_refuses_when_the_managed_copy_is_turned_off() {
-    let f = fx(true);
-    let m = mixed(&f, true);
-    let state = AppState::bootstrap_in(f.env.status.root.clone()).unwrap();
-    let off = scenery_daemon::managed_paths::local::disable_own_skill(
-        &state,
-        home(&f),
-        "skill:shared:notes",
+    assert_eq!(outcome(&c, &m.stray_id), LocalOutcome::Refused);
+    assert_eq!(
+        c.report.results[0].message,
+        "Scenery already syncs another copy of this skill. To use this copy instead, \
+         copy its files into the synced one."
     );
-    assert_eq!(off.result, LocalOutcome::Disabled, "{}", off.message);
-    let stray_before = tree(&m.stray);
-    let c = choose(&f.env, &m.stray_id);
-    assert_eq!(c.exit, 2, "{:?}", c.report.results);
-    assert_eq!(tree(&m.stray), stray_before);
-    assert!(!m.canonical.exists(), "still parked");
+    assert_eq!(
+        (tree(&m.canonical), tree(&m.stray), journal(&f).len()),
+        before
+    );
 }
 
-#[test]
-fn mixed_keep_the_stray_interrupted_after_the_backup_changes_nothing_else() {
-    let mut f = fx(true);
-    let m = mixed(&f, true);
-    let canonical_before = tree(&m.canonical);
-    f.env.after_backup = Some(|p| {
-        if p.to_string_lossy().contains(".agents") {
-            anyhow::bail!("simulated crash after the managed copy's backup")
-        }
-        Ok(())
-    });
-    let c = choose(&f.env, &m.stray_id);
-    assert_eq!(c.exit, 1, "{:?}", c.report.results);
-    assert_eq!(tree(&m.canonical), canonical_before);
-    assert_eq!(tree(&m.stray), m.stray_tree);
-    // The backup record exists; a second run finishes the job.
-    f.env.after_backup = None;
-    let again = choose(&f.env, &m.stray_id);
-    assert_eq!(again.exit, 0, "{:?}", again.report.results);
-    assert_eq!(content(&m.canonical), m.stray_tree);
-    assert!(!m.stray.exists());
-}
-
-/// Choose (either direction), the user later edits the managed copy or not,
+/// Keep the synced copy, the user later edits the managed copy or not,
 /// then what `uninstall --yes` runs (replay + sweep, real marker). The
 /// original is back at its own path byte for byte, nothing of Scenery's is
 /// left in the client folders, and nothing the user wrote is lost.
-fn mixed_restore(original_at_claude: bool, keep_stray: bool, edited: bool) {
+fn mixed_restore(original_at_claude: bool, edited: bool) {
     let f = fx(true);
     let m = mixed(&f, original_at_claude);
-    let keep = if keep_stray {
-        &m.stray_id
-    } else {
-        &m.canonical_id
-    };
-    let c = choose(&f.env, keep);
+    let c = choose(&f.env, &m.canonical_id);
     assert_eq!(c.exit, 0, "{:?}", c.report.results);
     if edited {
         fs::write(m.canonical.join("mine.txt"), "my own edit").unwrap();
@@ -1290,35 +1141,20 @@ fn mixed_restore(original_at_claude: bool, keep_stray: bool, edited: bool) {
 
 #[test]
 fn mixed_restore_keep_managed_unedited() {
-    mixed_restore(true, false, false);
+    mixed_restore(true, false);
 }
 
 #[test]
 fn mixed_restore_keep_managed_edited() {
-    mixed_restore(true, false, true);
+    mixed_restore(true, true);
 }
 
 #[test]
-fn mixed_restore_keep_stray_unedited() {
-    mixed_restore(true, true, false);
-}
-
-#[test]
-fn mixed_restore_keep_stray_edited() {
-    mixed_restore(true, true, true);
+fn mixed_restore_original_at_canonical_keep_managed_unedited() {
+    mixed_restore(false, false);
 }
 
 #[test]
 fn mixed_restore_original_at_canonical_keep_managed_edited() {
-    mixed_restore(false, false, true);
-}
-
-#[test]
-fn mixed_restore_original_at_canonical_keep_stray_unedited() {
-    mixed_restore(false, true, false);
-}
-
-#[test]
-fn mixed_restore_original_at_canonical_keep_stray_edited() {
-    mixed_restore(false, true, true);
+    mixed_restore(false, true);
 }

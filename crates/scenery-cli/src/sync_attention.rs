@@ -183,6 +183,32 @@ fn off_by_user(conn: &Connection, slug: &str) -> rusqlite::Result<bool> {
 }
 
 /// Reads everything from `conn` (the caller keeps one read transaction open).
+/// Does this device have a record of the skill at this path: an attempt row,
+/// a marker row, or a `local_items` row for the slug? (Rows are matched by
+/// the path as stored and as unmasked.)
+fn has_local_skill_record(conn: &Connection, slug: &str, stored: &str, abs: &Path) -> Result<bool> {
+    let abs = abs.to_string_lossy();
+    let q = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
+        match conn.query_row(sql, params, |r| r.get::<_, i64>(0)) {
+            Ok(n) => Ok(n > 0),
+            Err(e) if e.to_string().contains("no such table") => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let at: [&dyn rusqlite::ToSql; 3] = [&stored, &abs.as_ref(), &slug];
+    Ok(q(
+        "SELECT COUNT(*) FROM auto_manage_attempts WHERE source_path IN (?1, ?2) AND slug = ?3",
+        &at,
+    )? || q(
+        "SELECT COUNT(*) FROM managed_path_markers \
+         WHERE kind = 'skill' AND path IN (?1, ?2) AND slug = ?3",
+        &at,
+    )? || q(
+        "SELECT COUNT(*) FROM local_items WHERE kind = 'skill' AND slug = ?1",
+        &[&slug],
+    )?)
+}
+
 pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result<AttentionReport> {
     let has_row = rows(conn, "SELECT COUNT(*) FROM auth_tokens", |r| {
         r.get::<_, i64>(0)
@@ -242,11 +268,13 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
         },
     )? {
         match kind.as_str() {
-            "skill" => take(
-                &mut cands,
-                &mut skipped,
-                skill_candidate(&slug, &path, home),
-            ),
+            // A skill row is a candidate only while this device still has the
+            // skill: a cached row for a path it no longer has (a copy set
+            // aside) is never listed, whatever the server's reason.
+            "skill" => match skill_candidate(&slug, &path, home) {
+                Some(c) if !has_local_skill_record(conn, &slug, &path, &c.path)? => {}
+                other => take(&mut cands, &mut skipped, other),
+            },
             "mcp" => take(&mut cands, &mut skipped, mcp_candidate(&slug, &path, home)),
             "plugin" => match plugin_candidate(&slug, &path, home) {
                 Some(Some(c)) => cands.push(c),

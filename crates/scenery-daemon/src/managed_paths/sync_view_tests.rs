@@ -304,6 +304,27 @@ fn state_synced_from_a_catalog_install() {
     let v = skill(&c);
     assert_eq!(v.state, "synced");
     assert!(!v.own);
+    // An unmanaged copy of the same name in another client's folder is not the
+    // catalog install: only the canonical folder (or a link to it) is.
+    let other = for_item(
+        &c,
+        "skill",
+        "notes",
+        Path::new("/Users/u/.claude/skills/notes"),
+    )
+    .unwrap();
+    assert_eq!(other.state, "not_sent");
+    let t = tempfile::tempdir().unwrap();
+    let real = t.path().canonicalize().unwrap();
+    let canonical = real.join(".agents/skills/notes");
+    std::fs::create_dir_all(&canonical).unwrap();
+    std::fs::create_dir_all(real.join(".claude/skills")).unwrap();
+    let link = real.join(".claude/skills/notes");
+    std::os::unix::fs::symlink(&canonical, &link).unwrap();
+    assert_eq!(
+        for_item(&c, "skill", "notes", &link).unwrap().state,
+        "synced"
+    );
     c.execute("UPDATE installed_skills SET current_status = 'removed'", [])
         .unwrap();
     assert_eq!(skill(&c).state, "not_sent");

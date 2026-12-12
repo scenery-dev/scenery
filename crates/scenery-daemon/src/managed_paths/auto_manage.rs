@@ -517,19 +517,41 @@ fn is_builtin_source(state: &AppState, source_path: &str) -> bool {
     super::marker::is_builtin_path(&conn, Path::new(source_path))
 }
 
-/// The hold reason the LOCAL classifier gave this item, if it holds it.
+/// Paths (with the echoed reason) whose stale-echo line was already logged.
+fn stale_echoes() -> &'static std::sync::Mutex<std::collections::HashSet<(String, String)>> {
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
 /// `true` the first time this process sees the backend echo a released local
 /// hold for this path and reason, so the log line is written once.
-fn first_stale_echo(source_path: &str, reason: Option<&str>) -> bool {
-    use std::sync::{Mutex, OnceLock};
-    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-    let key = format!("{source_path}\u{0}{}", reason.unwrap_or_default());
-    SEEN.get_or_init(Default::default)
+pub(super) fn first_stale_echo(source_path: &str, reason: Option<&str>) -> bool {
+    let key = (
+        source_path.to_string(),
+        reason.unwrap_or_default().to_string(),
+    );
+    stale_echoes()
         .lock()
         .map(|mut s| s.insert(key))
         .unwrap_or(false)
 }
 
+/// Keeps the stale-echo set bounded: an item held locally again, or gone from
+/// the scan, is forgotten (a later stale echo for it logs again).
+fn forget_stale_echoes(items: &[DiscoveryItem]) {
+    let live: std::collections::HashSet<&str> = items
+        .iter()
+        .filter(|i| i.kind == "skill" && local_hold(i).is_none())
+        .map(|i| i.source_path.as_str())
+        .collect();
+    if let Ok(mut s) = stale_echoes().lock() {
+        s.retain(|(path, _)| live.contains(path.as_str()));
+    }
+}
+
+/// The hold reason the LOCAL classifier gave this item, if it holds it.
 fn local_hold(item: &DiscoveryItem) -> Option<String> {
     match item.local.as_ref().map(|l| &l.treatment) {
         Some(Treatment::Hold(r)) => Some(r.clone()),
@@ -625,6 +647,7 @@ pub fn note_local_holds(state: &AppState, items: &[DiscoveryItem]) {
     // so the skill is acted on this tick instead of waiting out the terminal
     // retry window. Other hold reasons are left to their own rules.
     release_ended_collisions(state, items);
+    forget_stale_echoes(items);
     for item in items.iter().filter(|i| i.kind == "skill") {
         if let Some(local) = &item.local {
             if let Treatment::Hold(reason) = &local.treatment {
