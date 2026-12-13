@@ -202,6 +202,12 @@ impl DriftScanner {
         // First sign-in setup (built-in skill, migration) finishes first.
         let _setup_done = super::setup_gate().read().await;
         super::builtin::refresh_if_modified(&self.state);
+        // A `sync choose --use` cut off between its two renames leaves no
+        // folder at the synced path: settle it before anything reads one.
+        {
+            let st = Arc::clone(&self.state);
+            let _ = tokio::task::spawn_blocking(move || settle_sync_use(&st)).await;
+        }
         let outcomes = self.scan_once()?;
         let mode = read_policy_mode(&self.state);
         let mut stats = CycleStats {
@@ -1251,6 +1257,16 @@ fn scrub_report_hashes(mut events: Vec<DriftReportItem>) -> Vec<DriftReportItem>
         e.expected_hash.clear();
     }
     events
+}
+
+/// Settle interrupted `sync choose --use` swaps ([`super::sync_use::recover`]).
+pub(crate) fn settle_sync_use(state: &AppState) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    for note in super::sync_use::recover(state.root_dir.as_std_path(), &home) {
+        info!(note, "sync use: settled an interrupted swap");
+    }
 }
 
 /// A skill that looks deleted is only reported as deleted when that still

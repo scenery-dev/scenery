@@ -312,6 +312,7 @@ pub async fn run_once_with(
     {
         let st = Arc::clone(&state);
         let _ = tokio::task::spawn_blocking(move || {
+            super::drift::settle_sync_use(&st);
             super::local::complete_removals_of_turned_off(&st);
             // A held stray replaced by Scenery's link: released every tick,
             // also one with nothing new to report.

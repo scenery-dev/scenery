@@ -419,6 +419,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // BEFORE anything can push, so the user's directory is whole again and the
     // half-finished tree is never rediscovered as a "user skill". Runs even
     // under the killswitch: it only restores, never installs.
+    managed_paths::drift::settle_sync_use(&state);
     let recovery = managed_paths::recover_interrupted_conversions(&state);
     if !recovery.failed.is_empty() {
         warn!(

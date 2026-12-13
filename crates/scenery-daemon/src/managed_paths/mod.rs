@@ -57,6 +57,7 @@ pub mod scan_collect;
 pub mod scanner;
 pub mod server_status;
 pub mod skill_merge;
+pub mod sync_use;
 pub mod sync_view;
 pub mod takeover;
 pub mod tracked;
