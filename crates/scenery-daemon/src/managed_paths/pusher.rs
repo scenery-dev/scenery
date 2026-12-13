@@ -615,6 +615,12 @@ impl ManagedPathsPusher {
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
         self.refuse_free_mode(slug, &skill_dir)?;
+        // A `sync choose --use` swap of this skill is in flight (or was cut
+        // short): never write its folder until it is settled.
+        anyhow::ensure!(
+            !super::sync_use::in_flight(self.root_dir.as_std_path(), slug),
+            "a change to {slug} is being finished; it is pushed on a later sync"
+        );
         // Free mode's record of this slug decides, under the command lock the
         // hand-over commit also takes, held until the write is done.
         let _free_mode_lock = self.free_mode_gate(slug, &skill_dir, put_back)?;

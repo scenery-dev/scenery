@@ -14,34 +14,48 @@
 //!    `detail.role = "replaced"`. Not `adopted`: it is not a pre-Scenery
 //!    original, so the uninstall replay never puts it back at the path; the
 //!    uninstall saves it to the report's `edited/` area when nothing else keeps
-//!    that content. The backup is re-hashed and must equal the live tree;
+//!    that content (and `skill uninstall` keeps these entries). The backup is
+//!    re-hashed and must equal the live tree;
 //! 3. the stray is backed up and journaled like a `sync choose` copy
 //!    (`adopted` / `file_delete`, `detail.reason = "sync_use"`): Restore
-//!    original setup puts it back at its own path. Verified the same way;
+//!    original setup puts it back at its own path. Verified the same way.
+//!    Both backups are flushed to the drive ([`super::durable::sync_tree`],
+//!    `F_FULLFSYNC` on macOS). A failure in steps 2-3 removes the backups and
+//!    entries it made, but only while the trees still equal what was recorded
+//!    (the free-mode manage rollback rule);
 //! 4. an intent file `<data>/sync-use/<slug>/intent.json` is written and
 //!    flushed (with the journal) BEFORE either tree is touched;
 //! 5. the new tree is built at `<data>/sync-use/<slug>/new` (the stray's files
-//!    plus the synced copy's sidecar), the synced tree is renamed to `old`
-//!    and `new` is renamed into its place; the intent is then marked
-//!    `committed` and flushed;
-//! 6. the stray is removed (only while it still equals its backup), Claude
-//!    Code's link is made at `~/.claude/skills/<slug>` when the stray held that
-//!    path (one `symlink` call; anything there is left alone), the stray's hold
-//!    row is deleted, `old` is removed (backed up once more first if it no
-//!    longer equals the first backup) and the intent folder goes.
+//!    plus the synced copy's sidecar) and flushed, the synced tree is renamed
+//!    to `old` and `new` into its place, both folders are flushed, and the
+//!    intent is marked `committed` and flushed;
+//! 6. the stray is renamed into the work folder (only while it still equals
+//!    its backup) and deleted there, Claude Code's link is made at
+//!    `~/.claude/skills/<slug>` when the stray held that path (one `symlink`
+//!    call; anything there is left alone), the stray's hold row is deleted,
+//!    `old` is removed (backed up once more first if it no longer equals the
+//!    first backup) and the work folder goes.
 //!
 //! The marker baseline is not touched: drift sees the new tree as a local
-//! edit and uploads it (own: a private version; catalog: a branch).
+//! edit and uploads it (own: a private version; catalog: a branch). While a
+//! swap is in flight the pusher does not write that skill ([`in_flight`]).
 //!
 //! # Recovery
 //!
 //! [`recover`] runs at daemon start, at the start of each drift cycle and
-//! discoveries tick, at the start of every `sync choose`, and before the
-//! uninstall replay. It is decided by the disk: before the commit (no
-//! `committed` stage, and not "`old` present, synced path present, `new`
+//! discoveries tick, at the start of every `sync choose`, and in `uninstall`
+//! before the free-mode restore. It is decided by the disk: before the commit
+//! (no `committed` stage, and not "`old` present, synced path present, `new`
 //! gone") it ROLLS BACK (`old` back into place, `new` deleted); after it, it
-//! ROLLS FORWARD (step 6). Both backups exist from step 4 on, so nothing is
-//! lost either way.
+//! ROLLS FORWARD (step 6; a parked stray is deleted: it was verified before
+//! it was parked, and a partial tree there is an interrupted delete). If the
+//! synced path was filled again while its tree was set aside, what is there
+//! stays, `old` is kept in a verified backup unless the first backup already
+//! holds exactly it, and the swap is dropped. A work folder whose intent is
+//! missing or unreadable is removed only when it holds no tree (`old`, `new`
+//! or a parked `stray`); otherwise everything is kept and reported, and
+//! `--use` of that skill refuses. Both backups exist from step 4 on, so
+//! nothing is lost either way.
 
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -53,8 +67,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
+use super::durable::{sync_path, sync_tree};
+
 /// `detail.reason` of both backups a swap takes.
 pub const REASON: &str = "sync_use";
+/// `detail.role` of the backup of the content a swap replaced.
+pub const ROLE_REPLACED: &str = "replaced";
 const DIR: &str = "sync-use";
 const STAGE_PREPARED: &str = "prepared";
 const STAGE_COMMITTED: &str = "committed";
@@ -68,8 +86,12 @@ pub enum Step {
     AfterMoveOld,
     AfterSwap,
     AfterCommit,
+    /// The stray is parked in the work folder, not yet deleted.
+    InStrayRemoval,
     AfterStrayRemoved,
     AfterRelink,
+    /// Recovery: the synced tree was put back, `new` not yet removed.
+    RollbackAfterRestore,
 }
 
 /// Test hooks; production passes `UseHooks::default()`.
@@ -79,6 +101,11 @@ pub struct UseHooks {
     pub crash_at: Option<Step>,
     /// Called with Claude Code's link path just before the link is made.
     pub before_relink: Option<fn(&Path)>,
+    /// Called with each tree right after it was flushed to the drive.
+    pub synced: Option<fn(&Path)>,
+    /// Called with each backup right after it was written, before it is
+    /// checked (a test corrupts it to make the check fail).
+    pub after_backup: Option<fn(&Path)>,
 }
 
 /// What to swap. Paths are absolute; the CLI has checked they are the two
@@ -146,6 +173,8 @@ impl From<anyhow::Error> for Stop {
     }
 }
 
+type Step6 = std::result::Result<(bool, Relink), Stop>;
+
 fn work_dir(root: &Path, slug: &str) -> PathBuf {
     root.join(DIR).join(slug)
 }
@@ -157,9 +186,24 @@ fn hook(h: &UseHooks, step: Step) -> std::result::Result<(), Stop> {
     Ok(())
 }
 
+fn flush(h: &UseHooks, tree: &Path) -> Result<()> {
+    sync_tree(tree)?;
+    if let Some(f) = h.synced {
+        f(tree);
+    }
+    Ok(())
+}
+
 fn utf8(p: &Path) -> Result<&Utf8Path> {
     Utf8Path::from_path(p)
         .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", p.display()))
+}
+
+fn journal_in(root: &Path) -> Result<RestoreJournal> {
+    let r = Utf8PathBuf::from_path_buf(root.to_path_buf()).map_err(|p| {
+        anyhow::anyhow!("Scenery's data folder is not valid UTF-8: {}", p.display())
+    })?;
+    Ok(RestoreJournal::new(r))
 }
 
 fn db_path(root: &Path) -> PathBuf {
@@ -168,13 +212,9 @@ fn db_path(root: &Path) -> PathBuf {
 
 /// Flush a file and its folder to disk.
 fn fsync_file_and_dir(file: &Path) -> Result<()> {
-    fs::File::open(file)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("could not flush {}", file.display()))?;
+    sync_path(file)?;
     if let Some(dir) = file.parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .with_context(|| format!("could not flush {}", dir.display()))?;
+        sync_path(dir)?;
     }
     Ok(())
 }
@@ -190,7 +230,7 @@ fn write_intent(root: &Path, intent: &Intent) -> Result<()> {
     fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))?;
     fsync_file_and_dir(&path)?;
     if let Some(parent) = dir.parent() {
-        let _ = fs::File::open(parent).and_then(|d| d.sync_all());
+        let _ = sync_path(parent);
     }
     Ok(())
 }
@@ -234,9 +274,7 @@ pub fn use_stray(req: &UseRequest, hooks: &UseHooks) -> Result<UseOutcome> {
         !in_flight(req.root, req.slug),
         "an earlier change to this skill could not be finished; nothing was changed"
     );
-    let journal = RestoreJournal::new(Utf8PathBuf::from_path_buf(req.root.to_path_buf()).map_err(
-        |p| anyhow::anyhow!("Scenery's data folder is not valid UTF-8: {}", p.display()),
-    )?);
+    let journal = journal_in(req.root)?;
     match run(req, hooks, &journal) {
         Ok(o) => Ok(o),
         Err(Stop::Crashed) => anyhow::bail!("stopped by a test hook"),
@@ -247,6 +285,93 @@ pub fn use_stray(req: &UseRequest, hooks: &UseHooks) -> Result<UseOutcome> {
             Err(e)
         }
     }
+}
+
+/// One verified backup made before the intent: undone on a failure there
+/// while the tree it copied still equals `fp`.
+struct Taken {
+    tree: PathBuf,
+    fp: String,
+    backup: Utf8PathBuf,
+}
+
+/// Steps 2-3 failed before the intent: drop each backup and its journal
+/// entry whose tree still equals what was recorded (nothing changed, so the
+/// backup holds nothing the tree does not); keep the others.
+fn undo_backups(journal: &RestoreJournal, taken: &[Taken]) {
+    for t in taken {
+        if fp(&t.tree).ok().as_deref() != Some(t.fp.as_str()) {
+            continue;
+        }
+        let b = t.backup.to_string();
+        if let Err(e) = journal.remove_where(|e| e.backup_path.as_deref() == Some(b.as_str())) {
+            warn!(error = %e, "sync use: could not drop the journal entry of an undone backup");
+            continue;
+        }
+        let _ = fs::remove_dir_all(t.backup.as_std_path());
+        // `<ts>/<category>/` were made for this backup alone: gone when empty.
+        let mut up = t.backup.as_std_path().parent();
+        for _ in 0..2 {
+            match up {
+                Some(d) if fs::remove_dir(d).is_ok() => up = d.parent(),
+                _ => break,
+            }
+        }
+    }
+}
+
+/// Back up `tree` and journal it, then flush and verify the backup.
+fn back_up(
+    journal: &RestoreJournal,
+    req: &UseRequest,
+    tree: &Path,
+    replaced: bool,
+    hooks: &UseHooks,
+    taken: &mut Vec<Taken>,
+) -> Result<Utf8PathBuf> {
+    let want = fp(tree)?;
+    let backup = if replaced {
+        let dest = journal.new_backup_dest("sync-use", req.slug);
+        journal.backup_tree_to(utf8(tree)?, &dest)?;
+        journal
+            .append(
+                JournalEntry::new(
+                    JournalOp::FileDelete,
+                    JournalSource::Managed,
+                    tree.to_string_lossy(),
+                )
+                .with_slug(req.slug)
+                .with_backup_path(dest.to_string())
+                .with_detail(serde_json::json!({
+                    "reason": REASON,
+                    "role": ROLE_REPLACED,
+                    "stray": req.stray.to_string_lossy(),
+                })),
+            )
+            .context("could not record the backup of the synced copy")?;
+        dest
+    } else {
+        super::takeover::back_up_before_delete_as(journal, req.slug, tree, REASON)?
+    };
+    taken.push(Taken {
+        tree: tree.to_path_buf(),
+        fp: want.clone(),
+        backup: backup.clone(),
+    });
+    if let Some(h) = hooks.after_backup {
+        h(backup.as_std_path());
+    }
+    flush(hooks, backup.as_std_path())?;
+    anyhow::ensure!(
+        fp(backup.as_std_path())? == want && fp(tree)? == want,
+        "{} changed while it was being backed up; nothing was changed",
+        if replaced {
+            "the synced copy"
+        } else {
+            "this copy"
+        }
+    );
+    Ok(backup)
 }
 
 fn run(
@@ -262,43 +387,20 @@ fn run(
         .map(|conn| super::local_edits::tree_is_dirty(&conn, &c.to_string_lossy(), c))
         .unwrap_or(false);
 
-    // 2. The synced copy's current tree, verified after writing.
-    let canonical_fp = fp(c)?;
-    let backup_canonical = journal.new_backup_dest("sync-use", req.slug);
-    journal.backup_tree_to(utf8(c)?, &backup_canonical)?;
-    journal
-        .append(
-            JournalEntry::new(
-                JournalOp::FileDelete,
-                JournalSource::Managed,
-                c.to_string_lossy(),
-            )
-            .with_slug(req.slug)
-            .with_backup_path(backup_canonical.to_string())
-            .with_detail(serde_json::json!({
-                "reason": REASON,
-                "role": "replaced",
-                "stray": s.to_string_lossy(),
-            })),
-        )
-        .context("could not record the backup of the synced copy")?;
-    if fp(backup_canonical.as_std_path())? != canonical_fp || fp(c)? != canonical_fp {
-        return Err(anyhow::anyhow!(
-            "the synced copy changed while it was being backed up; nothing was changed"
-        )
-        .into());
-    }
-
-    // 3. The stray, the same way.
-    let stray_fp = fp(s)?;
-    let stray_content_fp = content_fp(s)?;
-    let backup_stray = super::takeover::back_up_before_delete_as(journal, req.slug, s, REASON)?;
-    if fp(backup_stray.as_std_path())? != stray_fp || fp(s)? != stray_fp {
-        return Err(anyhow::anyhow!(
-            "this copy changed while it was being backed up; nothing was changed"
-        )
-        .into());
-    }
+    // 2-3. Both trees, verified and flushed; undone on a failure here.
+    let mut taken = Vec::new();
+    let backups = back_up(journal, req, c, true, hooks, &mut taken).and_then(|bc| {
+        let bs = back_up(journal, req, s, false, hooks, &mut taken)?;
+        fsync_file_and_dir(journal.journal_path().as_std_path())?;
+        Ok((bc, bs))
+    });
+    let (backup_canonical, backup_stray) = match backups {
+        Ok(b) => b,
+        Err(e) => {
+            undo_backups(journal, &taken);
+            return Err(Stop::Failed(e));
+        }
+    };
     hook(hooks, Step::AfterBackups)?;
 
     // 4. The intent, flushed with the journal before any tree is touched.
@@ -310,16 +412,15 @@ fn run(
         claude_link: (s == claude).then_some(claude),
         backup_canonical: backup_canonical.to_string(),
         backup_stray: backup_stray.to_string(),
-        canonical_fp,
-        stray_fp,
-        stray_content_fp,
+        canonical_fp: taken[0].fp.clone(),
+        stray_fp: taken[1].fp.clone(),
+        stray_content_fp: content_fp(s)?,
         stage: STAGE_PREPARED.into(),
     };
-    fsync_file_and_dir(journal.journal_path().as_std_path())?;
     write_intent(req.root, &intent)?;
     hook(hooks, Step::AfterIntent)?;
 
-    // 5. Build beside, then swap with two renames.
+    // 5. Build beside and flush, then swap with two renames.
     let wd = work_dir(req.root, req.slug);
     let (new, old) = (wd.join("new"), wd.join("old"));
     copy_tree(s, &new).context("could not copy this copy's files")?;
@@ -332,10 +433,14 @@ fn run(
     if content_fp(&new)? != intent.stray_content_fp {
         return Err(anyhow::anyhow!("the copy of this copy's files did not match").into());
     }
+    flush(hooks, &new)?;
     hook(hooks, Step::AfterStage)?;
     fs::rename(c, &old).context("could not move the synced copy aside")?;
     hook(hooks, Step::AfterMoveOld)?;
     fs::rename(&new, c).context("could not put the new content in place")?;
+    for dir in [c.parent(), Some(wd.as_path())].into_iter().flatten() {
+        sync_path(dir)?;
+    }
     hook(hooks, Step::AfterSwap)?;
     intent.stage = STAGE_COMMITTED.into();
     write_intent(req.root, &intent)?;
@@ -352,30 +457,56 @@ fn run(
     })
 }
 
-/// Step 6, also the roll-forward of [`recover_locked`].
-fn finish_forward(
-    root: &Path,
-    intent: &Intent,
-    hooks: &UseHooks,
-) -> std::result::Result<(bool, Relink), Stop> {
+/// Park the stray in the work folder while it still equals its backup, then
+/// delete it there. A parked stray from an earlier run is deleted (it was
+/// verified before it was parked). Returns whether the stray is gone.
+fn remove_stray(intent: &Intent, wd: &Path, hooks: &UseHooks) -> std::result::Result<bool, Stop> {
     let s = intent.stray.as_path();
-    // The stray goes only while it still equals its verified backup.
-    let stray_removed = match fs::symlink_metadata(s) {
-        Err(_) => true,
-        Ok(m) if m.file_type().is_symlink() => true,
-        Ok(m) if m.is_dir() && fp(s).ok().as_deref() == Some(intent.stray_fp.as_str()) => {
-            fs::remove_dir_all(s).context("could not remove this copy's folder")?;
-            true
+    let parked = wd.join("stray");
+    if !exists(&parked) {
+        match fs::symlink_metadata(s) {
+            Ok(m) if m.is_dir() && fp(s).ok().as_deref() == Some(intent.stray_fp.as_str()) => {
+                fs::rename(s, &parked).context("could not move this copy's folder away")?;
+                if fp(&parked).ok().as_deref() != Some(intent.stray_fp.as_str()) {
+                    // Edited in the instant before the move: put it back.
+                    fs::rename(&parked, s).context("could not put this copy back")?;
+                    return Ok(false);
+                }
+                let _ = sync_path(wd);
+            }
+            Ok(m) if m.is_dir() => return Ok(false),
+            Ok(m) if !m.file_type().is_symlink() => return Ok(false),
+            _ => {}
         }
-        Ok(_) => false,
-    };
+    }
+    hook(hooks, Step::InStrayRemoval)?;
+    if exists(&parked) {
+        fs::remove_dir_all(&parked).context("could not remove this copy's folder")?;
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn symlink_dir(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// Step 6, also the roll-forward of [`recover_locked`].
+fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
+    let wd = work_dir(root, &intent.slug);
+    let stray_removed = remove_stray(intent, &wd, hooks)?;
     hook(hooks, Step::AfterStrayRemoved)?;
     let relink = match &intent.claude_link {
         Some(link) if stray_removed && !exists(link) && is_real_dir(&intent.canonical) => {
             if let Some(h) = hooks.before_relink {
                 h(link);
             }
-            match std::os::unix::fs::symlink(&intent.canonical, link) {
+            match symlink_dir(&intent.canonical, link) {
                 Ok(()) => Relink::Made,
                 Err(e) => Relink::Blocked(e.kind().to_string()),
             }
@@ -386,15 +517,11 @@ fn finish_forward(
     };
     hook(hooks, Step::AfterRelink)?;
     if stray_removed {
-        forget_hold(root, &intent.slug, s);
+        forget_hold(root, &intent.slug, &intent.stray);
     }
-    let wd = work_dir(root, &intent.slug);
     let old = wd.join("old");
     if is_real_dir(&old) {
-        if fp(&old).ok().as_deref() != Some(intent.canonical_fp.as_str()) {
-            // Changed after the first backup: keep that content too.
-            back_up_extra(root, intent, &old)?;
-        }
+        keep_old(root, intent, &old)?;
         fs::remove_dir_all(&old).context("could not remove the replaced copy")?;
     }
     let _ = fs::remove_dir_all(wd.join("new"));
@@ -408,14 +535,17 @@ fn points_at(link: &Path, target: &Path) -> bool {
         && matches!((fs::canonicalize(link), fs::canonicalize(target)), (Ok(a), Ok(b)) if a == b)
 }
 
-fn back_up_extra(root: &Path, intent: &Intent, tree: &Path) -> Result<()> {
-    let journal = RestoreJournal::new(
-        Utf8PathBuf::from_path_buf(root.to_path_buf())
-            .map_err(|p| anyhow::anyhow!("not UTF-8: {}", p.display()))?,
-    );
-    let backup = journal.backup_tree_unique("sync-use", &intent.slug, utf8(tree)?)?;
+/// `old` is about to go: unless the first backup holds exactly it, keep it
+/// in a verified, flushed, journaled (`replaced`) backup first.
+fn keep_old(root: &Path, intent: &Intent, old: &Path) -> Result<()> {
+    if fp(old).ok().as_deref() == Some(intent.canonical_fp.as_str()) {
+        return Ok(());
+    }
+    let journal = journal_in(root)?;
+    let backup = journal.backup_tree_unique("sync-use", &intent.slug, utf8(old)?)?;
+    sync_tree(backup.as_std_path())?;
     anyhow::ensure!(
-        fp(backup.as_std_path())? == fp(tree)?,
+        fp(backup.as_std_path())? == fp(old)?,
         "the extra backup of the replaced copy did not match"
     );
     journal.append(
@@ -426,7 +556,7 @@ fn back_up_extra(root: &Path, intent: &Intent, tree: &Path) -> Result<()> {
         )
         .with_slug(&intent.slug)
         .with_backup_path(backup.to_string())
-        .with_detail(serde_json::json!({"reason": REASON, "role": "replaced"})),
+        .with_detail(serde_json::json!({"reason": REASON, "role": ROLE_REPLACED})),
     )?;
     fsync_file_and_dir(journal.journal_path().as_std_path())
 }
@@ -454,24 +584,33 @@ fn forget_hold(root: &Path, slug: &str, stray: &Path) {
 /// waiting; a held lock means a swap (or a removal) is running, so nothing is
 /// done. Returns one line per swap settled.
 pub fn recover(root: &Path, home: &Path) -> Vec<String> {
+    recover_with(root, home, &UseHooks::default())
+}
+
+/// [`recover`] with test hooks (a crash inside recovery itself).
+pub fn recover_with(root: &Path, _home: &Path, hooks: &UseHooks) -> Vec<String> {
     if !exists(&root.join(DIR)) {
         return Vec::new();
     }
     match super::marker::try_lock_skill_removal(&db_path(root)) {
-        Ok(Some(_lock)) => recover_locked(root, home),
+        Ok(Some(_lock)) => recover_locked_with(root, hooks),
         _ => Vec::new(),
     }
 }
 
 /// [`recover`] for a caller that holds the skill-removal lock.
 pub fn recover_locked(root: &Path, _home: &Path) -> Vec<String> {
+    recover_locked_with(root, &UseHooks::default())
+}
+
+fn recover_locked_with(root: &Path, hooks: &UseHooks) -> Vec<String> {
     let Ok(rd) = fs::read_dir(root.join(DIR)) else {
         return Vec::new();
     };
     let mut notes = Vec::new();
     for e in rd.flatten() {
         let wd = e.path();
-        match recover_one(root, &wd) {
+        match recover_one(root, &wd, hooks) {
             Ok(Some(n)) => notes.push(n),
             Ok(None) => {}
             Err(err) => {
@@ -484,45 +623,66 @@ pub fn recover_locked(root: &Path, _home: &Path) -> Vec<String> {
     notes
 }
 
-fn recover_one(root: &Path, wd: &Path) -> Result<Option<String>> {
-    let intent_path = wd.join("intent.json");
-    let Ok(body) = fs::read(&intent_path) else {
-        // Crashed before the intent landed: only a partial `intent.json.tmp`
-        // can be here; no tree was touched.
+fn holds_a_tree(wd: &Path) -> bool {
+    ["old", "new", "stray"].iter().any(|n| exists(&wd.join(n)))
+}
+
+fn read_intent(wd: &Path) -> Option<Intent> {
+    let body = fs::read(wd.join("intent.json")).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn recover_one(root: &Path, wd: &Path, hooks: &UseHooks) -> Result<Option<String>> {
+    let Some(intent) = read_intent(wd) else {
+        // No readable record. With no tree in the folder (a crash while the
+        // first intent was written) nothing was touched; otherwise keep it all.
+        anyhow::ensure!(
+            !holds_a_tree(wd),
+            "the record of an interrupted change is missing or unreadable, so its files were \
+             kept as they are"
+        );
         fs::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
         return Ok(None);
     };
-    let intent: Intent = serde_json::from_slice(&body).context("unreadable swap record")?;
     let c = intent.canonical.as_path();
     let (new, old) = (wd.join("new"), wd.join("old"));
     let committed = intent.stage == STAGE_COMMITTED || (exists(&old) && exists(c) && !exists(&new));
     if committed {
-        match finish_forward(root, &intent, &UseHooks::default()) {
-            Ok(_) => {
-                return Ok(Some(format!(
-                    "finished using another copy of {}",
-                    intent.slug
-                )))
-            }
-            Err(Stop::Failed(e)) => return Err(e),
-            Err(Stop::Crashed) => anyhow::bail!("unreachable test stop"),
-        }
+        return match finish_forward(root, &intent, hooks) {
+            Ok(_) => Ok(Some(format!(
+                "finished using another copy of {}",
+                intent.slug
+            ))),
+            Err(Stop::Failed(e)) => Err(e),
+            Err(Stop::Crashed) => anyhow::bail!("stopped by a test hook"),
+        };
     }
     // Roll back: the synced copy goes back where it was.
-    if !exists(c) && is_real_dir(&old) {
-        fs::rename(&old, c).context("could not put the synced copy back")?;
+    let mut note = format!("undid an interrupted change to {}", intent.slug);
+    if is_real_dir(&old) {
+        if exists(c) {
+            // Something filled the synced path meanwhile: it stays, `old` is
+            // kept in a verified backup, the swap is dropped.
+            keep_old(root, &intent, &old)?;
+            fs::remove_dir_all(&old).context("could not remove the set-aside copy")?;
+            note = format!(
+                "undid an interrupted change to {}: its folder was filled again meanwhile and \
+                 was left as it is; the earlier content is in the restore backups",
+                intent.slug
+            );
+        } else {
+            fs::rename(&old, c).context("could not put the synced copy back")?;
+            if let Some(p) = c.parent() {
+                let _ = sync_path(p);
+            }
+        }
     }
-    anyhow::ensure!(
-        !exists(&old),
-        "the synced copy could not be put back: something else is at {}",
-        c.display()
-    );
+    if hooks.crash_at == Some(Step::RollbackAfterRestore) {
+        anyhow::bail!("stopped by a test hook");
+    }
     let _ = fs::remove_dir_all(&new);
     fs::remove_dir_all(wd).with_context(|| format!("removing {}", wd.display()))?;
-    Ok(Some(format!(
-        "undid an interrupted change to {}",
-        intent.slug
-    )))
+    Ok(Some(note))
 }
 
 #[cfg(test)]

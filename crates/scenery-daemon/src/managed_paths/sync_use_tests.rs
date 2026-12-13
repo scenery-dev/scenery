@@ -212,6 +212,7 @@ async fn every_crash_point_recovers_to_the_old_or_the_new_state() {
         (Step::AfterMoveOld, false),
         (Step::AfterSwap, true),
         (Step::AfterCommit, true),
+        (Step::InStrayRemoval, true),
         (Step::AfterStrayRemoved, true),
         (Step::AfterRelink, true),
     ];
@@ -223,6 +224,7 @@ async fn every_crash_point_recovers_to_the_old_or_the_new_state() {
         let hooks = UseHooks {
             crash_at: Some(step),
             before_relink: None,
+            ..Default::default()
         };
         assert!(
             use_stray(&f.req(&c, &s, &root), &hooks).is_err(),
@@ -266,6 +268,7 @@ async fn a_drift_cycle_settles_a_swap_cut_off_between_the_renames() {
     let hooks = UseHooks {
         crash_at: Some(Step::AfterMoveOld),
         before_relink: None,
+        ..Default::default()
     };
     assert!(use_stray(&f.req(&c, &s, &root), &hooks).is_err());
     assert!(!c.exists());
@@ -298,6 +301,7 @@ async fn the_link_never_goes_over_something_at_the_path() {
     let hooks = UseHooks {
         crash_at: None,
         before_relink: Some(folder),
+        ..Default::default()
     };
     let out = use_stray(&f.req(&c, &s, &root), &hooks).unwrap();
     assert!(matches!(out.relink, Relink::Blocked(_)), "{:?}", out.relink);
@@ -314,6 +318,7 @@ async fn a_stray_changed_after_the_commit_is_left_in_place() {
     let hooks = UseHooks {
         crash_at: Some(Step::AfterCommit),
         before_relink: None,
+        ..Default::default()
     };
     assert!(use_stray(&f.req(&c, &s, &root), &hooks).is_err());
     fs::write(s.join("late.md"), "a late edit").unwrap();
@@ -373,4 +378,302 @@ async fn the_next_drift_cycle_uploads_the_used_copy_exactly_once() {
     up.assert_async().await;
     let prov = super::super::marker::marker_provenance(&f.conn(), &c.to_string_lossy());
     assert_eq!(prov.tree_hash.as_deref(), Some(stray_hash.as_str()));
+}
+
+fn crash(step: Step) -> UseHooks {
+    UseHooks {
+        crash_at: Some(step),
+        ..Default::default()
+    }
+}
+
+fn sync_use_entries(f: &Fx) -> usize {
+    RestoreJournal::new(f.state.root_dir.clone())
+        .read_all()
+        .unwrap()
+        .iter()
+        .filter(|e| e.detail.get("reason").and_then(|v| v.as_str()) == Some(REASON))
+        .count()
+}
+
+static SYNCED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Both backups and the staged tree are flushed to the drive before the
+/// synced path is touched (the swap is stopped right after it).
+#[tokio::test]
+async fn backups_and_the_staged_tree_are_flushed_before_the_swap() {
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let root = f.root();
+    SYNCED.lock().unwrap().clear();
+    let hooks = UseHooks {
+        crash_at: Some(Step::AfterStage),
+        synced: Some(|p| SYNCED.lock().unwrap().push(p.to_path_buf())),
+        ..Default::default()
+    };
+    assert!(use_stray(&f.req(&c, &s, &root), &hooks).is_err());
+    let flushed = SYNCED.lock().unwrap().clone();
+    let (bc, bs) = backups(&f);
+    assert_eq!(
+        flushed,
+        vec![bc.unwrap(), bs.unwrap(), root.join(DIR).join("mine/new")]
+    );
+    recover(&root, &f.home);
+}
+
+/// A crash inside the staged copy (a partial `new`) rolls back.
+#[tokio::test]
+async fn a_partial_staged_tree_is_rolled_back() {
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let (c_before, s_before) = (tree(&c), tree(&s));
+    let root = f.root();
+    assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterIntent)).is_err());
+    let new = root.join(DIR).join("mine/new");
+    fs::create_dir_all(new.join("scripts")).unwrap();
+    fs::write(new.join("SKILL.md"), "half").unwrap();
+    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!((tree(&c), tree(&s)), (c_before, s_before));
+    assert!(!root.join(DIR).exists());
+}
+
+/// A crash inside the stray's deletion (some files already gone from the
+/// parked tree) finishes forward; the stray's content is in its backup.
+#[tokio::test]
+async fn a_crash_inside_the_stray_removal_finishes_forward() {
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let s_before = tree(&s);
+    let root = f.root();
+    assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::InStrayRemoval)).is_err());
+    let parked = root.join(DIR).join("mine/stray");
+    assert!(!s.exists() && parked.is_dir());
+    fs::remove_file(parked.join("notes.md")).unwrap();
+    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!(without_sidecar(tree(&c)), s_before);
+    assert!(fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
+    assert_eq!(tree(&backups(&f).1.unwrap()), s_before);
+    assert!(!root.join(DIR).exists());
+}
+
+/// Recovery itself interrupted, then run again: the same end state.
+#[tokio::test]
+async fn an_interrupted_recovery_is_finished_by_the_next_one() {
+    // Forward.
+    {
+        let f = Fx::new().await;
+        let (c, s) = f.pair();
+        let s_before = tree(&s);
+        let root = f.root();
+        assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterSwap)).is_err());
+        let first = recover_with(&root, &f.home, &crash(Step::InStrayRemoval));
+        assert!(first[0].contains("could not settle"), "{first:?}");
+        assert_eq!(recover(&root, &f.home).len(), 1);
+        assert_eq!(without_sidecar(tree(&c)), s_before);
+        assert!(fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
+        assert!(!root.join(DIR).exists());
+    }
+    // Back.
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let (c_before, s_before) = (tree(&c), tree(&s));
+    let root = f.root();
+    assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterMoveOld)).is_err());
+    let first = recover_with(&root, &f.home, &crash(Step::RollbackAfterRestore));
+    assert!(first[0].contains("could not settle"), "{first:?}");
+    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!((tree(&c), tree(&s)), (c_before, s_before));
+    assert!(!root.join(DIR).exists());
+}
+
+/// The synced path filled again while its tree was set aside: what is there
+/// stays, the set-aside tree is kept in a verified backup (the first one when
+/// it is unchanged, a new `replaced` one when it changed), the swap is
+/// dropped and the next recovery has nothing to do.
+#[tokio::test]
+async fn a_synced_path_filled_again_before_the_commit_is_kept() {
+    for changed in [false, true] {
+        let f = Fx::new().await;
+        let (c, s) = f.pair();
+        let (c_before, s_before) = (tree(&c), tree(&s));
+        let root = f.root();
+        assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterMoveOld)).is_err());
+        let old = root.join(DIR).join("mine/old");
+        if changed {
+            fs::write(old.join("late.md"), "a late edit").unwrap();
+        }
+        let old_tree = tree(&old);
+        fs::create_dir_all(&c).unwrap();
+        fs::write(c.join("SKILL.md"), "someone else wrote this").unwrap();
+        let entries = sync_use_entries(&f);
+
+        let notes = recover(&root, &f.home);
+        assert!(notes[0].contains("filled again"), "{notes:?}");
+        assert_eq!(
+            fs::read(c.join("SKILL.md")).unwrap(),
+            b"someone else wrote this"
+        );
+        assert_eq!(tree(&s), s_before);
+        assert!(!root.join(DIR).exists());
+        assert!(recover(&root, &f.home).is_empty());
+        let (bc, _) = backups(&f);
+        if changed {
+            assert_eq!(sync_use_entries(&f), entries + 1);
+            assert_eq!(tree(&bc.unwrap()), old_tree);
+        } else {
+            assert_eq!(sync_use_entries(&f), entries);
+            assert_eq!(tree(&bc.unwrap()), c_before);
+        }
+    }
+}
+
+/// While a swap is in flight the pusher does not write the skill.
+#[tokio::test]
+async fn the_pusher_waits_for_an_unfinished_swap() {
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let root = f.root();
+    assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterMoveOld)).is_err());
+    let push = ManagedPathsPusher::new(&f.state).push_skill(
+        "mine",
+        Some("inst-1"),
+        b"---\nname: mine\ndescription: d\n---\nregistry",
+        &[],
+    );
+    assert!(push.is_err());
+    assert!(!c.exists(), "nothing was written at the synced path");
+    recover(&root, &f.home);
+}
+
+/// A missing or unreadable record: a folder holding a tree is kept whole and
+/// reported (and `--use` refuses); one holding no tree is removed.
+#[tokio::test]
+async fn an_unreadable_record_never_costs_a_tree() {
+    let f = Fx::new().await;
+    let (c, s) = f.pair();
+    let root = f.root();
+    assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterMoveOld)).is_err());
+    let wd = root.join(DIR).join("mine");
+    fs::write(wd.join("intent.json"), "{ not json").unwrap();
+    let old_tree = tree(&wd.join("old"));
+    let notes = recover(&root, &f.home);
+    assert!(notes[0].contains("missing or unreadable"), "{notes:?}");
+    assert_eq!(tree(&wd.join("old")), old_tree);
+    assert!(in_flight(&root, "mine"));
+    let again = use_stray(&f.req(&c, &s, &root), &UseHooks::default());
+    assert!(format!("{:#}", again.unwrap_err()).contains("could not be finished"));
+
+    // No tree in it: removed.
+    fs::remove_dir_all(&wd).unwrap();
+    fs::create_dir_all(&wd).unwrap();
+    fs::write(wd.join("intent.json.tmp"), "{").unwrap();
+    assert!(recover(&root, &f.home).is_empty());
+    assert!(!root.join(DIR).exists());
+}
+
+/// A backup that does not verify before the intent: the backups and entries
+/// made are removed while the trees are untouched, kept when a tree changed.
+#[tokio::test]
+async fn a_failed_backup_check_undoes_what_it_made() {
+    fn corrupt(backup: &Path) {
+        fs::write(backup.join("SKILL.md"), "not what was copied").unwrap();
+    }
+    fn edit_stray(backup: &Path) {
+        if !backup.to_string_lossy().contains("/adopted/") {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        fs::write(home.join(".claude/skills/mine/late.md"), "edited meanwhile").unwrap();
+    }
+    for (label, h) in [("corrupt", corrupt as fn(&Path)), ("edited", edit_stray)] {
+        let f = Fx::new().await;
+        let (c, s) = f.pair();
+        let c_before = tree(&c);
+        let root = f.root();
+        let hooks = UseHooks {
+            after_backup: Some(h),
+            ..Default::default()
+        };
+        assert!(use_stray(&f.req(&c, &s, &root), &hooks).is_err(), "{label}");
+        assert_eq!(tree(&c), c_before, "{label}");
+        assert!(!root.join(DIR).exists(), "{label}");
+        let backups_left = fs::read_dir(root.join("restore-backups"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        e.path().join("sync-use").exists() || e.path().join("adopted/mine").exists()
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        if label == "corrupt" {
+            assert_eq!(sync_use_entries(&f), 0, "{label}");
+            assert_eq!(backups_left, 0, "{label}");
+        } else {
+            // The stray changed after its backup: that backup and entry stay.
+            assert_eq!(sync_use_entries(&f), 1, "{label}");
+            assert_eq!(backups_left, 1, "{label}");
+        }
+    }
+}
+
+/// Own skill with an edit not uploaded yet, `--use`, the drift upload of the
+/// used copy, then `skill uninstall`: the replaced content (with the edit) is
+/// still journaled with its backup, byte for byte.
+#[tokio::test]
+async fn skill_uninstall_keeps_the_content_use_replaced() {
+    let mut f = Fx::new().await;
+    let (c, s) = f.pair();
+    fs::write(c.join("unsynced.md"), "my edit, never uploaded").unwrap();
+    let edited = tree(&c);
+    let root = f.root();
+    let out = use_stray(&f.req(&c, &s, &root), &UseHooks::default()).unwrap();
+    assert!(out.had_unsynced_edits);
+    f.server
+        .mock("POST", "/portal/managed-paths/drift")
+        .with_status(200)
+        .with_body("{}")
+        .expect_at_least(0)
+        .create_async()
+        .await;
+    f.server
+        .mock(
+            "PATCH",
+            mockito::Matcher::Regex("^/api/installations/".into()),
+        )
+        .with_status(200)
+        .with_body("{}")
+        .expect_at_least(0)
+        .create_async()
+        .await;
+    f.server
+        .mock("POST", "/runner/skills/adam~mine/versions/local")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(STORED_OWN)
+        .expect(1)
+        .create_async()
+        .await;
+    DriftScanner::new(Arc::clone(&f.state), f.server.url())
+        .unwrap()
+        .run_cycle()
+        .await
+        .unwrap();
+
+    let (_, own) =
+        super::super::own_uninstall::uninstall_projection_detailed(&f.state, "mine").unwrap();
+    assert!(own.is_some());
+    assert!(!c.exists());
+    let journal = RestoreJournal::new(f.state.root_dir.clone())
+        .read_all()
+        .unwrap();
+    let kept: Vec<_> = journal
+        .iter()
+        .filter(|e| e.detail.get("role").and_then(|v| v.as_str()) == Some(ROLE_REPLACED))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        tree(Path::new(kept[0].backup_path.as_deref().unwrap())),
+        edited
+    );
 }

@@ -107,12 +107,17 @@ fn finish(state: &AppState, slug: &str) {
             e.detail.get("reason").and_then(|v| v.as_str()),
             Some("teardown_of_own_skill" | "replace_of_handed_over_skill")
         );
+        // The content `sync choose --use` replaced may hold edits that were
+        // never uploaded; restore saves it to `edited/` (never to its path).
+        let replaced_by_use =
+            e.detail.get("role").and_then(|v| v.as_str()) == Some(super::sync_use::ROLE_REPLACED);
         // Free mode's backups stay: its record names them (restore).
         let free_mode = super::local::is_local_entry(e);
         e.slug.as_deref() == Some(slug)
             && matches!(e.source, JournalSource::Adopted | JournalSource::Managed)
             && e.op != JournalOp::ConfigEdit
             && !keeps_edit_backup
+            && !replaced_by_use
             && !free_mode
     });
 }

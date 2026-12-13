@@ -36,6 +36,7 @@ pub mod builtin;
 pub mod conversion;
 pub mod discoveries;
 pub mod drift;
+pub mod durable;
 pub mod foreign;
 pub mod inventory;
 pub mod inventory_plugins;
