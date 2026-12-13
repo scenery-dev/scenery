@@ -1,15 +1,13 @@
 import Combine
 import Foundation
 
-/// One line under "Needs you".
+/// One clickable line of the menu besides the fixed ones.
 public struct MenuItem: Equatable, Identifiable {
     public enum Action: Equatable {
-        /// A tool that needs the user: its page.
-        case tool(String)
         /// The runner's sign-in: Settings (Runner section).
         case settings
-        /// "and n more": the list.
-        case list
+        /// "Needs you (N)": the results list filtered to the tools that need the user.
+        case needsYou
     }
 
     public let id: String
@@ -19,7 +17,7 @@ public struct MenuItem: Equatable, Identifiable {
 
 /// One line of the menu, top to bottom. The AppKit controller only turns these into `NSMenuItem`s.
 public struct MenuEntry: Equatable {
-    public enum Kind: Equatable { case status, header, item, separator, syncNow, openScenery, openPortal, quit }
+    public enum Kind: Equatable { case status, item, needsYou, separator, syncNow, openScenery, openPortal, quit }
     public let kind: Kind
     public let title: String
     public let enabled: Bool
@@ -32,9 +30,6 @@ public struct MenuEntry: Equatable {
 /// opens the window on the right page.
 @MainActor
 public final class MenuBarModel: ObservableObject {
-    /// At most this many lines under "Needs you"; the rest read "and n more".
-    public static let maxItems = 8
-
     private let app: AppModel
     private let runner: RunnerClient
     private let observer: RunnerChangeObserving
@@ -108,35 +103,27 @@ public final class MenuBarModel: ObservableObject {
         return Copy.text(.menuBarNotSyncedYet)
     }
 
-    private var allItems: [MenuItem] {
-        guard visible else { return [] }
-        var out: [MenuItem] = []
-        // The status line says what is wrong; one line under "Needs you" is the action. A locked keychain has
-        // nothing to click, so the status line alone carries it.
+    /// How many tools need the user; the same number as the sidebar row's count (`AppModel.needsYouCount`).
+    public var needsYouCount: Int { visible ? app.needsYouCount : 0 }
+
+    /// The sign-in line, when the runner's sign-in can be fixed from here. The status line says what is wrong;
+    /// this one is the action. A locked keychain has nothing to click, so the status line alone carries it.
+    private var signInItem: MenuItem? {
+        guard visible else { return nil }
         switch signIn {
-        case .unreadable, .missing:
-            out.append(MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings))
-        default: break
+        case .unreadable, .missing: return MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings)
+        default: return nil
         }
-        // The copies of one tool in several clients are one line, as they are one row in the table.
-        var seen = Set<String>()
-        for item in attention {
-            guard let words = TeamsStatePresenter.attentionWords(state: item.state, reason: item.reason) else { continue }
-            let key = [item.kind.rawValue, item.name, item.state.rawValue, item.reason ?? ""].joined(separator: "\u{1f}")
-            guard seen.insert(key).inserted else { continue }
-            out.append(MenuItem(id: item.id, title: Copy.format(.menuBarItem, item.name, words), action: .tool(item.id)))
-        }
-        return out
     }
 
-    /// The lines under "Needs you": at most eight, then "and n more".
-    public var items: [MenuItem] {
-        let all = allItems
-        guard all.count > Self.maxItems else { return all }
-        let more = all.count - Self.maxItems
-        return Array(all.prefix(Self.maxItems))
-            + [MenuItem(id: "more", title: Copy.format(.menuBarMore, more), action: .list)]
+    /// "Needs you (N)", only while N > 0.
+    private var needsYouItem: MenuItem? {
+        let n = needsYouCount
+        return n > 0 ? MenuItem(id: "needs-you", title: Copy.format(.menuBarNeedsYouCount, n), action: .needsYou) : nil
     }
+
+    /// The clickable lines above Sync now: the sign-in line, then "Needs you (N)".
+    public var items: [MenuItem] { [signInItem, needsYouItem].compactMap { $0 } }
 
     public var syncNowEnabled: Bool { visible && !syncing }
 
@@ -144,12 +131,13 @@ public final class MenuBarModel: ObservableObject {
     public var entries: [MenuEntry] {
         var out = [MenuEntry(kind: .status, title: statusLine, enabled: false, item: nil),
                    MenuEntry(kind: .separator, title: "", enabled: false, item: nil)]
-        let lines = items
-        if !lines.isEmpty {
-            out.append(MenuEntry(kind: .header, title: Copy.text(.menuBarNeedsYou), enabled: false, item: nil))
-            out += lines.map { MenuEntry(kind: .item, title: $0.title, enabled: true, item: $0) }
-            out.append(MenuEntry(kind: .separator, title: "", enabled: false, item: nil))
+        if let signInItem { out.append(MenuEntry(kind: .item, title: signInItem.title, enabled: true, item: signInItem)) }
+        if let needsYouItem {
+            out.append(MenuEntry(kind: .needsYou, title: needsYouItem.title, enabled: true, item: needsYouItem))
+        } else {
+            out.append(MenuEntry(kind: .needsYou, title: Copy.text(.menuBarNothingNeedsYou), enabled: false, item: nil))
         }
+        out.append(MenuEntry(kind: .separator, title: "", enabled: false, item: nil))
         out += [MenuEntry(kind: .syncNow, title: Copy.text(.menuBarSyncNow), enabled: syncNowEnabled, item: nil),
                 MenuEntry(kind: .openScenery, title: Copy.text(.menuBarOpenScenery), enabled: true, item: nil),
                 MenuEntry(kind: .openPortal, title: Copy.text(.openPortal), enabled: true, item: nil),
@@ -178,6 +166,7 @@ public final class MenuBarModel: ObservableObject {
         cancelPending()
         observer.stop()
         attention = []
+        app.setSyncAttention([])
         signIn = nil
         lastSync = nil
         readFailed = false
@@ -219,12 +208,14 @@ public final class MenuBarModel: ObservableObject {
         do {
             let report = try await runner.syncAttention()
             attention = report.items
+            app.setSyncAttention(report.items)
             signIn = report.signIn
             lastSync = report.lastSync.flatMap(Self.parse)
             readFailed = false
         } catch {
             // The runner's data cannot be read (not running, or locked): say so, list nothing.
             attention = []
+            app.setSyncAttention([])
             readFailed = true
         }
         // A line left by "Sync now" (the runner was not running) lasts until the next read; "Syncing…" until it is done.
@@ -270,8 +261,7 @@ public final class MenuBarModel: ObservableObject {
         }
     }
 
-    /// A click on a "Needs you" line: the window comes to the front, and the item's page opens once the app is
-    /// idle. Exactly one navigation is ever pending, the latest click's: a new click cancels and replaces it.
+    /// A click on a line: the window comes to the front, and its page opens once the app is idle. Exactly one navigation is ever pending, the latest click's: a new click cancels and replaces it.
     public func open(_ item: MenuItem) {
         showWindow()
         cancelPending()
@@ -320,13 +310,10 @@ public final class MenuBarModel: ObservableObject {
         case .settings:
             app.showResultsForMenuBar()
             app.showSettings()
-        case .list:
-            guard app.showResultsForMenuBar() else { return }
-            app.selectSidebar(.category(.all))
-        case .tool(let toolID):
-            if !app.scanListsItem(toolID) {
-                // Unstructured, so cancelling this navigation never reaches the inventory process (the executor
-                // turns a cancelled task into SIGTERM and the scan would fail with an error banner).
+        case .needsYou:
+            // Nothing saved yet: scan first (unstructured, so cancelling this navigation never reaches the
+            // inventory process: the executor turns a cancelled task into SIGTERM and the scan would fail).
+            if app.saved == nil {
                 await Task { await app.scan() }.value
                 // A newer click came while the rescan ran: it, not this one, decides the page.
                 guard isCurrent(id) else { return }
@@ -335,11 +322,7 @@ public final class MenuBarModel: ObservableObject {
             }
             // Nothing saved even after a rescan: the window stays where it is.
             guard app.showResultsForMenuBar() else { return }
-            if app.scanListsItem(toolID) {
-                app.reviewTool(toolID)
-            } else {
-                app.selectSidebar(.category(.all))
-            }
+            app.selectSidebar(.category(.needsYou))
         }
     }
 

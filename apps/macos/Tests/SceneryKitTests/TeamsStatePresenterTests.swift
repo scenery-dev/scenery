@@ -51,21 +51,6 @@ struct TeamsStatePresenterTests {
         #expect(TeamsStatePresenter.reason(nil) == nil)
     }
 
-    /// The menu's "Needs you" lines are pinned: the wording is the reason in lower case.
-    @Test func menu_words_for_each_attention_state() {
-        let table: [(SyncState, String?, String)] = [
-            (.inReview, nil, "waiting for IT review"), (.rejected, nil, "not approved by IT"),
-            (.blocked, nil, "blocked by IT"), (.failed, nil, "couldn't sync"), (.turnedOff, nil, "turned off"),
-            (.held, "slug_collision", "copies differ"), (.held, "secrets_detected", "contains a secret"),
-            (.held, "contains_symlink", "links to a file elsewhere"), (.held, "suspicious", "flagged by the check"),
-            (.held, "duplicate_slug", "same name as another skill"), (.held, "unreadable", "can't be read"),
-            (.held, nil, "held by Scenery"),
-        ]
-        for (state, reason, words) in table {
-            #expect(TeamsStatePresenter.attentionWords(state: state, reason: reason) == words, "\(state)")
-        }
-    }
-
     @Test func marks_show_only_for_states_that_need_the_user() {
         let marked: [SyncState] = [.held, .failed, .blocked, .rejected]
         for state in [SyncState.synced, .approved, .tracked, .notSent, .inReview, .turnedOff, .held, .failed, .blocked, .rejected] {

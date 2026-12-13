@@ -9,7 +9,7 @@ struct SidebarView: View {
     @ObservedObject var model: AppModel
 
     static let symbols: [SidebarCategory: String] = [
-        .all: "square.grid.2x2", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
+        .all: "square.grid.2x2", .needsYou: "exclamationmark.circle", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
     ]
 
     /// Arrow keys and clicks on a new row go through the list's selection; a click on the row that is
@@ -20,6 +20,12 @@ struct SidebarView: View {
         List(selection: Binding<SidebarTarget?>(
             get: { model.settingsShowing ? nil : model.sidebarTarget },
             set: { new in if let new { model.selectSidebar(new) } })) {
+            if model.needsYouCount > 0 {
+                // Teams mode, only while something needs the user: first, above All.
+                row(.needsYou, count: model.needsYouCount)
+                    .tag(SidebarTarget.category(.needsYou) as SidebarTarget?)
+                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(.needsYou)) })
+            }
             ForEach(SidebarCategory.allCases, id: \.self) { category in
                 row(category, count: counts[category] ?? 0)
                     .tag(SidebarTarget.category(category) as SidebarTarget?)

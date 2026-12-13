@@ -13,7 +13,7 @@ struct ResultsView: View {
         let rows = ResultsSections.rows(inventory, category: model.sidebarSelection,
                                         managementAllowed: model.managementAllowed,
                                         actionsAllowed: model.rowActionsAllowed, market: model.pluginMarketIndex,
-                                        teamsMode: model.isTeamsMode)
+                                        teamsMode: model.isTeamsMode, attention: model.syncAttention)
         GeometryReader { geo in
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             ScrollView {

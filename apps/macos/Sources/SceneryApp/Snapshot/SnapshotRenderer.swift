@@ -857,6 +857,16 @@ enum SnapshotRenderer {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
                 m.closeStatus()
+                // What the menu bar model hands over from `sync attention`: the sidebar's first row appears.
+                m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                return root(m)
+            },
+            Scenario(name: "results-teams-needs-you") {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                m.selectSidebar(.category(.needsYou))
                 return root(m)
             },
             Scenario(name: "results-teams-sign-in-unreadable") {

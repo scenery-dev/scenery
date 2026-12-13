@@ -99,12 +99,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             switch entry.kind {
             case .separator:
                 menu.addItem(.separator())
-            case .status, .header:
+            case .status:
                 let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 menu.addItem(item)
-            case .item:
-                menu.addItem(action(entry, #selector(itemClicked(_:)), represented: entry.item))
+            case .item, .needsYou:
+                // "Nothing needs you" has no item behind it: a plain disabled line. No key equivalents anywhere.
+                if entry.item == nil {
+                    let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                    line.isEnabled = false
+                    menu.addItem(line)
+                } else {
+                    menu.addItem(action(entry, #selector(itemClicked(_:)), represented: entry.item))
+                }
             case .syncNow:
                 menu.addItem(action(entry, #selector(syncNow)))
             case .openScenery:

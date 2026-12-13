@@ -32,14 +32,6 @@ public enum TeamsStatePresenter {
         }
     }
 
-    /// The reason in lower case, for a menu line after the tool's name ("copies differ", "not approved by IT").
-    public static func attentionWords(state: SyncState, reason: String?) -> String? {
-        if state == .held { return heldWords(reason) }
-        guard let line = Self.reason(ItemSync(state: state, reason: reason, own: false)) else { return nil }
-        // Only the first letter changes: "Blocked by IT" -> "blocked by IT".
-        return line.prefix(1).lowercased() + line.dropFirst()
-    }
-
     /// A row the user has to act on or look at: held, failed, blocked or rejected (the chip alone says only "Local").
     static func needsMark(_ sync: ItemSync?) -> Bool {
         switch sync?.state {

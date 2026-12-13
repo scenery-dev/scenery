@@ -10,7 +10,7 @@ public enum CopyKey: String, CaseIterable {
     case menuView, menuRefresh, menuShowSidebar, menuHideSidebar
 
     // Window shell
-    case brandName, sidebarAll, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
+    case brandName, sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
     case columnName, columnState, moreActions
 
     // Welcome
@@ -50,8 +50,8 @@ public enum CopyKey: String, CaseIterable {
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
     // Menu bar item (Teams mode)
-    case menuBarLabel, menuBarLabelAttention, menuBarNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
-    case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarMore, menuBarSyncNow, menuBarOpenScenery, menuBarItem
+    case menuBarLabel, menuBarLabelAttention, menuBarNeedsYouCount, menuBarNothingNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
+    case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarSyncNow, menuBarOpenScenery
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
@@ -193,6 +193,7 @@ public enum Copy {
         case .menuHideSidebar: return "Hide Sidebar"
         case .brandName: return "Scenery"
         case .sidebarAll: return "All"
+        case .sidebarNeedsYou: return "Needs you"
         case .sidebarSkills: return "Skills"
         case .sidebarPlugins: return "Plugins"
         case .sidebarMcp: return "MCP Servers"
@@ -341,17 +342,16 @@ public enum Copy {
         case .holdFixAskIT: return "Ask IT about this skill in the portal."
         case .menuBarLabel: return "Scenery"
         case .menuBarLabelAttention: return "Scenery, needs your attention"
-        case .menuBarNeedsYou: return "Needs you"
+        case .menuBarNeedsYouCount: return "Needs you (%d)"
+        case .menuBarNothingNeedsYou: return "Nothing needs you"
         case .menuBarSynced: return "Synced %@"
         case .menuBarNotSyncedYet: return "Not synced yet"
         case .menuBarSignInAgain: return "Sign in again to keep syncing"
         case .menuBarSignInAction: return "Sign in again…"
         case .menuBarRunnerNotRunning: return "The runner isn't running"
         case .menuBarSyncing: return "Syncing…"
-        case .menuBarMore: return "and %d more"
         case .menuBarSyncNow: return "Sync now"
         case .menuBarOpenScenery: return "Open Scenery"
-        case .menuBarItem: return "%@: %@"
         case .attentionNeedsChoiceTeams:
             return "Needs your choice (its copies differ, so open it and choose the one to keep):"
         case .syncStateUnavailable: return "Scenery couldn't read the runner's state. Refresh to try again."

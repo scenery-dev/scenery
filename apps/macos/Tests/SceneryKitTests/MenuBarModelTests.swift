@@ -131,7 +131,7 @@ struct MenuBarModelTests {
         r.attention([held()])
         await r.menu.reload()
         #expect(r.menu.needsAttention)
-        #expect(r.menu.items.map(\.title) == ["notes: copies differ"])
+        #expect(r.menu.items.map(\.title) == ["Needs you (1)"])
     }
 
     @Test func dot_when_sign_in_is_unreadable() async throws {
@@ -229,7 +229,7 @@ struct MenuBarModelTests {
         #expect(r.attentionCalls == 1, "only the first read at appearance")
     }
 
-    @Test func opening_an_item_shows_its_page() async throws {
+    @Test func opening_needs_you_shows_the_filtered_list() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
@@ -241,10 +241,11 @@ struct MenuBarModelTests {
         await r.menu.settle()
         #expect(r.shown.count == 1, "the window comes to the front")
         #expect(r.app.route == .results)
-        #expect(r.app.detailItemID == id)
+        #expect(r.app.sidebarTarget == .category(.needsYou))
+        #expect(r.app.detailItemID == nil)
     }
 
-    @Test func opening_an_item_from_a_screen_with_no_results_list_puts_the_window_on_the_list() async throws {
+    @Test func opening_needs_you_from_a_screen_with_no_results_list_puts_the_window_on_the_list() async throws {
         for route in [Route.welcome, .enableSync, .restoreReport] {
             let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
             defer { cleanUp(r.folder) }
@@ -257,12 +258,8 @@ struct MenuBarModelTests {
             await r.menu.settle()
             #expect(r.shown.count == 1, "\(route)")
             #expect(r.app.route == .results, "\(route)")
-            #expect(r.app.detailItemID == id, "\(route)")
-            // The "and n more" line and the sign-in line get there too.
-            r.app.route = route
-            r.menu.open(MenuItem(id: "more", title: "", action: .list))
-            await r.menu.settle()
-            #expect(r.app.route == .results && r.app.detailItemID == nil, "\(route)")
+            #expect(r.app.sidebarTarget == .category(.needsYou), "\(route)")
+            // The sign-in line gets there too.
             r.app.route = route
             r.menu.open(MenuItem(id: "sign-in", title: "", action: .settings))
             await r.menu.settle()
@@ -270,7 +267,7 @@ struct MenuBarModelTests {
         }
     }
 
-    @Test func opening_an_item_with_no_saved_scan_rescans_and_leaves_the_window_if_nothing_comes() async throws {
+    @Test func opening_needs_you_with_no_saved_scan_rescans_and_leaves_the_window_if_nothing_comes() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.app.start()
@@ -285,7 +282,7 @@ struct MenuBarModelTests {
         #expect(r.shown.count == 1)
     }
 
-    @Test func opening_an_item_never_interrupts_a_running_enable_sign_in() async throws {
+    @Test func opening_needs_you_never_interrupts_a_running_enable_sign_in() async throws {
         let r = try Rig(status: "status-none.json", scan: true)
         defer { cleanUp(r.folder) }
         let handle = BlockingSignIn()
@@ -296,17 +293,16 @@ struct MenuBarModelTests {
         let run = Task { await enable.signIn() }
         for _ in 0..<500 where !enable.isRunning { await Task.yield() }
         #expect(enable.isRunning)
-        r.menu.open(MenuItem(id: "more", title: "", action: .list))
-        r.menu.open(MenuItem(id: "skill:shared:x", title: "", action: .tool("skill:shared:x")))
+        r.menu.open(MenuItem(id: "needs-you", title: "", action: .needsYou))
         await r.menu.settle()
-        #expect(r.shown.count == 2, "the window still comes to the front")
+        #expect(r.shown.count == 1, "the window still comes to the front")
         #expect(r.app.route == .enableSync && r.app.enable === enable && enable.isRunning)
-        #expect(r.app.detailItemID == nil)
+        #expect(r.app.sidebarSelection == .all)
         handle.cancel()
         await run.value
     }
 
-    @Test func opening_an_item_not_in_the_scan_rescans_first() async throws {
+    @Test func opening_needs_you_with_no_saved_scan_rescans_first() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.app.start()
@@ -318,19 +314,7 @@ struct MenuBarModelTests {
         await r.menu.settle()
         #expect(r.runner.calls.contains(.inventory))
         #expect(r.app.route == .results)
-        #expect(r.app.detailItemID == id)
-    }
-
-    @Test func an_item_still_unknown_after_a_rescan_shows_the_list() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
-        defer { cleanUp(r.folder) }
-        await r.app.start()
-        r.attention([held("skill:shared:gone", "gone")])
-        await r.menu.reload()
-        r.menu.open(try #require(r.menu.items.first))
-        await r.menu.settle()
-        #expect(r.app.route == .results)
-        #expect(r.app.detailItemID == nil)
+        #expect(r.app.sidebarTarget == .category(.needsYou))
     }
 
     @Test func a_sign_in_problem_opens_settings() async throws {
@@ -390,37 +374,22 @@ struct MenuBarModelTests {
         #expect(menu.syncNowEnabled)
     }
 
-    @Test func more_than_eight_items_are_summarised() async throws {
+    @Test func many_items_are_still_one_line_with_the_count() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.app.start()
         r.attention((1...11).map { held("skill:shared:s\($0)", "s\($0)") })
         await r.menu.reload()
-        #expect(r.menu.items.count == 9)
-        #expect(r.menu.items.prefix(8).allSatisfy { $0.title.hasSuffix("copies differ") })
-        #expect(r.menu.items.last?.title == "and 3 more")
+        #expect(r.menu.items.map(\.title) == ["Needs you (11)"])
     }
 
-    @Test func the_two_copies_of_one_tool_are_one_line() async throws {
+    @Test func the_two_copies_of_one_tool_count_once() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.app.start()
         r.attention([held("skill:claude-code:notes"), held("skill:shared:notes")])
         await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == ["notes: copies differ"])
-    }
-
-    @Test func each_state_reads_in_the_same_words_as_the_state_column() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
-        defer { cleanUp(r.folder) }
-        await r.app.start()
-        func item(_ s: SyncState) -> SyncAttentionItem { SyncAttentionItem(id: "mcp:x", kind: .mcp, name: "github", state: s) }
-        r.attention([item(.rejected), item(.blocked), item(.failed), item(.turnedOff)].enumerated().map {
-            SyncAttentionItem(id: "mcp:\($0.offset)", kind: .mcp, name: "m\($0.offset)", state: $0.element.state)
-        })
-        await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == [
-            "m0: not approved by IT", "m1: blocked by IT", "m2: couldn't sync", "m3: turned off"])
+        #expect(r.menu.items.map(\.title) == ["Needs you (1)"])
     }
 
     @Test func menu_layout_is_in_the_documented_order() async throws {
@@ -430,14 +399,60 @@ struct MenuBarModelTests {
         r.attention([held()])
         await r.menu.reload()
         let kinds = r.menu.entries.map(\.kind)
-        #expect(kinds == [.status, .separator, .header, .item, .separator, .syncNow, .openScenery, .openPortal,
+        #expect(kinds == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery, .openPortal,
                           .separator, .quit])
-        #expect(r.menu.entries.first { $0.kind == .header }?.title == "Needs you")
+        let line = try #require(r.menu.entries.first { $0.kind == .needsYou })
+        #expect(line.title == "Needs you (1)" && line.enabled && line.item?.action == .needsYou)
         #expect(r.menu.entries.first { $0.kind == .quit }?.title == "Quit Scenery")
         r.attention([])
         await r.menu.reload()
-        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .syncNow, .openScenery, .openPortal,
-                                                .separator, .quit], "no header with nothing to do")
+        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery,
+                                                .openPortal, .separator, .quit])
+        let none = try #require(r.menu.entries.first { $0.kind == .needsYou })
+        #expect(none.title == "Nothing needs you" && !none.enabled && none.item == nil)
+        #expect(r.menu.items.isEmpty)
+    }
+
+    @Test func a_sign_in_line_stays_above_needs_you() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([held()], signIn: .unreadable)
+        await r.menu.reload()
+        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .item, .needsYou, .separator, .syncNow,
+                                                .openScenery, .openPortal, .separator, .quit])
+        #expect(r.menu.items.map(\.title) == ["Sign in again…", "Needs you (1)"])
+    }
+
+    /// The menu's N and the sidebar row's count are one number, from the same fixtures the runner contract records.
+    @Test func menu_count_and_sidebar_count_agree_on_the_teams_fixtures() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        _ = try ScanStore(folder: r.folder).save(InventorySnapshot(
+            inventory: try Fixtures.inventory("inventory-teams.json"), raw: try Fixtures.data("inventory-teams.json")))
+        let report = try RunnerJSON.decoder().decode(SyncAttentionReport.self, from: Fixtures.data("sync-attention.json"))
+        let app = AppModel(runner: r.runner, scans: ScanStore(folder: r.folder), appState: AppStateStore(folder: r.folder),
+                           handover: r.handover)
+        await app.start()
+        let menu = MenuBarModel(app: app, runner: r.runner, observer: r.observer, showWindow: {})
+        r.runner.syncAttentionResult = .success(report)
+        await menu.reload()
+        // Two held copies of "notes" are one tool; "parked" (turned off by the check) is another.
+        #expect(app.needsYouCount == 2)
+        #expect(menu.items.map(\.title) == ["Needs you (2)"])
+        let inventory = try #require(app.saved?.snapshot.inventory)
+        let rows = ResultsSections.rows(inventory, category: .needsYou, managementAllowed: false,
+                                        teamsMode: true, attention: app.syncAttention)
+        #expect(rows.map(\.name) == ["notes", "parked"])
+        #expect(rows.first?.ids == ["skill:claude-code:notes", "skill:shared:notes"], "every copy stays in the row")
+        // Nothing needs the user any more: the row goes and a selected "Needs you" falls back to All.
+        app.selectSidebar(.category(.needsYou))
+        #expect(app.sidebarSelection == .needsYou)
+        r.runner.syncAttentionResult = .success(SyncAttentionReport(signIn: .ok, lastSync: nil, items: []))
+        await menu.reload()
+        #expect(app.needsYouCount == 0)
+        #expect(app.sidebarSelection == .all)
+        #expect(menu.entries.first { $0.kind == .needsYou }?.title == "Nothing needs you")
     }
 
     @Test func accessibility_label_carries_the_dot_in_words() async throws {
@@ -475,35 +490,35 @@ struct MenuBarModelTests {
         r.app.isBusy = true
         r.menu.open(try #require(r.menu.items.first))
         for _ in 0..<20 { await Task.yield() }
-        #expect(r.app.detailItemID == nil, "nothing navigates in the middle of a run")
+        #expect(r.app.sidebarSelection == .all, "nothing navigates in the middle of a run")
         r.app.isBusy = false
         await r.menu.settle()
-        #expect(r.app.detailItemID == id)
+        #expect(r.app.sidebarSelection == .needsYou)
+        _ = id
     }
 
-    /// Two scanned skills and the menu's lines for both.
-    private func twoClicks(_ r: Rig) async throws -> (MenuItem, MenuItem, String, String) {
-        let ids = try #require(r.app.saved?.snapshot.inventory.items.filter { $0.kind == .skill }.map(\.id))
-        let unique = Array(Set(ids)).sorted()
-        try #require(unique.count >= 2)
-        r.attention([held(unique[0], "alpha"), held(unique[1], "beta")])
+    /// The menu's two clickable lines: "Needs you (N)" and the sign-in line (two different pages).
+    private func twoClicks(_ r: Rig) async throws -> (MenuItem, MenuItem) {
+        let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
+        r.attention([held(id, "alpha")], signIn: .unreadable)
         await r.menu.reload()
         let items = r.menu.items
-        return (items[0], items[1], unique[0], unique[1])
+        try #require(items.count == 2)
+        return (items[1], items[0])
     }
 
     @Test func two_clicks_while_busy_open_the_last_one() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, second, _, secondID) = try await twoClicks(r)
+        let (first, second) = try await twoClicks(r)
         r.app.isBusy = true
         r.menu.open(first)
         r.menu.open(second)
         #expect(r.menu.idleWaiters.count == 2)
         r.app.isBusy = false
         await r.menu.settle()
-        #expect(r.app.detailItemID == secondID, "only the latest click navigates")
+        #expect(r.app.settingsShowing && r.app.sidebarSelection == .all, "only the latest click navigates")
         #expect(r.shown.count == 2, "each click still brings the window forward")
         #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
     }
@@ -512,14 +527,14 @@ struct MenuBarModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, _, firstID, _) = try await twoClicks(r)
+        let (first, _) = try await twoClicks(r)
         r.app.route = .status
         // The click arrives while a scan runs from Status; the scan ends by routing to the results.
         r.runner.onInventory = { r.menu.open(first) }
         await r.app.scan()
         #expect(r.app.route == .results)
         await r.menu.settle()
-        #expect(r.app.detailItemID == firstID, "the page the user asked for opens when the run ends")
+        #expect(r.app.sidebarTarget == .category(.needsYou), "the page the user asked for opens when the run ends")
     }
 
     @Test func a_superseding_click_does_not_cancel_the_rescan() async throws {
@@ -527,11 +542,10 @@ struct MenuBarModelTests {
         defer { cleanUp(r.folder) }
         await r.app.start()
         #expect(r.app.saved == nil)
-        let ids = Array(Set(try Fixtures.inventory("inventory-unmanaged.json").items.filter { $0.kind == .skill }.map(\.id))).sorted()
-        try #require(ids.count >= 2)
-        r.attention([held(ids[0], "alpha"), held(ids[1], "beta")])
+        let id = try #require(try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }?.id)
+        r.attention([held(id, "alpha")], signIn: .unreadable)
         await r.menu.reload()
-        let (first, second) = (r.menu.items[0], r.menu.items[1])
+        let (first, second) = (r.menu.items[1], r.menu.items[0])
         // While the first click's rescan is running, a second click replaces it.
         r.runner.onInventory = { r.menu.open(second) }
         r.menu.open(first)
@@ -540,21 +554,21 @@ struct MenuBarModelTests {
         #expect(!r.runner.inventoryObservedCancellation, "the rescan is not cancelled with the navigation")
         #expect(r.app.error == nil)
         #expect(r.runner.calls.filter { $0 == .inventory }.count == 1)
-        #expect(r.app.detailItemID == ids[1], "the newer click decides the page")
+        #expect(r.app.settingsShowing, "the newer click decides the page")
     }
 
     @Test func a_pending_open_is_dropped_when_the_item_goes_away() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, _, _, _) = try await twoClicks(r)
+        let (first, _) = try await twoClicks(r)
         r.menu.startObserving()
         r.app.isBusy = true
         r.menu.open(first)
         r.menu.stopObserving()
         r.app.isBusy = false
         await r.menu.settle()
-        #expect(r.app.detailItemID == nil)
+        #expect(r.app.sidebarSelection == .all)
         #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
     }
 
@@ -562,7 +576,7 @@ struct MenuBarModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, _, firstID, _) = try await twoClicks(r)
+        let (first, _) = try await twoClicks(r)
         r.app.isBusy = true
         r.menu.open(first)
         // One step ends and the next begins in the same turn: the model is never idle. Wait until the click has
@@ -575,10 +589,10 @@ struct MenuBarModelTests {
             r.app.isBusy = false
             r.app.isBusy = true
         }
-        #expect(r.app.detailItemID == nil, "still mid-run")
+        #expect(r.app.sidebarSelection == .all, "still mid-run")
         r.app.isBusy = false
         await r.menu.settle()
-        #expect(r.app.detailItemID == firstID)
+        #expect(r.app.sidebarSelection == .needsYou)
         #expect(r.menu.idleWaiters.count == 2, "it waited a second time")
         #expect(r.menu.idleWaiters.allSatisfy { $0.endCount == 1 && $0.continuationResumes <= 1 && !$0.subscribed })
     }
@@ -587,7 +601,7 @@ struct MenuBarModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        let (first, second, _, _) = try await twoClicks(r)
+        let (first, second) = try await twoClicks(r)
         r.app.isBusy = true
         r.menu.open(first)
         #expect(r.menu.idleWaiters.count == 1)

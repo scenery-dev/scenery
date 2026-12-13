@@ -13,11 +13,11 @@ struct CopyTests {
     @Test func menu_bar_strings_are_exact() {
         let expected: [(CopyKey, String)] = [
             (.menuBarLabel, "Scenery"), (.menuBarLabelAttention, "Scenery, needs your attention"),
-            (.menuBarNeedsYou, "Needs you"), (.menuBarSynced, "Synced %@"), (.menuBarNotSyncedYet, "Not synced yet"),
+            (.menuBarNeedsYouCount, "Needs you (%d)"), (.menuBarNothingNeedsYou, "Nothing needs you"), (.sidebarNeedsYou, "Needs you"), (.menuBarSynced, "Synced %@"), (.menuBarNotSyncedYet, "Not synced yet"),
             (.menuBarSignInAgain, "Sign in again to keep syncing"),
             (.menuBarRunnerNotRunning, "The runner isn't running"), (.menuBarSyncing, "Syncing…"), (.menuBarSignInAction, "Sign in again…"),
-            (.menuBarMore, "and %d more"), (.menuBarSyncNow, "Sync now"), (.menuBarOpenScenery, "Open Scenery"),
-            (.menuBarItem, "%@: %@"), (.openPortal, "Open the portal"), (.menuQuit, "Quit Scenery"),
+            (.menuBarSyncNow, "Sync now"), (.menuBarOpenScenery, "Open Scenery"),
+            (.openPortal, "Open the portal"), (.menuQuit, "Quit Scenery"),
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }

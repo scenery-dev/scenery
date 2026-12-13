@@ -104,6 +104,20 @@ public final class AppModel: ObservableObject {
             settingsShowing = false
         }
     }
+    /// What `scenery sync attention` last listed (Teams mode); the menu bar model reads it and hands it here.
+    /// `NeedsYou` turns it into the sidebar row's count and filter, and the menu's number.
+    @Published public private(set) var syncAttention: [SyncAttentionItem] = [] { didSet { leaveEmptyNeedsYou() } }
+    /// How many tools need the user (0 outside Teams mode): the sidebar row's count and the menu's N.
+    public var needsYouCount: Int {
+        isTeamsMode ? NeedsYou.count(syncAttention, in: saved.map { ResultsSections.visible($0.snapshot.inventory) }) : 0
+    }
+    public func setSyncAttention(_ items: [SyncAttentionItem]) {
+        if items != syncAttention { syncAttention = items }
+    }
+    /// "Needs you" selected and nothing needs the user any more: back to All.
+    private func leaveEmptyNeedsYou() {
+        if sidebarSelection == .needsYou, needsYouCount == 0 { sidebarSelection = .all }
+    }
     /// The Settings page is the screen (the sidebar's Settings row). Not saved.
     @Published public internal(set) var settingsShowing = false
     /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
@@ -592,7 +606,7 @@ public final class AppModel: ObservableObject {
         guard let inventory = saved?.snapshot.inventory else { return [] }
         return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
                                     actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
-                                    market: pluginMarketIndex, teamsMode: isTeamsMode)
+                                    market: pluginMarketIndex, teamsMode: isTeamsMode, attention: syncAttention)
     }
 
     /// For the header checkbox: none, some (a mix) or all selectable rows ticked.
@@ -624,6 +638,7 @@ public final class AppModel: ObservableObject {
     /// A new scan is on screen: the open detail page and the ticks follow their tool by kind and name
     /// (ids change when a skill is managed), and whatever is gone is dropped.
     private func followScan(from old: SavedScan?) {
+        leaveEmptyNeedsYou()
         if saved == nil { settingsShowing = false }
         let now = ResultsSections.visible(saved?.snapshot.inventory
             ?? Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: [])).items
@@ -716,7 +731,9 @@ public final class AppModel: ObservableObject {
         if route == .status, saved != nil, !isBusy { route = .results }
         guard resultsShowing else { return }
         switch target {
-        case .category(let category):
+        case .category(var category):
+            // "Needs you" with nothing to show is All.
+            if category == .needsYou, needsYouCount == 0 { category = .all }
             // The setter resets the detail, repository and Settings state, also for the same category.
             sidebarSelection = category
             clearPluginPlan()

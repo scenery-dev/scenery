@@ -34,8 +34,9 @@ public enum ResultsSections {
     /// The same, for what the app lists (protected items left out) under one sidebar category.
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
-                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false) -> [RowPresentation] {
-        rows(filtered(visible(inventory), by: category), managementAllowed: managementAllowed,
+                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false,
+                            attention: [SyncAttentionItem] = []) -> [RowPresentation] {
+        rows(filtered(visible(inventory), by: category, attention: attention), managementAllowed: managementAllowed,
              actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market, teamsMode: teamsMode)
     }
 
