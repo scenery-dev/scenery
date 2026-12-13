@@ -132,6 +132,21 @@ struct FailIcon: View {
     }
 }
 
+/// The same warning triangle for a Teams row that is held, failed, blocked or rejected.
+struct SyncAttentionIcon: View {
+    let show: Bool
+
+    var body: some View {
+        if show {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundColor(ChipTone.orange.foreground)
+                .help(Copy.text(.syncAttentionHelp))
+                .accessibilityLabel(Copy.text(.syncAttentionHelp))
+        }
+    }
+}
+
 /// A pointing-hand cursor over its whole area through the view's cursor rects
 /// (AppKit resets them itself, so the cursor can never stay stuck). It is never
 /// hit-tested, so clicks pass through to what is under it.

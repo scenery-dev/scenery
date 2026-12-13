@@ -103,6 +103,9 @@ struct ItemDetailView<Banners: View>: View {
                         }
                         StateControlView(control: detail.stateControl, isTeamsFeature: detail.actions.contains(.teamsFeature),
                                          isBusy: isBusy, onAction: onAction)
+                        if let reason = detail.stateReason {
+                            Text(reason).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                        }
                     }
                 }
             }

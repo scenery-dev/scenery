@@ -333,7 +333,7 @@ struct TeamsRowActionTests {
                          state: .managed)
         let r = row([stray, mine])
         #expect(r.actions.filter { $0 == .chooseCopy }.count == 1)
-        #expect(r.stateText == "Held: copies differ")
+        #expect(r.stateText == "Local")
         // Two own synced copies with nothing held offer nothing to choose.
         #expect(!row([mine]).actions.contains(.chooseCopy))
         let rows = Dictionary(uniqueKeysWithValues: [stray, mine].map {

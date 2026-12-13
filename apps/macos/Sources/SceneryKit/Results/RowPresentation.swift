@@ -63,6 +63,8 @@ public struct RowPresentation: Equatable, Identifiable {
     public let moreActions: [RowAction]
     /// Teams mode: the sync state of the copy the row shows (the worst copy's, for a merged row).
     public var sync: ItemSync? = nil
+    /// Teams mode: the row is held, failed, blocked or rejected, so its gray "Local" chip gets a warning mark.
+    public var needsAttentionMark: Bool { TeamsStatePresenter.needsMark(sync) }
     /// The "..." menu: Details, then a plugin's Update and Finish install (each opens the plugin's card), then the rest.
     public var menuActions: [RowAction] {
         let plugin = actions.filter { $0 == .update || $0 == .finishInstall }

@@ -2,31 +2,49 @@ import Foundation
 
 /// What the State column and detail page say about a tool in Teams mode, from `InventoryItem.sync`.
 public enum TeamsStatePresenter {
-    /// The chip for one item; nil without a sync state or for a state this app version does not know.
+    /// The chip for one item: "Portal" (managed and available on the portal) or "Local" (only available
+    /// here); nil without a sync state or for a state this app version does not know.
     public static func chip(_ sync: ItemSync?) -> (text: String, tone: ChipTone)? {
         guard let sync else { return nil }
         switch sync.state {
-        case .turnedOff: return (Copy.text(.syncChipTurnedOff), .gray)
-        case .held: return (Copy.format(.syncChipHeld, heldWords(sync.reason)), .orange)
-        case .blocked: return (Copy.text(.syncChipBlocked), .red)
-        case .failed: return (Copy.text(.syncChipFailed), .red)
-        case .rejected: return (Copy.text(.syncChipRejected), .red)
-        case .inReview: return (Copy.text(.syncChipInReview), .orange)
-        case .approved: return (Copy.text(.syncChipApproved), .green)
-        case .synced: return (Copy.text(.syncChipSynced), .green)
-        case .tracked: return (Copy.text(.syncChipTracked), .gray)
-        case .notSent: return (Copy.text(.syncChipNotSent), .gray)
+        case .synced, .approved: return (Copy.text(.syncChipPortal), .green)
+        case .tracked, .notSent, .inReview, .rejected, .blocked, .failed, .held, .turnedOff:
+            return (Copy.text(.syncChipLocal), .gray)
         case .unknown: return nil
         }
     }
 
-    /// The state in lower case, for a menu line after the tool's name ("copies differ", "not approved by IT"):
-    /// the held reason, or the chip's own words. Nothing here is a second wording table.
+    /// The one short line saying why a tool is only local; nil for the plain defaults (synced, approved,
+    /// seen on this Mac, not sent yet).
+    public static func reason(_ sync: ItemSync?) -> String? {
+        guard let sync else { return nil }
+        switch sync.state {
+        case .held:
+            let words = heldWords(sync.reason)
+            return words.prefix(1).uppercased() + words.dropFirst()
+        case .inReview: return Copy.text(.syncReasonInReview)
+        case .rejected: return Copy.text(.syncReasonRejected)
+        case .blocked: return Copy.text(.syncReasonBlocked)
+        case .failed: return Copy.text(.syncReasonFailed)
+        case .turnedOff: return Copy.text(.syncReasonTurnedOff)
+        case .synced, .approved, .tracked, .notSent, .unknown: return nil
+        }
+    }
+
+    /// The reason in lower case, for a menu line after the tool's name ("copies differ", "not approved by IT").
     public static func attentionWords(state: SyncState, reason: String?) -> String? {
         if state == .held { return heldWords(reason) }
-        guard let chip = chip(ItemSync(state: state, reason: reason, own: false)) else { return nil }
+        guard let line = Self.reason(ItemSync(state: state, reason: reason, own: false)) else { return nil }
         // Only the first letter changes: "Blocked by IT" -> "blocked by IT".
-        return chip.text.prefix(1).lowercased() + chip.text.dropFirst()
+        return line.prefix(1).lowercased() + line.dropFirst()
+    }
+
+    /// A row the user has to act on or look at: held, failed, blocked or rejected (the chip alone says only "Local").
+    static func needsMark(_ sync: ItemSync?) -> Bool {
+        switch sync?.state {
+        case .held?, .failed?, .blocked?, .rejected?: return true
+        default: return false
+        }
     }
 
     /// Worst first: the state a merged row shows.

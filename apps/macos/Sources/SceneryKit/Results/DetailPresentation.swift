@@ -72,6 +72,8 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let sceneryNote: String?
     /// Teams mode, a held skill: one line per hold reason saying what clears it. Empty otherwise.
     public var holdLines: [String] = []
+    /// Teams mode: why the tool is only local ("Copies differ", "Waiting for IT review"); nil when nothing to add.
+    public var stateReason: String? = nil
     /// False in Teams mode when there is no state to show: the page then has no State row.
     public var stateRowVisible = true
 }
@@ -127,6 +129,7 @@ public enum DetailPresenter {
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
             sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)),
             holdLines: teamsMode && !syncUnavailable ? TeamsStatePresenter.holdLines(items) : [],
+            stateReason: teamsMode && !syncUnavailable ? TeamsStatePresenter.reason(row.sync) : nil,
             stateRowVisible: !(teamsMode && row.stateText.isEmpty && emptyLabel(row.stateControl)))
     }
 

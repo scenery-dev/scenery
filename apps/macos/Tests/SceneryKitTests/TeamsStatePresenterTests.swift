@@ -19,33 +19,69 @@ private extension RowPresentation {
 }
 
 struct TeamsStatePresenterTests {
-    @Test func chip_for_each_state_matches_the_table() {
+    @Test func chip_is_portal_or_local() {
         let table: [(SyncState, String, ChipTone)] = [
-            (.turnedOff, "Turned off", .gray), (.blocked, "Blocked by IT", .red), (.failed, "Couldn't sync", .red),
-            (.rejected, "Not approved by IT", .red), (.inReview, "Waiting for IT review", .orange),
-            (.approved, "Approved by IT", .green), (.synced, "Synced", .green), (.tracked, "Seen on this Mac", .gray),
-            (.notSent, "Not sent yet", .gray),
+            (.synced, "Portal", .green), (.approved, "Portal", .green),
+            (.tracked, "Local", .gray), (.notSent, "Local", .gray), (.inReview, "Local", .gray),
+            (.rejected, "Local", .gray), (.blocked, "Local", .gray), (.failed, "Local", .gray),
+            (.held, "Local", .gray), (.turnedOff, "Local", .gray),
         ]
         for (state, text, tone) in table {
-            let chip = TeamsStatePresenter.chip(sync(state))
+            let chip = TeamsStatePresenter.chip(sync(state, reason: state == .held ? "slug_collision" : nil))
             #expect(chip?.text == text, "\(state)")
             #expect(chip?.tone == tone, "\(state)")
         }
     }
 
-    @Test func chip_for_held_names_the_reason() {
-        let chip = TeamsStatePresenter.chip(sync(.held, reason: "slug_collision"))
-        #expect(chip?.text == "Held: copies differ")
-        #expect(chip?.tone == .orange)
-        let words: [(String?, String)] = [
-            ("secrets_detected", "Held: contains a secret"), ("contains_symlink", "Held: links to a file elsewhere"),
-            ("pack_refused", "Held: links to a file elsewhere"), ("suspicious", "Held: flagged by the check"),
-            ("duplicate_slug", "Held: same name as another skill"), ("unreadable", "Held: can't be read"),
-            ("whatever", "Held: held by Scenery"), (nil, "Held: held by Scenery"),
+    @Test func reason_line_keeps_the_old_wording() {
+        let table: [(SyncState, String?, String?)] = [
+            (.synced, nil, nil), (.approved, nil, nil), (.tracked, nil, nil), (.notSent, nil, nil),
+            (.unknown, nil, nil),
+            (.inReview, nil, "Waiting for IT review"), (.rejected, nil, "Not approved by IT"),
+            (.blocked, nil, "Blocked by IT"), (.failed, nil, "Couldn't sync"), (.turnedOff, nil, "Turned off"),
+            (.held, "slug_collision", "Copies differ"), (.held, "secrets_detected", "Contains a secret"),
+            (.held, "contains_symlink", "Links to a file elsewhere"), (.held, "pack_refused", "Links to a file elsewhere"),
+            (.held, "suspicious", "Flagged by the check"), (.held, "duplicate_slug", "Same name as another skill"),
+            (.held, "unreadable", "Can't be read"), (.held, "whatever", "Held by Scenery"), (.held, nil, "Held by Scenery"),
         ]
-        for (reason, text) in words {
-            #expect(TeamsStatePresenter.chip(sync(.held, reason: reason))?.text == text, "\(reason ?? "nil")")
+        for (state, reason, text) in table {
+            #expect(TeamsStatePresenter.reason(sync(state, reason: reason)) == text, "\(state) \(reason ?? "nil")")
         }
+        #expect(TeamsStatePresenter.reason(nil) == nil)
+    }
+
+    /// The menu's "Needs you" lines are pinned: the wording is the reason in lower case.
+    @Test func menu_words_for_each_attention_state() {
+        let table: [(SyncState, String?, String)] = [
+            (.inReview, nil, "waiting for IT review"), (.rejected, nil, "not approved by IT"),
+            (.blocked, nil, "blocked by IT"), (.failed, nil, "couldn't sync"), (.turnedOff, nil, "turned off"),
+            (.held, "slug_collision", "copies differ"), (.held, "secrets_detected", "contains a secret"),
+            (.held, "contains_symlink", "links to a file elsewhere"), (.held, "suspicious", "flagged by the check"),
+            (.held, "duplicate_slug", "same name as another skill"), (.held, "unreadable", "can't be read"),
+            (.held, nil, "held by Scenery"),
+        ]
+        for (state, reason, words) in table {
+            #expect(TeamsStatePresenter.attentionWords(state: state, reason: reason) == words, "\(state)")
+        }
+    }
+
+    @Test func marks_show_only_for_states_that_need_the_user() {
+        let marked: [SyncState] = [.held, .failed, .blocked, .rejected]
+        for state in [SyncState.synced, .approved, .tracked, .notSent, .inReview, .turnedOff, .held, .failed, .blocked, .rejected] {
+            let r = RowPresenter.make(teamsItem(state, reason: state == .held ? "slug_collision" : nil),
+                                      managementAllowed: false, teamsMode: true)
+            #expect(r.needsAttentionMark == marked.contains(state), "\(state)")
+        }
+        #expect(!RowPresenter.make(makeItem(name: "x", state: .managed), managementAllowed: true).needsAttentionMark)
+    }
+
+    @Test func detail_shows_the_reason_beside_the_chip() {
+        let held = DetailPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
+        #expect(held.stateText == "Local")
+        #expect(held.stateReason == "Copies differ")
+        let synced = DetailPresenter.make(teamsItem(.synced), managementAllowed: false, teamsMode: true)
+        #expect(synced.stateText == "Portal")
+        #expect(synced.stateReason == nil)
     }
 
     @Test func no_sync_and_unknown_state_give_no_chip() {
@@ -56,17 +92,17 @@ struct TeamsStatePresenterTests {
     @Test func teams_row_shows_the_chip_as_a_label() {
         let r = RowPresenter.make(teamsItem(.inReview, kind: .mcp, name: "github"), managementAllowed: false,
                                   teamsMode: true)
-        #expect(r.stateText == "Waiting for IT review")
-        #expect(r.stateControl == .label("Waiting for IT review", .orange))
+        #expect(r.stateText == "Local")
+        #expect(r.stateControl == .label("Local", .gray))
         let held = RowPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
-        #expect(held.stateControl == .label("Held: copies differ", .orange))
+        #expect(held.stateControl == .label("Local", .gray))
     }
 
     @Test func turned_off_row_that_offers_turn_on_keeps_its_enable_control() {
         let r = RowPresenter.make(teamsItem(.turnedOff, itemState: .disabled), managementAllowed: false, teamsMode: true)
         // Every Teams row with a known state can also be opened in the portal.
         #expect(r.actions == [.turnOn, .openInPortal])
-        #expect(r.stateText == "Turned off")
+        #expect(r.stateText == "Local")
         #expect(r.stateControl == .enable)
     }
 
@@ -111,12 +147,12 @@ struct TeamsStatePresenterTests {
         let inv = try Fixtures.inventory("inventory-teams.json")
         let rows = ResultsSections.rows(inv, managementAllowed: false, teamsMode: true)
         let texts = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0.stateText) })
-        #expect(texts["github"] == "Waiting for IT review")
-        #expect(texts["slack"] == "Approved by IT")
-        #expect(texts["mine"] == "Synced")
-        #expect(texts["parked"] == "Turned off")
-        #expect(texts["linked"] == "Seen on this Mac")
-        #expect(texts["notes"] == "Held: copies differ")
+        #expect(texts["github"] == "Local")
+        #expect(texts["slack"] == "Portal")
+        #expect(texts["mine"] == "Portal")
+        #expect(texts["parked"] == "Local")
+        #expect(texts["linked"] == "Local")
+        #expect(texts["notes"] == "Local")
     }
 
     @Test func held_detail_says_what_clears_it() {
@@ -160,7 +196,7 @@ struct TeamsStatePresenterTests {
                                           teamsMode: true)
         #expect(secret.holdLines == ["Scenery's security check refused it, so it was not synced.",
                                      "Remove the secret from the skill, then refresh."])
-        #expect(TeamsStatePresenter.chip(sync(.failed, reason: "scan_rejected"))?.text == "Couldn't sync")
+        #expect(TeamsStatePresenter.reason(sync(.failed, reason: "scan_rejected")) == "Couldn't sync")
         // Any other failure keeps no line.
         let other = DetailPresenter.make(teamsItem(.failed, reason: "upload_failed"), managementAllowed: false,
                                          teamsMode: true)
@@ -201,7 +237,7 @@ struct PluginOffInTeamsTests {
         #expect(offInClient.stateText == "disabled in Claude Code")
         #expect(offInClient.stateControl == .label("disabled in Claude Code", .gray))
         let on = RowPresenter.make(plugin(enabled: true, state: .unmanaged), managementAllowed: false, teamsMode: true)
-        #expect(on.stateText == "Seen on this Mac")
-        #expect(on.stateControl == .label("Seen on this Mac", .gray))
+        #expect(on.stateText == "Local")
+        #expect(on.stateControl == .label("Local", .gray))
     }
 }

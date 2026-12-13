@@ -188,10 +188,10 @@ struct CopyTests {
 
     @Test func teams_state_strings_are_exact() {
         let expected: [(CopyKey, String)] = [
-            (.syncChipTurnedOff, "Turned off"), (.syncChipHeld, "Held: %@"), (.syncChipBlocked, "Blocked by IT"),
-            (.syncChipFailed, "Couldn't sync"), (.syncChipRejected, "Not approved by IT"),
-            (.syncChipInReview, "Waiting for IT review"), (.syncChipApproved, "Approved by IT"),
-            (.syncChipSynced, "Synced"), (.syncChipTracked, "Seen on this Mac"), (.syncChipNotSent, "Not sent yet"),
+            (.syncChipPortal, "Portal"), (.syncChipLocal, "Local"),
+            (.syncReasonTurnedOff, "Turned off"), (.syncReasonBlocked, "Blocked by IT"),
+            (.syncReasonFailed, "Couldn't sync"), (.syncReasonRejected, "Not approved by IT"),
+            (.syncReasonInReview, "Waiting for IT review"),
             (.holdWhyCopiesDiffer, "copies differ"), (.holdWhySecret, "contains a secret"),
             (.holdWhyLink, "links to a file elsewhere"), (.holdWhySuspicious, "flagged by the check"),
             (.holdWhyDuplicate, "same name as another skill"), (.holdWhyUnreadable, "can't be read"),

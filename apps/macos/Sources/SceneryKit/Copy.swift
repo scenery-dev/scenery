@@ -38,8 +38,9 @@ public enum CopyKey: String, CaseIterable {
     case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
     case attentionNeedsChoice, attentionTurnedOff, attentionMore
     // Teams mode: a state for every tool, what clears a hold, sign-in notices
-    case syncChipTurnedOff, syncChipHeld, syncChipBlocked, syncChipFailed, syncChipRejected, syncChipInReview
-    case syncChipApproved, syncChipSynced, syncChipTracked, syncChipNotSent
+    case syncChipPortal, syncChipLocal
+    case syncReasonTurnedOff, syncReasonBlocked, syncReasonFailed, syncReasonRejected, syncReasonInReview
+    case syncAttentionHelp
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case syncRefusedByCheck
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
@@ -287,16 +288,14 @@ public enum Copy {
         case .setupNeedsChoiceMany: return "%d need your choice."
         case .openSettings: return "Open Settings"
         case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to manage):"
-        case .syncChipTurnedOff: return "Turned off"
-        case .syncChipHeld: return "Held: %@"
-        case .syncChipBlocked: return "Blocked by IT"
-        case .syncChipFailed: return "Couldn't sync"
-        case .syncChipRejected: return "Not approved by IT"
-        case .syncChipInReview: return "Waiting for IT review"
-        case .syncChipApproved: return "Approved by IT"
-        case .syncChipSynced: return "Synced"
-        case .syncChipTracked: return "Seen on this Mac"
-        case .syncChipNotSent: return "Not sent yet"
+        case .syncChipPortal: return "Portal"
+        case .syncChipLocal: return "Local"
+        case .syncReasonTurnedOff: return "Turned off"
+        case .syncReasonBlocked: return "Blocked by IT"
+        case .syncReasonFailed: return "Couldn't sync"
+        case .syncReasonRejected: return "Not approved by IT"
+        case .syncReasonInReview: return "Waiting for IT review"
+        case .syncAttentionHelp: return "Needs you. Open it to see why."
         case .holdWhyCopiesDiffer: return "copies differ"
         case .holdWhySecret: return "contains a secret"
         case .holdWhyLink: return "links to a file elsewhere"

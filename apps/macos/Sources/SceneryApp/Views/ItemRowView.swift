@@ -75,6 +75,7 @@ struct ItemRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 FailIcon(verdict: row.verdict)
+                SyncAttentionIcon(show: row.needsAttentionMark)
                 Text(row.kindLabel)
                     .font(Theme.Font.note)
                     .foregroundColor(Theme.textMuted)
