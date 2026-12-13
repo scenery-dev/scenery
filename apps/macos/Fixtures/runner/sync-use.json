@@ -1,0 +1,24 @@
+{
+  "command": "sync_choose",
+  "own": true,
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:notes",
+      "message": "Scenery now syncs this copy's files from ~/.agents/skills/notes. The folder at ~/.claude/skills/notes was moved to the restore backups. Claude Code's link to the synced copy is at ~/.claude/skills/notes again. The Scenery runner is not running. The runner will pick it up on its next sync or when it starts.",
+      "result": "used"
+    },
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "Its earlier content was saved in the restore backups first; nothing was lost. The new content becomes a new private version of your skill.",
+      "result": "replaced"
+    }
+  ],
+  "schema": 1,
+  "set_aside": [
+    "~/Library/Application Support/Scenery/restore-backups/TS/sync-use/notes",
+    "~/Library/Application Support/Scenery/restore-backups/TS/adopted/notes"
+  ]
+}

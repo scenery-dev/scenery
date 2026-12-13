@@ -1,0 +1,12 @@
+{
+  "against": [],
+  "command": "sync_compare",
+  "here": null,
+  "id": "skill:shared:notes",
+  "message": "This copy is not waiting for a choice, so there is nothing to compare.",
+  "name": null,
+  "presence": "full_runner",
+  "result": "refused",
+  "schema": 1,
+  "truncated": false
+}

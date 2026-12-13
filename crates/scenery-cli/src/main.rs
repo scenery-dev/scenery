@@ -57,6 +57,7 @@ mod skill_edits;
 mod status;
 mod sync_attention;
 mod sync_choose;
+mod sync_compare;
 mod sync_status;
 mod sync_use;
 mod token_input;
@@ -755,6 +756,18 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Compare a held copy of a skill with the other copy (the synced one, or
+    /// the other held copies). Read-only. Teams mode only.
+    ///
+    /// Prints one JSON object (`"command": "sync_compare"`) with `--json`.
+    /// Exit 0 compared, 2 refused, 1 failed.
+    Compare {
+        /// The inventory id of the held copy.
+        id: String,
+        /// Print one JSON object instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Keep one of two differing copies of a skill; the other is set aside in
     /// the restore backups and comes back on restore. With `--use`, a held
     /// copy's content replaces the synced copy's instead (both are backed up
@@ -1172,6 +1185,14 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Sync(SyncCommand::Now { json }) => {
             let code = sync_attention::run_now(json).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+
+        Command::Sync(SyncCommand::Compare { id, json }) => {
+            let code = sync_compare::run(&id, json)?;
             if code != 0 {
                 std::process::exit(code);
             }

@@ -688,6 +688,59 @@
   },
   {
     "argv": [
+      "sync",
+      "compare",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sync-compare.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "compare",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "sync-compare-refused.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "choose",
+      "--keep",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "sync-choose-keep-stray-refused.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "choose",
+      "--use",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "sync-use-refused.json"
+  },
+  {
+    "argv": [
+      "sync",
+      "choose",
+      "--use",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "sync-use.json"
+  },
+  {
+    "argv": [
       "local",
       "disable",
       "plugin:claude-code:acme-toolkit@acme",

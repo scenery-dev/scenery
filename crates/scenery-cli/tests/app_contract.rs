@@ -570,6 +570,128 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
 }
 
+/// A signed-in full runner whose own skill `notes` is synced at
+/// `~/.agents/skills/notes`, plus a differing copy the user put at
+/// `~/.claude/skills/notes`, held for `slug_collision`: one changed text file,
+/// one file only in the held copy, one the same, one binary that differs.
+/// Records `sync compare`, the `--keep <stray>` refusal, `--use` and its
+/// refusal once the copy is used.
+fn duplicate_scenario(rec: &mut Recorder, tmp_path: &Path) {
+    let home = new_home(tmp_path, "duplicate");
+    write(
+        &home.join("Library/LaunchAgents/dev.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    let synced = home.join(".agents/skills/notes");
+    let stray = home.join(".claude/skills/notes");
+    skill(
+        &home,
+        ".agents/skills",
+        "notes",
+        "Take notes.",
+        "Synced copy.",
+    );
+    skill(&home, ".claude/skills", "notes", "Take notes.", "My copy.");
+    for d in [&synced, &stray] {
+        write(&d.join("reference.md"), "The same on both sides.\n");
+    }
+    write(&stray.join("checklist.md"), "- only in my copy\n");
+    fs::write(synced.join("icon.png"), [0x89u8, b'P', b'N', b'G', 0, 1]).unwrap();
+    fs::write(stray.join("icon.png"), [0x89u8, b'P', b'N', b'G', 0, 2]).unwrap();
+    let state = runner_state(&home);
+    sign_in(&state, "https://dev.scenery.dev", true);
+    let h = home.to_string_lossy().to_string();
+    let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin, skill_id)
+           VALUES ('{h}/.agents/skills/notes', 'skill', 'notes', 'x', 'now', 'auto_managed', 'sk-notes');
+         INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status)
+           VALUES ('sk-notes', '1.0.0', '/nowhere', 'stable', 'active');
+         INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
+           VALUES ('notes', '{h}/.claude/skills/notes', 'h', 'held', 'slug_collision', 0, 't', 0);"
+    ))
+    .unwrap();
+    drop(c);
+    drop(state);
+    let held = "skill:claude-code:notes";
+    let published = "skill:shared:notes";
+
+    let cmp = rec.capture(
+        &home,
+        "sync-compare.json",
+        &["sync", "compare", held, "--json"],
+        0,
+    );
+    assert_eq!(cmp["command"], "sync_compare");
+    assert_eq!(cmp["result"], "compared");
+    let against = &cmp["against"][0];
+    assert_eq!(against["id"], published);
+    assert_eq!(against["published"], true);
+    assert_eq!(against["own"], true);
+    let status: Vec<(&str, &str)> = against["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        status,
+        vec![
+            ("SKILL.md", "changed"),
+            ("checklist.md", "only_here"),
+            ("icon.png", "changed"),
+            ("reference.md", "same"),
+        ]
+    );
+    assert_eq!(against["files"][2]["binary_or_large"], true);
+    rec.capture(
+        &home,
+        "sync-compare-refused.json",
+        &["sync", "compare", published, "--json"],
+        2,
+    );
+
+    let keep = rec.capture(
+        &home,
+        "sync-choose-keep-stray-refused.json",
+        &["sync", "choose", "--keep", held, "--json"],
+        2,
+    );
+    assert_eq!(
+        keep["results"][0]["message"],
+        "Scenery already syncs another copy of this skill. Use this copy instead, or remove \
+         the duplicate."
+    );
+
+    // The synced copy is not a held copy: nothing to use.
+    let refused = rec.capture(
+        &home,
+        "sync-use-refused.json",
+        &["sync", "choose", "--use", published, "--json"],
+        2,
+    );
+    assert_eq!(refused["results"][0]["result"], "refused");
+
+    let used = rec.capture(
+        &home,
+        "sync-use.json",
+        &["sync", "choose", "--use", held, "--json"],
+        0,
+    );
+    assert_eq!(result_of(&used, held), "used");
+    assert_eq!(result_of(&used, published), "replaced");
+    assert_eq!(used["own"], true);
+    assert_eq!(used["set_aside"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read(synced.join("SKILL.md")).unwrap(),
+        b"---\nname: notes\ndescription: Take notes.\n---\nMy copy.\n"
+    );
+    assert!(fs::symlink_metadata(&stray)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
 /// A signed-in full runner with one item in each Teams state the app shows:
 /// a handed-over own skill, a differing pair held by the runner, a skill the
 /// user turned off, a linked-repo skill the server only tracks, an MCP server
@@ -2122,6 +2244,7 @@ fn app_fixtures_match_the_runner() {
     );
 
     teams_scenario(&mut rec, &tmp_path);
+    duplicate_scenario(&mut rec, &tmp_path);
 
     // Claude Code's settings file cannot be read.
     let broken = new_home(&tmp_path, "broken");

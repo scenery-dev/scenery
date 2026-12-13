@@ -1,0 +1,105 @@
+{
+  "against": [
+    {
+      "files": [
+        {
+          "binary_or_large": false,
+          "here": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "5ca7c2c9c187dff3bb0166fea08595bbc121da042a69d25348177b339517d5aa",
+            "size": 54,
+            "target": null,
+            "text": "---\nname: notes\ndescription: Take notes.\n---\nMy copy.\n"
+          },
+          "other": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "ddca67b8f6ec6ad998fca35d0b9bd6528b30d87f2528571da5dc1c694f00d230",
+            "size": 58,
+            "target": null,
+            "text": "---\nname: notes\ndescription: Take notes.\n---\nSynced copy.\n"
+          },
+          "path": "SKILL.md",
+          "status": "changed",
+          "truncated": false
+        },
+        {
+          "binary_or_large": false,
+          "here": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "ea9dba888fde009c54c385377aa2083dee3cee86e8df9cf9c2e4f2aae9a76ab1",
+            "size": 18,
+            "target": null,
+            "text": "- only in my copy\n"
+          },
+          "other": null,
+          "path": "checklist.md",
+          "status": "only_here",
+          "truncated": false
+        },
+        {
+          "binary_or_large": true,
+          "here": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "19ed57bd94881e1149f7fd0a7439e1ddc58702bfdc40b63793a2b6392a3cc818",
+            "size": 6,
+            "target": null,
+            "text": null
+          },
+          "other": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "09824c6bec844d272dd1a01cd876409dfaf7b650d0ec2fc2e88a1e6a8596f762",
+            "size": 6,
+            "target": null,
+            "text": null
+          },
+          "path": "icon.png",
+          "status": "changed",
+          "truncated": false
+        },
+        {
+          "binary_or_large": false,
+          "here": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "0836c37928fefb45af07a9ca13da15f9c10a76258480e4a786262ad6038408ff",
+            "size": 24,
+            "target": null,
+            "text": null
+          },
+          "other": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "0836c37928fefb45af07a9ca13da15f9c10a76258480e4a786262ad6038408ff",
+            "size": 24,
+            "target": null,
+            "text": null
+          },
+          "path": "reference.md",
+          "status": "same",
+          "truncated": false
+        }
+      ],
+      "id": "skill:shared:notes",
+      "own": true,
+      "path": "~/.agents/skills/notes",
+      "published": true
+    }
+  ],
+  "command": "sync_compare",
+  "here": {
+    "id": "skill:claude-code:notes",
+    "path": "~/.claude/skills/notes"
+  },
+  "id": "skill:claude-code:notes",
+  "message": "The copies differ.",
+  "name": "notes",
+  "presence": "full_runner",
+  "result": "compared",
+  "schema": 1,
+  "truncated": false
+}

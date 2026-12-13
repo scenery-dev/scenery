@@ -568,12 +568,15 @@ pub(crate) enum Action<'a> {
     Use(&'a str),
 }
 
-pub(crate) async fn run(action: Action<'_>, json: bool) -> Result<i32> {
+/// The environment for the real user's home and data folder. `settle`:
+/// finish or undo an interrupted `--use` swap before reading (never for the
+/// read-only `sync compare`).
+pub(crate) fn env_for_user(settle: bool) -> Result<ChooseEnv> {
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
     let socket = scenery_core::state::socket_path_in(&root).into_std_path_buf();
-    let env = ChooseEnv {
+    Ok(ChooseEnv {
         status: StatusEnv {
             euid: crate::inventory::real_euid(),
             home,
@@ -589,8 +592,12 @@ pub(crate) async fn run(action: Action<'_>, json: bool) -> Result<i32> {
         after_backup: None,
         before_relink: None,
         use_hooks: Default::default(),
-        settle: true,
-    };
+        settle,
+    })
+}
+
+pub(crate) async fn run(action: Action<'_>, json: bool) -> Result<i32> {
+    let env = env_for_user(true)?;
     run_in(&env, action, json, &mut std::io::stdout()).await
 }
 

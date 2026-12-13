@@ -190,9 +190,7 @@ fn used(
         )),
     }
     let mut replaced =
-        "Its earlier content was saved in the restore backups; Restore original setup \
-         brings the original setup back."
-            .to_string();
+        "Its earlier content was saved in the restore backups first; nothing was lost.".to_string();
     if out.had_unsynced_edits {
         replaced.push_str(" It had changes that were not uploaded yet; they are in that backup.");
     }

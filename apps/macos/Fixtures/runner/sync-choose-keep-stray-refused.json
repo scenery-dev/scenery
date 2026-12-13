@@ -1,0 +1,14 @@
+{
+  "command": "sync_choose",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:claude-code:notes",
+      "message": "Scenery already syncs another copy of this skill. Use this copy instead, or remove the duplicate.",
+      "result": "refused"
+    }
+  ],
+  "schema": 1,
+  "set_aside": []
+}

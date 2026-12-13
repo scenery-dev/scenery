@@ -165,6 +165,8 @@ pub enum LocalOutcome {
     /// `sync choose --use`: the synced copy whose content was replaced (and
     /// backed up first).
     Replaced,
+    /// `sync compare`: the copies were compared (nothing changed).
+    Compared,
     Changed,
     Conflict,
     Refused,

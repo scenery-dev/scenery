@@ -5,7 +5,7 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 72)
+        #expect(manifest.count == 77)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }
@@ -21,6 +21,11 @@ struct ModelDecodingTests {
             if entry.argv.prefix(2) == ["sync", "now"] {
                 #expect(!(try Fixtures.syncNow(entry.file)).message.isEmpty, "\(entry.file)")
                 #expect((0...1).contains(entry.exit))
+                continue
+            }
+            // `sync compare` has its own report shape; the app does not decode it yet.
+            if entry.argv.prefix(2) == ["sync", "compare"] {
+                #expect((0...2).contains(entry.exit), "\(entry.file)")
                 continue
             }
             if entry.argv.prefix(2) == ["sync", "choose"] {
