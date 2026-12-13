@@ -160,6 +160,11 @@ pub enum LocalOutcome {
     Kept,
     /// `sync choose`: a copy set aside in the restore backups.
     SetAside,
+    /// `sync choose --use`: the held copy whose content the skill now has.
+    Used,
+    /// `sync choose --use`: the synced copy whose content was replaced (and
+    /// backed up first).
+    Replaced,
     Changed,
     Conflict,
     Refused,

@@ -12,9 +12,9 @@ use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-struct Fx {
+pub(crate) struct Fx {
     _t: tempfile::TempDir,
-    env: ChooseEnv,
+    pub(crate) env: ChooseEnv,
     _home: HomeGuard,
 }
 
@@ -38,7 +38,7 @@ impl Drop for HomeGuard {
 
 /// A fixture home. `full_runner`: an `auth_tokens` row, so presence reads
 /// `full_runner` and the sign-in reads `ok` (tests never touch a keychain).
-fn fx(full_runner: bool) -> Fx {
+pub(crate) fn fx(full_runner: bool) -> Fx {
     let lock = crate::HOME_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -78,6 +78,8 @@ fn fx(full_runner: bool) -> Fx {
         },
         after_backup: None,
         before_relink: None,
+        use_hooks: Default::default(),
+        settle: true,
     };
     Fx {
         _t: t,
@@ -86,15 +88,15 @@ fn fx(full_runner: bool) -> Fx {
     }
 }
 
-fn home(f: &Fx) -> &Path {
+pub(crate) fn home(f: &Fx) -> &Path {
     &f.env.status.home
 }
 
-fn db(f: &Fx) -> Connection {
+pub(crate) fn db(f: &Fx) -> Connection {
     Connection::open(f.env.status.root.join("state.db").as_std_path()).unwrap()
 }
 
-fn skill(home: &Path, root: &str, slug: &str, body: &str) -> PathBuf {
+pub(crate) fn skill(home: &Path, root: &str, slug: &str, body: &str) -> PathBuf {
     let d = home.join(root).join(slug);
     fs::create_dir_all(&d).unwrap();
     fs::write(
@@ -111,7 +113,7 @@ fn skill(home: &Path, root: &str, slug: &str, body: &str) -> PathBuf {
     d
 }
 
-fn hold(f: &Fx, slug: &str, path: &Path) {
+pub(crate) fn hold(f: &Fx, slug: &str, path: &Path) {
     db(f)
         .execute(
             "INSERT INTO auto_manage_attempts (slug, source_path, status, reason, last_try) \
@@ -122,7 +124,7 @@ fn hold(f: &Fx, slug: &str, path: &Path) {
 }
 
 /// `notes` in Claude Code and in the shared folder, differing, both held.
-fn pair(f: &Fx) -> (PathBuf, PathBuf, String, String) {
+pub(crate) fn pair(f: &Fx) -> (PathBuf, PathBuf, String, String) {
     let claude = skill(home(f), ".claude/skills", "notes", "claude copy");
     let shared = skill(home(f), ".agents/skills", "notes", "shared copy");
     hold(f, "notes", &claude);
@@ -137,7 +139,7 @@ fn pair(f: &Fx) -> (PathBuf, PathBuf, String, String) {
 
 /// Every entry under `p`, recursively: relative path, kind, exec bit and
 /// content (a link's target for a link).
-fn tree(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
+pub(crate) fn tree(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
     use std::os::unix::fs::PermissionsExt;
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String, bool, Vec<u8>)>) {
         for e in fs::read_dir(dir).unwrap() {
@@ -172,7 +174,7 @@ fn tree(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
     v
 }
 
-fn outcome(c: &Chosen, id: &str) -> LocalOutcome {
+pub(crate) fn outcome(c: &Chosen, id: &str) -> LocalOutcome {
     c.report
         .results
         .iter()
@@ -182,7 +184,7 @@ fn outcome(c: &Chosen, id: &str) -> LocalOutcome {
         .clone()
 }
 
-fn journal(f: &Fx) -> Vec<scenery_core::restore_journal::JournalEntry> {
+pub(crate) fn journal(f: &Fx) -> Vec<scenery_core::restore_journal::JournalEntry> {
     RestoreJournal::new(f.env.status.root.clone())
         .read_all()
         .unwrap()
@@ -444,7 +446,12 @@ fn root_gets_the_same_json_status_prints() {
         .build()
         .unwrap();
     let code = rt
-        .block_on(run_in(&f.env, "skill:shared:notes", true, &mut out))
+        .block_on(run_in(
+            &f.env,
+            Action::Keep("skill:shared:notes"),
+            true,
+            &mut out,
+        ))
         .unwrap();
     assert_eq!(code, 2);
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -460,7 +467,7 @@ fn root_gets_the_same_json_status_prints() {
 /// included), journal the push (`origin: auto_managed`, tree fingerprint), and
 /// link the Claude Code folder to it. `edited`: the user then edits the
 /// managed copy.
-fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
+pub(crate) fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
     let h = home(f);
     let canonical = h.join(".agents/skills/notes");
     let claude = h.join(".claude/skills/notes");
@@ -511,7 +518,7 @@ fn simulate_tick(f: &Fx, kept: &Path, edited: bool) {
     }
 }
 
-fn names(dir: &Path) -> Vec<String> {
+pub(crate) fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -583,7 +590,7 @@ fn restore_after_the_tick_keep_claude_edited() {
 
 /// The DB marker row production writes beside the sidecar (origin
 /// `auto_managed`), which is what makes the skill the user's own.
-fn mark_own(f: &Fx, canonical: &Path) {
+pub(crate) fn mark_own(f: &Fx, canonical: &Path) {
     use scenery_daemon::managed_paths::marker::{
         insert_db_marker, set_marker_provenance, ManagedPathMarker, Provenance,
     };
@@ -959,7 +966,7 @@ fn an_unmarked_folder_keeps_every_file_including_a_sidecar_named_one() {
 
 /// The DB marker row of the user's own skill at `canonical`, with the tree
 /// baseline drift compares against (so the copy reads as fully synced).
-fn mark_own_synced(f: &Fx, canonical: &Path) {
+pub(crate) fn mark_own_synced(f: &Fx, canonical: &Path) {
     use scenery_daemon::managed_paths::marker::{set_marker_provenance, Provenance};
     mark_own(f, canonical);
     let tree_hash = scenery_core::skill_tree::survey(canonical)
@@ -979,23 +986,23 @@ fn mark_own_synced(f: &Fx, canonical: &Path) {
     .unwrap();
 }
 
-struct Mixed {
+pub(crate) struct Mixed {
     /// Where the original lived before Scenery (`~/.claude/skills/notes` or
     /// the canonical folder).
-    original_at: PathBuf,
-    original: Vec<(String, String, bool, Vec<u8>)>,
-    canonical: PathBuf,
-    stray: PathBuf,
-    stray_tree: Vec<(String, String, bool, Vec<u8>)>,
-    canonical_id: String,
-    stray_id: String,
+    pub(crate) original_at: PathBuf,
+    pub(crate) original: Vec<(String, String, bool, Vec<u8>)>,
+    pub(crate) canonical: PathBuf,
+    pub(crate) stray: PathBuf,
+    pub(crate) stray_tree: Vec<(String, String, bool, Vec<u8>)>,
+    pub(crate) canonical_id: String,
+    pub(crate) stray_id: String,
 }
 
 /// The real case: Scenery took a skill over (backup, the canonical copy with
 /// its marker, the push entry, a Claude Code link) and it is the user's own
 /// synced skill. Then the user replaced the Claude Code link with a folder of
 /// their own that differs, which the daemon holds for `slug_collision`.
-fn mixed(f: &Fx, original_at_claude: bool) -> Mixed {
+pub(crate) fn mixed(f: &Fx, original_at_claude: bool) -> Mixed {
     let h = home(f).to_path_buf();
     let original_at = if original_at_claude {
         skill(&h, ".claude/skills", "notes", "original copy")
@@ -1024,7 +1031,7 @@ fn mixed(f: &Fx, original_at_claude: bool) -> Mixed {
 }
 
 /// The tree without Scenery's sidecar.
-fn content(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
+pub(crate) fn content(p: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
     tree(p)
         .into_iter()
         .filter(|e| e.0 != MANAGED_MARKER_FILENAME)
@@ -1067,7 +1074,7 @@ fn mixed_keep_the_managed_copy_sets_the_stray_aside() {
     );
 }
 
-fn held_paths(f: &Fx) -> Vec<String> {
+pub(crate) fn held_paths(f: &Fx) -> Vec<String> {
     let c = db(f);
     let mut st = c
         .prepare("SELECT source_path FROM auto_manage_attempts WHERE status = 'held'")
@@ -1179,8 +1186,8 @@ fn mixed_keep_the_stray_is_refused_and_changes_nothing() {
     assert_eq!(outcome(&c, &m.stray_id), LocalOutcome::Refused);
     assert_eq!(
         c.report.results[0].message,
-        "Scenery already syncs another copy of this skill. To use this copy instead, \
-         copy its files into the synced one."
+        "Scenery already syncs another copy of this skill. Use this copy instead, or \
+         remove the duplicate."
     );
     assert_eq!(
         (tree(&m.canonical), tree(&m.stray), journal(&f).len()),

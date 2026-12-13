@@ -63,8 +63,8 @@
 //! one). `--keep <the synced id>` sets the strays aside as above and leaves
 //! the managed copy alone. `--keep <a stray id>` in such a pair is
 //! refused before anything changes (exit 2): "Scenery already syncs another
-//! copy of this skill. To use this copy instead, copy its files into the
-//! synced one." After the synced copy is kept, Claude Code's link to it is
+//! copy of this skill. Use this copy instead, or remove the duplicate." (that
+//! is `--use <the stray id>`, `sync_use.rs`). After the synced copy is kept, Claude Code's link to it is
 //! put back at the set-aside stray's path when that is
 //! `~/.claude/skills/<name>` (one `symlink` call; anything found there is left
 //! alone and the kept result says the link could not be put back).
@@ -97,6 +97,10 @@ pub(crate) struct ChooseEnv {
     /// set aside and before the link to the kept synced copy is made (where
     /// something else could appear at that path).
     pub before_relink: Option<fn(&Path)>,
+    /// `--use` only: test hooks of the swap.
+    pub use_hooks: scenery_daemon::managed_paths::sync_use::UseHooks,
+    /// Settle an interrupted `--use` swap before reading (production: true).
+    pub settle: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +112,11 @@ pub(crate) struct ChooseReport {
     /// `~`-masked backup locations of the copies set aside (the same shape as
     /// `scenery local restore`'s `set_aside`).
     pub set_aside: Vec<String>,
+    /// `--use` only: the skill is the user's own (`true`: the change becomes
+    /// a new private version) or a catalog skill (`false`: a private branch
+    /// to submit for review).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<bool>,
 }
 
 pub(crate) struct Chosen {
@@ -117,7 +126,7 @@ pub(crate) struct Chosen {
     pub moved: bool,
 }
 
-fn refuse(presence: &str, id: &str, result: LocalOutcome, message: &str) -> Chosen {
+pub(crate) fn refuse(presence: &str, id: &str, result: LocalOutcome, message: &str) -> Chosen {
     Chosen {
         report: ChooseReport {
             schema: 1,
@@ -125,65 +134,88 @@ fn refuse(presence: &str, id: &str, result: LocalOutcome, message: &str) -> Chos
             presence: presence.to_string(),
             results: vec![LocalResult::new(id, result, message)],
             set_aside: Vec::new(),
+            own: None,
         },
         exit: 2,
         moved: false,
     }
 }
 
-fn is_held_collision(i: &InventoryItem) -> bool {
+pub(crate) fn is_held_collision(i: &InventoryItem) -> bool {
     i.kind == "skill"
         && i.sync
             .as_ref()
             .is_some_and(|s| s.state == "held" && s.reason.as_deref() == Some("slug_collision"))
 }
 
-fn unmask(p: &str, home: &Path) -> PathBuf {
+pub(crate) fn unmask(p: &str, home: &Path) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => PathBuf::from(p),
     }
 }
 
-pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
+/// The checks every choice starts with (a signed-in full runner, readable
+/// data), after settling an interrupted `--use` swap. `Err` is the refusal to
+/// print.
+pub(crate) fn load(
+    env: &ChooseEnv,
+    id: &str,
+) -> std::result::Result<
+    (
+        &'static str,
+        scenery_daemon::managed_paths::inventory::Inventory,
+    ),
+    Chosen,
+> {
     let s = &env.status;
     let report = status::collect(s);
     let presence = report.presence;
     if presence != "full_runner" {
-        return refuse(
+        return Err(refuse(
             presence,
-            keep,
+            id,
             LocalOutcome::Refused,
             "Scenery is not managing this Mac yet; nothing was changed.",
-        );
+        ));
     }
     if !report.sign_in.signed_in() {
-        return refuse(
+        return Err(refuse(
             presence,
-            keep,
+            id,
             LocalOutcome::Refused,
             "Scenery is not signed in on this Mac; nothing was changed.",
-        );
+        ));
     }
-
+    if env.settle {
+        scenery_daemon::managed_paths::sync_use::recover(s.root.as_std_path(), &s.home);
+    }
     let state_db = s.root.as_std_path().join("state.db");
-    let inv = match collect_with_sync(
+    match collect_with_sync(
         &s.home,
         state_db.is_file().then_some(state_db.as_path()),
         OffsetDateTime::now_utc(),
         true,
     ) {
-        Ok(inv) if !inv.sync_unavailable => inv,
+        Ok(inv) if !inv.sync_unavailable => Ok((presence, inv)),
         _ => {
             let mut c = refuse(
                 presence,
-                keep,
+                id,
                 LocalOutcome::Failed,
                 "Could not read Scenery's data; nothing was changed.",
             );
             c.exit = 1;
-            return c;
+            Err(c)
         }
+    }
+}
+
+pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
+    let s = &env.status;
+    let (presence, inv) = match load(env, keep) {
+        Ok(v) => v,
+        Err(c) => return c,
     };
 
     let Some(kept) = inv.items.iter().find(|i| i.id == keep && i.kind == "skill") else {
@@ -224,8 +256,8 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
             presence,
             keep,
             LocalOutcome::Refused,
-            "Scenery already syncs another copy of this skill. To use this copy instead, \
-             copy its files into the synced one.",
+            "Scenery already syncs another copy of this skill. Use this copy instead, or \
+             remove the duplicate.",
         );
     }
     let keeping_synced = is_managed_own(kept);
@@ -283,6 +315,7 @@ pub(crate) fn choose(env: &ChooseEnv, keep: &str) -> Chosen {
             presence: presence.to_string(),
             results,
             set_aside,
+            own: None,
         },
         exit: if failed { 1 } else { 0 },
         moved,
@@ -400,7 +433,7 @@ fn forget_hold(env: &ChooseEnv, item: &InventoryItem) {
 }
 
 /// The skill folders Scenery moves copies out of.
-fn in_client_skill_folder(path: &Path, home: &Path) -> bool {
+pub(crate) fn in_client_skill_folder(path: &Path, home: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -415,7 +448,7 @@ fn in_client_skill_folder(path: &Path, home: &Path) -> bool {
 
 /// Flushes the journal file and its folder to disk, so the record of a
 /// backup survives a power loss that follows the removal.
-fn sync_journal(root: &camino::Utf8Path) -> Result<()> {
+pub(crate) fn sync_journal(root: &camino::Utf8Path) -> Result<()> {
     let file = root.join("restore-journal.json");
     std::fs::File::open(file.as_std_path())
         .and_then(|f| f.sync_all())
@@ -476,7 +509,7 @@ fn render_text(c: &Chosen) -> String {
 /// that is not running is not a failure: the message says so.
 pub(crate) async fn run_in(
     env: &ChooseEnv,
-    keep: &str,
+    action: Action<'_>,
     json: bool,
     out: &mut dyn std::io::Write,
 ) -> Result<i32> {
@@ -494,11 +527,17 @@ pub(crate) async fn run_in(
         }
         return Ok(2);
     }
-    let mut c = choose(env, keep);
+    let mut c = match action {
+        Action::Keep(keep) => choose(env, keep),
+        Action::Use(id) => crate::sync_use::use_copy(env, id),
+    };
     if c.moved {
         let kick = crate::sync_attention::now_report(&env.status.socket).await;
         let note = if kick.started {
-            "Scenery will manage it on this sync.".to_string()
+            match action {
+                Action::Keep(_) => "Scenery will manage it on this sync.".to_string(),
+                Action::Use(_) => "Scenery will upload it on this sync.".to_string(),
+            }
         } else {
             format!(
                 "{} The runner will pick it up on its next sync or when it starts.",
@@ -509,7 +548,7 @@ pub(crate) async fn run_in(
             .report
             .results
             .iter_mut()
-            .find(|r| r.result == LocalOutcome::Kept)
+            .find(|r| matches!(r.result, LocalOutcome::Kept | LocalOutcome::Used))
         {
             r.message = format!("{} {note}", r.message);
         }
@@ -522,7 +561,14 @@ pub(crate) async fn run_in(
     Ok(c.exit)
 }
 
-pub(crate) async fn run(keep: &str, json: bool) -> Result<i32> {
+/// What `sync choose` was asked to do.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Action<'a> {
+    Keep(&'a str),
+    Use(&'a str),
+}
+
+pub(crate) async fn run(action: Action<'_>, json: bool) -> Result<i32> {
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
@@ -542,10 +588,12 @@ pub(crate) async fn run(keep: &str, json: bool) -> Result<i32> {
         },
         after_backup: None,
         before_relink: None,
+        use_hooks: Default::default(),
+        settle: true,
     };
-    run_in(&env, keep, json, &mut std::io::stdout()).await
+    run_in(&env, action, json, &mut std::io::stdout()).await
 }
 
 #[cfg(test)]
 #[path = "sync_choose_tests.rs"]
-mod tests;
+pub(crate) mod tests;

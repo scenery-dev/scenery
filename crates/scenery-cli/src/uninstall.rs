@@ -238,6 +238,19 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
     }
     report.warnings.extend(stopped.failed);
 
+    // ── 2c. A `sync choose --use` swap cut short is finished or undone
+    //        first, so the replay below meets whole trees. ──
+    if let (Ok(root), Some(home)) = (
+        scenery_core::state::AppState::resolve_root_dir(),
+        dirs_home(),
+    ) {
+        let notes = scenery_daemon::managed_paths::sync_use::recover(root.as_std_path(), &home);
+        if !notes.is_empty() {
+            report.warnings.extend(notes);
+            journal_entries = load_journal_entries(&mut report);
+        }
+    }
+
     // ── 3. Restore first, so a failure mid-way never loses user data. ──
     // Native `~/.claude` takeovers + adopted originals from the restore journal.
     let originals_dir = report_folder(&opts);
@@ -1088,6 +1101,7 @@ pub(crate) fn restore_from_journal_in(
                 .unwrap_or_else(|| "(nothing — it did not exist before Scenery)".into()),
         });
     }
+    keep_content_replaced_by_use(entries, originals_dir, report);
 }
 
 /// Pick the journal entry to replay for `newest`'s path (see
@@ -1333,7 +1347,7 @@ fn keep_newer_choices_at(
     for e in &entries[pos + 1..] {
         if e.target_path != chosen.target_path
             || e.source != JournalSource::Adopted
-            || e.detail.get("reason").and_then(|v| v.as_str()) != Some("sync_choose")
+            || !is_choice_entry(e)
         {
             continue;
         }
@@ -1382,16 +1396,79 @@ fn has_adopted_entry_at_managed_copy(entries: &[JournalEntry], adopted: &Journal
     })
 }
 
+/// A copy `scenery sync choose` set aside (`sync_choose`) or a stray whose
+/// content `sync choose --use` made the synced content (`sync_use`): both are
+/// the user's copy at its own path, restored there by the same rules.
+fn is_choice_entry(e: &JournalEntry) -> bool {
+    matches!(
+        e.detail.get("reason").and_then(|v| v.as_str()),
+        Some("sync_choose" | "sync_use")
+    )
+}
+
+/// The content a synced copy had before `sync choose --use` replaced it (a
+/// `managed` / `file_delete` entry with reason `sync_use`): never put back at
+/// its path (it is not a pre-Scenery original), so when nothing else keeps it
+/// (it is neither what Scenery last installed there nor any original being
+/// restored) it is copied to `<report>/edited/<slug>` before the backups go.
+fn keep_content_replaced_by_use(
+    entries: &[JournalEntry],
+    originals_dir: &Path,
+    report: &mut RestoreReport,
+) {
+    use scenery_core::restore_journal::JournalSource;
+    use scenery_core::safe_copy::tree_fingerprint;
+    use scenery_mcp::ownership::MANAGED_MARKER_FILENAME;
+    let content = |p: &Path| tree_fingerprint(p, &[MANAGED_MARKER_FILENAME]).ok();
+    for e in entries {
+        let replaced = e.source == JournalSource::Managed
+            && e.op == JournalOp::FileDelete
+            && e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_use");
+        let Some(backup) = e.backup_path.as_deref().map(Path::new) else {
+            continue;
+        };
+        if !replaced || std::fs::symlink_metadata(backup).is_err() {
+            continue;
+        }
+        let Some(mine) = content(backup) else {
+            continue;
+        };
+        if installed_tree_hash(entries, &e.target_path).as_deref() == Some(mine.as_str()) {
+            continue;
+        }
+        let kept_elsewhere = entries.iter().any(|o| {
+            o.source == JournalSource::Adopted
+                && o.slug == e.slug
+                && o.backup_path
+                    .as_deref()
+                    .and_then(|b| content(Path::new(b)))
+                    .as_deref()
+                    == Some(mine.as_str())
+        });
+        if kept_elsewhere {
+            continue;
+        }
+        let slug = e.slug.clone().unwrap_or_else(|| "skill".to_string());
+        if let Some(kept) = keep_edited_copy(
+            backup,
+            &slug,
+            &e.target_path,
+            "the content this skill had before you used another copy of it instead",
+            originals_dir,
+            report,
+        ) {
+            report.preserved.push(kept);
+        }
+    }
+}
+
 /// Slugs for which `scenery sync choose` set a copy aside (its journal entry
 /// carries `detail.reason = "sync_choose"`).
 fn choice_slugs(entries: &[JournalEntry]) -> std::collections::HashSet<String> {
     use scenery_core::restore_journal::JournalSource;
     entries
         .iter()
-        .filter(|e| {
-            e.source == JournalSource::Adopted
-                && e.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose")
-        })
+        .filter(|e| e.source == JournalSource::Adopted && is_choice_entry(e))
         .filter_map(|e| e.slug.clone())
         .collect()
 }
@@ -1531,7 +1608,7 @@ fn restore_choice_original(
                     // over a different folder now at its path (for example
                     // the skill free mode just put back there): it is kept in
                     // the report folder instead.
-                    if chosen.detail.get("reason").and_then(|v| v.as_str()) == Some("sync_choose") {
+                    if is_choice_entry(chosen) {
                         if let Some(kept) = keep_edited_copy(
                             backup,
                             &slug,

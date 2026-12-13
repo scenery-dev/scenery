@@ -58,6 +58,7 @@ mod status;
 mod sync_attention;
 mod sync_choose;
 mod sync_status;
+mod sync_use;
 mod token_input;
 mod uninstall;
 
@@ -755,14 +756,24 @@ pub enum SyncCommand {
         json: bool,
     },
     /// Keep one of two differing copies of a skill; the other is set aside in
-    /// the restore backups and comes back on restore. Teams mode only.
+    /// the restore backups and comes back on restore. With `--use`, a held
+    /// copy's content replaces the synced copy's instead (both are backed up
+    /// first). Teams mode only.
     ///
     /// Prints one JSON object (`"command": "sync_choose"`) with `--json`.
     /// Exit 0 done, 2 refused, 1 failed.
     Choose {
         /// The inventory id of the copy to keep.
-        #[arg(long)]
-        keep: String,
+        #[arg(
+            long,
+            required_unless_present = "use_copy",
+            conflicts_with = "use_copy"
+        )]
+        keep: Option<String>,
+        /// The inventory id of a held copy whose content the synced copy of
+        /// the skill should get instead (its current content is backed up).
+        #[arg(long = "use", id = "use_copy")]
+        use_copy: Option<String>,
         /// Print one JSON object instead of text.
         #[arg(long)]
         json: bool,
@@ -1167,8 +1178,17 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
 
-        Command::Sync(SyncCommand::Choose { keep, json }) => {
-            let code = sync_choose::run(&keep, json).await?;
+        Command::Sync(SyncCommand::Choose {
+            keep,
+            use_copy,
+            json,
+        }) => {
+            let action = match (&keep, &use_copy) {
+                (Some(k), _) => sync_choose::Action::Keep(k),
+                (None, Some(u)) => sync_choose::Action::Use(u),
+                (None, None) => anyhow::bail!("give --keep <id> or --use <id>"),
+            };
+            let code = sync_choose::run(action, json).await?;
             if code != 0 {
                 std::process::exit(code);
             }

@@ -862,6 +862,8 @@ async fn full_uninstall_after_choosing_a_handed_over_copy_over_a_stray() {
             managed_prefs_plist: home.join("no-managed-prefs.plist"),
             xdg_config_home: None,
         },
+        use_hooks: Default::default(),
+        settle: true,
         after_backup: None,
         before_relink: None,
     };
