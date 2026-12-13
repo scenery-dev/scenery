@@ -11,6 +11,8 @@ public struct ComparePresentation: Equatable {
         case diff([DiffHunk])
         /// Not text (binary, or over the runner's size cap): the two sizes, "" for a side that does not have it.
         case notText(here: String, other: String)
+        /// Its name suggests it holds a secret, so the runner did not send its text: the two sizes only.
+        case withheld(here: String, other: String)
         /// Links are listed with their targets, never followed; "" for a side that has no link there.
         case link(here: String, other: String)
         /// An empty folder on one side.
@@ -89,7 +91,7 @@ public struct ComparePresentation: Equatable {
         }
         let text: String, symbol: String
         switch status {
-        case .changed: text = Copy.text(.compareChanged); symbol = "pencil.circle"
+        case .changed: text = Copy.text(.compareChanged); symbol = "plusminus.circle"
         case .onlyHere: text = Copy.text(.compareOnlyHere); symbol = "plus.circle"
         case .onlyOther:
             text = Copy.text(published ? .compareOnlyPublished : .compareOnlyOther); symbol = "minus.circle"
@@ -105,6 +107,9 @@ public struct ComparePresentation: Equatable {
         }
         if sides.contains(where: { $0.kind == .dir }) { return .folder }
         if f.truncated { return .truncated }
+        if f.withheld != nil {
+            return .withheld(here: f.here.map(size) ?? "", other: f.other.map(size) ?? "")
+        }
         if f.binaryOrLarge {
             return .notText(here: f.here.map(size) ?? "", other: f.other.map(size) ?? "")
         }

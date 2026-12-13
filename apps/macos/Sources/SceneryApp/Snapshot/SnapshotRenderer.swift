@@ -230,6 +230,17 @@ enum SnapshotRenderer {
         func syncStatus() async throws -> SyncStatusReport { try SnapshotRenderer.decode(SyncStatusReport.self, "sync-status-signed-in.json") }
         func restartRunner() async throws -> RestartResult { try SnapshotRenderer.decode(RestartResult.self, "restart-brew.json") }
         func signOut(registry: String?) async throws -> SignOutResult { try SnapshotRenderer.decode(SignOutResult.self, "sign-out.json") }
+        func compareCopy(id: String) async throws -> SyncCompareResult {
+            SyncCompareResult(report: try SnapshotRenderer.decode(SyncCompareReport.self, "sync-compare.json"), exitCode: 0)
+        }
+        /// The recorded `--use` report is the user's own skill; `useCatalog` answers as a catalog skill.
+        var useCatalog = false
+        func useCopy(id: String) async throws -> LocalCommandResult {
+            let r = try SnapshotRenderer.decode(LocalReport.self, "sync-use.json")
+            return LocalCommandResult(report: LocalReport(schema: r.schema, command: r.command, presence: r.presence,
+                                                          results: r.results, setAside: r.setAside,
+                                                          own: useCatalog ? false : r.own), exitCode: 0)
+        }
     }
 
     /// Answers every market command with one fixture report (the screens are drawn, never clicked).
@@ -376,6 +387,23 @@ enum SnapshotRenderer {
             return file.path
         }
 
+        /// `inventory-teams.json` with the shared copy of notes synced (the user's own when `own`), so the Claude
+        /// Code copy is a duplicate of a published skill: written to the scratch folder.
+        func duplicateInventory(own: Bool = true) throws -> String {
+            guard var object = try JSONSerialization.jsonObject(
+                with: fixtureData("inventory-teams.json")) as? [String: Any],
+                var items = object["items"] as? [[String: Any]],
+                let i = items.firstIndex(where: { $0["id"] as? String == "skill:shared:notes" })
+            else { throw CocoaError(.fileReadCorruptFile) }
+            items[i]["sync"] = ["state": "synced", "own": own, "skill_id": "sk-notes"]
+            items[i]["state"] = "managed"
+            object["items"] = items
+            let file = scratch.appendingPathComponent("teams-duplicate-\(own).json")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         /// `appAgent`: the enable record says this app installed the runner (its scratch folder only).
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
@@ -383,7 +411,7 @@ enum SnapshotRenderer {
                    later: [String] = [],
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
                    marketFile: String? = nil, planFile: String? = nil,
-                   planNeverAnswers: Bool = false) async throws -> AppModel {
+                   planNeverAnswers: Bool = false, useCatalog: Bool = false) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -398,9 +426,11 @@ enum SnapshotRenderer {
             if appAgent { try records.save(EnableRecord(agentExisted: false, completed: true)) }
             let marketStore = MarketStore(folder: folder)
             if let marketFile { try marketStore.save(try SnapshotRenderer.decode(MarketReport.self, marketFile)) }
+            let runner = FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local,
+                                       disableFile: disable, later: later)
+            runner.useCatalog = useCatalog
             let model = AppModel(
-                runner: FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local,
-                                      disableFile: disable, later: later),
+                runner: runner,
                 scans: scans, appState: AppStateStore(folder: folder),
                 appVersion: "2.8.3", machineName: { nil },
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
@@ -413,6 +443,38 @@ enum SnapshotRenderer {
     }
 
     private static func inventory(_ file: String) throws -> Inventory { try decode(Inventory.self, file) }
+
+    /// A `sync compare` report with a longer SKILL.md, built from the fixture's shape.
+    private static func longCompare() throws -> SyncCompareReport {
+        let published = (1...40).map { "Line \($0) of the published copy.\n" }.joined()
+        var mine = published.replacingOccurrences(of: "Line 4 of", with: "Line four of")
+            .replacingOccurrences(of: "Line 30 of the published copy.\n", with: "A new line 30.\r\nAnd one more.\n")
+        mine.removeLast()
+        func side(_ text: String?, kind: String = "file", target: String? = nil) -> [String: Any] {
+            ["kind": kind, "size": text?.utf8.count ?? 0, "sha256": "x", "exec": false,
+             "text": text ?? NSNull(), "target": target ?? NSNull()]
+        }
+        func file(_ path: String, _ status: String, here: [String: Any]?, other: [String: Any]?) -> [String: Any] {
+            ["path": path, "status": status, "binary_or_large": false, "truncated": false,
+             "here": here ?? NSNull(), "other": other ?? NSNull()]
+        }
+        let object: [String: Any] = [
+            "schema": 1, "command": "sync_compare", "presence": "full_runner", "id": "skill:claude-code:notes",
+            "result": "compared", "message": "The copies differ.", "name": "notes", "truncated": false,
+            "here": ["id": "skill:claude-code:notes", "path": "~/.claude/skills/notes"],
+            "against": [["id": "skill:shared:notes", "path": "~/.agents/skills/notes", "published": true, "own": true,
+                         "files": [
+                            file("SKILL.md", "changed", here: side(mine), other: side(published)),
+                            file("scripts/run.sh", "changed", here: side(nil, kind: "symlink", target: "~/bin/run.sh"),
+                                 other: side("#!/bin/sh\n")),
+                            file("notes/old.md", "only_other", here: nil, other: side("Old notes.\n")),
+                            file("a.md", "same", here: side("a"), other: side("a")),
+                            file("b.md", "same", here: side("b"), other: side("b")),
+                         ]]]]
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try d.decode(SyncCompareReport.self, from: JSONSerialization.data(withJSONObject: object))
+    }
 
     private static func sheet<V: View>(_ v: V) -> AnyView {
         AnyView(v)
@@ -895,6 +957,40 @@ enum SnapshotRenderer {
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
+            Scenario(name: "results-teams-duplicate") {
+                let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
+            Scenario(name: "detail-teams-duplicate") {
+                let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "detail-teams-duplicate-catalog") {
+                let m = try await c.model(inventory: try c.duplicateInventory(own: false),
+                                          status: "status-user-agent-signed-in.json", appAgent: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "detail-teams-duplicate-used", tall: true) {
+                // After "Use this copy instead" on a catalog skill: the runner's words, the backups, the portal link.
+                let m = try await c.model(inventory: try c.duplicateInventory(own: false),
+                                          status: "status-user-agent-signed-in.json", appAgent: true, useCatalog: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:notes")
+                let ids = ["skill:claude-code:notes", "skill:shared:notes"]
+                m.requestUseCopy(ids)
+                guard case .useCopyConfirm(let request)? = m.presentations.current?.presentation
+                else { throw CocoaError(.fileReadUnknown) }
+                await m.confirmUseCopy(request)
+                m.showDetail("skill:shared:notes")
+                return root(m)
+            },
             Scenario(name: "settings-teams-sign-in-again", full: true) {
                 // Teams mode, the runner cannot read its sign-in: "Sign in again" leads the Runner buttons.
                 let m = try await c.model(inventory: "inventory-teams.json",
@@ -1042,6 +1138,33 @@ enum SnapshotRenderer {
                           modified: when, synced: true),
                 ])
                 return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-use-copy-confirm", fit: true) {
+                let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.requestUseCopy(["skill:claude-code:notes", "skill:shared:notes"])
+                guard let p = m.presentations.current?.presentation, let confirmation = m.confirmation(for: p)
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-compare", fit: true) {
+                guard var p = ComparePresentation.make(try decode(SyncCompareReport.self, "sync-compare.json"))
+                else { throw CocoaError(.fileReadUnknown) }
+                p.canRemoveDuplicate = true
+                p.canUse = true
+                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}))
+            },
+            Scenario(name: "sheet-compare-long", fit: true) {
+                // A longer file: two hunks, a CRLF line, a missing final newline, and an unchanged-files fold.
+                guard var p = ComparePresentation.make(try longCompare()) else { throw CocoaError(.fileReadUnknown) }
+                p.canRemoveDuplicate = true
+                p.canUse = true
+                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}))
+            },
+            Scenario(name: "sheet-compare-binary", fit: true) {
+                guard let p = ComparePresentation.make(try decode(SyncCompareReport.self, "sync-compare.json"))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}, selected: "icon.png"))
             },
             Scenario(name: "sheet-confirm-remove", fit: true) {
                 let m = try await c.model(inventory: "inventory-managed.json")

@@ -13,6 +13,16 @@ struct CompareSheet: View {
     @State private var selected: String?
     @State private var unchangedOpen = false
 
+    /// `selected`: the file shown first (the first that differs when nil).
+    init(presentation: ComparePresentation, onUse: @escaping () -> Void, onRemove: @escaping () -> Void,
+         onClose: @escaping () -> Void, selected: String? = nil) {
+        self.presentation = presentation
+        self.onUse = onUse
+        self.onRemove = onRemove
+        self.onClose = onClose
+        _selected = State(initialValue: selected)
+    }
+
     /// Sheets here are a fixed size: wide enough for two paths and a diff of ordinary skill files.
     static let size = CGSize(width: 900, height: 600)
 
@@ -172,6 +182,7 @@ struct CompareSheet: View {
                 switch file.content {
                 case .diff(let hunks): DiffView(hunks: hunks)
                 case .notText(let here, let other): message(Copy.text(.compareNotText), sides(here, other))
+                case .withheld(let here, let other): message(Copy.text(.compareWithheld), sides(here, other))
                 case .link(let here, let other):
                     message(nil, sides(here.isEmpty ? Copy.text(.compareNoLink) : Copy.format(.compareLinkTo, here),
                                        other.isEmpty ? Copy.text(.compareNoLink) : Copy.format(.compareLinkTo, other),
@@ -238,7 +249,9 @@ struct DiffView: View {
     var body: some View {
         GeometryReader { geo in
             ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // A plain VStack: the diff is capped (`LineDiff.lineCap`), and a lazy stack in a two-way scroll view
+                // leaves rows undrawn.
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(hunks.enumerated()), id: \.offset) { _, hunk in
                         Text(hunk.header)
                             .font(Theme.Font.mono)
@@ -258,8 +271,8 @@ struct DiffView: View {
                         }
                     }
                 }
-                .frame(minWidth: geo.size.width, alignment: .leading)
                 .padding(.vertical, 4)
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
             }
         }
     }

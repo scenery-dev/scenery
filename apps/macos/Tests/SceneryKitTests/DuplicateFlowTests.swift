@@ -288,6 +288,20 @@ struct ComparePresentationTests {
         #expect(h[0].lines.map(\.kind) == [.removed])
     }
 
+    @Test func a_secret_named_file_is_withheld_never_binary() throws {
+        var f = file("changed", here: side(size: 12), other: side(size: 40), binary: true)
+        f["path"] = ".env"
+        f["withheld"] = "secret_name"
+        var plain = file("changed", here: side(), other: side(), binary: true)
+        plain["path"] = "icon.png"
+        let p = try make([f, plain])
+        #expect(p.others[0].files[0].content == .withheld(here: "12 bytes", other: "40 bytes"))
+        #expect(p.others[0].files[1].content == .notText(here: "3 bytes", other: "3 bytes"))
+        #expect(Copy.text(.compareWithheld) == "Not shown: this file's name suggests it holds a secret.")
+        let r = try RunnerJSON.decoder().decode(SyncCompareReport.self, from: Fixtures.data("sync-compare.json"))
+        #expect(r.against[0].files.allSatisfy { $0.withheld == nil })
+    }
+
     @Test func a_text_over_the_line_cap_is_too_large() throws {
         let big = (0...LineDiff.lineCap).map { "\($0)\n" }.joined()
         let p = try make([file("changed", here: side(text: big), other: side(text: "x\n"))])

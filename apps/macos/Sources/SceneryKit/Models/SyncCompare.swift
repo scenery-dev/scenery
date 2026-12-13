@@ -34,6 +34,9 @@ public struct SyncCompareReport: Decodable, Equatable {
         public let truncated: Bool
         public let here: Side?
         public let other: Side?
+        /// Why the text was not sent although it may be text: `secret_name` (a secret-named file such as
+        /// `.env*`, `*.pem`, `*.key`; `binary_or_large` is then true). Nil otherwise.
+        public let withheld: String?
     }
 
     public enum Status: String, Decodable, Equatable {

@@ -45,7 +45,7 @@ public enum CopyKey: String, CaseIterable {
     case useCopyTitle, useCopyBodyOwn, useCopyBodyCatalog, useCopyConfirm, useCopyBackupsIntro
     case compareTitle, compareThisCopy, comparePublishedCopy, compareOtherCopy, compareWith, compareFiles
     case compareChanged, compareOnlyHere, compareOnlyPublished, compareOnlyOther, compareUnchangedOne, compareUnchangedMany
-    case compareNotText, compareSizeHere, compareSizeOther, compareTooLarge, compareTruncated, compareTruncatedNote
+    case compareNotText, compareWithheld, compareSizeHere, compareSizeOther, compareTooLarge, compareTruncated, compareTruncatedNote
     case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
     case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
     case syncReasonTurnedOff, syncReasonBlocked, syncReasonFailed, syncReasonRejected, syncReasonInReview
@@ -333,6 +333,7 @@ public enum Copy {
         case .compareUnchangedOne: return "1 unchanged file"
         case .compareUnchangedMany: return "%d unchanged files"
         case .compareNotText: return "This file can't be shown as text."
+        case .compareWithheld: return "Not shown: this file's name suggests it holds a secret."
         case .compareSizeHere: return "This copy: %@"
         case .compareSizeOther: return "%@: %@"
         case .compareTooLarge: return "File too large to compare here."
