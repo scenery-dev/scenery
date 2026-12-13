@@ -213,6 +213,7 @@ fn the_next_choose_settles_an_interrupted_use() {
     f.env.use_hooks = UseHooks {
         crash_at: Some(Step::AfterMoveOld),
         before_relink: None,
+        ..Default::default()
     };
     let c = use_copy(&f.env, &m.stray_id);
     assert_eq!(c.exit, 1, "{:?}", c.report.results);
@@ -355,4 +356,48 @@ fn catalog_restore_unedited() {
 #[test]
 fn catalog_restore_edited() {
     catalog_restore(true);
+}
+
+/// Own skill with an edit not uploaded yet, `--use`, the upload of the used
+/// copy (its tree becomes the baseline), `skill uninstall`, then what
+/// `uninstall --yes` runs: the unsynced edit ends in `edited/` byte for byte.
+#[test]
+fn an_unsynced_edit_replaced_by_use_survives_skill_uninstall_and_restore() {
+    use scenery_daemon::managed_paths::marker::{set_marker_provenance, Provenance};
+    let f = fx(true);
+    let m = mixed(&f, true);
+    fs::write(m.canonical.join("mine.txt"), "my edit, never uploaded").unwrap();
+    let edited = content(&m.canonical);
+    assert_eq!(use_copy(&f.env, &m.stray_id).exit, 0);
+    // The drift upload made the used copy the baseline.
+    set_marker_provenance(
+        &db(&f),
+        &m.canonical.to_string_lossy(),
+        &Provenance {
+            origin: Some("auto_managed".into()),
+            skill_id: Some("sk-notes".into()),
+            tree_hash: Some(
+                scenery_core::skill_tree::survey(&m.canonical)
+                    .unwrap()
+                    .tree_hash,
+            ),
+            hash_version: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let state = scenery_core::state::AppState::bootstrap_in(f.env.status.root.clone()).unwrap();
+    let (_, own) = scenery_daemon::managed_paths::own_uninstall::uninstall_projection_detailed(
+        &state, "notes",
+    )
+    .unwrap();
+    assert!(own.is_some());
+    assert!(!m.canonical.exists());
+
+    let (_report, report_dir) = restore(&f);
+    let kept = edited_trees(&report_dir);
+    assert!(
+        kept.contains(&edited),
+        "the unsynced edit is kept: {kept:?}"
+    );
 }

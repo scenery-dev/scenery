@@ -222,6 +222,14 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
     // `install::uninstall` does not own.
     let stopped = stop_daemons().await?;
 
+    // ── 2a. A `sync choose --use` swap cut short is finished or undone
+    //        first, so the free-mode restore and the replay below meet whole
+    //        trees (it takes the skill-removal lock; a daemon still running
+    //        and holding it leaves it for the next run). ──
+    if settle_sync_use(&mut report) {
+        journal_entries = load_journal_entries(&mut report);
+    }
+
     // ── 2b. Free-mode items next. Their own restore puts the user's
     //        current content back; the steps below must never meet a
     //        free-mode copy. With a daemon that could not be stopped nothing
@@ -237,19 +245,6 @@ async fn run_with_system_plist(opts: UninstallOpts, system_plist: &Path) -> Resu
         journal_entries = load_journal_entries(&mut report);
     }
     report.warnings.extend(stopped.failed);
-
-    // ── 2c. A `sync choose --use` swap cut short is finished or undone
-    //        first, so the replay below meets whole trees. ──
-    if let (Ok(root), Some(home)) = (
-        scenery_core::state::AppState::resolve_root_dir(),
-        dirs_home(),
-    ) {
-        let notes = scenery_daemon::managed_paths::sync_use::recover(root.as_std_path(), &home);
-        if !notes.is_empty() {
-            report.warnings.extend(notes);
-            journal_entries = load_journal_entries(&mut report);
-        }
-    }
 
     // ── 3. Restore first, so a failure mid-way never loses user data. ──
     // Native `~/.claude` takeovers + adopted originals from the restore journal.
@@ -404,6 +399,25 @@ fn remove_lock_files(report: &mut RestoreReport) {
                 .push(format!("could not remove {}: {e}", lock.display())),
         }
     }
+}
+
+/// Settle an interrupted `sync choose --use` swap. `true` when one was
+/// there (the journal may have changed).
+fn settle_sync_use(report: &mut RestoreReport) -> bool {
+    let (Ok(root), Some(home)) = (
+        scenery_core::state::AppState::resolve_root_dir(),
+        dirs_home(),
+    ) else {
+        return false;
+    };
+    if !root.as_std_path().join("sync-use").exists() {
+        return false;
+    }
+    #[cfg(test)]
+    test_steps::push("settle_sync_use");
+    let notes = scenery_daemon::managed_paths::sync_use::recover(root.as_std_path(), &home);
+    report.warnings.extend(notes);
+    true
 }
 
 /// What [`stop_daemons`] did: one line per agent it stopped or removed, and

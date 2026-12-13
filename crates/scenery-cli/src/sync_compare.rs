@@ -96,6 +96,11 @@ pub(crate) struct FileDiff {
     pub status: &'static str,
     pub binary_or_large: bool,
     pub truncated: bool,
+    /// Present (`"secret_name"`) when the file's name looks like a secret
+    /// (`.env*`, `*.pem`, `*.key`, SSH keys): its text is never inlined;
+    /// `binary_or_large` is then true too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<&'static str>,
     pub here: Option<Side>,
     pub other: Option<Side>,
 }
@@ -138,6 +143,8 @@ fn refusal(presence: &str, id: &str, result: LocalOutcome, message: &str, exit: 
 struct Entry {
     abs: PathBuf,
     side: Side,
+    /// A secret-looking file name: never inlined.
+    secret: bool,
 }
 
 fn walk(root: &Path, rel: &Path, depth: usize, out: &mut BTreeMap<String, Entry>) -> Result<()> {
@@ -178,7 +185,6 @@ fn walk(root: &Path, rel: &Path, depth: usize, out: &mut BTreeMap<String, Entry>
                 target: None,
             }
         } else if ft.is_file() {
-            use std::os::unix::fs::PermissionsExt;
             let total: u64 = out.values().filter_map(|e| e.side.size).sum();
             anyhow::ensure!(
                 total.saturating_add(meta.len()) <= MAX_BYTES,
@@ -188,14 +194,16 @@ fn walk(root: &Path, rel: &Path, depth: usize, out: &mut BTreeMap<String, Entry>
                 kind: "file",
                 size: Some(meta.len()),
                 sha256: Some(sha256(&abs)?),
-                exec: meta.permissions().mode() & 0o100 != 0,
+                exec: exec_bit(&meta),
                 text: None,
                 target: None,
             }
         } else {
             continue; // FIFOs, sockets, devices: never content
         };
-        out.insert(key, Entry { abs, side });
+        let secret = side.kind == "file"
+            && scenery_core::skill_tree::is_secret_file_name(&name.to_string_lossy());
+        out.insert(key, Entry { abs, side, secret });
     }
     Ok(())
 }
@@ -209,13 +217,29 @@ fn same(a: &Side, b: &Side) -> bool {
     a.kind == b.kind && a.sha256 == b.sha256 && a.exec == b.exec && a.target == b.target
 }
 
-/// The file's text when it is a small UTF-8 file with no NUL.
+#[cfg(unix)]
+fn exec_bit(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn exec_bit(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// The file's text when it is a small UTF-8 file with no NUL. Opened once,
+/// without following a link or blocking on a FIFO, judged on the handle, and
+/// read to at most the cap plus one byte.
 fn text_of(e: &Entry) -> Option<String> {
-    if e.side.kind != "file" || e.side.size.unwrap_or(u64::MAX) > TEXT_MAX {
+    use std::io::Read;
+    if e.side.kind != "file" || e.secret {
         return None;
     }
-    let bytes = std::fs::read(&e.abs).ok()?;
-    if bytes.contains(&0) {
+    let f = scenery_core::basic_check::open_regular(&e.abs)?;
+    let mut bytes = Vec::new();
+    f.take(TEXT_MAX + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > TEXT_MAX || bytes.contains(&0) {
         return None;
     }
     String::from_utf8(bytes).ok()
@@ -263,6 +287,7 @@ fn diff(
             status,
             binary_or_large: false,
             truncated: false,
+            withheld: None,
             here: h.map(|e| mask_side(&e.side, home)),
             other: o.map(|e| mask_side(&e.side, home)),
         };
@@ -293,6 +318,11 @@ fn fill_text(
         .filter(|e| e.side.kind == "file")
         .collect();
     if files.is_empty() {
+        return;
+    }
+    if files.iter().any(|e| e.secret) {
+        f.binary_or_large = true;
+        f.withheld = Some("secret_name");
         return;
     }
     let texts: Vec<Option<String>> = files.iter().map(|e| text_of(e)).collect();

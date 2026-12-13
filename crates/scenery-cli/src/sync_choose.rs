@@ -397,7 +397,7 @@ fn relink_set_aside(
         hook(&claude);
     }
     let canonical = unmask(&kept.path, home);
-    match std::os::unix::fs::symlink(&canonical, &claude) {
+    match symlink_dir(&canonical, &claude) {
         Ok(()) => None,
         Err(e) => {
             tracing::warn!(error = %e, "sync choose: could not link Claude Code to the kept copy");
@@ -409,6 +409,16 @@ fn relink_set_aside(
             ))
         }
     }
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn symlink_dir(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
 /// The copy is confirmed set aside: drop its own `held` / `slug_collision`

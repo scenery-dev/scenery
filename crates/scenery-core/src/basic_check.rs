@@ -486,7 +486,7 @@ fn check_listed(
 
 /// Open `path` for reading without following a link or blocking on a FIFO,
 /// and only if the opened handle is a regular file.
-fn open_regular(path: &Path) -> Option<fs::File> {
+pub fn open_regular(path: &Path) -> Option<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]

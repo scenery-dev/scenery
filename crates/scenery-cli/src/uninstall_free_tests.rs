@@ -1079,3 +1079,63 @@ fn forgetting_the_market_waits_for_a_running_market_command() {
     assert!(!forget_market(&root).unwrap());
     assert!(!root.join("market").exists());
 }
+
+/// A handed-over skill whose `sync choose --use` was cut off between the two
+/// renames (no folder at `~/.agents/skills/a`): the uninstall settles the
+/// swap BEFORE the free-mode restore, so the restore meets the whole tree and
+/// puts the user's edited skill back at its original path.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_interrupted_use_is_settled_before_the_free_restore() {
+    use scenery_daemon::managed_paths::sync_use::{self, Step, UseHooks, UseRequest};
+    let _lock = HOME_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, state, _home_guard) = fake_home("use-cut");
+    let root = state.root_dir.as_std_path().to_path_buf();
+    let edited = handed_over(&home, &state, "a");
+    let canonical = home.join(".agents/skills/a");
+    let stray = home.join(".pi/agent/skills/a");
+    fs::create_dir_all(&stray).unwrap();
+    fs::write(
+        stray.join("SKILL.md"),
+        "---\nname: a\ndescription: d\n---\nstray\n",
+    )
+    .unwrap();
+    let hooks = UseHooks {
+        crash_at: Some(Step::AfterMoveOld),
+        ..Default::default()
+    };
+    let req = UseRequest {
+        root: &root,
+        home: &home,
+        slug: "a",
+        canonical: &canonical,
+        stray: &stray,
+    };
+    assert!(sync_use::use_stray(&req, &hooks).is_err());
+    assert!(!canonical.exists());
+    test_steps::take();
+
+    let result = uninstall(&home, true).await;
+    let steps = test_steps::take();
+    let claude = home.join(".claude/skills/a");
+    let skill_md = fs::read_to_string(claude.join("SKILL.md")).ok();
+    let stray_md = fs::read_to_string(stray.join("SKILL.md")).ok();
+    let in_flight = sync_use::in_flight(&root, "a");
+    let _ = fs::remove_dir_all(&home);
+
+    result.expect("the uninstall succeeds");
+    assert_eq!(
+        steps,
+        vec!["stop_daemons", "settle_sync_use", "free_restore"]
+    );
+    assert_eq!(
+        skill_md.as_deref(),
+        Some(edited.as_str()),
+        "the edited bytes"
+    );
+    assert_eq!(
+        stray_md.as_deref(),
+        Some("---\nname: a\ndescription: d\n---\nstray\n")
+    );
+    assert!(!in_flight);
+}

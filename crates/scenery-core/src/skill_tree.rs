@@ -175,7 +175,9 @@ pub fn survey_drops(name: &str, ft: &fs::FileType) -> bool {
         || (ft.is_file() && is_secret_file_name(name))
 }
 
-fn is_secret_file_name(name: &str) -> bool {
+/// A secret-looking file name (`.env*`, `*.pem`, `*.key`, SSH private keys):
+/// dropped from uploads, never shown.
+pub fn is_secret_file_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     if n.starts_with(".env") || n.ends_with(".pem") || n.ends_with(".key") {
         return true;

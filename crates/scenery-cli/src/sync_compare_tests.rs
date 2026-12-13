@@ -224,3 +224,31 @@ fn root_gets_the_error_json() {
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["error"], "run_as_root");
 }
+
+/// A secret-named file is never inlined: hash and size only, `withheld`.
+/// A FIFO is never opened (it is not listed at all).
+#[test]
+fn secret_named_files_are_withheld_and_fifos_never_block() {
+    let f = fx(true);
+    let m = scenario(&f);
+    fs::write(m.stray.join(".env"), "TOKEN=abc\n").unwrap();
+    fs::write(m.stray.join("server.pem"), "-----BEGIN-----\n").unwrap();
+    let fifo = m.stray.join("pipe");
+    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let r = compare(&f.env, &m.stray_id);
+    assert_eq!(r.exit, 0, "{}", r.report.message);
+    let a = &r.report.against[0];
+    for name in [".env", "server.pem"] {
+        let e = file(a, name);
+        assert_eq!(e.withheld, Some("secret_name"), "{name}");
+        assert!(e.binary_or_large, "{name}");
+        let side = e.here.as_ref().unwrap();
+        assert!(side.text.is_none() && side.sha256.is_some(), "{name}");
+    }
+    assert!(a.files.iter().all(|f| f.path != "pipe"));
+    let json = serde_json::to_string(&r.report).unwrap();
+    assert!(!json.contains("TOKEN=abc"));
+    assert!(file(a, "only-here.md").withheld.is_none());
+    assert!(!json.contains("\"withheld\":null"));
+}
