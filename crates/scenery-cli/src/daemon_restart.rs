@@ -55,6 +55,7 @@ pub(crate) fn restart_plan(
 }
 
 /// The `launchctl` argument lists a plan runs, in order (macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn plan_argv(plan: &RestartPlan, uid: u32) -> Vec<Vec<String>> {
     let target = format!("gui/{uid}/{}", scenery_core::pkg_mode::SYSTEM_AGENT_LABEL);
     let kick = vec!["kickstart".to_string(), "-k".to_string(), target];

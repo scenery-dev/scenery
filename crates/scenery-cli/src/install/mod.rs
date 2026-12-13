@@ -183,12 +183,14 @@ pub(crate) fn macos_restart_with_for_tests(
 /// `launchctl` calls on macOS; Linux restarts its systemd user unit.
 pub(crate) fn restart_agent(plan: &crate::daemon_restart::RestartPlan) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::restart_with(plan, &macos::run_launchctl);
+    {
+        macos::restart_with(plan, &macos::run_launchctl)
+    }
 
     #[cfg(target_os = "linux")]
     {
         let _ = plan;
-        return linux::restart();
+        linux::restart()
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
