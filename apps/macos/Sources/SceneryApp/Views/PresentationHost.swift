@@ -58,8 +58,14 @@ struct PresentationHost: ViewModifier {
                 onKeep: { id in Task { await model.keepCopy(id) } },
                 onShow: { model.showCopyInFinder($0) },
                 onCancel: { model.cancelChooseCopy() })
+        case .compareCopy(let sheet):
+            CompareSheet(
+                presentation: sheet,
+                onUse: { model.compareUseCopy() },
+                onRemove: { Task { await model.compareRemoveDuplicate() } },
+                onClose: { model.closeCompare() })
         case .removeConfirm, .restoreConfirm, .statusRestoreConfirm, .removeRepositoryConfirm,
-             .restartRunnerConfirm, .signOutConfirm:
+             .restartRunnerConfirm, .signOutConfirm, .useCopyConfirm:
             if let confirmation = model.confirmation(for: p) {
                 ConfirmationSheet(confirmation: confirmation,
                                   onAnswer: { choice in Task { await model.answer(choice, to: p) } })

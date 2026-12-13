@@ -9,6 +9,27 @@ public enum RowAction: Equatable {
     /// Teams mode only: open the item's page in the portal, and pick the copy to keep of a held pair
     /// (`chooseCopy` only offers the choice; the model hands the ids to the sheet that makes it).
     case chooseCopy, openInPortal
+    /// Teams mode, a held duplicate of a skill: keep the published copy and move this one to the backups
+    /// (`sync choose --keep <published>`), compare the copies (`sync compare`), or make this copy's content the
+    /// skill's (`sync choose --use`, after a confirmation).
+    case removeDuplicate, compareCopy, useCopy
+}
+
+/// Teams mode: the copies of one skill held on a name clash, and the synced copy beside them when there is one.
+public struct DuplicateCopies: Equatable {
+    /// The synced copy at `~/.agents/skills/<name>` (the user's own or a catalog skill); nil for a plain pair.
+    public let publishedID: String?
+    /// The held copies, sorted.
+    public let heldIDs: [String]
+    /// Whether the published copy is the user's own skill; nil for a plain pair.
+    public let own: Bool?
+
+    /// The copy `sync compare` and `sync choose --use` are run on.
+    public var compareID: String? { heldIDs.first }
+    /// The runner keeps only the user's own synced copy (`sync choose --keep` refuses a catalog skill's pair).
+    public var canRemove: Bool { publishedID != nil && own == true }
+    /// One held copy beside a published one: its content can become the skill's.
+    public var canUse: Bool { publishedID != nil && heldIDs.count == 1 }
 }
 
 public enum VerdictSeverity: Equatable { case warning, critical }
@@ -39,6 +60,8 @@ public enum StateControl: Equatable {
     /// (an SF Symbol name) leads it when the status has one.
     /// An MCP row's "Teams feature" label stays a clickable upgrade control (`RowAction.teamsFeature`).
     case label(String, ChipTone, symbol: String? = nil)
+    /// Teams mode, a held duplicate of the user's published skill: the one-click recommendation.
+    case removeDuplicate
 }
 
 public enum CheckTone: Equatable { case neutral, warning, critical, muted }
@@ -122,11 +145,27 @@ public enum RowPresenter {
         return pair.map(\.id)
     }
 
+    /// The duplicate among the copies `ids` (per-copy rows in `rows`): at least one copy held on a name clash
+    /// (`slug_collision`), every other copy of that name held the same way or the one synced copy (the runner
+    /// keeps that one at `~/.agents/skills`). Nil otherwise (a copy in any other state, two synced copies, a single copy).
+    public static func duplicate(_ ids: [String], rows: [String: RowPresentation]) -> DuplicateCopies? {
+        let found = ids.compactMap { rows[$0] }
+        let isHeld = { (r: RowPresentation) in r.sync?.state == .held && r.sync?.reason == "slug_collision" }
+        guard let name = found.first(where: isHeld)?.name else { return nil }
+        let copies = found.filter { $0.name == name }
+        let held = copies.filter(isHeld)
+        let synced = copies.filter { $0.sync?.state == .synced }
+        guard copies.count >= 2, held.count + synced.count == copies.count, synced.count <= 1 else { return nil }
+        return DuplicateCopies(publishedID: synced.first?.id, heldIDs: held.map(\.id).sorted(),
+                               own: synced.first?.sync?.own)
+    }
+
     /// Teams mode is told by `.openInPortal`: every Teams row with a known sync state offers it. There the state
     /// shows as a label, so Turn off lives in this menu (Turn on is the state button, as in free mode).
     private static func more(_ acts: [RowAction]) -> [RowAction] {
         let teams = acts.contains(.openInPortal)
-        return [.details] + (teams ? acts.filter { $0 == .turnOff || $0 == .chooseCopy || $0 == .openInPortal } : [])
+        let teamsMenu: Set<RowAction> = [.turnOff, .chooseCopy, .compareCopy, .useCopy, .openInPortal]
+        return [.details] + (teams ? acts.filter { teamsMenu.contains($0) } : [])
             + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove }
     }
 
@@ -147,11 +186,13 @@ public enum RowPresenter {
         // that offers it, and the two Teams links ride along.
         if rows.contains(where: { $0.actions.contains(.openInPortal) }) {
             if all.contains(.turnOff), !acts.contains(.turnOff) { acts.append(.turnOff) }
-            // A held pair: at least one copy is held on a name clash, and every other copy is either held
-            // the same way or the user's own synced copy.
-            if !chooseCopyIDs(rows.map(\.id), rows: Dictionary(rows.map { ($0.id, $0) },
-                                                               uniquingKeysWith: { a, _ in a })).isEmpty {
-                acts.append(.chooseCopy)
+            // A duplicate: beside the user's published copy the recommendation is Remove duplicate; a plain pair
+            // keeps Choose a copy. Compare works for both; Use this copy instead needs a published copy.
+            if let dup = duplicate(rows.map(\.id), rows: Dictionary(rows.map { ($0.id, $0) },
+                                                                    uniquingKeysWith: { a, _ in a })) {
+                if dup.canRemove { acts.append(.removeDuplicate) } else if dup.publishedID == nil { acts.append(.chooseCopy) }
+                acts.append(.compareCopy)
+                if dup.canUse { acts.append(.useCopy) }
             }
             acts.append(.openInPortal)
         }
@@ -181,6 +222,7 @@ public enum RowPresenter {
     }
 
     private static func stateControl(text: String, actions: [RowAction], sync: ItemSync? = nil) -> StateControl {
+        if actions.contains(.removeDuplicate) { return .removeDuplicate }
         if actions.contains(.manage) { return .manage }
         if actions.contains(.turnOn) { return .enable }
         // Teams mode: a row with a known sync state shows it (Task 9 adds the actions).

@@ -12,19 +12,23 @@ public struct LocalReport: Codable, Equatable {
     /// `restore` only (always present there: null or a path): whether
     /// Scenery's data folder was kept. `.absent` for the other commands.
     public var dataKept: DataKept = .absent
+    /// `sync choose --use` only: the skill is the user's own (the change becomes a new private version) or a
+    /// catalog skill (`false`: a private branch). Nil for every other command.
+    public let own: Bool?
 
     public init(schema: Int, command: String, presence: Presence, results: [LocalItemResult],
-                setAside: [String]?, dataKept: DataKept = .absent) {
+                setAside: [String]?, dataKept: DataKept = .absent, own: Bool? = nil) {
         self.schema = schema
         self.command = command
         self.presence = presence
         self.results = results
         self.setAside = setAside
         self.dataKept = dataKept
+        self.own = own
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, command, presence, results, setAside
+        case schema, command, presence, results, setAside, own
     }
 
     private struct DynamicKey: CodingKey {
@@ -41,6 +45,7 @@ public struct LocalReport: Codable, Equatable {
         presence = try c.decode(Presence.self, forKey: .presence)
         results = try c.decode([LocalItemResult].self, forKey: .results)
         setAside = try c.decodeIfPresent([String].self, forKey: .setAside)
+        own = try c.decodeIfPresent(Bool.self, forKey: .own)
         // Key absent (today's runner), present and null, or a path.
         let d = try decoder.container(keyedBy: DynamicKey.self)
         if let key = DynamicKey(stringValue: "dataKept"), d.contains(key) {
@@ -96,6 +101,8 @@ public enum LocalOutcome: String, Codable {
     /// `enable` can also answer `refused` when IT removed the skill.
     case kept
     case setAside = "set_aside"
+    /// `sync choose --use`: the held copy whose content the skill now has, and the synced copy it replaced.
+    case used, replaced
 
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
 }

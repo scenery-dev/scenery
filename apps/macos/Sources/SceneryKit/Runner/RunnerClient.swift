@@ -65,6 +65,10 @@ public protocol RunnerClient: Sendable {
     func syncNow() async throws -> SyncNowResult
     /// `scenery sync choose --keep <id> --json`; exit 0 done, 1 failed, 2 refused.
     func chooseCopy(keep id: String) async throws -> LocalCommandResult
+    /// `scenery sync compare <id> --json` (read-only); exit 0 compared, 1 failed, 2 refused.
+    func compareCopy(id: String) async throws -> SyncCompareResult
+    /// `scenery sync choose --use <id> --json`; exit 0 done, 1 failed, 2 refused.
+    func useCopy(id: String) async throws -> LocalCommandResult
     /// `scenery daemon restart --json`; exit 0, 1 and 2 all carry a result.
     func restartRunner() async throws -> RestartResult
     /// `scenery auth logout --json`; exit 0 and 1 carry a result.
@@ -78,6 +82,8 @@ public extension RunnerClient {
     func syncAttention() async throws -> SyncAttentionReport { throw RunnerError.helperMissing }
     func syncNow() async throws -> SyncNowResult { throw RunnerError.helperMissing }
     func chooseCopy(keep id: String) async throws -> LocalCommandResult { throw RunnerError.helperMissing }
+    func compareCopy(id: String) async throws -> SyncCompareResult { throw RunnerError.helperMissing }
+    func useCopy(id: String) async throws -> LocalCommandResult { throw RunnerError.helperMissing }
     func restartRunner() async throws -> RestartResult { throw RunnerError.helperMissing }
     func signOut(registry: String?) async throws -> SignOutResult { throw RunnerError.helperMissing }
 }

@@ -315,7 +315,7 @@ struct TeamsRowActionTests {
         #expect(notes.count == 2)
         let r = row(notes)
         #expect(r.actions.filter { $0 == .chooseCopy }.count == 1)
-        #expect(r.moreActions == [.details, .chooseCopy, .openInPortal])
+        #expect(r.moreActions == [.details, .chooseCopy, .compareCopy, .openInPortal])
         // A held copy for another reason offers nothing to choose.
         let other = row([skill("b", sync: ItemSync(state: .held, reason: "secret", own: false))])
         #expect(!other.actions.contains(.chooseCopy))
@@ -324,16 +324,19 @@ struct TeamsRowActionTests {
         #expect(!mixed.actions.contains(.chooseCopy))
     }
 
-    /// The user's own synced copy beside a differing stray copy the runner holds: the choice is offered, the
-    /// row shows the hold (worst state), and both copies are put forward.
-    @Test func a_held_stray_beside_the_users_own_synced_copy_offers_choose_a_copy() throws {
+    /// The user's own synced copy beside a differing stray copy the runner holds: the row recommends Remove
+    /// duplicate (Compare and Use this copy instead beside it), shows the hold (worst state), and Choose a copy
+    /// still puts both copies forward.
+    @Test func a_held_stray_beside_the_users_own_synced_copy_offers_remove_duplicate() throws {
         let inv = try Fixtures.inventory("inventory-teams.json")
         let stray = try #require(inv.items.first { $0.id == "skill:claude-code:notes" })
         let mine = skill("notes", client: "shared", sync: ItemSync(state: .synced, skillId: "sk-n", own: true),
                          state: .managed)
         let r = row([stray, mine])
-        #expect(r.actions.filter { $0 == .chooseCopy }.count == 1)
-        #expect(r.stateText == "Local")
+        #expect(r.actions.filter { $0 == .removeDuplicate }.count == 1)
+        #expect(!r.actions.contains(.chooseCopy))
+        #expect(r.stateControl == .removeDuplicate)
+        #expect(r.stateText == "Disabled")
         // Two own synced copies with nothing held offer nothing to choose.
         #expect(!row([mine]).actions.contains(.chooseCopy))
         let rows = Dictionary(uniqueKeysWithValues: [stray, mine].map {

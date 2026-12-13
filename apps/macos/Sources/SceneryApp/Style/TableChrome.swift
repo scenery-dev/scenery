@@ -38,6 +38,9 @@ enum RowActionTitle {
         case .finishInstall: return Copy.text(.pluginFinishInstall)
         case .chooseCopy: return Copy.text(.chooseCopy)
         case .openInPortal: return Copy.text(.openInPortal)
+        case .removeDuplicate: return Copy.text(.removeDuplicate)
+        case .compareCopy: return Copy.text(.compareCopy)
+        case .useCopy: return Copy.text(.useCopy)
         }
     }
 }
@@ -87,6 +90,7 @@ struct StateControlView: View {
         case .manage: stateButton(.manage, color: Theme.accent)
         case .disable: stateButton(.turnOff, color: Theme.red)
         case .enable: stateButton(.turnOn, color: Theme.accent)
+        case .removeDuplicate: stateButton(.removeDuplicate, color: Theme.accent)
         case .label(let text, let tone, let symbol):
             if isTeamsFeature {
                 // Only a lock; the click opens the upgrade sheet, which is the way to reach out.

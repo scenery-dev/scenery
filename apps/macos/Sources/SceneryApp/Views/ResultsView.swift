@@ -51,6 +51,7 @@ struct ResultsView: View {
                                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                                  onDismiss: model.dismissSummary)
                             }
+                            useCopyNotice
                         }
                     } else {
                         titleRow(inventory)
@@ -61,6 +62,7 @@ struct ResultsView: View {
                             ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                              onDismiss: model.dismissSummary)
                         }
+                        useCopyNotice
                         if model.syncUnavailableNoticeVisible {
                             Text(Copy.text(.syncStateUnavailable))
                                 .font(Theme.Font.small)
@@ -93,6 +95,14 @@ struct ResultsView: View {
             ResultsTable(model: model, rows: rows, width: width, isBusy: isBusy) { action, row in
                 perform(row.ids)(action)
             }
+        }
+    }
+
+    /// What "Use this copy instead" did, under the title of the list and of the tool's page.
+    @ViewBuilder private var useCopyNotice: some View {
+        if let notice = model.useCopyNotice {
+            UseCopyNoticeView(notice: notice, onShow: { model.showBackupInFinder($0) },
+                              onPortal: { model.openUseCopyPortal() }, onDismiss: model.dismissSummary)
         }
     }
 

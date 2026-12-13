@@ -131,6 +131,8 @@ public final class AppModel: ObservableObject {
     private var pendingEnableFromSelection = false
     private var pendingBulkRemove = false
     @Published public private(set) var lastSummary: ActionSummary?
+    /// Teams mode: what "Use this copy instead" did (the runner's words, the backups, the portal for a catalog skill).
+    @Published public internal(set) var useCopyNotice: UseCopyNotice?
     // MARK: Marketplace state (logic in AppModel+Market.swift)
 
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
@@ -1260,6 +1262,14 @@ public final class AppModel: ObservableObject {
         case .chooseCopy:
             requestChooseCopy(RowPresenter.chooseCopyIDs(ids, rows: byId))
             return false
+        case .removeDuplicate:
+            return await removeDuplicate(ids)
+        case .compareCopy:
+            await compareCopy(ids)
+            return false
+        case .useCopy:
+            requestUseCopy(ids)
+            return false
         case .shareWithTeam:
             if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
                 presentations.present(.upgrade(.shareWithTeam(name: row.name)))
@@ -1367,8 +1377,15 @@ public final class AppModel: ObservableObject {
         guard !isBusy, case .chooseCopy(let sheet)? = shown, let kept = sheet.copies.first(where: { $0.id == id }),
               sheet.canKeep(kept) else { return }
         presentations.dismiss(.chooseCopy)
+        await runKeep(sheet, kept: kept)
+    }
+
+    /// `sync choose --keep <kept>`, then the kept notice (Choose a copy and Remove duplicate).
+    @discardableResult
+    private func runKeep(_ sheet: ChooseCopyPresentation, kept: ChooseCopyPresentation.Candidate) async -> Bool {
+        let id = kept.id
         var result: LocalCommandResult?
-        await run(needsFile: false) { runner, _ in
+        let ran = await run(needsFile: false) { runner, _ in
             let r = try await runner.chooseCopy(keep: id)
             result = r
             return r
@@ -1377,7 +1394,7 @@ public final class AppModel: ObservableObject {
         // (a failure for one copy among them) stays in the summary, unhidden.
         guard let r = result, r.exitCode == 0,
               r.report.results.contains(where: { $0.id == id && $0.result == .kept }),
-              r.report.results.allSatisfy({ $0.result == .kept || $0.result == .setAside }) else { return }
+              r.report.results.allSatisfy({ $0.result == .kept || $0.result == .setAside }) else { return ran }
         lastSummary = nil
         let paths = r.report.setAside ?? []
         var text: String
@@ -1395,6 +1412,107 @@ public final class AppModel: ObservableObject {
         await refreshStatus()
         if status?.daemonRunning == false { text += " " + Copy.text(.chooseCopyRunnerStopped) }
         actionMessage = text
+        return ran
+    }
+
+    // MARK: Duplicates (Teams mode)
+
+    /// The duplicate among these copies, from the rows on screen.
+    private func duplicate(_ ids: [String]) -> DuplicateCopies? { RowPresenter.duplicate(ids, rows: itemRowsByID) }
+
+    /// "Remove duplicate": keeps the user's published copy in one click; the held copies go to the restore backups.
+    @discardableResult
+    public func removeDuplicate(_ ids: [String]) async -> Bool {
+        guard !isBusy, let dup = duplicate(ids), dup.canRemove, let published = dup.publishedID,
+              let items = saved?.snapshot.inventory.items,
+              let sheet = ChooseCopyPresentation.make(ids: [published] + dup.heldIDs, items: items, modified: { _ in nil }),
+              let kept = sheet.copies.first(where: { $0.id == published }) else { return false }
+        return await runKeep(sheet, kept: kept)
+    }
+
+    /// "Compare…": `sync compare <held id>` (read-only), then the sheet; a refusal shows the runner's words.
+    public func compareCopy(_ ids: [String]) async {
+        guard !isBusy, let dup = duplicate(ids), let id = dup.compareID else { return }
+        isBusy = true
+        error = nil
+        actionMessage = nil
+        lastSummary = nil
+        useCopyNotice = nil
+        defer { isBusy = false }
+        do {
+            let r = try await runner.compareCopy(id: id)
+            guard var sheet = ComparePresentation.make(r.report) else {
+                actionMessage = r.report.message.isEmpty ? Copy.text(.errorUnreadable) : r.report.message
+                return
+            }
+            sheet.canRemoveDuplicate = dup.canRemove
+            sheet.canUse = dup.canUse
+            sheet.rowIDs = ids
+            presentations.present(.compareCopy(sheet))
+        } catch {
+            self.error = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
+        }
+    }
+
+    public func closeCompare() { presentations.dismiss(.compareCopy) }
+
+    /// The compare sheet's "Remove duplicate".
+    public func compareRemoveDuplicate() async {
+        guard case .compareCopy(let sheet)? = shown, sheet.canRemoveDuplicate else { return }
+        presentations.dismiss(.compareCopy)
+        await removeDuplicate(sheet.rowIDs)
+    }
+
+    /// The compare sheet's "Use this copy instead…": the confirmation opens once the sheet has closed.
+    public func compareUseCopy() {
+        guard case .compareCopy(let sheet)? = shown, sheet.canUse else { return }
+        presentations.dismiss(.compareCopy)
+        requestUseCopy(sheet.rowIDs)
+    }
+
+    /// "Use this copy instead…" always asks first; this only opens the confirmation.
+    public func requestUseCopy(_ ids: [String]) {
+        guard !isBusy, let dup = duplicate(ids), dup.canUse, let held = dup.compareID, let published = dup.publishedID,
+              let item = saved?.snapshot.inventory.items.first(where: { $0.id == held }) else { return }
+        presentations.present(.useCopyConfirm(UseCopyRequest(
+            heldID: held, name: item.name, path: item.path, own: dup.own ?? false, publishedID: published)))
+    }
+
+    private func useCopyConfirmation(_ r: UseCopyRequest) -> Confirmation {
+        Confirmation(title: Copy.format(.useCopyTitle, r.name),
+                     message: Copy.format(r.own ? .useCopyBodyOwn : .useCopyBodyCatalog, r.path),
+                     confirmLabel: Copy.text(.useCopyConfirm), cancelLabel: Copy.text(.cancel),
+                     isDestructive: false, cancelIsDefault: true)
+    }
+
+    /// `sync choose --use <held id>`: the runner backs both copies up, then this copy's content becomes the skill's.
+    /// Only a clean `used` + `replaced` report becomes the notice; a refusal or failure stays in the summary as
+    /// the runner worded it.
+    public func confirmUseCopy(_ r: UseCopyRequest) async {
+        presentations.dismiss(.useCopyConfirm)
+        var result: LocalCommandResult?
+        await run(needsFile: false) { runner, _ in
+            let x = try await runner.useCopy(id: r.heldID)
+            result = x
+            return x
+        }
+        guard let x = result, x.exitCode == 0, x.report.results.contains(where: { $0.result == .used }),
+              x.report.results.allSatisfy({ $0.result == .used || $0.result == .replaced }) else { return }
+        lastSummary = nil
+        let own = x.report.own ?? r.own
+        useCopyNotice = UseCopyNotice(lines: x.report.results.map(\.message).filter { !$0.isEmpty },
+                                      backups: x.report.setAside ?? [], portalItemID: own ? nil : r.publishedID)
+    }
+
+    /// Shows a backup folder the runner named in Finder. Nothing is run.
+    public func showBackupInFinder(_ path: String) {
+        revealCopy(ChooseCopyPresentation.expand(path, home: home))
+    }
+
+    /// The Use this copy notice's "Open in portal" (a catalog skill's branch is submitted for review there).
+    public func openUseCopyPortal() {
+        guard let id = useCopyNotice?.portalItemID else { return }
+        openInPortal([id])
     }
 
     /// Inventory id -> catalog item id, for the whole market plugins among these inventory items.
@@ -1479,6 +1597,8 @@ public final class AppModel: ObservableObject {
         case .removeRepositoryConfirm(let id):
             return Confirmation(title: Copy.format(.removeRepositoryTitle, id), message: Copy.text(.removeRepositoryBody),
                                 confirmLabel: Copy.text(.removeRepository), cancelLabel: Copy.text(.cancel))
+        case .useCopyConfirm(let r):
+            return useCopyConfirmation(r)
         default:
             return nil
         }
@@ -1500,6 +1620,8 @@ public final class AppModel: ObservableObject {
         case (.signOutConfirm, .cancel): cancelSignOut()
         case (.removeRepositoryConfirm(let id), .confirm): await confirmRemoveRepository(id)
         case (.removeRepositoryConfirm, .cancel): presentations.dismiss(.removeRepositoryConfirm)
+        case (.useCopyConfirm(let r), .confirm): await confirmUseCopy(r)
+        case (.useCopyConfirm, .cancel): presentations.dismiss(.useCopyConfirm)
         default: break
         }
     }
@@ -1769,6 +1891,7 @@ public final class AppModel: ObservableObject {
     public func dismissSummary() {
         lastSummary = nil
         actionMessage = nil
+        useCopyNotice = nil
     }
 
     /// One runner command at a time. Runs it, shows what happened, rescans
@@ -1783,6 +1906,7 @@ public final class AppModel: ObservableObject {
         errorFromAdoption = false
         restoreInterrupted = false
         actionMessage = nil
+        useCopyNotice = nil
         defer { isBusy = false }
         var file: URL?
         if needsFile {

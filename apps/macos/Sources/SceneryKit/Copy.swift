@@ -38,7 +38,16 @@ public enum CopyKey: String, CaseIterable {
     case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
     case attentionNeedsChoice, attentionTurnedOff, attentionMore
     // Teams mode: a state for every tool, what clears a hold, sign-in notices
-    case syncChipPortal, syncChipLocal
+    case syncChipPortal, syncChipLocal, syncChipDisabled
+    // Duplicates (Teams mode): the recommended action, the menu beside it, the reason, Use this copy and Compare
+    case removeDuplicate, compareCopy, useCopy, duplicateMoreLabel, listAnd
+    case duplicateReasonPublished, duplicateReasonPair, duplicateFixPublished, duplicateFixCatalog, duplicateFixPair
+    case useCopyTitle, useCopyBodyOwn, useCopyBodyCatalog, useCopyConfirm, useCopyBackupsIntro
+    case compareTitle, compareThisCopy, comparePublishedCopy, compareOtherCopy, compareWith, compareFiles
+    case compareChanged, compareOnlyHere, compareOnlyPublished, compareOnlyOther, compareUnchangedOne, compareUnchangedMany
+    case compareNotText, compareSizeHere, compareSizeOther, compareTooLarge, compareTruncated, compareTruncatedNote
+    case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
+    case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
     case syncReasonTurnedOff, syncReasonBlocked, syncReasonFailed, syncReasonRejected, syncReasonInReview
     case syncAttentionHelp
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
@@ -291,6 +300,54 @@ public enum Copy {
         case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to manage):"
         case .syncChipPortal: return "Portal"
         case .syncChipLocal: return "Local"
+        case .syncChipDisabled: return "Disabled"
+        case .removeDuplicate: return "Remove duplicate"
+        case .compareCopy: return "Compare…"
+        case .useCopy: return "Use this copy instead…"
+        case .duplicateMoreLabel: return "More choices for this duplicate"
+        case .listAnd: return " and "
+        case .duplicateReasonPublished: return "Duplicate: another copy of this skill is already published."
+        case .duplicateReasonPair: return "Duplicate: two copies of this skill differ."
+        case .duplicateFixPublished:
+            return "This copy is not in use: %@. Remove duplicate moves it to your backups, and Restore original setup brings it back. To keep its changes instead, compare it with the published copy."
+        case .duplicateFixCatalog:
+            return "This copy is not in use: %@. To keep its changes, compare it with the published copy, then use this copy instead."
+        case .duplicateFixPair: return "Neither copy is in use until you choose: %@. Choose the copy to keep, or compare them first."
+        case .useCopyTitle: return "Use this copy of %@ instead?"
+        case .useCopyBodyOwn:
+            return "The content of this copy (%@) replaces the published copy's content on this Mac. Both are backed up first, and Restore original setup brings them back. Scenery uploads it as a new private version."
+        case .useCopyBodyCatalog:
+            return "The content of this copy (%@) replaces the published copy's content on this Mac. Both are backed up first, and Restore original setup brings them back. Scenery saves it as a private branch. Submit it for IT review from the portal."
+        case .useCopyConfirm: return "Use this copy"
+        case .useCopyBackupsIntro: return "Backed up first:"
+        case .compareTitle: return "Compare the copies of %@"
+        case .compareThisCopy: return "This copy"
+        case .comparePublishedCopy: return "Published copy"
+        case .compareOtherCopy: return "Other copy"
+        case .compareWith: return "Compare with"
+        case .compareFiles: return "Files"
+        case .compareChanged: return "Changed"
+        case .compareOnlyHere: return "Only in this copy"
+        case .compareOnlyPublished: return "Only in the published copy"
+        case .compareOnlyOther: return "Only in the other copy"
+        case .compareUnchangedOne: return "1 unchanged file"
+        case .compareUnchangedMany: return "%d unchanged files"
+        case .compareNotText: return "This file can't be shown as text."
+        case .compareSizeHere: return "This copy: %@"
+        case .compareSizeOther: return "%@: %@"
+        case .compareTooLarge: return "File too large to compare here."
+        case .compareTruncated: return "This file's text was left out because the comparison is large."
+        case .compareTruncatedNote: return "Some files are too large to show here, so their text is left out."
+        case .compareLinkTo: return "Link to %@"
+        case .compareNoLink: return "No link here"
+        case .compareFolder: return "An empty folder."
+        case .compareExecOnly: return "The text is the same. Only the permission to run it as a program differs."
+        case .compareNoNewline: return "No newline at end of file"
+        case .compareSelectFile: return "Select a file to see what changed."
+        case .compareAddedLine: return "Added, line %d: %@"
+        case .compareRemovedLine: return "Removed, line %d: %@"
+        case .compareContextLine: return "Line %d: %@"
+        case .compareNoDifferences: return "Only unchanged files."
         case .syncReasonTurnedOff: return "Turned off"
         case .syncReasonBlocked: return "Blocked by IT"
         case .syncReasonFailed: return "Couldn't sync"

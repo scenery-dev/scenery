@@ -15,8 +15,13 @@ public struct Confirmation: Equatable {
     /// Drawn as a destructive button (data loss, removal). A routine action is not.
     public let isDestructive: Bool
 
-    public init(title: String, message: String, confirmLabel: String, cancelLabel: String, isDestructive: Bool = true) {
+    /// Cancel is the default (Return) although the action is not destructive (it changes content, with backups).
+    public let cancelIsDefault: Bool
+
+    public init(title: String, message: String, confirmLabel: String, cancelLabel: String, isDestructive: Bool = true,
+                cancelIsDefault: Bool = false) {
         self.isDestructive = isDestructive
+        self.cancelIsDefault = cancelIsDefault
         self.title = title
         self.message = message
         self.confirmLabel = confirmLabel
@@ -24,7 +29,7 @@ public struct Confirmation: Equatable {
     }
 
     /// The button drawn as the default one (Return).
-    public var defaultChoice: ConfirmationChoice { isDestructive ? .cancel : .confirm }
+    public var defaultChoice: ConfirmationChoice { isDestructive || cancelIsDefault ? .cancel : .confirm }
 
     public func choice(for key: ConfirmationKey) -> ConfirmationChoice {
         switch key {

@@ -10,6 +10,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         case disable([String]), enable([String]), remove([String])
         case restore
         case doctor(String?), syncStatus, syncAttention, syncNow, chooseCopy(String), restartRunner, signOut(String?)
+        case compareCopy(String), useCopy(String)
     }
 
     private let lock = NSLock()
@@ -23,6 +24,8 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var syncNowResult: Result<SyncNowResult, RunnerError> = .failure(.helperMissing)
     var chooseCopyResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     var restartResult: Result<RestartResult, RunnerError> = .failure(.helperMissing)
+    var compareResult: Result<SyncCompareResult, RunnerError> = .failure(.helperMissing)
+    var useResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
     /// `restartRunner()` waits here first when set.
     var restartGate: RestartGate?
@@ -117,6 +120,16 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     func chooseCopy(keep id: String) async throws -> LocalCommandResult {
         record(.chooseCopy(id))
         return try chooseCopyResult.get()
+    }
+
+    func compareCopy(id: String) async throws -> SyncCompareResult {
+        record(.compareCopy(id))
+        return try compareResult.get()
+    }
+
+    func useCopy(id: String) async throws -> LocalCommandResult {
+        record(.useCopy(id))
+        return try useResult.get()
     }
 
     func restartRunner() async throws -> RestartResult {

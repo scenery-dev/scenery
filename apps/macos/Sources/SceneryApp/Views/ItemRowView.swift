@@ -45,6 +45,8 @@ struct ItemRowView: View {
             case .manage: Button(RowActionTitle.text(.manage)) { onAction(.manage) }.disabled(isBusy)
             case .disable: Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }.disabled(isBusy)
             case .enable: Button(RowActionTitle.text(.turnOn)) { onAction(.turnOn) }.disabled(isBusy)
+            case .removeDuplicate:
+                Button(RowActionTitle.text(.removeDuplicate)) { onAction(.removeDuplicate) }.disabled(isBusy)
             case .label:
                 if row.actions.contains(.teamsFeature) {
                     Button(RowActionTitle.text(.teamsFeature)) { onAction(.teamsFeature) }.disabled(isBusy)

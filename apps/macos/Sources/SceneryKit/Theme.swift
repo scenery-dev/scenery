@@ -147,6 +147,8 @@ public enum Theme {
         public static let portal = "cloud.fill"
         /// Teams: only available on this Mac.
         public static let local = "laptopcomputer"
+        /// Teams: a copy that is off (by the user or held by Scenery).
+        public static let disabled = "pause.circle.fill"
         public static let critical = "xmark.octagon.fill"
         public static let warning = "exclamationmark.triangle.fill"
         public static let installed = "checkmark"

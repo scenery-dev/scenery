@@ -2,14 +2,16 @@ import Foundation
 
 /// What the State column and detail page say about a tool in Teams mode, from `InventoryItem.sync`.
 public enum TeamsStatePresenter {
-    /// The chip for one item: "Portal" (managed and available on the portal) or "Local" (only available
-    /// here); nil without a sync state or for a state this app version does not know.
-    /// `symbol` is the pill's leading SF Symbol: a cloud for Portal, a laptop for Local.
+    /// The chip for one item: "Portal" (managed and available on the portal), "Local" (only available
+    /// here) or "Disabled" (off: turned off by the user, or held by Scenery for any reason); nil without a sync
+    /// state or for a state this app version does not know.
+    /// `symbol` is the pill's leading SF Symbol: a cloud for Portal, a laptop for Local, a pause for Disabled.
     public static func chip(_ sync: ItemSync?) -> (text: String, tone: ChipTone, symbol: String?)? {
         guard let sync else { return nil }
         switch sync.state {
         case .synced, .approved: return (Copy.text(.syncChipPortal), .green, Theme.Symbol.portal)
-        case .tracked, .notSent, .inReview, .rejected, .blocked, .failed, .held, .turnedOff:
+        case .held, .turnedOff: return (Copy.text(.syncChipDisabled), .gray, Theme.Symbol.disabled)
+        case .tracked, .notSent, .inReview, .rejected, .blocked, .failed:
             return (Copy.text(.syncChipLocal), .gray, Theme.Symbol.local)
         case .unknown: return nil
         }

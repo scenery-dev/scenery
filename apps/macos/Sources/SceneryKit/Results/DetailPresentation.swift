@@ -92,11 +92,21 @@ public enum DetailPresenter {
                             teamsMode: Bool = false, syncUnavailable: Bool = false) -> DetailPresentation? {
         let items = items.sorted { $0.id < $1.id }
         guard let first = items.first else { return nil }
-        let row = RowPresenter.merge(items.map {
+        let perCopy = items.map {
             RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                               unmanageable: unmanageable.contains($0.id), market: market,
                               teamsMode: teamsMode, syncUnavailable: syncUnavailable)
-        })
+        }
+        let row = RowPresenter.merge(perCopy)
+        let teamsState = teamsMode && !syncUnavailable
+        let duplicate = teamsState
+            ? RowPresenter.duplicate(row.ids, rows: Dictionary(perCopy.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+            : nil
+        // The page shows the state as a chip; the recommended action is a button under the card.
+        var stateControl = row.stateControl
+        if stateControl == .removeDuplicate, let chip = TeamsStatePresenter.chip(row.sync) {
+            stateControl = .label(chip.text, chip.tone, symbol: chip.symbol)
+        }
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
         let installed = plugin != nil ? [] : items.map {
             InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: displayPath($0),
@@ -118,7 +128,7 @@ public enum DetailPresenter {
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
             notFullyCheckedNote: note, scopeNote: teamsMode ? "" : Copy.text(.basicCheckScope),
-            stateText: row.stateText, stateControl: row.stateControl, actions: row.actions, moreActions: row.moreActions,
+            stateText: row.stateText, stateControl: stateControl, actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
             turnOnNote: plugin.flatMap { p in
@@ -128,9 +138,19 @@ public enum DetailPresenter {
             },
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
             sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)),
-            holdLines: teamsMode && !syncUnavailable ? TeamsStatePresenter.holdLines(items) : [],
-            stateReason: teamsMode && !syncUnavailable ? TeamsStatePresenter.reason(row.sync) : nil,
+            holdLines: duplicate.map { duplicateLines($0, items) } ?? (teamsState ? TeamsStatePresenter.holdLines(items) : []),
+            stateReason: duplicate.map { Copy.text($0.publishedID == nil ? .duplicateReasonPair : .duplicateReasonPublished) }
+                ?? (teamsState ? TeamsStatePresenter.reason(row.sync) : nil),
             stateRowVisible: !(teamsMode && row.stateText.isEmpty && emptyLabel(row.stateControl)))
+    }
+
+    /// A duplicate's page names the copy that is not in use and what fixes it.
+    private static func duplicateLines(_ dup: DuplicateCopies, _ items: [InventoryItem]) -> [String] {
+        let paths = { (ids: [String]) in
+            ids.compactMap { id in items.first { $0.id == id }.map(displayPath) }.joined(separator: Copy.text(.listAnd))
+        }
+        guard dup.publishedID != nil else { return [Copy.format(.duplicateFixPair, paths(items.map(\.id)))] }
+        return [Copy.format(dup.canRemove ? .duplicateFixPublished : .duplicateFixCatalog, paths(dup.heldIDs))]
     }
 
     private static func emptyLabel(_ control: StateControl) -> Bool {

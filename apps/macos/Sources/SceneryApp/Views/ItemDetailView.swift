@@ -105,6 +105,7 @@ struct ItemDetailView<Banners: View>: View {
                                          isBusy: isBusy, onAction: onAction)
                         if let reason = detail.stateReason {
                             Text(reason).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -245,26 +246,51 @@ struct ItemDetailView<Banners: View>: View {
 }
 
 
-/// Teams mode: the state is a label, so Turn off (own skills) is a button here; the choice between a held
-/// pair's copies and the portal page sit beside it.
+/// Teams mode: the state is a label, so Turn off (own skills) is a button here; a duplicate's recommended
+/// action (Remove duplicate, or Choose a copy for a plain pair) with a menu of the other choices right beside
+/// it, and the portal page.
 struct TeamsActionButtons: View {
     struct Offered {
-        let choose, turnOff, portal: Bool
+        let choose, turnOff, portal, remove, compare, use: Bool
         init(_ detail: DetailPresentation) {
             choose = detail.actions.contains(.chooseCopy)
             turnOff = detail.moreActions.contains(.turnOff)
             portal = detail.actions.contains(.openInPortal)
+            remove = detail.actions.contains(.removeDuplicate)
+            compare = detail.actions.contains(.compareCopy)
+            use = detail.actions.contains(.useCopy)
         }
-        var any: Bool { choose || turnOff || portal }
+        var any: Bool { choose || turnOff || portal || remove || compare }
+
+        /// The one recommended action and the choices in the menu beside it.
+        var duplicate: (primary: RowAction, menu: [RowAction])? {
+            let menu = [compare ? RowAction.compareCopy : nil, use ? .useCopy : nil].compactMap { $0 }
+            if remove { return (.removeDuplicate, menu) }
+            if choose { return (.chooseCopy, menu) }
+            if compare { return (.compareCopy, use ? [.useCopy] : []) }
+            return nil
+        }
     }
 
     let offered: Offered
     let onAction: (RowAction) -> Void
 
     var body: some View {
-        if offered.choose {
-            Button(RowActionTitle.text(.chooseCopy)) { onAction(.chooseCopy) }
-                .buttonStyle(ScnButtonStyle(.primary))
+        if let dup = offered.duplicate {
+            HStack(spacing: 2) {
+                Button(RowActionTitle.text(dup.primary)) { onAction(dup.primary) }
+                    .buttonStyle(ScnButtonStyle(.primary))
+                if !dup.menu.isEmpty {
+                    PopUpMenuButton(
+                        title: Copy.text(.duplicateMoreLabel), variant: .primary,
+                        items: dup.menu.map { action in
+                            PopUpMenuButton.Item(title: RowActionTitle.text(action), isEnabled: true,
+                                                 action: { onAction(action) })
+                        },
+                        symbol: "chevron.down")
+                        .fixedSize()
+                }
+            }
         }
         if offered.turnOff {
             Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }

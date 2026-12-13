@@ -23,9 +23,12 @@ struct ModelDecodingTests {
                 #expect((0...1).contains(entry.exit))
                 continue
             }
-            // `sync compare` has its own report shape; the app does not decode it yet.
+            // `sync compare` has its own report shape.
             if entry.argv.prefix(2) == ["sync", "compare"] {
                 #expect((0...2).contains(entry.exit), "\(entry.file)")
+                let r = try RunnerJSON.decoder().decode(SyncCompareReport.self, from: Fixtures.data(entry.file))
+                #expect(r.schema == 1 && r.command == "sync_compare" && r.result != .unknown, "\(entry.file)")
+                #expect((r.result == .compared) == (entry.exit == 0), "\(entry.file)")
                 continue
             }
             if entry.argv.prefix(2) == ["sync", "choose"] {

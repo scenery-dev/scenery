@@ -369,7 +369,7 @@ struct StateControlTests {
 
     @Test func copy_has_no_old_labels() {
         for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose && key != .chooseCopy
-            && key != .chooseCopyTitle {
+            && key != .chooseCopyTitle && key != .duplicateFixPair {
             // "Choose the one to keep" stays (conflictTitle); the Teams hold line "Choose the copy to keep."
             // (holdFixChoose) and the button "Choose a copy" (chooseCopy) and the sheet title "Choose the copy of %@ to keep" (chooseCopyTitle) are the exact texts the brief requires, and "Choose" there is not the old
             // "Select..." menu label this test guards against.

@@ -138,8 +138,30 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     /// Exit 0 to 3 carry a report (2 refused, 1 failed); exit 2 with nothing
     /// on stdout is a usage error.
     public func chooseCopy(keep id: String) async throws -> LocalCommandResult {
+        try await syncChoose(["--keep", id])
+    }
+
+    /// Like `chooseCopy`: exit 0 to 3 carry a report; exit 2 with nothing on stdout is a usage error.
+    public func useCopy(id: String) async throws -> LocalCommandResult {
+        try await syncChoose(["--use", id])
+    }
+
+    /// Read-only. Exit 0 compared, 1 failed and 2 refused carry a report; exit 2 with nothing on stdout is a
+    /// usage error; anything else is unreadable output.
+    public func compareCopy(id: String) async throws -> SyncCompareResult {
         let out = try await executor.run(
-            helper, ["sync", "choose", "--keep", id, "--json"], environment: environment, timeout: Self.localTimeout)
+            helper, ["sync", "compare", id, "--json"], environment: environment, timeout: Self.localTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 && isBlank(out.stdout) {
+            throw RunnerError.usage(stderr: text(out.stderr))
+        }
+        guard (0...2).contains(out.exitCode) else { throw unreadable(out) }
+        return SyncCompareResult(report: try decode(SyncCompareReport.self, out), exitCode: out.exitCode)
+    }
+
+    private func syncChoose(_ args: [String]) async throws -> LocalCommandResult {
+        let out = try await executor.run(
+            helper, ["sync", "choose"] + args + ["--json"], environment: environment, timeout: Self.localTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
         if out.exitCode == 2 && isBlank(out.stdout) {
             throw RunnerError.usage(stderr: text(out.stderr))

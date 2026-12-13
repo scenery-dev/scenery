@@ -8,6 +8,8 @@ public enum Presentation: Equatable {
     case leadOutcome(LeadOutcome)
     case conflict(ConflictGroup)
     case chooseCopy(ChooseCopyPresentation)
+    case compareCopy(ComparePresentation)
+    case useCopyConfirm(UseCopyRequest)
     case removeConfirm([String])
     case restoreConfirm
     case statusRestoreConfirm
@@ -17,7 +19,7 @@ public enum Presentation: Equatable {
     case restartRunnerConfirm, signOutConfirm
 
     public enum Kind: Equatable {
-        case enableFailing, upgrade, leadForm, leadOutcome, conflict, chooseCopy
+        case enableFailing, upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
         case restartRunnerConfirm, signOutConfirm
@@ -31,6 +33,8 @@ public enum Presentation: Equatable {
         case .leadOutcome: return .leadOutcome
         case .conflict: return .conflict
         case .chooseCopy: return .chooseCopy
+        case .compareCopy: return .compareCopy
+        case .useCopyConfirm: return .useCopyConfirm
         case .removeConfirm: return .removeConfirm
         case .restoreConfirm: return .restoreConfirm
         case .statusRestoreConfirm: return .statusRestoreConfirm
