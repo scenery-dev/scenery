@@ -26,6 +26,9 @@ fn norm(version: Option<&str>) -> &str {
     version.unwrap_or("").trim()
 }
 
+/// How long a revocation write waits for a busy `state.db` (SQLite's default is 5 s).
+const REVOKE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Record (or refresh) one revocation. Idempotent: revoking the same
 /// `(artifact_type, artifact_key, version)` twice is a no-op on the second
 /// call (just bumps `revoked_at`).
@@ -36,6 +39,9 @@ pub fn upsert_revocation(
     version: Option<&str>,
 ) -> Result<()> {
     let conn = Connection::open(&state.db_path).context("failed to open state DB for revoke")?;
+    // A revocation is a kill switch: wait out a busy database rather than drop it.
+    conn.busy_timeout(REVOKE_BUSY_TIMEOUT)
+        .context("failed to set busy timeout for revoke")?;
     conn.execute(
         "INSERT INTO artifact_revocations (artifact_type, artifact_key, version, revoked_at) \
          VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP) \
