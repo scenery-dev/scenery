@@ -48,7 +48,9 @@ struct ThemeTests {
     }
 
     @Test func metrics_match_the_table() {
-        #expect(Theme.Metric.chip == 3 && Theme.Metric.control == 4)
+        #expect(Theme.Metric.control == 4)
+        #expect(Theme.Metric.pillHeight == 24 && Theme.Metric.pillRadius == Theme.Metric.pillHeight / 2)
+        #expect(Theme.Metric.pillHorizontal == 10 && Theme.Metric.pillSymbolSpacing == 4)
         #expect(Theme.Metric.input == 6 && Theme.Metric.card == 8)
         #expect(Theme.Metric.borderWidth == 2 && Theme.Metric.hairline == 1)
         #expect(Theme.Metric.pagePadding == 32 && Theme.Metric.headerBottom == 24)

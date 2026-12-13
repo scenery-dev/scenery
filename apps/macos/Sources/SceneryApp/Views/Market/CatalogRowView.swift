@@ -30,14 +30,14 @@ struct CatalogStateView: View {
         switch button {
         case .install:
             Button(Copy.text(.catalogInstall), action: onInstall)
-                .buttonStyle(ScnButtonStyle(.outline(Theme.accent), size: .sm))
+                .buttonStyle(ScnButtonStyle(.pill(Theme.accent), size: .sm))
                 .lineLimit(1).fixedSize().disabled(isBusy)
         case .update:
             Button(Copy.text(.catalogUpdate), action: onUpdate)
-                .buttonStyle(ScnButtonStyle(.outline(Theme.accent), size: .sm))
+                .buttonStyle(ScnButtonStyle(.pill(Theme.accent), size: .sm))
                 .lineLimit(1).fixedSize().disabled(isBusy)
         case .installed:
-            ChipView(text: Copy.text(.catalogInstalled), tone: .gray)
+            ChipView(text: Copy.text(.catalogInstalled), tone: .gray, symbol: Theme.Symbol.installed)
         case .notSupported:
             muted(Copy.text(.catalogNotSupported))
         case .nameTaken:

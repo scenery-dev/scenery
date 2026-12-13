@@ -134,7 +134,7 @@ public enum DetailPresenter {
     }
 
     private static func emptyLabel(_ control: StateControl) -> Bool {
-        if case .label(let text, _) = control { return text.isEmpty }
+        if case .label(let text, _, _) = control { return text.isEmpty }
         return false
     }
 

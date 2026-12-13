@@ -118,7 +118,7 @@ struct CatalogDetailView<Banners: View>: View {
 
     @ViewBuilder private var stateView: some View {
         switch item.state {
-        case .installed: ChipView(text: Copy.text(.catalogInstalled), tone: .gray)
+        case .installed: ChipView(text: Copy.text(.catalogInstalled), tone: .gray, symbol: Theme.Symbol.installed)
         case .updateAvailable:
             ChipView(text: Copy.text(.catalogUpdate), tone: .blue)
         case .notSupported: ChipView(text: Copy.text(.catalogNotSupported), tone: .gray)

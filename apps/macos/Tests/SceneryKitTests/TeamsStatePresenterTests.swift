@@ -30,6 +30,7 @@ struct TeamsStatePresenterTests {
             let chip = TeamsStatePresenter.chip(sync(state, reason: state == .held ? "slug_collision" : nil))
             #expect(chip?.text == text, "\(state)")
             #expect(chip?.tone == tone, "\(state)")
+            #expect(chip?.symbol == (text == "Portal" ? Theme.Symbol.portal : Theme.Symbol.local), "\(state)")
         }
     }
 
@@ -93,9 +94,9 @@ struct TeamsStatePresenterTests {
         let r = RowPresenter.make(teamsItem(.inReview, kind: .mcp, name: "github"), managementAllowed: false,
                                   teamsMode: true)
         #expect(r.stateText == "Local")
-        #expect(r.stateControl == .label("Local", .gray))
+        #expect(r.stateControl == .label("Local", .gray, symbol: Theme.Symbol.local))
         let held = RowPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
-        #expect(held.stateControl == .label("Local", .gray))
+        #expect(held.stateControl == .label("Local", .gray, symbol: Theme.Symbol.local))
     }
 
     @Test func turned_off_row_that_offers_turn_on_keeps_its_enable_control() {
@@ -238,6 +239,6 @@ struct PluginOffInTeamsTests {
         #expect(offInClient.stateControl == .label("disabled in Claude Code", .gray))
         let on = RowPresenter.make(plugin(enabled: true, state: .unmanaged), managementAllowed: false, teamsMode: true)
         #expect(on.stateText == "Local")
-        #expect(on.stateControl == .label("Local", .gray))
+        #expect(on.stateControl == .label("Local", .gray, symbol: Theme.Symbol.local))
     }
 }

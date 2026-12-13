@@ -4,12 +4,13 @@ import Foundation
 public enum TeamsStatePresenter {
     /// The chip for one item: "Portal" (managed and available on the portal) or "Local" (only available
     /// here); nil without a sync state or for a state this app version does not know.
-    public static func chip(_ sync: ItemSync?) -> (text: String, tone: ChipTone)? {
+    /// `symbol` is the pill's leading SF Symbol: a cloud for Portal, a laptop for Local.
+    public static func chip(_ sync: ItemSync?) -> (text: String, tone: ChipTone, symbol: String?)? {
         guard let sync else { return nil }
         switch sync.state {
-        case .synced, .approved: return (Copy.text(.syncChipPortal), .green)
+        case .synced, .approved: return (Copy.text(.syncChipPortal), .green, Theme.Symbol.portal)
         case .tracked, .notSent, .inReview, .rejected, .blocked, .failed, .held, .turnedOff:
-            return (Copy.text(.syncChipLocal), .gray)
+            return (Copy.text(.syncChipLocal), .gray, Theme.Symbol.local)
         case .unknown: return nil
         }
     }

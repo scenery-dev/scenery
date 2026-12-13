@@ -73,6 +73,9 @@ public enum Theme {
         public static let orangeText = ThemeToken(light: ThemeShade(0xB45309), dark: ThemeShade(0xF5A623))
         public static let orangeDim = ThemeToken(
             light: ThemeShade(0xD97706, alpha: 0.10), dark: ThemeShade(0xF5A623, alpha: 0.12))
+        /// A neutral (gray) pill's fill: visible without a border in both appearances.
+        public static let neutralDim = ThemeToken(
+            light: ThemeShade(0x475569, alpha: 0.10), dark: ThemeShade(0xFFFFFF, alpha: 0.10))
         public static let text = ThemeToken(light: ThemeShade(0x0F172A), dark: ThemeShade(0xFAFAFA))
         public static let textMuted = ThemeToken(light: ThemeShade(0x475569), dark: ThemeShade(0xAAAAAA))
         public static let textFaint = ThemeToken(light: ThemeShade(0x94A3B8), dark: ThemeShade(0x777777))
@@ -102,6 +105,7 @@ public enum Theme {
     public static let orange = Tokens.orange.color
     public static let orangeText = Tokens.orangeText.color
     public static let orangeDim = Tokens.orangeDim.color
+    public static let neutralDim = Tokens.neutralDim.color
 
     // Text
     public static let text = Tokens.text.color
@@ -131,19 +135,40 @@ public enum Theme {
         /// Button label sizes.
         public static let buttonMd = SwiftUI.Font.system(size: 14, weight: .semibold)
         public static let buttonSm = SwiftUI.Font.system(size: 13, weight: .semibold)
+        /// Status pills and the row actions beside them (one family, one size).
+        public static let pill = SwiftUI.Font.system(size: 12, weight: .medium)
+        /// The small leading symbol in a status pill.
+        public static let pillSymbol = SwiftUI.Font.system(size: 10, weight: .semibold)
+    }
+
+    /// SF Symbols that carry a status's meaning in its pill (all on macOS 11+).
+    public enum Symbol {
+        /// Teams: managed and available on the portal.
+        public static let portal = "cloud.fill"
+        /// Teams: only available on this Mac.
+        public static let local = "laptopcomputer"
+        public static let critical = "xmark.octagon.fill"
+        public static let warning = "exclamationmark.triangle.fill"
+        public static let installed = "checkmark"
     }
 
     public enum Metric {
         // Radii
-        public static let chip: CGFloat = 3
         public static let control: CGFloat = 4
         public static let input: CGFloat = 6
         public static let card: CGFloat = 8
 
+        // Pills: status pills and row actions share one shape so a column reads as one rhythm.
+        public static let pillHeight: CGFloat = 24
+        /// Half the height: a capsule on one line, a rounded rectangle when a label wraps.
+        public static let pillRadius: CGFloat = 12
+        public static let pillHorizontal: CGFloat = 10
+        public static let pillSymbolSpacing: CGFloat = 4
+
         // Borders
         /// Cards, tables, inputs and sheets.
         public static let borderWidth: CGFloat = 2
-        /// Inner dividers and chips.
+        /// Inner dividers, and pill borders under Increase Contrast.
         public static let hairline: CGFloat = 1
 
         // Spacing
@@ -183,7 +208,7 @@ public enum ChipTone: Equatable, CaseIterable {
         }
     }
 
-    /// The chip's border: the tone's own colour (orange keeps its lighter border).
+    /// The pill's border under Increase Contrast: the tone's own colour (orange keeps its lighter border).
     public var stroke: Color { self == .orange ? Theme.orange : foreground }
 
     public var fill: Color {
@@ -195,6 +220,9 @@ public enum ChipTone: Equatable, CaseIterable {
         case .gray: return Theme.borderSubtle
         }
     }
+
+    /// A status pill's fill (it has no border): gray gets a fill strong enough to read alone.
+    public var pillFill: Color { self == .gray ? Theme.neutralDim : fill }
 
     /// Critical is red, a warning orange. "No findings" and "not checked" are
     /// gray, never green: the app does not claim a tool is fine.

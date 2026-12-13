@@ -7,8 +7,9 @@ import SwiftUI
 struct ScnButtonStyle: ButtonStyle {
     enum Variant: Equatable {
         case primary, secondary, danger, ghost
-        /// Row action: 2pt border and text in the given colour.
-        case outline(Color)
+        /// Row action: the status pill's shape and size (`ChipView`), text in the given colour on a
+        /// tint of it that deepens on hover and press; a hairline border only under Increase Contrast.
+        case pill(Color)
     }
 
     enum Size { case md, sm }
@@ -36,28 +37,28 @@ struct ScnButtonStyle: ButtonStyle {
 
         var body: some View {
             let hover = hovering && isEnabled
-            let shape = RoundedRectangle(cornerRadius: Theme.Metric.control)
+            let shape = RoundedRectangle(cornerRadius: isPill ? Theme.Metric.pillRadius : Theme.Metric.control,
+                                         style: isPill ? .continuous : .circular)
             configuration.label
-                .font(isOutline ? Theme.Font.buttonSm : (size == .md ? Theme.Font.buttonMd : Theme.Font.buttonSm))
+                .font(isPill ? Theme.Font.pill.weight(.semibold) : (size == .md ? Theme.Font.buttonMd : Theme.Font.buttonSm))
                 .foregroundColor(foreground(hover: hover))
                 .padding(.vertical, vertical)
                 .padding(.horizontal, horizontal)
                 .frame(minHeight: minHeight)
-                .background(shape.fill(fill(hover: hover)))
-                .overlay(shape.stroke(stroke(hover: hover), lineWidth: borderWidth))
+                .background(shape.fill(fill(hover: hover, pressed: configuration.isPressed)))
+                .overlay(shape.stroke(stroke(hover: hover), lineWidth: Theme.Metric.hairline))
                 .overlay(shape.inset(by: -3).stroke(Theme.accent, lineWidth: 2).opacity(isFocused ? 1 : 0))
                 .contentShape(shape)
-                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : Theme.Metric.disabledOpacity)
+                .opacity(isEnabled ? (configuration.isPressed && !isPill ? 0.8 : 1) : Theme.Metric.disabledOpacity)
                 .onHover { hovering = $0 }
         }
 
-        private var isOutline: Bool { if case .outline = variant { return true } else { return false } }
-        private var borderWidth: CGFloat { isOutline ? Theme.Metric.borderWidth : Theme.Metric.hairline }
-        private var vertical: CGFloat { isOutline ? 5 : (size == .md ? 7 : 4) }
-        private var horizontal: CGFloat { isOutline ? 12 : (size == .md ? 16 : 12) }
+        private var isPill: Bool { if case .pill = variant { return true } else { return false } }
+        private var vertical: CGFloat { isPill ? 4 : (size == .md ? 7 : 4) }
+        private var horizontal: CGFloat { isPill ? Theme.Metric.pillHorizontal : (size == .md ? 16 : 12) }
         private var minHeight: CGFloat {
-            // 28pt is the floor for any control; the portal's sizes sit above it.
-            isOutline ? 28 : (size == .md ? Theme.Metric.buttonHeightMd : Theme.Metric.buttonHeightSm)
+            // A row action matches the status pill (24pt, also its hit area); the portal's sizes sit above it.
+            isPill ? Theme.Metric.pillHeight : (size == .md ? Theme.Metric.buttonHeightMd : Theme.Metric.buttonHeightSm)
         }
 
         private func foreground(hover: Bool) -> Color {
@@ -66,16 +67,19 @@ struct ScnButtonStyle: ButtonStyle {
             case .secondary: return hover ? Theme.accent : Theme.text
             case .danger: return Theme.red
             case .ghost: return hover ? Theme.text : Theme.textMuted
-            case .outline(let color): return color
+            case .pill(let color): return color
             }
         }
 
-        private func fill(hover: Bool) -> Color {
+        private func fill(hover: Bool, pressed: Bool) -> Color {
             switch variant {
             case .primary: return Theme.accent
             case .danger: return hover ? Theme.redDim : .clear
             case .ghost: return hover ? Theme.accentWash : .clear
-            case .secondary, .outline: return .clear
+            case .secondary: return .clear
+            case .pill(let color):
+                guard isEnabled else { return color.opacity(0.12) }
+                return color.opacity(pressed ? 0.30 : (hover ? 0.20 : 0.12))
             }
         }
 
@@ -85,7 +89,7 @@ struct ScnButtonStyle: ButtonStyle {
             case .secondary: return hover ? Theme.accent : border
             case .danger: return Theme.red
             case .ghost: return .clear
-            case .outline(let color): return color
+            case .pill(let color): return contrast == .increased ? color : .clear
             }
         }
 

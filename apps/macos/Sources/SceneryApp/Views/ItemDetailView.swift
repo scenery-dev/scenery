@@ -300,7 +300,8 @@ struct FindingRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            ChipView(text: finding.severityLabel, tone: finding.severity == .critical ? .red : .orange)
+            ChipView(text: finding.severityLabel, tone: finding.severity == .critical ? .red : .orange,
+                     symbol: finding.severity == .critical ? Theme.Symbol.critical : Theme.Symbol.warning)
                 .frame(width: 84, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
                 Text(finding.what)

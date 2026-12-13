@@ -35,9 +35,10 @@ public enum StateControl: Equatable {
     case manage
     case disable
     case enable
-    /// No toggle. The text may be empty (nothing to say); the tone is for the chip.
+    /// No toggle. The text may be empty (nothing to say); the tone is for the pill, and `symbol`
+    /// (an SF Symbol name) leads it when the status has one.
     /// An MCP row's "Teams feature" label stays a clickable upgrade control (`RowAction.teamsFeature`).
-    case label(String, ChipTone)
+    case label(String, ChipTone, symbol: String? = nil)
 }
 
 public enum CheckTone: Equatable { case neutral, warning, critical, muted }
@@ -185,7 +186,7 @@ public enum RowPresenter {
         // Teams mode: a row with a known sync state shows it (Task 9 adds the actions).
         // A plugin the user turned off reads "Off" (gray) in place of the sync chip.
         if sync != nil, [Copy.text(.stateOff), Copy.text(.stateOffInClient)].contains(text) { return .label(text, .gray) }
-        if let chip = TeamsStatePresenter.chip(sync) { return .label(chip.text, chip.tone) }
+        if let chip = TeamsStatePresenter.chip(sync) { return .label(chip.text, chip.tone, symbol: chip.symbol) }
         if actions.contains(.turnOff) { return .disable }
         if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
         let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
