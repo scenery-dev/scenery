@@ -133,7 +133,7 @@ struct ManageTests {
         #expect(m.lastSummary?.fullRunnerRefused == true)
         #expect(fake.calls.last == .inventory)
         #expect(ActionSummarizer.lines(try #require(m.lastSummary))
-            == ["Scenery is already managing this Mac through sync. Manage it from Status."])
+            == ["Scenery already looks after this Mac through sync. See Status."])
     }
 
     @Test func conflict_opens_sheet_and_keep_runs_with_all_candidates() async throws {
@@ -336,9 +336,10 @@ struct ManageTests {
         let s = try #require(m.lastSummary)
         #expect(s.succeeded == ["skill:claude-code:ok"])
         #expect(s.changed == ["skill:claude-code:moved"])
-        #expect(s.conflicts.count == 1)
+        // The conflict is the sheet's; the notice behind it keeps only the rest.
+        #expect(s.conflicts.isEmpty)
         #expect(s.failures == [ItemNotice(id: "skill:claude-code:bad", text: "msg-skill:claude-code:bad")])
-        #expect(m.pendingConflict == s.conflicts.first)
+        #expect(m.pendingConflict == ConflictGroup(candidates: ["skill:claude-code:n", "skill:shared:n"]))
         #expect(fake.calls.last == .inventory)
     }
 }

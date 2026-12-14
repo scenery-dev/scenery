@@ -5,17 +5,19 @@ public enum SidebarTarget: Hashable {
     case category(SidebarCategory)
     case marketplace
     case repository(String)
-    case settings
 }
 
 /// The sidebar's rows on the results screen. Held by the model, never saved.
 public enum SidebarCategory: CaseIterable, Equatable, Hashable {
     case all, skills, plugins, mcp
-    /// Teams mode: the tools that need the user (`NeedsYou`). Not a kind, so not one of `allCases`; its row is
-    /// shown first, only while something needs the user.
+    /// Action needed (both modes): the tools that need the user (`ActionNeeded`). Not a kind, so not one of
+    /// `allCases`; its row is always shown, under All tools.
     case needsYou
+    /// The Archive (both modes): what was removed from this Mac and can be added back (`scenery local archive`).
+    /// Not a kind and has no count; its row sits under Action needed. Loaded when the page is opened.
+    case archive
 
-    /// The kind rows (each has a count from the scan); `.needsYou` has its own row.
+    /// The kind rows (each has a count from the scan); `.needsYou` and `.archive` have their own rows.
     public static var allCases: [SidebarCategory] { [.all, .skills, .plugins, .mcp] }
 
     /// The row label.
@@ -26,6 +28,7 @@ public enum SidebarCategory: CaseIterable, Equatable, Hashable {
         case .plugins: return Copy.text(.sidebarPlugins)
         case .mcp: return Copy.text(.sidebarMcp)
         case .needsYou: return Copy.text(.sidebarNeedsYou)
+        case .archive: return Copy.text(.sidebarArchive)
         }
     }
 
@@ -33,6 +36,7 @@ public enum SidebarCategory: CaseIterable, Equatable, Hashable {
     public func includes(_ kind: ItemKind) -> Bool {
         switch self {
         case .all, .needsYou: return true
+        case .archive: return false
         case .skills: return kind == .skill
         case .plugins: return kind == .plugin
         case .mcp: return kind == .mcp
@@ -52,9 +56,10 @@ extension ResultsSections {
                          syncUnavailable: inventory.syncUnavailable)
     }
 
-    /// The count beside each sidebar row; `.all` is every listed item (protected ones are not listed).
-    public static func categoryCounts(_ full: Inventory) -> [SidebarCategory: Int] {
-        let inventory = visible(full)
+    /// The count beside each kind row: the tools listed under it (`listed`).
+    public static func categoryCounts(_ full: Inventory, teamsMode: Bool = false, managementAllowed: Bool = false,
+                                      unmanageable: Set<String> = []) -> [SidebarCategory: Int] {
+        let inventory = listed(full, teamsMode: teamsMode, managementAllowed: managementAllowed, unmanageable: unmanageable)
         return Dictionary(uniqueKeysWithValues: SidebarCategory.allCases.map { category in
             (category, groups(filtered(inventory, by: category).items).count)
         })

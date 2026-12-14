@@ -806,6 +806,7 @@ async fn install_mcp_event_is_refused_for_an_already_revoked_server() {
             gateway_server_id: None,
             gateway_url: None,
             signed: None,
+            source: None,
         },
         &state,
         &backend_registry,

@@ -37,7 +37,7 @@ struct FinalFixAppTests {
 
     @Test func detail_of_a_turned_off_plugin_says_to_turn_it_on() throws {
         let off = try #require(DetailPresenter.make(copies: [try pluginItem(state: .disabled)], managementAllowed: true, market: both))
-        #expect(off.turnOnNote == "Enable it to update.")
+        #expect(off.turnOnNote == "Turn it on to update.")
         #expect(!off.actions.contains(.update))
         let on = try #require(DetailPresenter.make(copies: [try pluginItem()], managementAllowed: true, market: both))
         #expect(on.turnOnNote == nil)
@@ -60,7 +60,7 @@ struct FinalFixAppTests {
         let id = try #require(items[i]["id"] as? String)
         let detail = try #require(CatalogPresenter.detail(id, in: report.sources[0]))
         #expect(detail.pluginActions.isEmpty)
-        #expect(detail.note == "Enable it from the installed list to update.")
+        #expect(detail.note == "Turn it on from the installed list to update.")
         // The list row shows the muted Installed state, not an Update button that leads nowhere.
         let row = try #require(CatalogPresenter.rows(report.sources[0]).first { $0.id == id })
         #expect(row.button == .installed && !row.selectable)

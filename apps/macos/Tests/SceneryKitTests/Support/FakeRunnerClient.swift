@@ -10,7 +10,8 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         case disable([String]), enable([String]), remove([String])
         case restore
         case doctor(String?), syncStatus, syncAttention, syncNow, chooseCopy(String), restartRunner, signOut(String?)
-        case compareCopy(String), useCopy(String)
+        case compareCopy(String), compareLocalCopy(String), useCopy(String)
+        case archive, restoreOne([String])
     }
 
     private let lock = NSLock()
@@ -25,8 +26,11 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var chooseCopyResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     var restartResult: Result<RestartResult, RunnerError> = .failure(.helperMissing)
     var compareResult: Result<SyncCompareResult, RunnerError> = .failure(.helperMissing)
+    var compareLocalResult: Result<SyncCompareResult, RunnerError> = .failure(.helperMissing)
     var useResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
+    var archiveResult: Result<LocalArchiveReport, RunnerError> = .failure(.helperMissing)
+    var restoreOneResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
     /// `restartRunner()` waits here first when set.
     var restartGate: RestartGate?
     /// Runs inside `syncAttention` (a test posts a notification while a read is running).
@@ -95,6 +99,16 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         return try localResult.get()
     }
 
+    func archive() async throws -> LocalArchiveReport {
+        record(.archive)
+        return try archiveResult.get()
+    }
+
+    func restoreOne(_ ids: [String]) async throws -> LocalCommandResult {
+        record(.restoreOne(ids))
+        return try restoreOneResult.get()
+    }
+
     func doctor(registry: String?) async throws -> DoctorReport {
         record(.doctor(registry))
         return try doctorResult.get()
@@ -120,6 +134,11 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     func chooseCopy(keep id: String) async throws -> LocalCommandResult {
         record(.chooseCopy(id))
         return try chooseCopyResult.get()
+    }
+
+    func compareLocalCopy(id: String) async throws -> SyncCompareResult {
+        record(.compareLocalCopy(id))
+        return try compareLocalResult.get()
     }
 
     func compareCopy(id: String) async throws -> SyncCompareResult {

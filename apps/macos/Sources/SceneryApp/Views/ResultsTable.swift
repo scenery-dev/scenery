@@ -1,7 +1,8 @@
 import SceneryKit
 import SwiftUI
 
-/// The portal-style table: a bordered card with a header row and one row per tool. Custom layout in a lazy stack.
+/// The tools list: a bordered card with one row per tool and no header row (one column of data). Select all
+/// sits in the counts line above it (`SelectAllCheckbox`). Custom layout in a lazy stack.
 struct ResultsTable: View {
     @ObservedObject var model: AppModel
     let rows: [RowPresentation]
@@ -13,18 +14,13 @@ struct ResultsTable: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
         let selectable = Set(model.selectableIDs)
-        VStack(spacing: 0) {
-            header
-            ScnRowDivider()
-            LazyVStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 { ScnRowDivider() }
-                    ItemRowView(row: row, selectable: selectable.contains(row.id),
-                                selected: model.selection.contains(row.id), isBusy: isBusy,
-                                stateWidth: TableColumns.state(teams: model.isTeamsMode),
-                                onToggle: { model.toggleSelection(row.id) }) { action in
-                        onAction(action, row)
-                    }
+        LazyVStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { ScnRowDivider() }
+                ItemRowView(row: row, selectable: selectable.contains(row.id),
+                            selected: model.selection.contains(row.id), isBusy: isBusy,
+                            onToggle: { model.toggleSelection(row.id) }) { action in
+                    onAction(action, row)
                 }
             }
         }
@@ -33,34 +29,45 @@ struct ResultsTable: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(contrast == .increased ? Theme.textMuted : Theme.border, lineWidth: Theme.Metric.borderWidth))
     }
+}
 
-    private var header: some View {
-        let state = model.selectionState
-        return HStack(spacing: TableColumns.gap) {
-            ZStack {
-                if !model.selectableIDs.isEmpty {
-                    TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll)) {
-                        if state == .all { model.selectNone() } else { model.selectAll() }
-                    }
-                }
-            }
-            .frame(width: TableColumns.checkbox)
-            .offset(x: 2)  // lines the bare NSButton up with the rows' Toggle
-            label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            label(.columnState).frame(width: TableColumns.state(teams: model.isTeamsMode), alignment: .leading)
-            Color.clear.frame(width: TableColumns.more, height: 1)
+/// "Select all" with its box, in a list's counts line: ticks every row that can be removed, or none when all are.
+struct SelectAllCheckbox: View {
+    let state: SelectionState
+    let onSelectAll: () -> Void
+    let onSelectNone: () -> Void
+
+    var body: some View {
+        TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll),
+                         title: Copy.text(.selectAll)) {
+            if state == .all { onSelectNone() } else { onSelectAll() }
         }
-        .padding(.vertical, Theme.Metric.cellVertical)
-        .padding(.horizontal, TableColumns.inset)
-        .background(Theme.theadBackground)
+        .fixedSize()
     }
+}
 
-    private func label(_ key: CopyKey) -> some View {
-        Text(Copy.text(key).uppercased())
-            .font(Theme.Font.micro)
-            .kerning(Theme.Metric.microTracking)
-            .foregroundColor(Theme.textMuted)
-            .lineLimit(1)
+/// Action needed: the same bordered card, one row per tool waiting for the user.
+struct ActionNeededTable: View {
+    let rows: [ActionNeededRow]
+    let width: CGFloat
+    let isBusy: Bool
+    /// A click on the row (outside its button): the tool's detail page.
+    let onOpen: (ActionNeededRow) -> Void
+    let onButton: (ActionNeededRow) -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
+        LazyVStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { ScnRowDivider() }
+                ActionNeededRowView(row: row, isBusy: isBusy, onOpen: { onOpen(row) }) { onButton(row) }
+            }
+        }
+        .frame(width: width)
+        .background(Theme.card)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(contrast == .increased ? Theme.textMuted : Theme.border, lineWidth: Theme.Metric.borderWidth))
     }
 }
 
@@ -68,6 +75,7 @@ struct ResultsTable: View {
 struct EmptyStateCard: View {
     let symbol: String
     let line: String
+    var hint: String? = Copy.text(.sidebarEmptyHint)
 
     var body: some View {
         VStack(spacing: 8) {
@@ -79,9 +87,11 @@ struct EmptyStateCard: View {
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .multilineTextAlignment(.center)
-            Text(Copy.text(.sidebarEmptyHint))
-                .font(Theme.Font.meta)
-                .foregroundColor(Theme.textMuted)
+            if let hint {
+                Text(hint)
+                    .font(Theme.Font.meta)
+                    .foregroundColor(Theme.textMuted)
+            }
         }
         .padding(.vertical, 40)
         .frame(maxWidth: .infinity)

@@ -8,10 +8,44 @@ struct ChooseCopySheet: View {
     let onKeep: (String) -> Void
     let onShow: (String) -> Void
     let onCancel: () -> Void
+    /// Reads how the copies differ; the sheet works without it and Keep never waits for it.
+    let loadDiff: (() async -> CopyDiffState)?
+    @State private var diff: CopyDiffState
+
+    init(presentation: ChooseCopyPresentation, onKeep: @escaping (String) -> Void, onShow: @escaping (String) -> Void,
+         onCancel: @escaping () -> Void, diff: CopyDiffState = .loading, loadDiff: (() async -> CopyDiffState)? = nil) {
+        self.presentation = presentation
+        self.onKeep = onKeep
+        self.onShow = onShow
+        self.onCancel = onCancel
+        self.loadDiff = loadDiff
+        _diff = State(initialValue: diff)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(Copy.format(.chooseCopyTitle, presentation.name))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    copies
+                    CopyDiffSection(state: diff)
+                }
+                .padding(2)
+            }
+            HStack {
+                Spacer()
+                Button(Copy.text(.cancel), role: .cancel, action: onCancel)
+                    .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .scnSheet()
+        .frame(minWidth: 560, idealWidth: 760, maxWidth: 1040, minHeight: 380, idealHeight: 760, maxHeight: 900)
+        .task { if let loadDiff { diff = await loadDiff() } }
+    }
+
+    @ViewBuilder private var copies: some View {
+        Group {
             Text(Copy.text(presentation.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody))
                 .font(Theme.Font.small).foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -51,14 +85,6 @@ struct ChooseCopySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .scnCard(padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
             }
-            HStack {
-                Spacer()
-                Button(Copy.text(.cancel), action: onCancel)
-                    .buttonStyle(ScnButtonStyle(.secondary))
-                    .keyboardShortcut(.cancelAction)
-            }
         }
-        .scnSheet()
-        .frame(minWidth: 480)
     }
 }

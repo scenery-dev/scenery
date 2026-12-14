@@ -9,12 +9,13 @@ private func item(_ file: String, _ id: String) throws -> InventoryItem {
     try #require(try Fixtures.inventory(file).items.first { $0.id == id })
 }
 
-/// Plugin Turn off, then Turn on, from the runner's own output.
+/// A plugin turned off earlier offers Turn on, from the runner's own output.
 struct PluginTurnOnTests {
     @Test func plugin_turned_off_by_scenery_shows_turn_on() throws {
         let on = try item("inventory-managed.json", acme)
         #expect(on.state == .unmanaged && on.enabled == true)
-        #expect(RowPresenter.make(on, managementAllowed: true).actions == [.turnOff])
+        // On: Claude Code installed it, so nothing (no Turn off any more, and Scenery cannot remove it).
+        #expect(RowPresenter.make(on, managementAllowed: true).actions.isEmpty)
 
         let off = try item("inventory-disabled.json", acme)
         #expect(off.state == .disabled && off.enabled == false)

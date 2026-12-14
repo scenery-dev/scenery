@@ -5,7 +5,7 @@
     {
       "candidates": [],
       "id": "skill:shared:linked",
-      "message": "Scenery is already managing this Mac",
+      "message": "Scenery did not install this tool on this Mac, so there is nothing to remove here. Nothing was changed.",
       "result": "refused"
     }
   ],

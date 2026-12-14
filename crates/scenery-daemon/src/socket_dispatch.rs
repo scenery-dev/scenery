@@ -86,6 +86,8 @@ pub struct TickKicks {
     pub sync: Arc<Notify>,
     /// The drift scanner (`DriftScanner::spawn_loop`), which uploads local edits.
     pub drift: Arc<Notify>,
+    /// The uninstall outbox retry loop (`own_uninstall::spawn_retry_loop`).
+    pub outbox: Arc<Notify>,
 }
 
 impl TickKicks {
@@ -95,6 +97,7 @@ impl TickKicks {
         self.discoveries.notify_one();
         self.sync.notify_one();
         self.drift.notify_one();
+        self.outbox.notify_one();
     }
 }
 

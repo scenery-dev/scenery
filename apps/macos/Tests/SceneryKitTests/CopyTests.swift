@@ -28,7 +28,7 @@ struct CopyTests {
         // The one click is informed: it says what will happen.
         let body = Copy.text(.welcomeBody)
         for part in ["scans this Mac", "takes over managing the skills", "backed up and can be restored",
-                     "fails the basic check is turned off", "MCP servers are only listed", "nothing is sent"] {
+                     "fails the basic check is marked", "MCP servers are only listed", "nothing is sent"] {
             #expect(body.contains(part), "\(part)")
         }
     }
@@ -83,8 +83,8 @@ struct CopyTests {
             (.partKindMcpServer, "MCP server"), (.partKindLsp, "Language server"), (.partKindOther, "Part"),
             (.pluginPartKindOther, "Other parts"),
             (.planFinishAddsParts, "Finish install adds its commands and agents afterwards."),
-            (.pluginTurnOnNote, "Enable it to update."),
-            (.catalogEnableToUpdateNote, "Enable it from the installed list to update."),
+            (.pluginTurnOnNote, "Turn it on to update."),
+            (.catalogEnableToUpdateNote, "Turn it on from the installed list to update."),
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }
@@ -138,8 +138,8 @@ struct CopyTests {
             (.runnerBrewRestartHint, "Homebrew runs the runner on this Mac. To restart it, run:"),
             (.runnerBrewRestartCommand, "brew services restart scenery"),
             (.runnerRunCheck, "Run a check"),
-            (.runnerRestart, "Restart runner"),
-            (.runnerSignOut, "Sign out"),
+            (.runnerRestart, "Restart runner…"),
+            (.runnerSignOut, "Sign out…"),
             (.runnerRefresh, "Refresh"),
             (.runnerCopyForSupport, "Copy for support"),
             (.runnerCopied, "Copied"),

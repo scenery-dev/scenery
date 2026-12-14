@@ -814,10 +814,10 @@ fn claude_skills_folder_that_is_a_link_to_agents_skills_just_works() {
 
 // F4: crash recovery
 
-static CRASH_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+pub(super) static CRASH_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Every stop point; the first `UNDONE` ones leave a state recovery must undo
 /// completely, `AfterManaged` leaves a finished manage with aside copies.
-const STAGES: [Stage; 11] = [
+pub(super) const STAGES: [Stage; 11] = [
     Stage::AfterBackups,
     Stage::AfterPendingRow,
     Stage::AfterSwap,
@@ -830,7 +830,7 @@ const STAGES: [Stage; 11] = [
     Stage::AfterLink,
     Stage::AfterManaged,
 ];
-const UNDONE: usize = 10;
+pub(super) const UNDONE: usize = 10;
 
 fn stage_index(st: Stage) -> usize {
     STAGES.iter().position(|s| *s == st).unwrap()
@@ -850,7 +850,7 @@ fn stray_hidden(home: &Path) -> Vec<String> {
     v
 }
 
-fn crash_hooks() -> Hooks {
+pub(super) fn crash_hooks() -> Hooks {
     Hooks {
         crash: |st| STAGES.iter().position(|s| *s == st) == Some(CRASH_AT.load(Ordering::SeqCst)),
         ..Hooks::real()

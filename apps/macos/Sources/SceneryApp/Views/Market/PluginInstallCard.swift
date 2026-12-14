@@ -3,7 +3,8 @@ import SwiftUI
 
 /// "Install for every client": one line per AI client saying what it gets and what it does not, the hooks
 /// and MCP servers the plugin would run, the basic check's findings, and one primary button (Install,
-/// Update or Finish install, from the model). Nothing runs until that button is used. After an action the
+/// Update or Finish install, from the model) in the card's header, at its trailing edge as on the detail page,
+/// so nothing actionable waits at the bottom of a long card. Nothing runs until that button is used. After an action the
 /// card shows what happened in each client instead.
 struct PluginInstallCard: View {
     let plan: PluginPlan?
@@ -27,14 +28,18 @@ struct PluginInstallCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(heading.title)
-                .font(Theme.Font.sectionTitle)
-                .foregroundColor(Theme.text)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .center, spacing: 12) {
+                Text(heading.title)
+                    .font(Theme.Font.sectionTitle)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 12)
+                if let action { button(action) }
+            }
             content
             if PluginCardPresenter.showsFindings(planLoaded: plan != nil, resultsShowing: !results.isEmpty,
                                                  findings: findings.count) { findingsList }
-            if let action { button(action) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .scnCard()
@@ -74,11 +79,11 @@ struct PluginInstallCard: View {
                     .disabled(isBusy)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .red)
+            .scnNotice(tone: .critical)
         }
     }
 
-    /// The basic check's findings, above the button. They never block: the button asks (Install anyway).
+    /// The basic check's findings, at the end of the card. They never block: the button asks (Install anyway).
     private var findingsList: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnRowDivider()
@@ -93,7 +98,8 @@ struct PluginInstallCard: View {
 
     private func button(_ action: PluginCardAction) -> some View {
         Button(Self.title(action)) { onRun(action) }
-            .buttonStyle(ScnButtonStyle(.primary))
+            .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+            .fixedSize()
             .disabled(isBusy || loading || plan == nil || (action == .install && !canDeliver))
     }
 

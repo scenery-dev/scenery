@@ -1,0 +1,13 @@
+{
+  "command": "remove",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "mcp:shared:jira",
+      "message": "Your IT team blocked this tool, so it is already off on this Mac. Nothing was changed.",
+      "result": "refused"
+    }
+  ],
+  "schema": 1
+}

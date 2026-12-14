@@ -429,6 +429,7 @@ fn snapshot_reinstalls_a_governed_plugin_with_no_bundled_skill_record() {
             author: "Scenery".to_string(),
             skills: vec![skill_ref("evil", "1.0.0")],
             state: "installed".to_string(),
+            desired_at: None,
         }]);
 
     assert!(
@@ -508,6 +509,7 @@ fn install_mcp_event(sid: Uuid, version_pin: Option<&str>) -> SyncEvent {
         gateway_server_id: None,
         gateway_url: None,
         signed: None,
+        source: None,
     }
 }
 

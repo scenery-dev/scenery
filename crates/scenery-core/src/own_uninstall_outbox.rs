@@ -8,8 +8,11 @@
 //!
 //! - the reconciler never derives an `Install` for a tombstoned skill from a
 //!   snapshot ([`is_tombstoned`]);
-//! - the daemon retries [`process`] with backoff until the backend confirms,
-//!   then the row is cleared;
+//! - the daemon retries [`process`] with backoff until the backend confirms;
+//!   the confirmed row then stays a tombstone for [`CONFIRMED_HOLD_SECS`] (a
+//!   snapshot fetched before the archive still reads `installed` and must not
+//!   bring the skill back), is never sent again, and is dropped after that
+//!   (every later snapshot reads the archived skill `deactivated`);
 //! - the row is also cleared by an explicit live `install` event (a portal
 //!   Reinstall) and when the user recreates the folder and it is managed again.
 
@@ -20,6 +23,8 @@ use rusqlite::{params, Connection};
 /// Backoff: 30 s doubling per failed attempt, capped at one hour.
 const BASE_BACKOFF_SECS: i64 = 30;
 const MAX_BACKOFF_SECS: i64 = 3600;
+/// How long a confirmed row keeps holding snapshot reinstalls.
+pub const CONFIRMED_HOLD_SECS: i64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -42,7 +47,15 @@ fn now_secs() -> i64 {
 }
 
 fn open(state: &AppState) -> Result<Connection> {
-    Connection::open(&state.db_path).context("own-uninstall outbox: open state DB")
+    let c = Connection::open(&state.db_path).context("own-uninstall outbox: open state DB")?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .context("own-uninstall outbox: busy timeout")?;
+    // A confirmed row held long enough is done.
+    let _ = c.execute(
+        "DELETE FROM own_uninstall_outbox WHERE confirmed_at IS NOT NULL AND confirmed_at <= ?1",
+        [now_secs() - CONFIRMED_HOLD_SECS],
+    );
+    Ok(c)
 }
 
 /// Record (or refresh) a pending uninstall. Due immediately.
@@ -52,7 +65,8 @@ pub fn record(state: &AppState, e: &Entry) -> Result<()> {
          (skill_id, local_slug, installation_id, local_edits, registry_url, created_at, attempts, next_try_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0) \
          ON CONFLICT(skill_id) DO UPDATE SET local_slug = ?2, installation_id = ?3, \
-           local_edits = ?4, registry_url = ?5, attempts = 0, next_try_at = 0",
+           local_edits = ?4, registry_url = ?5, attempts = 0, next_try_at = 0, \
+           confirmed_at = NULL",
         params![
             e.skill_id,
             e.local_slug,
@@ -105,7 +119,8 @@ pub fn due(state: &AppState) -> Vec<Entry> {
     };
     let Ok(mut st) = conn.prepare(
         "SELECT skill_id, local_slug, installation_id, local_edits, registry_url, attempts, next_try_at \
-         FROM own_uninstall_outbox WHERE next_try_at <= ?1 ORDER BY created_at",
+         FROM own_uninstall_outbox WHERE next_try_at <= ?1 AND confirmed_at IS NULL \
+         ORDER BY created_at",
     ) else {
         return vec![];
     };
@@ -125,7 +140,8 @@ pub fn due(state: &AppState) -> Vec<Entry> {
 }
 
 /// The uninstall entry point for CLI and MCP: durably record the pending backend
-/// call, then try it once. `Ok(true)` = the backend confirmed (row cleared);
+/// call, then try it once. `Ok(true)` = the backend confirmed (the row is kept
+/// a while as a tombstone, never sent again);
 /// `Err` = it stays queued and the daemon retries with backoff, and the
 /// reconciler will not reinstall the skill meanwhile.
 pub fn submit(
@@ -176,8 +192,14 @@ pub fn process(state: &AppState, e: &Entry) -> Result<bool> {
     })();
     match result {
         Ok(()) => {
-            // Only drop OUR row: a re-record (new uninstall) keeps its own.
-            clear(state, &e.skill_id);
+            // Keep the row as a tombstone for a while (see the module docs).
+            if let Ok(c) = open(state) {
+                let _ = c.execute(
+                    "UPDATE own_uninstall_outbox SET confirmed_at = ?2 \
+                     WHERE skill_id = ?1 AND confirmed_at IS NULL",
+                    params![e.skill_id, now_secs()],
+                );
+            }
             Ok(true)
         }
         Err(err) => {
@@ -273,9 +295,21 @@ mod tests {
         assert!(process(&st, &e).unwrap());
         archive.assert();
         deactivate.assert();
+        // A snapshot fetched before the archive still reads `installed`: the
+        // confirmed row keeps holding it for a while, but is never re-sent.
+        assert!(is_tombstoned(&st, "adam~pdf"), "held after confirmation");
+        assert!(due(&st).is_empty(), "confirmed: never sent again");
+        rusqlite::Connection::open(&st.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE own_uninstall_outbox SET confirmed_at = confirmed_at - ?1",
+                [CONFIRMED_HOLD_SECS],
+            )
+            .unwrap();
+        assert!(due(&st).is_empty());
         assert!(
             !is_tombstoned(&st, "adam~pdf"),
-            "confirmed: tombstone cleared"
+            "confirmed long enough ago: tombstone gone"
         );
     }
 

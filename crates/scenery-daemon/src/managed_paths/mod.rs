@@ -33,12 +33,15 @@
 pub mod authoring;
 pub mod auto_manage;
 pub mod builtin;
+pub mod catalog_uninstall;
 pub mod conversion;
 pub mod discoveries;
 pub mod drift;
 pub mod durable;
 pub mod foreign;
 pub mod inventory;
+mod inventory_governed_mcp;
+pub mod inventory_governed_plugin;
 pub mod inventory_plugins;
 pub mod links;
 pub mod local;

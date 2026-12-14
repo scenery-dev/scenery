@@ -103,6 +103,8 @@ public enum LocalOutcome: String, Codable {
     case setAside = "set_aside"
     /// `sync choose --use`: the held copy whose content the skill now has, and the synced copy it replaced.
     case used, replaced
+    /// `restore-one`: something now holds the tool's name or path; nothing was changed.
+    case nameTaken = "name_taken"
 
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
 }

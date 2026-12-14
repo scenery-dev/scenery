@@ -22,6 +22,6 @@ struct ErrorBanner: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .red)
+        .scnNotice(tone: .critical)
     }
 }

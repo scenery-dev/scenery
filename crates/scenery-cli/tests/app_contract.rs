@@ -201,6 +201,9 @@ fn normalize(v: &mut Value) {
             if map.contains_key("fetched_at") {
                 map.insert("fetched_at".into(), Value::from(SCANNED_AT));
             }
+            if map.get("removed_at").is_some_and(Value::is_string) {
+                map.insert("removed_at".into(), Value::from(SCANNED_AT));
+            }
             if map.contains_key("runner_version") {
                 map.insert("runner_version".into(), Value::from(RUNNER_VERSION));
             }
@@ -576,6 +579,133 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
 /// one file only in the held copy, one the same, one binary that differs.
 /// Records `sync compare`, the `--keep <stray>` refusal, `--use` and its
 /// refusal once the copy is used.
+/// Free mode: a removed skill in the Archive, Add back refused while a
+/// folder sits at its path, then added back, then an empty Archive.
+fn archive_scenario(rec: &mut Recorder, tmp_path: &Path) {
+    let home = new_home(tmp_path, "archive");
+    skill(&home, ".claude/skills", "notes", "Take notes.", "My notes.");
+    rec.scan(&home);
+    let inv = rec.inventory_file.to_str().unwrap().to_string();
+    let (code, _, err) = rec.run(
+        &home,
+        &["local", "manage", "--from", &inv, "--all", "--json"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = rec.run(&home, &["local", "remove", "skill:shared:notes", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v = rec.capture(
+        &home,
+        "local-archive.json",
+        &["local", "archive", "--json"],
+        0,
+    );
+    assert_eq!(v["items"][0]["id"], "skill:shared:notes", "{v}");
+    let taken = home.join(".claude/skills/notes");
+    skill(
+        &home,
+        ".claude/skills",
+        "notes",
+        "Take notes.",
+        "Someone else's.",
+    );
+    let v = rec.capture(
+        &home,
+        "local-restore-one-name-taken.json",
+        &["local", "restore-one", "skill:shared:notes", "--json"],
+        3,
+    );
+    assert_eq!(result_of(&v, "skill:shared:notes"), "name_taken");
+    fs::remove_dir_all(&taken).unwrap();
+    let v = rec.capture(
+        &home,
+        "local-restore-one.json",
+        &["local", "restore-one", "skill:shared:notes", "--json"],
+        0,
+    );
+    assert_eq!(result_of(&v, "skill:shared:notes"), "restored");
+    let v = rec.capture(
+        &home,
+        "local-archive-empty.json",
+        &["local", "archive", "--json"],
+        0,
+    );
+    assert_eq!(v["items"], json!([]));
+}
+
+/// Free mode manages `notes`; then a different copy replaces Scenery's link at
+/// Claude Code's path. Managing the stray is a choice between it and the
+/// managed copy; the app keeps the managed one.
+fn stray_scenario(rec: &mut Recorder, tmp_path: &Path) {
+    let home = new_home(tmp_path, "stray");
+    skill(
+        &home,
+        ".agents/skills",
+        "notes",
+        "Take notes.",
+        "The shared copy of notes.",
+    );
+    rec.scan(&home);
+    let inv_path = rec.inventory_file.to_str().unwrap().to_string();
+    let (code, _, stderr) = rec.run(
+        &home,
+        &["local", "manage", "--from", &inv_path, "--all", "--json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let link = home.join(".claude/skills/notes");
+    fs::remove_file(&link).unwrap();
+    skill(
+        &home,
+        ".claude/skills",
+        "notes",
+        "Take notes.",
+        "A copy Claude Code put back.",
+    );
+    write(&link.join("checklist.md"), "- only in this copy\n");
+    let stray = "skill:claude-code:notes";
+    let managed = "skill:shared:notes";
+    let inv = INVENTORY_ARG;
+    let v = rec.capture(&home, "inventory-stray.json", &["inventory", "--json"], 0);
+    assert_eq!(item(&v, managed)["state"], "managed");
+    assert_eq!(item(&v, stray)["state"], "unmanaged");
+    let v = rec.capture(
+        &home,
+        "local-manage-conflict-managed.json",
+        &["local", "manage", "--from", inv, "--id", stray, "--json"],
+        3,
+    );
+    assert_eq!(result_of(&v, stray), "conflict");
+    assert_eq!(v["results"][0]["candidates"], json!([stray, managed]));
+    let v = rec.capture(
+        &home,
+        "local-compare-managed.json",
+        &["local", "compare", stray, "--json"],
+        0,
+    );
+    assert_eq!(v["against"][0]["id"], managed);
+    let v = rec.capture(
+        &home,
+        "local-manage-keep-managed.json",
+        &[
+            "local", "manage", "--from", inv, "--id", stray, "--id", managed, "--keep", managed,
+            "--json",
+        ],
+        0,
+    );
+    assert_eq!(result_of(&v, stray), "managed");
+    assert_eq!(result_of(&v, managed), "managed");
+    let v = rec.capture(
+        &home,
+        "inventory-stray-kept.json",
+        &["inventory", "--json"],
+        0,
+    );
+    assert!(v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["id"] != stray));
+}
+
 fn duplicate_scenario(rec: &mut Recorder, tmp_path: &Path) {
     let home = new_home(tmp_path, "duplicate");
     write(
@@ -723,13 +853,38 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
         &data_dir(&home).join("disabled/parked/SKILL.md"),
         "---\nname: parked\ndescription: Turned off.\n---\nParked.\n",
     );
-    plugins(&home, &["acme-toolkit@acme"]);
+    // `acme-toolkit` is the user's own plugin; `toolkit@scenery` is a
+    // catalog plugin IT installed for this device (one bundled registry skill
+    // and its MCP server `Notion`, below).
+    plugins(&home, &["acme-toolkit@acme", "toolkit@scenery"]);
+    write(
+        &home.join(".claude/plugins/marketplaces/scenery/.scenery/bundled-skills.json"),
+        &json!({"toolkit": {"version": "1.0.0", "skills": {"pdf": "1.0.0"}}}).to_string(),
+    );
+    write(
+        &home.join(
+            ".claude/plugins/marketplaces/scenery/plugins/toolkit/.claude-plugin/plugin.json",
+        ),
+        &json!({"name": "toolkit", "version": "1.0.0"}).to_string(),
+    );
+    // `linear` is the per-server entry the runner wrote for the MCP server
+    // IT installed on this device (below); `github` and `slack` are the
+    // user's own.
     write(
         &home.join(".claude.json"),
-        r#"{"mcpServers":{"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/"},"slack":{"type":"http","url":"https://slack.example/mcp"}}}"#,
+        r#"{"mcpServers":{"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/"},"linear":{"command":"scenery","args":["mcp","serve","--server","linear"]},"slack":{"type":"http","url":"https://slack.example/mcp"}}}"#,
+    );
+    // A catalog skill IT installed on this device.
+    skill(
+        &home,
+        ".agents/skills",
+        "catalog",
+        "From the catalog.",
+        "Catalog.",
     );
     let state = runner_state(&home);
     sign_in(&state, "https://dev.scenery.dev", true);
+    catalog_install(&state, &home.join(".agents/skills/catalog"));
     let h = home.to_string_lossy().to_string();
     let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
     c.execute_batch(&format!(
@@ -751,7 +906,18 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
          INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status, request_id, request_status)
            VALUES ('mcp', 'Claude Code:slack', '~/.claude.json#slack', 'd-sl', 'approved', 'rq-sl', 'approved');
          INSERT INTO discovery_status (kind, slug, source_path, discovery_id, status)
-           VALUES ('plugin', 'acme-toolkit@acme', '~/.claude/plugins/installed_plugins.json#acme-toolkit@acme', 'd-pl', 'submitted');"
+           VALUES ('plugin', 'acme-toolkit@acme', '~/.claude/plugins/installed_plugins.json#acme-toolkit@acme', 'd-pl', 'submitted');
+         INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, package_source, server_config, auth_type, gateway_url)
+           VALUES ('{LINEAR_SERVER}', '{LINEAR_INSTALL}', 'Linear', 'npm', '{{\"command\":\"npx\",\"args\":[\"-y\",\"@linear/mcp\"]}}', 'none', NULL);
+         INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, package_source, server_config, auth_type, gateway_url)
+           VALUES ('srv-jira', 'inst-jira', 'Jira', 'remote', NULL, 'oauth2', 'https://gw.example/mcp/jira');
+         INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, package_source, server_config, auth_type, gateway_url)
+           VALUES ('srv-notion', 'inst-notion', 'Notion', 'remote', NULL, 'oauth2', 'https://gw.example/mcp/notion');
+         INSERT INTO mcp_install_sources (mcp_server_id, source) VALUES ('srv-notion', 'plugin:toolkit');
+         INSERT INTO mcp_install_sources (mcp_server_id, source) VALUES ('srv-jira', 'user');
+         INSERT INTO mcp_install_sources (mcp_server_id, source) VALUES ('{LINEAR_SERVER}', 'user');
+         INSERT INTO governed_plugins (plugin_slug, installation_id, version, recorded_at)
+           VALUES ('toolkit', '{TOOLKIT_INSTALL}', '1.0.0', 't');"
     ))
     .unwrap();
     drop(c);
@@ -774,6 +940,51 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(
         sync("plugin:claude-code:acme-toolkit@acme")["state"],
         "in_review"
+    );
+    // Teams mode lists what IT installed for this device: the catalog skill
+    // and the MCP servers (the runner's per-server entry folded in, Scenery's
+    // own entries still protected), with Remove-able sync states.
+    assert_eq!(item(&v, "skill:shared:catalog")["state"], "managed");
+    assert_eq!(sync("skill:shared:catalog")["state"], "synced");
+    assert_eq!(sync("skill:shared:catalog")["own"], false);
+    let linear = item(&v, "mcp:shared:linear");
+    assert_eq!(linear["protected"], false);
+    assert_eq!(linear["paid_only"], false);
+    assert_eq!(linear["path"], "~/.claude.json#linear");
+    assert_eq!(linear["sync"]["state"], "synced");
+    assert_eq!(linear["sync"]["own"], false);
+    // A catalog plugin IT installed: one item, its bundled skill and its MCP
+    // server folded in (never offered Remove on their own).
+    let toolkit = item(&v, "plugin:shared:toolkit@scenery");
+    assert_eq!(toolkit["client"], "shared");
+    assert_eq!(toolkit["protected"], false);
+    assert_eq!(toolkit["sync"]["state"], "synced");
+    assert_eq!(toolkit["sync"]["own"], false);
+    assert_eq!(toolkit["parts"]["skills"], json!(["pdf"]));
+    assert_eq!(toolkit["parts"]["mcp_servers"], json!(["Notion"]));
+    for gone in ["mcp:shared:notion", "plugin:claude-code:toolkit@scenery"] {
+        assert!(
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["id"] != gone),
+            "{gone}: {v}"
+        );
+    }
+    // A brokered server with no client entry of its own: still one item.
+    assert_eq!(sync("mcp:shared:jira")["state"], "synced");
+    assert_eq!(
+        item(&v, "mcp:shared:jira")["path"],
+        "~/Library/Application Support/Scenery/managed-mcp.json#jira"
+    );
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["id"] != "mcp:claude-code:linear"),
+        "{v}"
     );
 
     // `sync attention --json` on the same Mac: the two held copies and the
@@ -980,6 +1191,199 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
             .all(|i| i["id"] != "skill:shared:mine"),
         "{inv_gone}"
     );
+    drop(c);
+    teams_remove_of_it_tools(rec, &home);
+}
+
+const LINEAR_SERVER: &str = "11111111-1111-4111-8111-111111111111";
+const LINEAR_INSTALL: &str = "22222222-2222-4222-8222-222222222222";
+const CATALOG_INSTALL: &str = "33333333-3333-4333-8333-333333333333";
+const TOOLKIT_INSTALL: &str = "44444444-4444-4444-8444-444444444444";
+
+/// What the pusher leaves for a catalog skill it installed: the marker file
+/// and row (no `auto_managed` origin), the install row with this device's
+/// installation id and the folder-name mapping.
+fn catalog_install(state: &scenery_core::state::AppState, dir: &Path) {
+    use scenery_daemon::managed_paths::marker::{
+        insert_db_marker, set_marker_provenance, write_file_marker_with, ManagedPathMarker,
+        Provenance,
+    };
+    let prov = Provenance {
+        origin: None,
+        skill_id: Some("sk-catalog".into()),
+        skill_uuid: None,
+        tree_hash: Some(scenery_core::skill_tree::survey(dir).unwrap().tree_hash),
+        hash_version: Some(2),
+    };
+    let sha = scenery_core::skill_tree_cache::sha256_file_cached(&dir.join("SKILL.md")).unwrap();
+    write_file_marker_with(dir, Some(CATALOG_INSTALL), &sha, "now", &prov).unwrap();
+    let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
+    let key = dir.to_string_lossy().to_string();
+    insert_db_marker(
+        &c,
+        &ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: "catalog".into(),
+            installation_id: Some(CATALOG_INSTALL.into()),
+            source_sha256: sha,
+            migrated_at: "now".into(),
+        },
+    )
+    .unwrap();
+    set_marker_provenance(&c, &key, &prov).unwrap();
+    c.execute(
+        "INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status, installation_id)
+           VALUES ('sk-catalog', '1.0.0', '/nowhere', 'stable', 'active', ?1)",
+        [CATALOG_INSTALL],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('sk-catalog', 'catalog')",
+        [],
+    )
+    .unwrap();
+}
+
+fn device_outbox(home: &Path) -> Vec<(String, String, String)> {
+    let c = rusqlite::Connection::open(data_dir(home).join("state.db")).unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT kind, installation_id, ref_id FROM device_uninstall_outbox ORDER BY kind, ref_id",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Teams Remove of tools IT enabled for this device (no network: the
+/// registry is never reached, the deactivation is queued for the runner).
+fn teams_remove_of_it_tools(rec: &mut Recorder, home: &Path) {
+    let removed =
+        "Removed from every AI client on this Mac. You can add it again from the Scenery portal.";
+    let cat = rec.capture(
+        home,
+        "local-remove-teams-catalog.json",
+        &["local", "remove", "skill:shared:catalog", "--json"],
+        0,
+    );
+    assert_eq!(result_of(&cat, "skill:shared:catalog"), "removed");
+    assert_eq!(cat["results"][0]["message"], removed);
+    assert!(!home.join(".agents/skills/catalog").exists());
+
+    let mcp = rec.capture(
+        home,
+        "local-remove-teams-mcp.json",
+        &["local", "remove", "mcp:shared:linear", "--json"],
+        0,
+    );
+    assert_eq!(result_of(&mcp, "mcp:shared:linear"), "removed");
+    assert_eq!(mcp["results"][0]["message"], removed);
+    let claude: Value =
+        serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+    let keys: Vec<&String> = claude["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["github", "slack"], "only the runner's entry went");
+
+    // The catalog plugin: its MCP server alone is refused, the plugin goes
+    // whole (out of Claude Code, its server with it).
+    let (code, out, _) = rec.run(home, &["local", "remove", "mcp:shared:notion", "--json"]);
+    assert_eq!(code, 2);
+    let alone: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(result_of(&alone, "mcp:shared:notion"), "refused");
+    let plugin = rec.capture(
+        home,
+        "local-remove-teams-plugin.json",
+        &["local", "remove", "plugin:shared:toolkit@scenery", "--json"],
+        0,
+    );
+    assert_eq!(
+        result_of(&plugin, "plugin:shared:toolkit@scenery"),
+        "removed"
+    );
+    assert_eq!(plugin["results"][0]["message"], removed);
+    let installed: Value = serde_json::from_slice(
+        &fs::read(home.join(".claude/plugins/installed_plugins.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        installed["plugins"].get("toolkit@scenery").is_none(),
+        "{installed}"
+    );
+    assert!(
+        installed["plugins"].get("acme-toolkit@acme").is_some(),
+        "{installed}"
+    );
+
+    // IT revokes Jira: Remove is refused (it is already off), and it is
+    // listed in what needs the user.
+    let c = rusqlite::Connection::open(data_dir(home).join("state.db")).unwrap();
+    c.execute(
+        "INSERT INTO artifact_revocations (artifact_type, artifact_key, version) \
+         VALUES ('mcp_server', 'srv-jira', '')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let (_, att_out, _) = rec.run(home, &["sync", "attention", "--json"]);
+    let att: Value = serde_json::from_slice(&att_out).unwrap();
+    let jira = att["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "mcp:shared:jira")
+        .unwrap_or_else(|| panic!("{att}"));
+    assert_eq!(
+        (&jira["state"], &jira["reason"]),
+        (&json!("blocked"), &json!("revoked"))
+    );
+    let blocked = rec.capture(
+        home,
+        "local-remove-teams-blocked-refused.json",
+        &["local", "remove", "mcp:shared:jira", "--json"],
+        2,
+    );
+    assert_eq!(result_of(&blocked, "mcp:shared:jira"), "refused");
+
+    assert_eq!(
+        device_outbox(home),
+        vec![
+            (
+                "mcp".to_string(),
+                LINEAR_INSTALL.to_string(),
+                LINEAR_SERVER.to_string()
+            ),
+            (
+                "mcp".to_string(),
+                "inst-notion".to_string(),
+                "srv-notion".to_string()
+            ),
+            (
+                "plugin".to_string(),
+                TOOLKIT_INSTALL.to_string(),
+                "toolkit".to_string()
+            ),
+            (
+                "skill".to_string(),
+                CATALOG_INSTALL.to_string(),
+                "sk-catalog".to_string()
+            ),
+        ]
+    );
+    let (_, inv_out, _) = rec.run(home, &["inventory", "--json"]);
+    let inv: Value = serde_json::from_slice(&inv_out).unwrap();
+    let ids: Vec<&str> = inv["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"skill:shared:catalog"), "{ids:?}");
+    assert!(!ids.contains(&"mcp:shared:linear"), "{ids:?}");
+    assert!(!ids.contains(&"plugin:shared:toolkit@scenery"), "{ids:?}");
+    assert!(!ids.contains(&"mcp:shared:notion"), "{ids:?}");
+    assert!(ids.contains(&"mcp:shared:jira"), "{ids:?}");
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg
@@ -2115,6 +2519,23 @@ fn app_fixtures_match_the_runner() {
     );
     assert_eq!(result_of(&v, "skill:claude-code:notes"), "conflict");
     assert_eq!(result_of(&v, "skill:claude-code:pdf-tools"), "managed");
+    // The sheet that asks which copy to keep also shows how the copies differ.
+    let v = rec.capture(
+        &home,
+        "local-compare.json",
+        &["local", "compare", "skill:claude-code:notes", "--json"],
+        0,
+    );
+    assert_eq!(v["command"], "local_compare");
+    assert_eq!(v["result"], "compared");
+    assert_eq!(v["against"][0]["id"], "skill:shared:notes");
+    let v = rec.capture(
+        &home,
+        "local-compare-refused.json",
+        &["local", "compare", "skill:shared:pdf-tools", "--json"],
+        2,
+    );
+    assert_eq!(v["result"], "refused");
     let v = rec.capture(
         &home,
         "local-manage-keep.json",
@@ -2298,6 +2719,10 @@ fn app_fixtures_match_the_runner() {
 
     teams_scenario(&mut rec, &tmp_path);
     duplicate_scenario(&mut rec, &tmp_path);
+    stray_scenario(&mut rec, &tmp_path);
+    if system_agent.is_none() {
+        archive_scenario(&mut rec, &tmp_path);
+    }
 
     // Claude Code's settings file cannot be read.
     let broken = new_home(&tmp_path, "broken");

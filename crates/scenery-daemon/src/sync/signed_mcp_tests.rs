@@ -454,7 +454,9 @@ fn snapshot_reinstalls_a_server_the_backend_still_holds_as_pending_approval() {
         gateway_server_id: None,
         gateway_url: None,
         state: "pending_approval".into(),
+        source: None,
         signed: None,
+        desired_at: None,
     };
     let events = build_derived_mcp_events_blocking_for_test(vec![record], &state, &reg);
     assert!(

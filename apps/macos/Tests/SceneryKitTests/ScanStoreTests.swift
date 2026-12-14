@@ -83,8 +83,7 @@ struct ScanStoreTests {
         let scans = ScanStore(folder: folder)
         let state = AppStateStore(folder: folder)
         _ = try scans.save(try snapshot())
-        var s = AppState()
-        s.acceptedFailing = ["skill:shared:fetcher": "abc"]
+        let s = AppState()
         try state.save(s)
         #expect(state.load() == s)
         try scans.delete()
@@ -101,7 +100,7 @@ struct ScanStoreTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let state = AppStateStore(folder: folder)
-        #expect(state.load() == AppState(schema: 1, acceptedFailing: [:]))
+        #expect(state.load() == AppState(schema: 1))
         try state.save(AppState())
         try Data("not json".utf8).write(to: folder.url.appendingPathComponent("app-state.json"))
         #expect(state.load() == AppState())
@@ -116,7 +115,8 @@ struct ScanStoreTests {
         #expect(AppStateStore(folder: folder).load() == AppState())
         try Data(#"{"schema":1,"questionAnswered":true,"acceptedFailing":{"a":"b"}}"#.utf8)
             .write(to: folder.url.appendingPathComponent("app-state.json"))
-        #expect(AppStateStore(folder: folder).load().acceptedFailing == ["a": "b"])
+        // The old accepted-failing list is ignored (the app no longer turns failing tools off).
+        #expect(AppStateStore(folder: folder).load() == AppState())
     }
 
     @Test func standard_folder_is_under_application_support() {

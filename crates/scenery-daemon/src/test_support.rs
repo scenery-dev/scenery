@@ -127,6 +127,7 @@ pub(crate) fn prepare_event(
             gateway_server_id,
             gateway_url,
             signed: None,
+            source,
         } => {
             let signed = sign_mcp(
                 registry_url,
@@ -151,6 +152,7 @@ pub(crate) fn prepare_event(
                 gateway_server_id,
                 gateway_url,
                 signed: Some(signed),
+                source,
             }
         }
         crate::sync::SyncEvent::Unrevoke {

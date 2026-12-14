@@ -226,21 +226,27 @@ extension AppModel {
         }
     }
 
-    // MARK: Settings from Status
+    // MARK: Restore original setup, in Settings
 
-    /// With a saved scan: Results with Settings selected; without: the standalone Settings page.
-    public func openSettingsFromStatus() {
-        guard route == .status else { return }
-        if saved != nil {
-            route = .results
-            selectSidebar(.settings)
-        } else {
-            route = .settings
+    /// Which Restore original setup the Settings window offers: the free-mode restore (`local restore`), the
+    /// full one for a runner on this Mac (`scenery uninstall --yes`, formerly on Status), a note when IT
+    /// manages Scenery here, or nothing.
+    public var settingsRestore: SettingsRestore {
+        if restoreOnStatusVisible && (status?.hasRunner == true || handedOver) { return .full }
+        if status?.hasRunner == true { return .managedByIT }
+        return restoreAvailable ? .free : .none
+    }
+
+    /// Settings' "Restore original setup…": asks first, in the Settings window. The result (the restore report,
+    /// or what the runner printed) shows in the main window, which comes to the front.
+    public func requestSettingsRestore() {
+        switch settingsRestore {
+        case .free: requestRestore()
+        case .full: requestStatusRestore()
+        case .managedByIT, .none: break
         }
     }
-
-    public func closeStandaloneSettings() {
-        guard route == .settings else { return }
-        route = .status
-    }
 }
+
+/// What Settings offers for putting the original setup back.
+public enum SettingsRestore: Equatable { case free, full, managedByIT, none }

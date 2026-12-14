@@ -13,9 +13,14 @@ struct SyncStateTests {
     @Test func teams_inventory_decodes_sync_per_item() throws {
         let inv = try Fixtures.inventory("inventory-teams.json")
         #expect(inv.syncUnavailable == false)
-        let synced = try #require(inv.items.first { $0.sync?.state == .synced })
-        #expect(synced.sync?.own == true)
+        let synced = try #require(inv.items.first { $0.id == "skill:shared:mine" })
+        #expect(synced.sync?.state == .synced && synced.sync?.own == true)
         #expect(synced.sync?.skillId == "sk-mine")
+        // A catalog skill and an MCP server IT enabled for this device are synced, not the user's own.
+        let catalog = try #require(inv.items.first { $0.id == "skill:shared:catalog" })
+        #expect(catalog.sync?.state == .synced && catalog.sync?.own == false)
+        let mcp = try #require(inv.items.first { $0.id == "mcp:shared:linear" })
+        #expect(mcp.kind == .mcp && mcp.client == "shared" && !mcp.protected && mcp.sync?.state == .synced)
         let held = try #require(inv.items.first { $0.sync?.state == .held })
         #expect(held.sync?.reason == "slug_collision")
         #expect(held.sync?.own == false)
@@ -76,10 +81,12 @@ struct SyncStateTests {
         #expect(r.signIn == .ok)
         #expect(r.lastSync == nil)
         #expect(r.skipped == nil)
-        #expect(r.items.count == 3)
-        #expect(r.items[0].id == "skill:claude-code:notes")
-        #expect(r.items[0].state == .held && r.items[0].reason == "slug_collision")
-        #expect(r.items[2].state == .turnedOff && r.items[2].reason == nil)
+        // The runner's contract may add items (a blocked MCP server); these three are always there.
+        let notes = try #require(r.items.first { $0.id == "skill:claude-code:notes" })
+        #expect(notes.state == .held && notes.reason == "slug_collision")
+        let parked = try #require(r.items.first { $0.id == "skill:shared:parked" })
+        #expect(parked.state == .turnedOff && parked.reason == nil)
+        #expect(r.items.allSatisfy { $0.state != .unknown && $0.kind != .unknown })
     }
 
     @Test func choose_fixtures_decode_with_kept_and_set_aside() throws {

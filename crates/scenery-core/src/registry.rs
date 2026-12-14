@@ -1736,8 +1736,8 @@ impl RegistryClient {
     }
 
     /// `PATCH /api/installations/{id}` `state: deactivated` (user bearer), so the
-    /// backend stops listing the install as desired. A 404 means it is already
-    /// gone, which is fine.
+    /// backend stops listing the install as desired. A 404, 422 or 403 means
+    /// there is nothing left to tell ([`nothing_left_to_tell`]).
     pub fn deactivate_installation(&self, installation_id: &str) -> Result<()> {
         let token = self
             .get_auth_token()
@@ -1754,11 +1754,70 @@ impl RegistryClient {
             .json(&serde_json::json!({ "state": "deactivated" }))
             .send_tracked()
             .with_context(|| format!("failed to reach registry at {url}"))?;
-        let status = resp.status();
-        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+        if nothing_left_to_tell(resp.status()) {
             return Ok(());
         }
-        anyhow::bail!("deactivate installation failed (HTTP {status})")
+        anyhow::bail!("deactivate installation failed (HTTP {})", resp.status())
+    }
+
+    /// Tell the registry this device no longer has MCP installation
+    /// `installation_id` (`PATCH /api/mcp-installations/{id}`, `deactivated`,
+    /// the state the daemon reports after an IT deactivation). A 404 (the row
+    /// is gone), a 422 (the row is already in the terminal `removed` state)
+    /// and a 403 all mean there is nothing left to tell.
+    pub fn deactivate_mcp_installation(&self, installation_id: &str) -> Result<()> {
+        let token = self
+            .get_auth_token()
+            .ok_or_else(|| anyhow::anyhow!("not authenticated; cannot tell the registry"))?;
+        let url = format!(
+            "{}/api/mcp-installations/{}",
+            self.base_url.trim_end_matches('/'),
+            installation_id
+        );
+        let resp = self
+            .http
+            .patch(&url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "state": "deactivated" }))
+            .send_tracked()
+            .with_context(|| format!("failed to reach registry at {url}"))?;
+        if nothing_left_to_tell(resp.status()) {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "deactivate MCP installation failed (HTTP {})",
+            resp.status()
+        )
+    }
+
+    /// Tell the registry this device no longer has plugin installation
+    /// `installation_id` (`PATCH /api/plugin-installations/{id}/state`,
+    /// `deactivated`). The backend deactivates the plugin's child skill and
+    /// MCP rows of this device with it. A 404, 422 or 403 means there is
+    /// nothing left to tell ([`nothing_left_to_tell`]).
+    pub fn deactivate_plugin_installation(&self, installation_id: &str) -> Result<()> {
+        let token = self
+            .get_auth_token()
+            .ok_or_else(|| anyhow::anyhow!("not authenticated; cannot tell the registry"))?;
+        let url = format!(
+            "{}/api/plugin-installations/{}/state",
+            self.base_url.trim_end_matches('/'),
+            installation_id
+        );
+        let resp = self
+            .http
+            .patch(&url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "state": "deactivated" }))
+            .send_tracked()
+            .with_context(|| format!("failed to reach registry at {url}"))?;
+        if nothing_left_to_tell(resp.status()) {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "deactivate plugin installation failed (HTTP {})",
+            resp.status()
+        )
     }
 
     /// Fetch aggregated pre-install governance data for a skill.
@@ -2448,6 +2507,16 @@ fn parse_compile_errors(body: &str) -> String {
         lines.push(format!("  {path}: {msg}"));
     }
     lines.join("\n")
+}
+
+/// The answer to a `deactivated` PATCH after which retrying cannot help: 2xx,
+/// 404 (the row is gone), 422 (the row is in the terminal `removed` state,
+/// e.g. after a re-pair) or 403 (the row is not this account's any more).
+fn nothing_left_to_tell(status: reqwest::StatusCode) -> bool {
+    status.is_success()
+        || status == reqwest::StatusCode::NOT_FOUND
+        || status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        || status == reqwest::StatusCode::FORBIDDEN
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

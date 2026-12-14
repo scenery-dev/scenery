@@ -28,15 +28,14 @@ struct ScnDialogTitle: View {
     }
 }
 
-/// Micro uppercase label above a form field.
+/// A sentence-case label above a form field or a group in a sheet, in the detail page's section style.
 struct ScnFieldLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text.uppercased())
-            .font(Theme.Font.micro)
-            .kerning(Theme.Metric.microTracking)
-            .foregroundColor(Theme.textMuted)
+        Text(text)
+            .font(Theme.Font.small.weight(.semibold))
+            .foregroundColor(Theme.text)
             .accessibilityHidden(true)
     }
 }

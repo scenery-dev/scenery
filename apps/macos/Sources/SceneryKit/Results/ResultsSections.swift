@@ -22,22 +22,116 @@ public enum ResultsSections {
     public static func rows(_ inventory: Inventory, managementAllowed: Bool, actionsAllowed: Bool = true,
                             unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:],
                             teamsMode: Bool = false) -> [RowPresentation] {
-        groups(inventory.items).map { group in
-            RowPresenter.merge(group.map {
+        let mixed = teamsMode ? [] : mixedCopyKeys(inventory.items, managementAllowed: managementAllowed,
+                                                   unmanageable: unmanageable)
+        return groups(inventory.items).map { group in
+            let row = RowPresenter.merge(group.map {
                 RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                                   unmanageable: unmanageable.contains($0.id), market: market,
                                   teamsMode: teamsMode, syncUnavailable: inventory.syncUnavailable)
             })
+            return mixed.contains(toolKey(group[0])) ? markingCopyDiffers(row) : row
         }
     }
 
-    /// The same, for what the app lists (protected items left out) under one sidebar category.
+    /// A row whose tool has a managed copy and a different unmanaged one: warning mark, with the reason as its tooltip.
+    static func markingCopyDiffers(_ row: RowPresentation) -> RowPresentation {
+        guard !row.mark.isAlert else { return row }
+        var out = row
+        out.mark = .warning
+        out.markHelp = RowMark.help(.warning, reason: Copy.text(.actionWhyCopyDiffers))
+        return out
+    }
+
+    /// Free mode: the skills with at least one managed copy and at least one unmanaged copy whose content differs
+    /// (or is unknown). An unmanaged copy with the same content hash as a managed one is no problem.
+    static func mixedCopyKeys(_ items: [InventoryItem], managementAllowed: Bool,
+                              unmanageable: Set<String>) -> Set<String> {
+        var keys = Set<String>()
+        for (key, group) in Dictionary(grouping: items.filter { $0.kind == .skill && !$0.protected }, by: toolKey) {
+            let managed = group.filter { $0.state == .managed }
+            guard !managed.isEmpty else { continue }
+            if !differingCopies(group, managed: managed, managementAllowed: managementAllowed,
+                                unmanageable: unmanageable).isEmpty { keys.insert(key) }
+        }
+        return keys
+    }
+
+    /// The not-added copies of a skill that has managed copies and differ from every one of them.
+    static func differingCopies(_ group: [InventoryItem], managed: [InventoryItem], managementAllowed: Bool,
+                                unmanageable: Set<String>) -> [InventoryItem] {
+        let hashes = Set(managed.compactMap(\.contentHash))
+        return group.filter {
+            isNotAddedYet($0, managementAllowed: managementAllowed, unmanageable: unmanageable)
+                && !($0.contentHash.map(hashes.contains) ?? false)
+        }
+    }
+
+    /// The same, for what the app lists under one kind category (`listed`: protected, blocked, not-added and
+    /// switched-off items left out). Action needed has its own rows (`ActionNeeded.rows`).
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
                             market: [String: PluginMarketState] = [:], teamsMode: Bool = false,
                             attention: [SyncAttentionItem] = []) -> [RowPresentation] {
-        rows(filtered(visible(inventory), by: category, attention: attention), managementAllowed: managementAllowed,
-             actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market, teamsMode: teamsMode)
+        let source = category == .needsYou
+            ? visible(inventory)
+            : listed(inventory, teamsMode: teamsMode, managementAllowed: managementAllowed, unmanageable: unmanageable)
+        let out = rows(filtered(source, by: category, attention: attention), managementAllowed: managementAllowed,
+                       actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market, teamsMode: teamsMode)
+        guard !teamsMode, category != .needsYou else { return out }
+        // The unmanaged copy is left out of the list, but its managed twin still shows that the copies differ.
+        let mixed = mixedCopyKeys(visible(inventory).items, managementAllowed: managementAllowed,
+                                  unmanageable: unmanageable)
+        guard !mixed.isEmpty else { return out }
+        let byID = Dictionary(inventory.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return out.map { row in
+            row.ids.first.flatMap { byID[$0] }.map { mixed.contains(toolKey($0)) } == true ? markingCopyDiffers(row) : row
+        }
+    }
+
+    /// What All tools (and the kind rows) list: every tool there is on. Left out besides the protected items:
+    /// - Teams mode: a tool IT blocked (it is only in Action needed);
+    /// - free mode: a skill Scenery has not added yet (its copies differ, or it was found since the last Refresh;
+    ///   it waits in Action needed), unless the runner cannot manage its folder (then it is listed, without Remove);
+    /// - a tool turned off earlier (it waits in Action needed, where its page offers Turn on and Remove);
+    /// - a plugin switched off in the client's own settings (a Scenery-installed one waits in Action needed with a
+    ///   warning; any other is the user's choice and shows again when on).
+    public static func listed(_ inventory: Inventory, teamsMode: Bool, managementAllowed: Bool,
+                              unmanageable: Set<String> = []) -> Inventory {
+        let v = visible(inventory)
+        return Inventory(schema: v.schema, runnerVersion: v.runnerVersion, scannedAt: v.scannedAt,
+                         items: v.items.filter { !isHidden($0, teamsMode: teamsMode, syncKnown: !v.syncUnavailable,
+                                                           managementAllowed: managementAllowed,
+                                                           unmanageable: unmanageable) },
+                         syncUnavailable: v.syncUnavailable)
+    }
+
+    static func isHidden(_ item: InventoryItem, teamsMode: Bool, syncKnown: Bool, managementAllowed: Bool,
+                         unmanageable: Set<String>) -> Bool {
+        if isTurnedOff(item) || item.kind == .plugin && item.enabled == false && item.state != .disabled { return true }
+        if teamsMode { return syncKnown && item.sync?.state == .blocked }
+        return isNotAddedYet(item, managementAllowed: managementAllowed, unmanageable: unmanageable)
+    }
+
+    /// Turned off earlier, by Scenery's runner (the app never turns anything off).
+    static func isTurnedOff(_ item: InventoryItem) -> Bool {
+        item.state == .disabled || item.sync?.state == .turnedOff
+    }
+
+    /// A plugin Scenery installed (`client == "shared"`) that is switched off in Claude Code: it is in Action needed.
+    static func isSwitchedOffSceneryPlugin(_ item: InventoryItem) -> Bool {
+        item.kind == .plugin && item.client == "shared" && item.enabled == false && item.state != .disabled
+    }
+
+    /// A plugin Scenery did not install, switched off in its client: the user's choice, listed nowhere while it is off.
+    static func isSwitchedOffByUser(_ item: InventoryItem) -> Bool {
+        item.kind == .plugin && item.client != "shared" && item.enabled == false && item.state != .disabled
+    }
+
+    /// Free mode: a skill Scenery could add and has not (Action needed offers Add to Scenery or Choose a copy).
+    static func isNotAddedYet(_ item: InventoryItem, managementAllowed: Bool, unmanageable: Set<String>) -> Bool {
+        managementAllowed && item.kind == .skill && item.state == .unmanaged && !item.protected
+            && !unmanageable.contains(item.id)
     }
 
     /// The items grouped into tools, each group sorted by id, the groups in row order.
@@ -86,7 +180,10 @@ public enum ResultsSections {
     }
 
     /// The counts line's numbers for what the table lists.
-    public static func displayCounts(_ inventory: Inventory) -> Counts { counts(visible(inventory)) }
+    public static func displayCounts(_ inventory: Inventory, teamsMode: Bool = false, managementAllowed: Bool = false,
+                                     unmanageable: Set<String> = []) -> Counts {
+        counts(listed(inventory, teamsMode: teamsMode, managementAllowed: managementAllowed, unmanageable: unmanageable))
+    }
 
     public static func clientTitle(_ client: String) -> String {
         if client == "shared" { return Copy.text(.clientShared) }

@@ -34,7 +34,7 @@ struct ReviewFixTests {
     // 1
     @Test func a_failing_copy_the_runner_cannot_manage_does_not_re_disable_an_enabled_tool() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:a": "h1"]))
+        try AppStateStore(folder: folder).save(AppState())
         let runner = ScriptedRunner([twoCopies()], manage: unsupported("skill:codex:a"))
         let m = model(runner, folder)
         await m.start()
@@ -44,31 +44,16 @@ struct ReviewFixTests {
         #expect(!runner.calls.contains(where: isDisable))
     }
 
-    @Test func a_copy_that_does_not_fail_is_never_turned_off() async throws {
+    @Test func a_failing_copy_is_never_turned_off() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let both = inv([makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed, hash: "h1"),
                         makeItem(id: "skill:claude-code:a", client: "claude-code", name: "a", state: .managed,
                                  status: .findings, worst: .critical, findings: bad, hash: "h2")])
-        let runner = ScriptedRunner([both, both], disable: ScriptedRunner.report("disable", [
-            ScriptedRunner.result("skill:claude-code:a", .disabled)]))
+        let runner = ScriptedRunner([both, both])
         let m = model(runner, folder)
         await m.start()
         await m.adoptAll()
-        #expect(runner.calls.contains(.disable(["skill:claude-code:a"])))
-    }
-
-    @Test func confirming_enable_remembers_every_copy_of_the_tool() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let off = twoCopies(shared: .disabled)
-        let runner = ScriptedRunner([off, twoCopies(), twoCopies()], enable: ScriptedRunner.report("enable", [
-            ScriptedRunner.result("skill:shared:a", .enabled)]))
-        let m = model(runner, folder)
-        await m.start()
-        await m.scan()
-        await m.perform(.turnOn, on: ["skill:codex:a", "skill:shared:a"])
-        await m.confirmEnableFailing()
-        #expect(AppStateStore(folder: folder).load().acceptedFailing
-                == ["skill:shared:a": "h1", "skill:codex:a": "h1"])
+        #expect(!runner.calls.contains(where: isDisable))
     }
 
     // 2
@@ -82,14 +67,12 @@ struct ReviewFixTests {
         await m.start()
         await m.scan()
         m.showDetail("skill:shared:a")
-        #expect(m.detail?.stateControl == .manage)
         await m.adoptAll()
         #expect(runner.calls.filter(isManage).count == 1)
         await m.adoptAll()
         #expect(runner.calls.filter(isManage).count == 1)
         #expect(m.lastSummary == nil)  // no repeated "can't change this item" notice
         let detail = try #require(m.detail)
-        #expect(detail.stateControl == .remove)
         #expect(detail.actions.contains(.remove) && !detail.actions.contains(.manage))
         let codex = try #require(detail.installedIn.first { $0.id == "skill:codex:a" })
         #expect(codex.note == Copy.text(.detailNotManagedClient))
@@ -105,16 +88,17 @@ struct ReviewFixTests {
         let m = model(runner, folder)
         await m.start()
         await m.scan()
-        m.toggleSelection("skill:claude-code:a")
-        #expect(m.bulkActions.map(\.kind).contains(.enable))
-        #expect(m.bulkActions.map(\.kind).contains(.manage))
+        // The unmanaged copy keeps the tool out of All tools; Action needed offers Add to Scenery, and the
+        // page offers both Add to Scenery and Turn on.
+        #expect(m.actionNeededRows.first?.button == .addToScenery)
+        m.showDetail("skill:shared:a")
+        #expect(m.detail?.actions.contains(.turnOn) == true && m.detail?.actions.contains(.manage) == true)
         // With only an unmanageable second copy the row reads Enable.
         let runner2 = ScriptedRunner([twoCopies(shared: .disabled, codexFails: false)], manage: unsupported("skill:codex:a"))
         let m2 = model(runner2, folder)
         await m2.start()
         await m2.adoptAll()
         m2.showDetail("skill:shared:a")
-        #expect(m2.detail?.stateControl == .enable)
     }
 
     // 3

@@ -99,29 +99,34 @@ struct AdoptionTests {
             ScriptedRunner.result("skill:claude-code:b", .managed, managedMessage("b"))])
     }
 
-    private func off(_ id: String) -> LocalCommandResult {
-        ScriptedRunner.report("disable", [ScriptedRunner.result(id, .disabled, "Turned off.")])
-    }
-
-    @Test func get_started_scans_manages_turns_off_and_rescans_in_order() async throws {
+    @Test func get_started_scans_manages_and_rescans_and_turns_nothing_off() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([fresh(), adopted(), adopted(aState: .disabled)],
-                                    manage: manageAB(), disable: off("skill:shared:a"))
+        let runner = ScriptedRunner([fresh(), adopted()], manage: manageAB())
         let m = model(runner, folder)
         await m.start()
         #expect(runner.calls.isEmpty)
         await m.adoptAll()
         let file = ScanStore(folder: folder).fileURL
         #expect(runner.calls == [.inventory, .manage(file, .ids(["skill:claude-code:a", "skill:claude-code:b"]), []),
-                                 .inventory, .disable(["skill:shared:a"]), .inventory])
+                                 .inventory])
         #expect(m.route == .results)
         #expect(m.progress == nil && !m.isBusy && m.error == nil)
         let report = try #require(m.adoptionReportToShow)
         #expect(report.adopted.map(\.name) == ["a", "b"])
-        #expect(report.turnedOff.map(\.name) == ["a"])
+        // The failing tool stays on; the report names it as having findings (the line opens Action needed).
+        #expect(report.withFindings.map(\.name) == ["a"])
         #expect(report.needsChoice.isEmpty)
         #expect(report.backupFolder == backup)
-        #expect(m.saved?.snapshot.inventory.items.first { $0.id == "skill:shared:a" }?.state == .disabled)
+        #expect(m.saved?.snapshot.inventory.items.first { $0.id == "skill:shared:a" }?.state == .managed)
+        #expect(m.adoptionNotice == "Scenery now manages 2 skills. The originals are backed up. 1 has findings.")
+        // Action needed lists it with its finding; All tools lists it too, on, with the critical mark.
+        let needed = m.actionNeededRows
+        #expect(needed.map(\.name) == ["a"] && needed.first?.mark == .critical && needed.first?.button == .details)
+        #expect(needed.first?.reason == "Failed the check: runs a dangerous command.")
+        let saved = try #require(m.saved)
+        let a = ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true)
+            .first { $0.name == "a" }
+        #expect(a?.mark == .critical && a?.removable == true)
     }
 
     @Test func nothing_to_do_is_only_a_scan() async throws {
@@ -139,16 +144,15 @@ struct AdoptionTests {
         #expect(runner.calls == [.inventory, .inventory])
     }
 
-    @Test func a_failing_managed_tool_is_turned_off_without_a_manage_run() async throws {
+    @Test func a_failing_managed_tool_is_not_turned_off_by_refresh() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([adopted(), adopted(aState: .disabled)], disable: off("skill:shared:a"))
+        let runner = ScriptedRunner([adopted()])
         let m = model(runner, folder)
         await m.start()
         await m.adoptAll()
-        #expect(runner.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
-        let report = try #require(m.adoptionReportToShow)
-        #expect(report.adopted.isEmpty && report.turnedOff.map(\.name) == ["a"])
-        #expect(report.backupFolder == nil)
+        #expect(runner.calls == [.inventory])
+        #expect(m.adoptionReport == nil)
+        #expect(m.needsYouCount == 1 && m.actionNeededRows.first?.name == "a")
     }
 
     @Test func differing_copies_show_no_sheet_and_are_counted() async throws {
@@ -176,165 +180,73 @@ struct AdoptionTests {
         #expect(m.pendingConflict?.candidates == c)
         // The notice and Settings name the tool, and the name opens its page from anywhere.
         #expect(m.adoptionAttention?.needsChoice.map(\.name) == ["n"])
-        #expect(m.setupAttention?.needsChoice.map(\.name) == ["n"] && m.setupAttention?.turnedOff.isEmpty == true)
-        m.selectSidebar(.settings)
+        #expect(m.setupAttention?.needsChoice.map(\.name) == ["n"] && m.setupAttention?.withFindings.isEmpty == true)
+        // It is not in All tools; Action needed has it, with Choose a copy (the copies differ).
+        let saved = try #require(m.saved)
+        #expect(ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true).isEmpty)
+        #expect(m.actionNeededRows.map(\.name) == ["n"] && m.actionNeededRows.first?.button == .chooseCopy)
+        #expect(m.actionNeededRows.first?.reason == "Found on this Mac, not added yet.")
+        m.selectSidebar(.category(.archive))
         m.reviewTool(try #require(m.setupAttention?.needsChoice.first?.id))
-        #expect(!m.settingsShowing && m.detail != nil)
+        #expect(m.detail != nil)
     }
 
-    @Test func an_accepted_failing_tool_stays_on_until_its_content_changes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:a": "h1"]))
-        let same = ScriptedRunner([adopted()])
-        let m = model(same, folder)
-        await m.start()
-        await m.adoptAll()
-        #expect(same.calls == [.inventory])  // accepted: nothing to turn off
-        // The content changed: it is turned off again.
-        let changed = inv([makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed,
-                                    status: .findings, worst: .critical, findings: bad, hash: "h9")])
-        let again = ScriptedRunner([changed, changed], disable: off("skill:shared:a"))
-        let m2 = model(again, folder)
-        await m2.start()
-        await m2.adoptAll()
-        #expect(again.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
-    }
-
-    /// A managed skill with findings that came from a repository.
-    private func fromRepo(hash: String, acceptedFindings: Bool?, acceptedHash: String?) -> Inventory {
-        let base = makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed,
-                            status: .findings, worst: .critical, findings: bad, hash: hash)
-        let item = InventoryItem(
-            id: base.id, kind: base.kind, client: base.client, name: base.name, path: base.path,
-            contentHash: base.contentHash, state: base.state, enabled: nil, marketplace: nil,
-            protected: false, paidOnly: false, check: base.check,
-            source: InventorySource(origin: "local_market", repo: "o/r", commit: "c", itemId: "market:o/r:skill:a",
-                                    acceptedFindings: acceptedFindings, acceptedContentHash: acceptedHash))
-        return inv([item])
-    }
-
-    @Test func a_repo_skill_installed_with_accepted_findings_is_not_turned_off_by_refresh() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let accepted = ScriptedRunner([fromRepo(hash: "h1", acceptedFindings: true, acceptedHash: "h1")])
-        let m = model(accepted, folder)
-        await m.start()
-        await m.adoptAll()
-        #expect(accepted.calls == [.inventory])  // accepted on the command line: nothing to turn off
-        // Not accepted: turned off as any failing tool.
-        let plain = ScriptedRunner([fromRepo(hash: "h1", acceptedFindings: false, acceptedHash: nil),
-                                    fromRepo(hash: "h1", acceptedFindings: false, acceptedHash: nil)],
-                                   disable: off("skill:shared:a"))
-        let m2 = model(plain, folder)
-        await m2.start()
-        await m2.adoptAll()
-        #expect(plain.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
-        // The acceptance was for other content: turned off.
-        let stale = ScriptedRunner([fromRepo(hash: "h2", acceptedFindings: true, acceptedHash: "h1"),
-                                    fromRepo(hash: "h2", acceptedFindings: true, acceptedHash: "h1")],
-                                   disable: off("skill:shared:a"))
-        let m3 = model(stale, folder)
-        await m3.start()
-        await m3.adoptAll()
-        #expect(stale.calls == [.inventory, .disable(["skill:shared:a"]), .inventory])
-    }
-
-    @Test func failing_plugins_the_app_can_disable_are_turned_off() async throws {
+    @Test func failing_plugins_and_repo_skills_are_left_on() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let p = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p@m", enabled: true,
                          status: .findings, worst: .high, findings: bad, hash: "h")
-        let runner = ScriptedRunner([inv([p])], disable: ScriptedRunner.report("disable", [
-            ScriptedRunner.result("plugin:claude-code:p@m", .off, "Turned off in Claude Code.")]))
+        let repo = makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed,
+                            status: .findings, worst: .critical, findings: bad, hash: "h1")
+        let runner = ScriptedRunner([inv([p, repo])])
         let m = model(runner, folder)
         await m.start()
         await m.adoptAll()
-        #expect(runner.calls == [.inventory, .disable(["plugin:claude-code:p@m"]), .inventory])
-        #expect(m.adoptionReport?.turnedOff.map(\.name) == ["p@m"])
+        #expect(runner.calls == [.inventory])
+        #expect(Set(m.actionNeededRows.map(\.name)) == ["a", "p@m"])
     }
 
-    @Test func enabling_a_failing_tool_asks_first_and_remembers_the_answer() async throws {
+    @Test func a_tool_turned_off_earlier_is_in_action_needed_and_turns_on_without_asking() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let offInv = adopted(aState: .disabled)
-        let onInv = adopted()
-        let runner = ScriptedRunner([offInv, onInv, onInv], enable: ScriptedRunner.report("enable", [
+        let runner = ScriptedRunner([adopted(aState: .disabled), adopted()], enable: ScriptedRunner.report("enable", [
             ScriptedRunner.result("skill:shared:a", .enabled, "Turned on.")]))
         let m = model(runner, folder)
         await m.start()
         await m.scan()
-        await m.perform(.turnOn, on: ["skill:shared:a"])
-        #expect(runner.calls == [.inventory])  // nothing ran yet
-        #expect(m.confirmEnableFailing?.map(\.name) == ["a"])
-        #expect(m.enableFailingTexts(for: try #require(m.confirmEnableFailing)).title == "Enable a? It failed the basic check.")
-        #expect(!files(folder).contains("app-state.json"))
-        m.cancelEnableFailing()
-        #expect(runner.calls == [.inventory] && m.pendingEnableIDs == nil)
-        await m.perform(.turnOn, on: ["skill:shared:a"])
-        await m.confirmEnableFailing()
+        let row = try #require(m.actionNeededRows.first)
+        #expect(row.name == "a" && row.reason == "Turned off earlier." && row.button == .details)
+        #expect(row.mark == .critical)  // its critical finding is the worse alert
+        await m.performActionNeeded(row)
+        let detail = try #require(m.detail)
+        #expect(detail.actions.contains(.turnOn) && detail.actions.contains(.remove))
+        #expect(detail.stateWords == "Turned off earlier")
+        await m.perform(.turnOn, on: detail.ids)
+        #expect(m.presentations.current == nil)
         #expect(runner.calls == [.inventory, .enable(["skill:shared:a"]), .inventory])
-        #expect(AppStateStore(folder: folder).load().acceptedFailing == ["skill:shared:a": "h1"])
-        // A later Refresh leaves it on.
+        #expect(!files(folder).contains("app-state.json"))
+        // Refresh leaves it on.
         await m.adoptAll()
         #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
-    @Test func a_system_dismissed_confirm_forgets_the_pending_ids() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([adopted(aState: .disabled)])
-        let m = model(runner, folder)
-        await m.start()
-        await m.scan()
-        await m.perform(.turnOn, on: ["skill:shared:a"])
-        let id = try #require(m.presentations.current?.id)
-        m.presentations.didDismiss(id)
-        #expect(m.pendingEnableIDs == nil)
-    }
-
-    @Test func bulk_enable_of_a_failing_tool_asks_then_clears_the_ticks() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([adopted(aState: .disabled)], enable: ScriptedRunner.report("enable", [
-            ScriptedRunner.result("skill:shared:a", .enabled)]))
-        let m = model(runner, folder)
-        await m.start()
-        await m.scan()
-        m.toggleSelection("skill:shared:a")
-        await m.performBulk(.enable)
-        #expect(m.confirmEnableFailing != nil && m.selection == ["skill:shared:a"])
-        await m.confirmEnableFailing()
-        #expect(runner.calls.contains(.enable(["skill:shared:a"])))
-        #expect(m.selection.isEmpty)
-    }
-
-    @Test func enabling_a_clean_tool_does_not_ask() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let clean = inv([makeItem(id: "skill:shared:b", client: "shared", name: "b", state: .disabled)])
-        let runner = ScriptedRunner([clean], enable: ScriptedRunner.report("enable", [
-            ScriptedRunner.result("skill:shared:b", .enabled)]))
-        let m = model(runner, folder)
-        await m.start()
-        await m.scan()
-        await m.perform(.turnOn, on: ["skill:shared:b"])
-        #expect(m.presentations.current == nil)
-        #expect(runner.calls.contains(.enable(["skill:shared:b"])))
-        #expect(!files(folder).contains("app-state.json"))
-    }
-
     @Test func the_report_lists_what_is_still_true() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([fresh(), adopted(), adopted(aState: .disabled), adopted()],
-                                    manage: manageAB(), disable: off("skill:shared:a"))
+        let fixed = inv([makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed, hash: "h3"),
+                         makeItem(id: "skill:shared:b", client: "shared", name: "b", state: .managed, hash: "h2")])
+        let runner = ScriptedRunner([fresh(), adopted(), fixed], manage: manageAB())
         let m = model(runner, folder)
         await m.start()
         await m.adoptAll()
-        #expect(m.adoptionReportToShow?.turnedOff.map(\.name) == ["a"])
-        // A Refresh that finds it turned on again drops it from the card, and one that changes
+        #expect(m.adoptionReportToShow?.withFindings.map(\.name) == ["a"])
+        // A Refresh that finds it fixed drops it from the card, and one that changes
         // nothing keeps the last report.
         await m.scan()
-        #expect(m.adoptionReportToShow?.turnedOff.isEmpty == true)
+        #expect(m.adoptionReportToShow?.withFindings.isEmpty == true)
         #expect(m.adoptionReportToShow?.adopted.map(\.name) == ["a", "b"])
         m.dismissAdoptionReport()
         #expect(m.adoptionReportToShow == nil)
     }
 
-    @Test func a_manage_error_keeps_the_scan_and_stops_before_turning_anything_off() async throws {
+    @Test func a_manage_error_keeps_the_scan_and_turns_nothing_off() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let runner = ScriptedRunner([fresh()])
         runner.manageResult = .failure(.timedOut(command: "manage"))
@@ -349,8 +261,7 @@ struct AdoptionTests {
 
     @Test func the_progress_line_changes_per_step() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let runner = ScriptedRunner([fresh(), adopted(), adopted(aState: .disabled)],
-                                    manage: manageAB(), disable: off("skill:shared:a"))
+        let runner = ScriptedRunner([fresh(), adopted()], manage: manageAB())
         let m = model(runner, folder)
         await m.start()
         var seen: [String] = []
@@ -363,7 +274,6 @@ struct AdoptionTests {
         await task.value
         #expect(seen.first == "Scanning this Mac…")
         #expect(Copy.format(.progressManagingMany, 2) == "Taking over 2 skills…")
-        #expect(Copy.format(.progressTurningOffMany, 3) == "Turning off 3 tools that failed the check…")
     }
 
     // MARK: Launch, restore, paid presence
@@ -391,11 +301,12 @@ struct AdoptionTests {
         #expect(m.route == .welcome && runner.calls.isEmpty && files(folder).isEmpty)
     }
 
-    @Test func after_restore_nothing_runs_by_itself_and_choices_are_forgotten() async throws {
+    @Test func after_restore_nothing_runs_by_itself_and_the_old_state_file_is_gone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:a": "h1"]))
-        let runner = ScriptedRunner([fresh(), adopted(), adopted(aState: .disabled)],
-                                    manage: manageAB(), disable: off("skill:shared:a"))
+        // An app-state.json from an older app (it held the accepted failing tools) still decodes, and restore deletes it.
+        _ = try folder.write(Data(#"{"schema":1,"acceptedFailing":{"skill:shared:a":"h1"}}"#.utf8), to: "app-state.json")
+        #expect(AppStateStore(folder: folder).load() == AppState())
+        let runner = ScriptedRunner([fresh(), adopted()], manage: manageAB())
         let m = model(runner, folder)
         await m.start()
         await m.adoptAll()
@@ -407,10 +318,6 @@ struct AdoptionTests {
         #expect(m.route == .welcome && m.saved == nil && m.adoptionReport == nil)
         #expect(runner.calls.count == before + 1 && runner.calls.last == .restore)
         #expect(!files(folder).contains("app-state.json"))
-        // The next Get started adopts again, and the old acceptance is gone: a is turned off.
-        runner.inventories = [adopted()]
-        await m.adoptAll()
-        #expect(runner.calls.contains(.disable(["skill:shared:a"])))
     }
 
     @Test func under_a_full_runner_get_started_is_only_a_scan() async throws {
@@ -443,8 +350,7 @@ struct AdoptionTests {
     @Test func backup_folder_url_exists_only_when_the_folder_does() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let home = folder.url.deletingLastPathComponent().appendingPathComponent("home")
-        let runner = ScriptedRunner([fresh(), adopted(), adopted(aState: .disabled)],
-                                    manage: manageAB(), disable: off("skill:shared:a"))
+        let runner = ScriptedRunner([fresh(), adopted()], manage: manageAB())
         let m = model(runner, folder, home: home)
         await m.start()
         await m.adoptAll()

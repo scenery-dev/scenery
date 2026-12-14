@@ -418,26 +418,21 @@ pub(crate) fn compare(env: &ChooseEnv, id: &str) -> Compared {
             1,
         )
     };
-    let here_tree = match tree_of(&unmask(&here.path, &s.home)) {
-        Ok(t) => t,
+    let others_in: Vec<Other> = others
+        .iter()
+        .map(|o| Other {
+            id: o.id.clone(),
+            masked_path: mask_home(&s.home, &o.path),
+            dir: unmask(&o.path, &s.home),
+            published: !published.is_empty(),
+            own: (!published.is_empty()).then(|| o.sync.as_ref().is_some_and(|v| v.own)),
+        })
+        .collect();
+    let (against, truncated) = match compare_dirs(&s.home, &unmask(&here.path, &s.home), &others_in)
+    {
+        Ok(v) => v,
         Err(e) => return failed(e),
     };
-    let (mut budget, mut truncated) = (BUDGET, false);
-    let mut against = Vec::new();
-    for o in others {
-        let t = match tree_of(&unmask(&o.path, &s.home)) {
-            Ok(t) => t,
-            Err(e) => return failed(e),
-        };
-        let is_published = !published.is_empty();
-        against.push(Against {
-            id: o.id.clone(),
-            path: mask_home(&s.home, &o.path),
-            published: is_published,
-            own: is_published.then(|| o.sync.as_ref().is_some_and(|v| v.own)),
-            files: diff(&here_tree, &t, &s.home, &mut budget, &mut truncated),
-        });
-    }
     let message = if against
         .iter()
         .all(|a| a.files.iter().all(|f| f.status == "same"))
@@ -466,7 +461,42 @@ pub(crate) fn compare(env: &ChooseEnv, id: &str) -> Compared {
     }
 }
 
-fn render_text(c: &Compared) -> String {
+/// One other copy to compare a copy with.
+pub(crate) struct Other {
+    pub id: String,
+    /// `~`-masked, as printed.
+    pub masked_path: String,
+    /// The folder on disk.
+    pub dir: PathBuf,
+    pub published: bool,
+    pub own: Option<bool>,
+}
+
+/// Compare the folder `here` with each of `others` (the shared core of
+/// `sync compare` and `local compare`): read-only, one text budget for the
+/// whole report. Returns the per-copy diffs and whether any text was left out.
+pub(crate) fn compare_dirs(
+    home: &Path,
+    here: &Path,
+    others: &[Other],
+) -> Result<(Vec<Against>, bool)> {
+    let here_tree = tree_of(here)?;
+    let (mut budget, mut truncated) = (BUDGET, false);
+    let mut against = Vec::new();
+    for o in others {
+        let t = tree_of(&o.dir)?;
+        against.push(Against {
+            id: o.id.clone(),
+            path: o.masked_path.clone(),
+            published: o.published,
+            own: o.own,
+            files: diff(&here_tree, &t, home, &mut budget, &mut truncated),
+        });
+    }
+    Ok((against, truncated))
+}
+
+pub(crate) fn render_text(c: &Compared) -> String {
     let r = &c.report;
     let mut out = format!("{}\n", r.message);
     for a in &r.against {

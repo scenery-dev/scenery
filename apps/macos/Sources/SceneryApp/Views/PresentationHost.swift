@@ -7,6 +7,8 @@ import SwiftUI
 /// (onDisappear), so the coordinator shows the next one only after that.
 struct PresentationHost: ViewModifier {
     @ObservedObject var model: AppModel
+    /// The window this host draws sheets in: the main window, or the Settings window (`PresentationWindow`).
+    var window: PresentationWindow = .main
 
     private var presentations: PresentationCoordinator { model.presentations }
 
@@ -21,10 +23,10 @@ struct PresentationHost: ViewModifier {
 
     private var sheetBinding: Binding<PresentedItem?> {
         Binding(
-            get: { presentations.current },
+            get: { presentations.current.flatMap { $0.window == window ? $0 : nil } },
             set: { new in
                 // The system closed it: the coordinator waits for onDisappear.
-                if new == nil, let c = presentations.current {
+                if new == nil, let c = presentations.current, c.window == window {
                     presentations.dismiss(c.presentation.kind)
                 }
             })
@@ -32,12 +34,6 @@ struct PresentationHost: ViewModifier {
 
     @ViewBuilder private func sheet(_ p: Presentation) -> some View {
         switch p {
-        case .enableFailing(let rows):
-            let texts = model.enableFailingTexts(for: rows)
-            EnableFailingSheet(
-                rows: rows, title: texts.title, message: texts.body,
-                onConfirm: { Task { await model.confirmEnableFailing() } },
-                onCancel: { model.cancelEnableFailing() })
         case .upgrade(let reason):
             UpgradeSheet(reason: reason,
                          onRequestDemo: { model.requestDemoFromUpgrade() },
@@ -51,13 +47,15 @@ struct PresentationHost: ViewModifier {
             ConflictSheet(
                 group: group, inventory: model.saved?.snapshot.inventory,
                 onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
-                onCancel: { model.cancelConflicts() })
+                onCancel: { model.cancelConflicts() },
+                loadDiff: { await model.compareCopies(ids: group.candidates) })
         case .chooseCopy(let sheet):
             ChooseCopySheet(
                 presentation: sheet,
                 onKeep: { id in Task { await model.keepCopy(id) } },
                 onShow: { model.showCopyInFinder($0) },
-                onCancel: { model.cancelChooseCopy() })
+                onCancel: { model.cancelChooseCopy() },
+                loadDiff: { await model.compareCopies(ids: sheet.copies.map(\.id)) })
         case .compareCopy(let sheet):
             CompareSheet(
                 presentation: sheet,

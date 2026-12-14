@@ -22,6 +22,26 @@
   {
     "argv": [
       "local",
+      "compare",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-compare.json"
+  },
+  {
+    "argv": [
+      "local",
+      "compare",
+      "skill:shared:pdf-tools",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "local-compare-refused.json"
+  },
+  {
+    "argv": [
+      "local",
       "manage",
       "--from",
       "<inventory>",
@@ -708,6 +728,46 @@
   },
   {
     "argv": [
+      "local",
+      "remove",
+      "skill:shared:catalog",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-remove-teams-catalog.json"
+  },
+  {
+    "argv": [
+      "local",
+      "remove",
+      "mcp:shared:linear",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-remove-teams-mcp.json"
+  },
+  {
+    "argv": [
+      "local",
+      "remove",
+      "plugin:shared:toolkit@scenery",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-remove-teams-plugin.json"
+  },
+  {
+    "argv": [
+      "local",
+      "remove",
+      "mcp:shared:jira",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "local-remove-teams-blocked-refused.json"
+  },
+  {
+    "argv": [
       "sync",
       "compare",
       "skill:claude-code:notes",
@@ -758,6 +818,100 @@
     ],
     "exit": 0,
     "file": "sync-use.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-stray.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--id",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "local-manage-conflict-managed.json"
+  },
+  {
+    "argv": [
+      "local",
+      "compare",
+      "skill:claude-code:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-compare-managed.json"
+  },
+  {
+    "argv": [
+      "local",
+      "manage",
+      "--from",
+      "<inventory>",
+      "--id",
+      "skill:claude-code:notes",
+      "--id",
+      "skill:shared:notes",
+      "--keep",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-manage-keep-managed.json"
+  },
+  {
+    "argv": [
+      "inventory",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "inventory-stray-kept.json"
+  },
+  {
+    "argv": [
+      "local",
+      "archive",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-archive.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore-one",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 3,
+    "file": "local-restore-one-name-taken.json"
+  },
+  {
+    "argv": [
+      "local",
+      "restore-one",
+      "skill:shared:notes",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-restore-one.json"
+  },
+  {
+    "argv": [
+      "local",
+      "archive",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-archive-empty.json"
   },
   {
     "argv": [

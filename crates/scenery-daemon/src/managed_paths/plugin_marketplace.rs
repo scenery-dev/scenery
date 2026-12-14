@@ -500,6 +500,18 @@ pub fn recorded_plugin_slugs_in(plugins_dir: &Path) -> std::collections::HashSet
         .collect()
 }
 
+/// The registry skill ids Scenery bundled into plugin `slug` under
+/// `plugins_dir` (`~/.claude/plugins`), sorted. Read only.
+pub fn bundled_skills_in(plugins_dir: &Path, slug: &str) -> Vec<String> {
+    let mut ids: Vec<String> =
+        read_bundled_record(&plugins_dir.join("marketplaces").join(MARKETPLACE_NAME))
+            .remove(slug)
+            .map(|(_, skills)| skills.into_keys().collect())
+            .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
 /// Does the bundled-skills record have an entry for `slug`? A governed
 /// plugin without one was written by an older daemon, before the record
 /// existed; the snapshot reconcile reinstalls it once so its registry

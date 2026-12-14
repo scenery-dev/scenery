@@ -20,16 +20,15 @@ struct RowActionTests {
         try FakeRunnerClient(inventory: "inventory-managed.json", local: local)
     }
 
-    @Test func turn_off_plugin_calls_disable_and_a_managed_skill_is_not_turned_off() async throws {
+    @Test func a_plugin_claude_code_installed_is_neither_turned_on_nor_removed_while_it_is_on() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
+        let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        // A managed skill offers Remove, not Disable: nothing reaches the runner.
-        await m.perform(.turnOff, on: ["skill:shared:pdf-tools"])
+        for action in [RowAction.turnOn, .remove] {
+            await m.perform(action, on: ["plugin:claude-code:acme-toolkit@acme"])
+        }
         #expect(f.calls == [.inventory])
-        await m.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
-        #expect(f.calls.contains(.disable(["plugin:claude-code:acme-toolkit@acme"])))
     }
 
     @Test func turn_on_plugin_calls_enable() async throws {
@@ -54,12 +53,11 @@ struct RowActionTests {
         return InventorySnapshot(inventory: inv, raw: try Fixtures.data("inventory-disabled.json"))
     }
 
-    @Test func turn_off_and_remove_write_no_app_state() async throws {
+    @Test func remove_writes_no_app_state() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
+        let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        await m.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
         m.requestRemove(["skill:shared:fetcher"])
         await m.confirmPendingRemove()
         #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
@@ -81,11 +79,10 @@ struct RowActionTests {
         defer { cleanUp(folder) }
         let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        let one = m.confirmRemove(["skill:shared:fetcher"])
-        #expect(one == "Remove fetcher? It disappears from every AI client. A backup is kept, and Restore original setup brings it back.")
-        #expect(one.contains("A backup is kept"))
-        #expect(m.confirmRemove(["skill:shared:fetcher", "skill:shared:notes"])
-            .hasPrefix("Remove 2 items? "))
+        let one = (m.confirmRemoveTitle(["skill:shared:fetcher"]) + " " + m.confirmRemove(["skill:shared:fetcher"]))
+        #expect(one == "Remove fetcher? It disappears from every AI client. It goes to the Archive, where you can add it back.")
+        #expect((m.confirmRemoveTitle(["skill:shared:fetcher", "skill:shared:notes"]) + " " + m.confirmRemove(["skill:shared:fetcher", "skill:shared:notes"]))
+            == "Remove 2 tools? They disappear from every AI client. They go to the Archive, where you can add them back.")
         // Asking sends nothing.
         m.requestRemove(["skill:shared:fetcher"])
         #expect(m.pendingRemove == ["skill:shared:fetcher"])
@@ -106,30 +103,18 @@ struct RowActionTests {
         #expect(f.calls == [.inventory])
     }
 
-    @Test func bulk_turn_off_is_one_call_with_all_ids() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
-        let m = await scanned(f, folder)
-        let ids = ["skill:shared:fetcher", "skill:shared:notes", "plugin:claude-code:acme-toolkit@acme"]
-        await m.perform(.turnOff, on: ids)
-        // Only the plugin Claude Code installed can be turned off; the managed skills offer Remove.
-        #expect(f.calls.filter { if case .disable = $0 { return true } else { return false } }
-            == [.disable(["plugin:claude-code:acme-toolkit@acme"])])
-    }
-
     @Test func every_action_rescans() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
+        let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        await m.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
-        #expect(f.calls == [.inventory, .disable(["plugin:claude-code:acme-toolkit@acme"]), .inventory])
+        await m.perform(.remove, on: ["skill:shared:fetcher"])
+        #expect(f.calls == [.inventory, .remove(["skill:shared:fetcher"]), .inventory])
         // A thrown error also rescans.
-        f.localResult = .failure(.timedOut(command: "disable"))
-        await m.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
-        #expect(f.calls.suffix(2) == [.disable(["plugin:claude-code:acme-toolkit@acme"]), .inventory])
-        #expect(m.error == .timedOut(command: "disable"))
+        f.localResult = .failure(.timedOut(command: "remove"))
+        await m.perform(.remove, on: ["skill:shared:notes"])
+        #expect(f.calls.suffix(2) == [.remove(["skill:shared:notes"]), .inventory])
+        #expect(m.error == .timedOut(command: "remove"))
     }
 
     @Test func mcp_action_never_calls_runner() async throws {
@@ -143,7 +128,7 @@ struct RowActionTests {
         m.dismissUpgrade()
         viewReportsDismissed(m.presentations)
         #expect(m.upgradePrompt == nil)
-        for action in [RowAction.turnOff, .turnOn, .remove, .manage] {
+        for action in [RowAction.turnOn, .remove, .manage] {
             await m.perform(action, on: [mcp])
             #expect(m.upgradePrompt == .mcp(name: "github"))
             m.dismissUpgrade()
@@ -168,7 +153,7 @@ struct RowActionTests {
         let f = try fake(local: "local-disable.json")
         let m = await scanned(f, folder)
         let official = "plugin:claude-code:github@claude-plugins-official"
-        for action in [RowAction.turnOff, .turnOn, .remove, .manage, .shareWithTeam] {
+        for action in [RowAction.turnOn, .remove, .manage, .shareWithTeam] {
             await m.perform(action, on: [official])
         }
         #expect(f.calls == [.inventory])
@@ -178,12 +163,12 @@ struct RowActionTests {
     @Test func ineligible_ids_are_dropped_from_a_bulk_call() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
+        let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        await m.perform(.turnOff, on: [
+        await m.perform(.remove, on: [
             "plugin:claude-code:acme-toolkit@acme", "skill:shared:notes", "mcp:claude-code:github",
             "plugin:claude-code:github@claude-plugins-official", "skill:shared:gone"])
-        #expect(f.calls.contains(.disable(["plugin:claude-code:acme-toolkit@acme"])))
+        #expect(f.calls.contains(.remove(["skill:shared:notes"])))
     }
 
     @Test func scenerys_own_mcp_is_left_alone_without_an_upsell() throws {
@@ -196,12 +181,12 @@ struct RowActionTests {
         #expect(other.actions == [.teamsFeature])
     }
 
-    @Test func failed_toggle_shows_runner_message() async throws {
+    @Test func a_failed_action_shows_runner_message() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-disable-failed.json")
         let m = await scanned(f, folder)
-        await m.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
+        await m.perform(.remove, on: ["skill:shared:fetcher"])
         let lines = ActionSummarizer.lines(try #require(m.lastSummary))
         #expect(lines.contains { $0.contains("is not valid JSON") })
         #expect(f.calls.last == .inventory)
@@ -210,19 +195,19 @@ struct RowActionTests {
     @Test func second_action_while_busy_is_ignored() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
-        let slow = SlowDisable(f)
+        let f = try fake(local: "local-remove.json")
+        let slow = SlowRemove(f)
         let busy = model(slow, folder)
         await busy.start()
         await busy.scan()
-        let first = Task { await busy.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"]) }
+        let first = Task { await busy.perform(.remove, on: ["skill:shared:fetcher"]) }
         while !slow.started { await Task.yield() }
         #expect(busy.isBusy)
-        await busy.perform(.turnOff, on: ["plugin:claude-code:acme-toolkit@acme"])
+        await busy.perform(.remove, on: ["skill:shared:fetcher"])
         slow.resume()
         await first.value
-        #expect(f.calls.filter { if case .disable = $0 { return true } else { return false } }
-            == [.disable(["plugin:claude-code:acme-toolkit@acme"])])
+        #expect(f.calls.filter { if case .remove = $0 { return true } else { return false } }
+            == [.remove(["skill:shared:fetcher"])])
         #expect(!busy.isBusy)
     }
 
@@ -233,7 +218,7 @@ struct RowActionTests {
 }
 
 /// Holds `disable` until the test says so.
-final class SlowDisable: RunnerClient, @unchecked Sendable {
+final class SlowRemove: RunnerClient, @unchecked Sendable {
     private let inner: FakeRunnerClient
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
@@ -245,14 +230,14 @@ final class SlowDisable: RunnerClient, @unchecked Sendable {
     func manage(from f: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult {
         try await inner.manage(from: f, selection: selection, keep: keep)
     }
-    func disable(_ ids: [String]) async throws -> LocalCommandResult {
+    func disable(_ ids: [String]) async throws -> LocalCommandResult { try await inner.disable(ids) }
+    func enable(_ ids: [String]) async throws -> LocalCommandResult { try await inner.enable(ids) }
+    func remove(_ ids: [String]) async throws -> LocalCommandResult {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             lock.lock(); continuation = c; flag = true; lock.unlock()
         }
-        return try await inner.disable(ids)
+        return try await inner.remove(ids)
     }
-    func enable(_ ids: [String]) async throws -> LocalCommandResult { try await inner.enable(ids) }
-    func remove(_ ids: [String]) async throws -> LocalCommandResult { try await inner.remove(ids) }
     func restore() async throws -> LocalCommandResult { try await inner.restore() }
 }
 
@@ -297,20 +282,19 @@ struct TeamsRowActionTests {
 
     @Test func own_synced_skill_offers_remove_not_turn_off() {
         let r = row([skill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: true), state: .managed)])
-        #expect(r.actions.contains(.remove) && r.actions.contains(.openInPortal) && !r.actions.contains(.turnOff))
-        #expect(r.moreActions == [.details, .openInPortal, .remove])
+        #expect(r.actions.contains(.remove) && r.actions.contains(.openInPortal))
+        #expect(r.moreActions == [.details, .remove, .openInPortal])
     }
 
-    @Test func catalog_skill_offers_no_remove_or_turn_off() {
+    @Test func catalog_skill_offers_remove_and_no_turn_off() {
         let r = row([skill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: false), state: .managed)])
-        #expect(!r.actions.contains(.turnOff) && !r.actions.contains(.remove))
+        #expect(r.actions.contains(.remove) && !r.actions.contains(.turnOn))
         #expect(r.actions.contains(.openInPortal))
     }
 
     @Test func turned_off_skill_offers_turn_on_even_though_it_is_not_own() {
         let r = row([skill("a", sync: ItemSync(state: .turnedOff, own: false), state: .disabled)])
-        #expect(r.actions.contains(.turnOn) && !r.actions.contains(.turnOff))
-        #expect(r.stateControl == .enable)
+        #expect(r.actions.contains(.turnOn))
     }
 
     @Test func held_pair_offers_choose_a_copy() throws {
@@ -339,8 +323,7 @@ struct TeamsRowActionTests {
         let r = row([stray, mine])
         #expect(r.actions.filter { $0 == .removeDuplicate }.count == 1)
         #expect(!r.actions.contains(.chooseCopy))
-        #expect(r.stateControl == .removeDuplicate)
-        #expect(r.stateText == "Disabled")
+        #expect(r.stateText == "Off")
         // Two own synced copies with nothing held offer nothing to choose.
         #expect(!row([mine]).actions.contains(.chooseCopy))
         let rows = Dictionary(uniqueKeysWithValues: [stray, mine].map {
@@ -380,8 +363,7 @@ struct TeamsRowActionTests {
 
     @Test func free_mode_managed_skill_offers_remove_as_its_state_button() {
         let r = RowPresenter.make(makeItem(kind: .skill, name: "x", state: .managed), managementAllowed: true)
-        #expect(r.actions == [.remove, .shareWithTeam] && r.moreActions == [.details, .shareWithTeam])
-        #expect(r.stateControl == .remove)
+        #expect(r.actions == [.remove, .shareWithTeam] && r.moreActions == [.details, .remove, .shareWithTeam])
     }
 
     @Test func remove_runs_local_remove_and_rescans() async throws {
@@ -389,9 +371,7 @@ struct TeamsRowActionTests {
         let f = try FakeRunnerClient(inventory: "inventory-teams.json", local: "local-remove-teams.json")
         let m = try await teams(folder, runner: f)
         let before = f.calls.filter { $0 == .inventory }.count
-        // The mixed list: only the own synced copy is sent; the held copy is dropped. Turn off sends nothing.
-        await m.perform(.turnOff, on: ["skill:shared:mine"])
-        #expect(!f.calls.contains { if case .disable = $0 { return true } else { return false } })
+        // The mixed list: only the own synced copy is sent; the held copy is dropped.
         await m.perform(.remove, on: ["skill:shared:mine", "skill:shared:notes"])
         #expect(f.calls.contains(.remove(["skill:shared:mine"])))
         #expect(f.calls.filter { $0 == .inventory }.count == before + 1)
@@ -596,7 +576,7 @@ struct TeamsRowActionTests {
     }
 
     @Test func new_copy_keys() {
-        #expect(Copy.text(.chooseCopy) == "Choose a copy")
+        #expect(Copy.text(.chooseCopy) == "Choose a copy…")
         #expect(Copy.text(.openInPortal) == "Open in portal")
         #expect(Copy.text(.openPortal) == "Open the portal")
         #expect(Copy.text(.runnerSignInAgain) == "Sign in again")

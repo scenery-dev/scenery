@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Teams mode, a duplicate of a skill: this copy against the published copy (or the other copy of a plain pair),
 /// file by file, with a unified line diff of the selected file. Read-only; the bottom bar offers the same
-/// choices as the skill's page.
+/// choices as the skill's page (a sheet's buttons belong at its bottom, as in every Mac sheet).
 struct CompareSheet: View {
     let presentation: ComparePresentation
     let onUse: () -> Void
@@ -75,10 +75,10 @@ struct CompareSheet: View {
 
     private func pathBlock(_ label: String, _ path: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label.uppercased())
-                .font(Theme.Font.micro)
-                .kerning(Theme.Metric.microTracking)
-                .foregroundColor(Theme.textMuted)
+            Text(label)
+                .font(Theme.Font.small.weight(.semibold))
+                .foregroundColor(Theme.text)
+                .accessibilityAddTraits(.isHeader)
             Text(path)
                 .font(Theme.Font.mono)
                 .foregroundColor(Theme.text)
@@ -94,10 +94,10 @@ struct CompareSheet: View {
 
     private var fileList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(Copy.text(.compareFiles).uppercased())
-                .font(Theme.Font.micro)
-                .kerning(Theme.Metric.microTracking)
-                .foregroundColor(Theme.textMuted)
+            Text(Copy.text(.compareFiles))
+                .font(Theme.Font.small.weight(.semibold))
+                .foregroundColor(Theme.text)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 10).padding(.vertical, 8)
             ScnRowDivider()
             ScrollView {
@@ -179,44 +179,14 @@ struct CompareSheet: View {
     @ViewBuilder private var diffPane: some View {
         Group {
             if let file = selectedFile {
-                switch file.content {
-                case .diff(let hunks): DiffView(hunks: hunks)
-                case .notText(let here, let other): message(Copy.text(.compareNotText), sides(here, other))
-                case .withheld(let here, let other): message(Copy.text(.compareWithheld), sides(here, other))
-                case .link(let here, let other):
-                    message(nil, sides(here.isEmpty ? Copy.text(.compareNoLink) : Copy.format(.compareLinkTo, here),
-                                       other.isEmpty ? Copy.text(.compareNoLink) : Copy.format(.compareLinkTo, other),
-                                       keepEmpty: true))
-                case .folder: message(Copy.text(.compareFolder), [])
-                case .execOnly: message(Copy.text(.compareExecOnly), [])
-                case .truncated: message(Copy.text(.compareTruncated), [])
-                case .tooLarge: message(Copy.text(.compareTooLarge), [])
-                }
+                FileContentView(content: file.content, hereLabel: nil,
+                                otherLabel: other?.label ?? Copy.text(.compareOtherCopy))
             } else {
-                message(Copy.text(.compareSelectFile), [])
+                FileContentView.message(Copy.text(.compareSelectFile), [])
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .scnCard(padding: EdgeInsets())
-    }
-
-    private func sides(_ here: String, _ other: String, keepEmpty: Bool = false) -> [String] {
-        let label = self.other?.label ?? Copy.text(.compareOtherCopy)
-        return [here.isEmpty && !keepEmpty ? nil : Copy.format(.compareSizeHere, here),
-                other.isEmpty && !keepEmpty ? nil : Copy.format(.compareSizeOther, label, other)].compactMap { $0 }
-    }
-
-    private func message(_ text: String?, _ details: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let text {
-                Text(text).font(Theme.Font.small).foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(details, id: \.self) { line in
-                Text(line).font(Theme.Font.mono).foregroundColor(Theme.textMuted).textSelection(.enabled)
-            }
-        }
-        .padding(16)
     }
 
     // MARK: Buttons
@@ -228,12 +198,14 @@ struct CompareSheet: View {
                     .buttonStyle(ScnButtonStyle(.secondary))
             }
             Spacer()
-            Button(Copy.text(.close), action: onClose)
+            // Close is the way out (Escape); Remove duplicate removes a copy, so it is destructive and never
+            // the Return default.
+            Button(Copy.text(.close), role: .cancel, action: onClose)
                 .buttonStyle(ScnButtonStyle(.secondary))
                 .keyboardShortcut(.cancelAction)
             if presentation.canRemoveDuplicate {
-                Button(Copy.text(.removeDuplicate), action: onRemove)
-                    .buttonStyle(ScnButtonStyle(.primary))
+                Button(Copy.text(.removeDuplicate), role: .destructive, action: onRemove)
+                    .buttonStyle(ScnButtonStyle(.danger))
             }
         }
     }
@@ -393,6 +365,6 @@ struct UseCopyNoticeView: View {
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .blue)
+        .scnNotice(tone: .info)
     }
 }

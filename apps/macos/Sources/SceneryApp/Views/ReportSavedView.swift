@@ -26,14 +26,15 @@ struct ReportSavedView: View {
             } else if outcome.reportFailed {
                 Text(Copy.text(.reportSaveFailed)).font(Theme.Font.small).foregroundColor(Theme.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .red)
+                    .scnNotice(tone: .critical)
             }
             HStack {
                 Button(Copy.text(.reportSiteLink)) { ExternalLinks.openScenerySite() }
                     .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
                 Spacer()
-                Button(Copy.text(.close), action: onClose)
+                Button(Copy.text(.close), role: .cancel, action: onClose)
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .scnSheet()

@@ -12,11 +12,24 @@ public enum CopyKey: String, CaseIterable {
     // Window shell
     case brandName, sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
     case columnName, columnState, moreActions
+    // List marks and Action needed
+    case markOnline, markLocal, markSyncing, markWarning, markCritical, markTeamsFeature
+    case markOnlineHelp, markLocalHelp, markSyncingHelp, markWarningHelp, markCriticalHelp, markTeamsFeatureHelp
+    case markHelpWithReason, markFoundHelp, detailStateOn, detailStateTurnedOffEarlier
+    case actionNeededTitle, actionNeededCountOne, actionNeededCountMany, actionNeededEmpty
+    case actionWhyBlocked, actionWhyFinding, actionWhyFindingPlain, actionWhyFound, actionWhyCopyDiffers, actionWhyTurnedOffEarlier, actionWhySwitchedOff, actionWhyOther
+    case actionChooseCopy, actionCompare
+    case attentionWithFindingsOne, attentionWithFindingsMany, setupFindingsOne, setupFindingsMany
+    case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled, detailBlockedNote
+    // Archive
+    case sidebarArchive, archiveTitle, archiveCountOne, archiveCountMany, archiveEmpty, archiveTeamsLine
+    case archiveAddBack, archiveAddBackLabel, archiveRemovedAt, archiveRemovedJustNow, archiveRemovedUnknown, archiveLoadFailed, archiveLoading
+    case addedBackOne, openArchive
 
     // Welcome
     case welcomeTitle
     case welcomeBody
-    case getStartedButton, scanning, progressManagingOne, progressManagingMany, progressTurningOffOne, progressTurningOffMany
+    case getStartedButton, scanning, progressManagingOne, progressManagingMany
 
     // Results
     case resultsTitle, refresh, scannedAt, scannedJustNow
@@ -35,12 +48,12 @@ public enum CopyKey: String, CaseIterable {
 
     // Adoption report, enable-failing confirm, manage
     case setupManagedOne, setupManagedMany, setupNone, setupCheckedOnly
-    case setupTurnedOffOne, setupTurnedOffMany, setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
-    case attentionNeedsChoice, attentionTurnedOff, attentionMore
+    case setupNeedsChoiceOne, setupNeedsChoiceMany, openSettings
+    case attentionNeedsChoice, attentionMore
     // Teams mode: a state for every tool, what clears a hold, sign-in notices
     case syncChipPortal, syncChipLocal, syncChipDisabled
     // Duplicates (Teams mode): the recommended action, the menu beside it, the reason, Use this copy and Compare
-    case removeDuplicate, compareCopy, useCopy, duplicateMoreLabel, listAnd
+    case removeDuplicate, compareCopy, useCopy, duplicateMoreLabel, listAnd, listComma
     case duplicateReasonPublished, duplicateReasonPair, duplicateFixPublished, duplicateFixCatalog, duplicateFixPair
     case useCopyTitle, useCopyBodyOwn, useCopyBodyCatalog, useCopyConfirm, useCopyBackupsIntro
     case compareTitle, compareThisCopy, comparePublishedCopy, compareOtherCopy, compareWith, compareFiles
@@ -48,8 +61,10 @@ public enum CopyKey: String, CaseIterable {
     case compareNotText, compareWithheld, compareSizeHere, compareSizeOther, compareTooLarge, compareTruncated, compareTruncatedNote
     case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
     case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
+    // The diff inside the choose-a-copy sheets
+    case copyDiffHeading, copyDiffLoading, copyDiffUnavailable, copyDiffComparing, copyDiffWith
+    case copyDiffLegend, copyDiffOnlyIn, copyDiffShowFile, copyDiffHideFile
     case syncReasonTurnedOff, syncReasonBlocked, syncReasonFailed, syncReasonRejected, syncReasonInReview
-    case syncAttentionHelp
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case syncRefusedByCheck
     case holdFixChoose, holdFixSecret, holdFixLink, holdFixSuspicious, holdFixRename, holdFixPermissions, holdFixAskIT
@@ -67,20 +82,31 @@ public enum CopyKey: String, CaseIterable {
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
     case settingsAboutTitle, settingsAppVersion, settingsRunnerVersion
     // What Scenery did, on an item's page
-    case detailSceneryLabel, detailNoteManaged, detailNoteTurnedOff, detailNoteNeedsChoice
-    case enableFailingTitleOne, enableFailingTitleMany, enableFailingBodyOne, enableFailingBodyMany
+    case detailSceneryLabel, detailNoteManaged, detailNoteNeedsChoice
+    // Detail page header and sections
+    case detailHeadBlocked, detailHeadDuplicate, detailHeadNotAdded, detailHeadCopiesDiffer, detailBlockedWhere
+    case detailTeamsFeatureNote, detailSectionDetails, detailMcpServers, detailShowInFinderFor, detailActionsLabel
+    case findingSeverityHigh, findingSeverityOther, catalogStateUpdate
     case cancel
-    case conflictTitle, conflictKeep
+    case conflictTitle, conflictKeep, conflictInUse, conflictKept, conflictKeptMany
     case noticeProtected, noticePaidOnly, noticeUnsupported, noticeNotFound, noticeUnknownOutcome, noticeExit1
     case noticeChanged, noticeFullRunner, noticeConflictAgain
     case summaryDoneOne, summaryDoneMany, summaryConflict, dismiss
     case actionNoFile, actionNoFileSave
 
     // Manage, disable, enable, remove, details, teams prompts
-    case manage, disable, enable, remove, details, shareWithTeam
+    case manage, enable, remove, details, shareWithTeam
     case removeConfirmOne, removeConfirmMany, removeConfirmButton
-    case removeConfirmOneTeams, removeConfirmManyTeams
+    case removeConfirmOneTeams, removeConfirmManyTeams, removeConfirmPluginNamed, removeConfirmPluginCount, catalogSkillsShort
     case removedOne, removedMany, removedTeamsOne, removedTeamsMany
+    case removedMarketOne, removedMarketMany, removedMixedMany
+    case removeConfirmMarketOne, removeConfirmMarketMany, removeConfirmMixedMany
+    case removeTitleOne, removeTitleMany, removeTitleOneTeams, removeTitleManyTeams, removeEllipsis
+    // The Settings window, the window title, the toolbar, Status and Welcome
+    case settingsWindowTitle, settingsBackupsLabel, settingsRestoreLabel
+    case windowTitleWelcome, windowTitleStatus, windowTitleEnable, windowTitleRestore
+    case toolbarRefreshLabel, toolbarRepositoryMenu, statusAccountLabel, statusManagedLabel, statusBackupsLabel
+    case statusManagedCounts, welcomeWhatHappens, catalogFindingCritical, catalogFindingWarning
     case upgradeMcp, upgradeShare, requestDemo, enableSync, close
 
     // Restore original setup
@@ -207,7 +233,7 @@ public enum Copy {
         case .menuShowSidebar: return "Show Sidebar"
         case .menuHideSidebar: return "Hide Sidebar"
         case .brandName: return "Scenery"
-        case .sidebarAll: return "All"
+        case .sidebarAll: return "All tools"
         case .sidebarNeedsYou: return "Action needed"
         case .sidebarSkills: return "Skills"
         case .sidebarPlugins: return "Plugins"
@@ -218,25 +244,76 @@ public enum Copy {
         case .columnName: return "Name"
         case .columnState: return "State"
         case .moreActions: return "More actions"
+        case .markOnline: return "Online"
+        case .markLocal: return "Local only"
+        case .markSyncing: return "Syncing"
+        case .markWarning: return "Warning"
+        case .markCritical: return "Critical"
+        case .markTeamsFeature: return "Teams feature"
+        case .markOnlineHelp: return "Online: managed through the Scenery portal"
+        case .markLocalHelp: return "Local only: on this Mac, not in the portal"
+        case .markSyncingHelp: return "Syncing: uploading or waiting on the portal"
+        case .markWarningHelp: return "Warning: it works, but needs a look"
+        case .markCriticalHelp: return "Critical: a serious finding or a block"
+        case .markTeamsFeatureHelp: return "Teams feature: MCP servers are not managed in the free app"
+        case .markHelpWithReason: return "%@: %@"
+        case .markFoundHelp: return "Found on this Mac, not added yet"
+        case .detailStateOn: return "On"
+        case .detailStateTurnedOffEarlier: return "Turned off earlier"
+        case .actionNeededTitle: return "Action needed"
+        case .actionNeededCountOne: return "1 tool"
+        case .actionNeededCountMany: return "%d tools"
+        case .actionNeededEmpty: return "Nothing needs your attention."
+        case .actionWhyBlocked: return "Blocked by your company. It is not in your AI clients."
+        case .actionWhyFinding: return "Failed the check: %@."
+        case .actionWhyFindingPlain: return "Failed the check."
+        case .actionWhyFound: return "Found on this Mac, not added yet."
+        case .actionWhyCopyDiffers: return "Another copy of this skill is different. Choose which one to keep."
+        case .actionWhyTurnedOffEarlier: return "Turned off earlier."
+        case .actionWhySwitchedOff: return "Switched off in Claude Code."
+        case .actionWhyOther: return "Needs a look."
+        case .actionChooseCopy: return "Choose a copy\u{2026}"
+        case .actionCompare: return "Compare"
+        case .attentionWithFindingsOne: return "1 tool has findings. See Action needed"
+        case .attentionWithFindingsMany: return "%d tools have findings. See Action needed"
+        case .setupFindingsOne: return "1 has findings."
+        case .setupFindingsMany: return "%d have findings."
+        case .detailNotRemovableClaudePlugin: return "Claude Code installed this plugin itself, so Scenery cannot remove it. Remove it in Claude Code."
+        case .detailNotRemovableNotInstalled: return "Scenery did not install this, so it cannot remove it."
+        case .detailNotRemovableClient: return "Scenery does not manage this client's folder yet, so it cannot remove this copy."
+        case .detailBlockedNote: return "Your company blocked this tool. It is not in your AI clients."
+        case .sidebarArchive: return "Archive"
+        case .archiveTitle: return "Archive"
+        case .archiveCountOne: return "1 tool"
+        case .archiveCountMany: return "%d tools"
+        case .archiveEmpty: return "Nothing has been removed from this Mac."
+        case .archiveTeamsLine: return "Skills that are in the Scenery portal are not listed here. Add them again from the portal."
+        case .archiveAddBack: return "Add back"
+        case .archiveAddBackLabel: return "Add %@ back"
+        case .archiveRemovedAt: return "Removed %@"
+        case .archiveRemovedJustNow: return "Removed just now"
+        case .archiveRemovedUnknown: return "Removed earlier"
+        case .archiveLoadFailed: return "Scenery could not read the Archive."
+        case .archiveLoading: return "Reading the Archive…"
+        case .addedBackOne: return "Added %@ back. It is in All tools again."
+        case .openArchive: return "Open the Archive"
         case .sidebarCountOne: return "1 item"
         case .sidebarCountMany: return "%d items"
 
         case .welcomeTitle:
             return "Take charge of the AI tools on this Mac."
         case .welcomeBody:
-            return "Scenery scans this Mac and takes over managing the skills it finds. Originals are backed up and can be restored. Anything that fails the basic check is turned off. MCP servers are only listed. The scan runs on this Mac and nothing is sent."
+            return "Scenery scans this Mac and takes over managing the skills it finds. Originals are backed up and can be restored. Anything that fails the basic check is marked and listed under Action needed. MCP servers are only listed. The scan runs on this Mac and nothing is sent."
         case .getStartedButton:
             return "Get started"
         case .scanning: return "Scanning this Mac…"
         case .progressManagingOne: return "Taking over 1 skill…"
         case .progressManagingMany: return "Taking over %d skills…"
-        case .progressTurningOffOne: return "Turning off 1 tool that failed the check…"
-        case .progressTurningOffMany: return "Turning off %d tools that failed the check…"
 
-        case .resultsTitle: return "Found on this Mac"
+        case .resultsTitle: return "On this Mac"
         case .refresh: return "Refresh"
-        case .scannedAt: return "scanned %@"
-        case .scannedJustNow: return "scanned just now"
+        case .scannedAt: return "Scanned %@"
+        case .scannedJustNow: return "Scanned just now"
         case .countSkillOne: return "1 skill"
         case .countSkillMany: return "%d skills"
         case .countPluginOne: return "1 plugin"
@@ -248,8 +325,8 @@ public enum Copy {
         case .saveFailedNote:
             return "This scan could not be saved, so it will not be here next time you open Scenery."
         case .clientShared: return "Shared"
-        case .kindSkill: return "skill"
-        case .kindPlugin: return "plugin"
+        case .kindSkill: return "Skill"
+        case .kindPlugin: return "Plugin"
         case .kindMcp: return "MCP server"
         case .kindUnknown: return "other"
         case .checkChipCritical: return "Critical"
@@ -282,14 +359,14 @@ public enum Copy {
         case .selectNone: return "Select none"
         case .selectRow: return "Select %@"
         case .selectionCount: return "%d selected"
-        case .bulkTitle: return "%@ (%d)"
+        case .bulkTitle: return "%@ (%d)\u{2026}"
         case .emptyInventory:
             return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
-        case .stateManaged: return "managed · all clients"
+        case .stateManaged: return "In Scenery"
         case .stateSynced: return "managed by Scenery sync"
-        case .stateOff: return "disabled"
-        case .stateOffInClient: return "disabled in Claude Code"
-        case .stateOn: return "enabled"
+        case .stateOff: return "Off"
+        case .stateOffInClient: return "Off in Claude Code"
+        case .stateOn: return "On"
         case .stateProtected: return "built in · left alone"
         case .stateListedOnly: return "listed only"
         case .stateTeamsFeature: return "Teams feature"
@@ -298,20 +375,19 @@ public enum Copy {
         case .setupManagedMany: return "Scenery now manages %d skills. The originals are backed up."
         case .setupNone: return "Scenery is not managing any skills yet."
         case .setupCheckedOnly: return "Scenery checked this Mac."
-        case .setupTurnedOffOne: return "1 was turned off by the check."
-        case .setupTurnedOffMany: return "%d were turned off by the check."
         case .setupNeedsChoiceOne: return "1 needs your choice."
         case .setupNeedsChoiceMany: return "%d need your choice."
-        case .openSettings: return "Open Settings"
-        case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to manage):"
+        case .openSettings: return "Settings\u{2026}"
+        case .attentionNeedsChoice: return "Needs your choice (its copies differ, so open it and pick one to add to Scenery):"
         case .syncChipPortal: return "Portal"
         case .syncChipLocal: return "Local"
-        case .syncChipDisabled: return "Disabled"
+        case .syncChipDisabled: return "Off"
         case .removeDuplicate: return "Remove duplicate"
         case .compareCopy: return "Compare…"
         case .useCopy: return "Use this copy instead…"
         case .duplicateMoreLabel: return "More choices for this duplicate"
         case .listAnd: return " and "
+        case .listComma: return ", "
         case .duplicateReasonPublished: return "Duplicate: another copy of this skill is already published."
         case .duplicateReasonPair: return "Duplicate: two copies of this skill differ."
         case .duplicateFixPublished:
@@ -355,12 +431,20 @@ public enum Copy {
         case .compareRemovedLine: return "Removed, line %d: %@"
         case .compareContextLine: return "Line %d: %@"
         case .compareNoDifferences: return "Only unchanged files."
+        case .copyDiffHeading: return "What differs"
+        case .copyDiffLoading: return "Comparing the copies"
+        case .copyDiffUnavailable: return "The differences could not be shown. You can still choose a copy."
+        case .copyDiffComparing: return "Comparing %@ with %@"
+        case .copyDiffWith: return "Compare %@ with"
+        case .copyDiffLegend: return "Lines marked + are only in %@. Lines marked - are only in %@."
+        case .copyDiffOnlyIn: return "Only in %@"
+        case .copyDiffShowFile: return "Show what changed in %@"
+        case .copyDiffHideFile: return "Hide what changed in %@"
         case .syncReasonTurnedOff: return "Turned off"
         case .syncReasonBlocked: return "Blocked by IT"
         case .syncReasonFailed: return "Couldn't sync"
         case .syncReasonRejected: return "Not approved by IT"
         case .syncReasonInReview: return "Waiting for IT review"
-        case .syncAttentionHelp: return "Action needed. Open it to see why."
         case .holdWhyCopiesDiffer: return "copies differ"
         case .holdWhySecret: return "contains a secret"
         case .holdWhyLink: return "links to a file elsewhere"
@@ -368,7 +452,7 @@ public enum Copy {
         case .holdWhyDuplicate: return "same name as another skill"
         case .holdWhyUnreadable: return "can't be read"
         case .holdWhyOther: return "held by Scenery"
-        case .chooseCopy: return "Choose a copy"
+        case .chooseCopy: return "Choose a copy\u{2026}"
         case .chooseCopyTitle: return "Choose the copy of %@ to keep"
         case .chooseCopyBody: return "The other copy is moved to your backups. Restore original setup puts it back."
         case .chooseCopyKeep: return "Keep this one"
@@ -423,7 +507,6 @@ public enum Copy {
         case .signInNoticeLocked: return "The Mac's keychain is locked. Sync resumes when it is unlocked."
         case .statusSignInUnavailable: return "Sign-in can't be read"
         case .statusKeychainLocked: return "The Mac's keychain is locked"
-        case .attentionTurnedOff: return "Turned off by the check (open it to see why):"
         case .attentionMore: return "and %d more on the Skills page"
         case .sidebarSettings: return "Settings"
         case .menuSettings: return "Settings\u{2026}"
@@ -440,18 +523,27 @@ public enum Copy {
         case .settingsRunnerVersion: return "Runner version"
         case .teamsLockHelp: return "A Scenery Teams and Enterprise feature. Contact us for details."
         case .detailSceneryLabel: return "Scenery"
+        case .detailHeadBlocked: return "Blocked by your company"
+        case .detailHeadDuplicate: return "Duplicate"
+        case .detailHeadNotAdded: return "Not added yet"
+        case .detailHeadCopiesDiffer: return "Copies differ"
+        case .detailBlockedWhere: return "It is not in your AI clients."
+        case .detailTeamsFeatureNote: return "The free app lists MCP servers but does not manage them."
+        case .detailSectionDetails: return "Details"
+        case .detailMcpServers: return "MCP servers"
+        case .detailShowInFinderFor: return "Show the %@ copy in Finder"
+        case .detailActionsLabel: return "Actions"
+        case .findingSeverityHigh: return "High"
+        case .findingSeverityOther: return "Finding"
+        case .catalogStateUpdate: return "Update available"
         case .detailNoteManaged: return "Scenery manages this skill. The original is backed up."
-        case .detailNoteTurnedOff: return "Scenery turned this off because it failed the basic check. The findings are below."
-        case .detailNoteNeedsChoice: return "Scenery has not taken this over yet. Use Manage to decide which copy to keep."
-        case .enableFailingTitleOne: return "Enable %@? It failed the basic check."
-        case .enableFailingTitleMany: return "Enable %d tools that failed the basic check?"
-        case .enableFailingBodyOne:
-            return "Scenery turned it off because of what the check found. If you enable it, Scenery leaves it on until its content changes."
-        case .enableFailingBodyMany:
-            return "Scenery turned them off because of what the check found. If you enable them, Scenery leaves them on until their content changes."
+        case .detailNoteNeedsChoice: return "Scenery has not taken this over yet. Use Add to Scenery to decide which copy to keep."
         case .cancel: return "Cancel"
         case .conflictTitle: return "These copies of %@ differ. Choose the one to keep. The other is backed up, not merged."
         case .conflictKeep: return "Keep this one"
+        case .conflictInUse: return "%@, in use now"
+        case .conflictKept: return "Kept the %@ copy of %@. The other copy is in the backups."
+        case .conflictKeptMany: return "Kept the %@ copy of %@. The other copies are in the backups."
         case .noticeProtected: return "Built in. Scenery leaves it alone."
         case .noticePaidOnly: return "MCP servers are a Scenery for teams feature. Nothing was changed."
         case .noticeUnsupported: return "Scenery can't change this item here yet. Nothing was changed."
@@ -461,7 +553,7 @@ public enum Copy {
         case .noticeChanged:
             return "Something changed since the scan, so it was left alone. The list is updated; check it and try again."
         case .noticeFullRunner:
-            return "Scenery is already managing this Mac through sync. Manage it from Status."
+            return "Scenery already looks after this Mac through sync. See Status."
         case .noticeConflictAgain:
             return "%@ still could not be managed. Scenery did not change anything. Refresh and try again."
         case .summaryDoneOne: return "Done: 1 item."
@@ -471,32 +563,63 @@ public enum Copy {
         case .actionNoFile: return "The saved scan is missing, so nothing was changed. Refresh and try again."
         case .actionNoFileSave: return "Scenery could not save the scan to its folder, so nothing was changed. Refresh and try again."
 
-        case .manage: return "Manage"
-        case .disable: return "Disable"
-        case .enable: return "Enable"
+        case .manage: return "Add to Scenery"
+        case .enable: return "Turn on"
         case .remove: return "Remove"
         case .details: return "Details"
         case .shareWithTeam: return "Share with your team"
         case .removeConfirmOne:
-            return "Remove %@? It disappears from every AI client. A backup is kept, and Restore original setup brings it back."
+            return "It disappears from every AI client. It goes to the Archive, where you can add it back."
         case .removeConfirmMany:
-            return "Remove %d items? They disappear from every AI client. A backup is kept, and Restore original setup brings them back."
+            return "They disappear from every AI client. They go to the Archive, where you can add them back."
+        case .removeConfirmMarketOne:
+            return "It disappears from every AI client. You can install it again from the Marketplace."
+        case .removeConfirmMarketMany:
+            return "They disappear from every AI client. You can install them again from the Marketplace."
+        case .removeConfirmMixedMany:
+            return "They disappear from every AI client. Skills you added go to the Archive. Tools from the Marketplace can be installed again from there."
+        case .removeTitleOne: return "Remove %@?"
+        case .removeTitleMany: return "Remove %d tools?"
+        case .removeTitleOneTeams: return "Remove %@ from this Mac?"
+        case .removeTitleManyTeams: return "Remove %d tools from this Mac?"
+        case .removeEllipsis: return "Remove\u{2026}"
+        case .settingsWindowTitle: return "Scenery Settings"
+        case .settingsBackupsLabel: return "Backups"
+        case .settingsRestoreLabel: return "Original setup"
+        case .windowTitleWelcome: return "Welcome"
+        case .windowTitleStatus: return "Status"
+        case .windowTitleEnable: return "Enable sync"
+        case .windowTitleRestore: return "Restore original setup"
+        case .toolbarRefreshLabel: return "Refresh"
+        case .toolbarRepositoryMenu: return "Repository actions"
+        case .statusAccountLabel: return "Account"
+        case .statusManagedLabel: return "Managed"
+        case .statusBackupsLabel: return "Backups"
+        case .statusManagedCounts: return "%@ · %@ · %@"
+        case .welcomeWhatHappens: return "What happens"
+        case .catalogFindingCritical: return "Failed the basic check (critical)"
+        case .catalogFindingWarning: return "Failed the basic check"
         case .removeConfirmButton: return "Remove"
         case .removeConfirmOneTeams:
-            return "Remove %@ from this Mac? It disappears from every AI client here. You can add it again from the Scenery portal."
+            return "It disappears from every AI client here. You can add it again from the Scenery portal."
+        case .removeConfirmPluginNamed: return "The skills and MCP servers that came with it (%@) are removed too."
+        case .removeConfirmPluginCount: return "The %d skills and MCP servers that came with it are removed too."
         case .removeConfirmManyTeams:
-            return "Remove %d skills from this Mac? They disappear from every AI client here. You can add them again from the Scenery portal."
-        case .removedOne: return "Removed %@. A backup is kept, and Restore original setup brings it back."
-        case .removedMany: return "Removed %d tools. A backup is kept, and Restore original setup brings them back."
+            return "They disappear from every AI client here. You can add them again from the Scenery portal."
+        case .removedOne: return "Removed %@. It is in the Archive."
+        case .removedMany: return "Removed %d tools. They are in the Archive."
+        case .removedMarketOne: return "Removed %@. You can install it again from the Marketplace."
+        case .removedMarketMany: return "Removed %d tools. You can install them again from the Marketplace."
+        case .removedMixedMany: return "Removed %d tools. Skills you added are in the Archive. Tools from the Marketplace can be installed again from there."
         case .removedTeamsOne: return "Removed %@. You can add it again from the Scenery portal."
-        case .removedTeamsMany: return "Removed %d skills. You can add them again from the Scenery portal."
+        case .removedTeamsMany: return "Removed %d tools. You can add them again from the Scenery portal."
         case .upgradeMcp: return "Managing MCP servers is part of Scenery for teams."
         case .upgradeShare: return "Sharing skills with your team is part of Scenery for teams."
-        case .requestDemo: return "Request a demo"
+        case .requestDemo: return "Request a demo\u{2026}"
         case .enableSync: return "Enable sync with Scenery"
         case .close: return "Close"
 
-        case .getReport: return "Get the report"
+        case .getReport: return "Get the report\u{2026}"
         case .leadTitleReport: return "Get the report"
         case .leadTitleDemo: return "Request a demo"
         case .leadName: return "Name"
@@ -528,12 +651,12 @@ public enum Copy {
         case .reportColCheck: return "Basic check"
         case .reportColState: return "State"
 
-        case .restoreButton: return "Restore original setup"
+        case .restoreButton: return "Restore original setup\u{2026}"
         case .restoreConfirmTitle: return "Restore original setup?"
         case .restoreConfirmBody:
             return "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened."
         case .restoreConfirmButton: return "Restore"
-        case .restoreRefused: return "Scenery is managing this Mac through sync. Use Restore on the Status screen."
+        case .restoreRefused: return "Scenery looks after this Mac through sync. Use Restore original setup in Settings."
         case .restoreNothing: return "There was nothing to restore."
         case .restoreExit1: return "The runner reported a problem but did not say which item."
         case .restoreTitleDone: return "Restore finished"
@@ -634,7 +757,7 @@ public enum Copy {
         case .uninstallOpenReport: return "Show report in Finder"
 
         case .sidebarMarketplace: return "Marketplace"
-        case .addRepository: return "Add Repository…"
+        case .addRepository: return "Add repository…"
         case .addRepositoryTitle: return "Add a repository"
         case .addRepositoryHint: return "Only public GitHub repositories work in the free version."
         case .addRepositoryPlaceholder: return "owner/repo or https://github.com/owner/repo"
@@ -695,6 +818,7 @@ public enum Copy {
         case .addRepositoryField: return "Repository"
         case .removeRepositoryMenu: return "Remove Repository…"
         case .catalogMcpShort: return "MCP"
+        case .catalogSkillsShort: return "Skills"
         case .catalogNotInstalled: return "Not installed"
         case .catalogEmptyHint: return "Refresh Repository downloads the latest copy."
         case .detailInstalledFrom: return "Installed from %@ (%@)"
@@ -778,8 +902,8 @@ public enum Copy {
         case .pluginPartKindOther: return "Other parts"
         case .pluginResultPartialUpdated: return "Updated; some parts were not added"
         case .planFinishAddsParts: return "Finish install adds its commands and agents afterwards."
-        case .pluginTurnOnNote: return "Enable it to update."
-        case .catalogEnableToUpdateNote: return "Enable it from the installed list to update."
+        case .pluginTurnOnNote: return "Turn it on to update."
+        case .catalogEnableToUpdateNote: return "Turn it on from the installed list to update."
         case .partUnconfirmed: return "Skills: this client reading the shared skills folder is not yet confirmed"
         case .planRunsHooks: return "Runs hooks on %d events"
         case .planRunsOneHook: return "Runs hooks on 1 event"
@@ -792,7 +916,7 @@ public enum Copy {
         case .pluginResultInstalled: return "Installed"
         case .pluginFinishInstall: return "Finish install"
         case .pluginUpdate: return "Update"
-        case .pluginClientOff: return "Disabled"
+        case .pluginClientOff: return "Off"
         case .pluginPartsCommands: return "Commands"
         case .pluginPartsAgents: return "Agents"
         case .pluginPartsHooks: return "Hooks"
@@ -884,8 +1008,8 @@ public enum Copy {
         case .runnerBrewRestartHint: return "Homebrew runs the runner on this Mac. To restart it, run:"
         case .runnerBrewRestartCommand: return "brew services restart scenery"
         case .runnerRunCheck: return "Run a check"
-        case .runnerRestart: return "Restart runner"
-        case .runnerSignOut: return "Sign out"
+        case .runnerRestart: return "Restart runner\u{2026}"
+        case .runnerSignOut: return "Sign out\u{2026}"
         case .runnerRefresh: return "Refresh"
         case .runnerCopyForSupport: return "Copy for support"
         case .runnerCopied: return "Copied"

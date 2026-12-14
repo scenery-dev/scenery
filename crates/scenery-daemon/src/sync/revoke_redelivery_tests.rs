@@ -763,6 +763,7 @@ fn snapshot_noop_for_an_installed_skill_writes_no_projection_outcome() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         }],
         &state,
     );
@@ -914,6 +915,7 @@ async fn a_snapshot_with_the_catalog_record_leaves_the_private_skill_alone() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         }],
         mcp_installations: None,
         plugin_installations: vec![],

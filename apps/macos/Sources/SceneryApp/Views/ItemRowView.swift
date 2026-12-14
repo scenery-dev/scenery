@@ -2,14 +2,14 @@ import AppKit
 import SceneryKit
 import SwiftUI
 
-/// One skill, plugin or MCP server as a table row:
-/// [checkbox] Name · State · [more]. Clicking the row opens its detail page.
+/// One skill, plugin or MCP server as a list row:
+/// [checkbox] mark, name and kind, a quiet Remove where the tool can be removed. Clicking the row opens its
+/// detail page, where every other action lives. A right-click offers the same actions as the detail page.
 struct ItemRowView: View {
     let row: RowPresentation
     let selectable: Bool
     let selected: Bool
     let isBusy: Bool
-    var stateWidth: CGFloat = TableColumns.state
     let onToggle: () -> Void
     let onAction: (RowAction) -> Void
     @State private var hovering = false
@@ -24,15 +24,14 @@ struct ItemRowView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if selectable { onToggle() } }
             Group {
+                RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                StateControlView(control: row.stateControl, isTeamsFeature: row.actions.contains(.teamsFeature),
-                                 isBusy: isBusy, onAction: onAction)
-                    .frame(width: stateWidth, alignment: .leading)
-                moreCell.frame(width: TableColumns.more, alignment: .trailing)
+                removeCell.frame(width: TableColumns.action, alignment: .trailing)
             }
             .padding(.vertical, Theme.Metric.cellVertical)
         }
         .padding(.horizontal, TableColumns.inset)
+        .frame(minHeight: 44)
         .background(hovering ? Theme.accentWash : Color.clear)
         .overlay(PointingHandCursor())
         .contentShape(Rectangle())
@@ -41,18 +40,6 @@ struct ItemRowView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
         .contextMenu {
-            switch row.stateControl {
-            case .manage: Button(RowActionTitle.text(.manage)) { onAction(.manage) }.disabled(isBusy)
-            case .disable: Button(RowActionTitle.text(.turnOff)) { onAction(.turnOff) }.disabled(isBusy)
-            case .enable: Button(RowActionTitle.text(.turnOn)) { onAction(.turnOn) }.disabled(isBusy)
-            case .remove: Button(RowActionTitle.text(.remove)) { onAction(.remove) }.disabled(isBusy)
-            case .removeDuplicate:
-                Button(RowActionTitle.text(.removeDuplicate)) { onAction(.removeDuplicate) }.disabled(isBusy)
-            case .label:
-                if row.actions.contains(.teamsFeature) {
-                    Button(RowActionTitle.text(.teamsFeature)) { onAction(.teamsFeature) }.disabled(isBusy)
-                }
-            }
             ForEach(row.menuActions, id: \.self) { action in
                 Button(RowActionTitle.text(action)) { onAction(action) }.disabled(isBusy)
             }
@@ -71,14 +58,11 @@ struct ItemRowView: View {
     private var nameCell: some View {
         Button { onAction(.details) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // A failing tool carries a warning icon; when it is turned off the name is dimmed.
                 Text(row.name)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(row.dimmed ? Theme.textMuted : Theme.text)
+                    .foregroundColor(Theme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                FailIcon(verdict: row.verdict)
-                SyncAttentionIcon(show: row.needsAttentionMark)
                 Text(row.kindLabel)
                     .font(Theme.Font.note)
                     .foregroundColor(Theme.textMuted)
@@ -87,18 +71,81 @@ struct ItemRowView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(row.failing ? "\(row.name), \(Copy.text(.failedCheckLabel))" : row.name)
+        .accessibilityLabel(row.mark == .none ? row.name : "\(row.name), \(row.mark.label)")
     }
 
-    private var moreCell: some View {
-        PopUpMenuButton(
-            title: Copy.text(.moreActions), variant: .secondary,
-            items: row.menuActions.map { action in
-                PopUpMenuButton.Item(title: RowActionTitle.text(action), isEnabled: !isBusy,
-                                     action: { onAction(action) }, isDestructive: action == .remove)
-            },
-            symbol: "ellipsis", size: .sm)
-            .fixedSize()
-            .disabled(isBusy)
+    @ViewBuilder private var removeCell: some View {
+        if row.removable {
+            Button(RowActionTitle.text(.remove)) { onAction(.remove) }
+                .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(isBusy)
+                .accessibilityLabel("\(Copy.text(.remove)) \(row.name)")
+        }
+    }
+}
+
+/// One row of Action needed: mark, name and kind, one line saying why, one button. A click anywhere on the row
+/// (outside its button) opens the detail page, by keyboard too (the name is a plain button, as in All tools).
+struct ActionNeededRowView: View {
+    let row: ActionNeededRow
+    let isBusy: Bool
+    let onOpen: () -> Void
+    let onButton: () -> Void
+    @State private var hovering = false
+
+    /// A Teams item the last scan does not list has no page to open.
+    private var canOpen: Bool { row.button != nil }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: TableColumns.gap) {
+            RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
+            VStack(alignment: .leading, spacing: 2) {
+                nameLine
+                Text(row.reason)
+                    .font(Theme.Font.meta)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if let button = row.button {
+                Button(button.title, action: onButton)
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .disabled(isBusy && button != .details)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, TableColumns.inset)
+        .background(hovering && canOpen ? Theme.accentWash : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture { if canOpen { onOpen() } }
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(row.name)
+    }
+
+    @ViewBuilder private var nameLine: some View {
+        let line = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(row.name)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(Theme.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(row.kindLabel)
+                .font(Theme.Font.note)
+                .foregroundColor(Theme.textMuted)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        if canOpen {
+            Button(action: onOpen) { line }.buttonStyle(.plain)
+                .accessibilityLabel("\(row.name), \(row.mark.label)")
+        } else {
+            line
+        }
     }
 }

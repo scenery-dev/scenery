@@ -316,18 +316,11 @@ struct RunnerControlsModelTests {
         await r.model.start()
         #expect(r.model.route == .status)
         #expect(r.model.canOpenSettings)
-        r.model.openSettingsFromStatus()
-        #expect(r.model.route == .settings)
-        r.model.closeStandaloneSettings()
-        #expect(r.model.route == .status)
-
-        let s = try Rig(status: "status-user-agent-signed-in.json", scan: true)
-        defer { cleanUp(s.folder) }
-        await s.model.start()
-        #expect(s.model.route == .status && s.model.canOpenSettings)
-        s.model.openSettingsFromStatus()
-        #expect(s.model.route == .results)
-        #expect(s.model.settingsShowing)
+        var opened = 0
+        r.model.onOpenSettings = { opened += 1 }
+        r.model.openSettings()
+        // The Settings window opens; Status stays in the main window.
+        #expect(opened == 1 && r.model.route == .status)
     }
 
     @Test func launch_with_kept_record_and_signed_in_writes_nothing() async throws {
@@ -438,19 +431,6 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.model.route == .welcome)
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOut))
-    }
-
-    @Test func settings_row_from_status_opens_settings() async throws {
-        let r = try Rig(status: "status-user-agent-signed-in.json")
-        defer { cleanUp(r.folder) }
-        await r.model.start()
-        r.model.selectSidebar(.settings)
-        #expect(r.model.route == .settings)
-        let s = try Rig(status: "status-user-agent-signed-in.json", scan: true)
-        defer { cleanUp(s.folder) }
-        await s.model.start()
-        s.model.selectSidebar(.settings)
-        #expect(s.model.route == .results && s.model.settingsShowing)
     }
 
     @Test func refresh_runner_skips_sync_status_when_not_signed_in() async throws {

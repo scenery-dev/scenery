@@ -805,6 +805,7 @@ async fn a_cleared_branch_installs_the_catalog_version_only_when_no_edits_would_
         // the backend approved a change request and cleared the branch
         branch_state: Some("none".into()),
         base_version: None,
+        desired_at: None,
     };
     // synced branch: nothing would be lost, the new catalog version installs
     let st = Arc::clone(&f.state);

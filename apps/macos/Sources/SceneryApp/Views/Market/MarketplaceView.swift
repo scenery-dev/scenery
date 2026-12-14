@@ -5,27 +5,15 @@ import SwiftUI
 /// the repositories linked so far.
 struct MarketplaceView: View {
     @ObservedObject var model: AppModel
+    let width: CGFloat
 
     var body: some View {
         let sources = model.marketReport?.sources ?? []
         VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Copy.text(.sidebarMarketplace))
-                        .font(Theme.Font.pageTitle)
-                        .kerning(Theme.Metric.pageTitleTracking)
-                        .foregroundColor(Theme.text)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(Copy.text(.marketplaceIntro))
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 12)
-                Button(Copy.text(.addRepository)) { model.requestAddRepository() }
-                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                    .disabled(model.isBusy || !model.canAddRepository)
-            }
+            // Add Repository… is in the toolbar (and View > Add Repository…, Shift-Cmd-N).
+            PageHeader(title: Copy.text(.sidebarMarketplace), subtitle: Copy.text(.marketplaceIntro), width: width,
+                       busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil)
+            PageBanners(model: model)
             if model.lastSummary != nil || model.actionMessage != nil {
                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
             }
@@ -46,6 +34,7 @@ struct MarketplaceView: View {
                                              bottom: 4, trailing: Theme.Metric.cardHorizontal))
             }
         }
+        .frame(width: width, alignment: .leading)
     }
 
     private func repositoryRow(_ source: MarketSource) -> some View {

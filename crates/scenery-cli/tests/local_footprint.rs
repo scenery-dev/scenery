@@ -615,3 +615,302 @@ fn restore_with_a_failed_purge_reports_the_kept_folder() {
     let masked = format!("~/{}", data.strip_prefix(&home).unwrap().to_string_lossy());
     assert_eq!(v["data_kept"], masked.as_str(), "{v}");
 }
+
+// ── Archive and Add back ──────────────────────────────────────────────────────
+
+/// `local archive` on a Mac with nothing creates nothing and lists nothing.
+#[test]
+fn archive_with_nothing_creates_nothing() {
+    let (_tmp, home) = bare_home();
+    let before = snapshot(&home);
+    let out = scenery(&home, &["local", "archive", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["command"], "archive");
+    assert_eq!(v["presence"], "none");
+    assert_eq!(v["items"], serde_json::json!([]));
+    assert_eq!(snapshot(&home), before);
+    let out = scenery(&home, &["local", "restore-one", "skill:shared:x", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json(&out)["results"][0]["result"], "not_found");
+    assert_eq!(snapshot(&home), before);
+}
+
+/// Remove -> archive (creates no file) -> restore-one -> inventory shows it
+/// managed -> whole restore puts the original back at its path, once.
+#[test]
+fn remove_archive_restore_one_then_restore() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(&home.join(".claude/skills/x/SKILL.md"), &skill_md("MY X"));
+    let before = snapshot(&home);
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let out = scenery(&home, &["local", "remove", "skill:shared:x", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+
+    let snap = snapshot(&home);
+    let out = scenery(&home, &["local", "archive", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(snapshot(&home), snap, "archive changed the home");
+    let v = json(&out);
+    assert_eq!(v["presence"], "free_mode");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(items[0]["id"], "skill:shared:x");
+    assert_eq!(items[0]["kind"], "skill");
+    assert_eq!(items[0]["name"], "x");
+    assert!(items[0]["removed_at"].is_string(), "{v}");
+    assert!(
+        items[0]["backup"].as_str().unwrap().starts_with("~/"),
+        "{v}"
+    );
+
+    let out = scenery(&home, &["local", "restore-one", "skill:shared:x", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let v = json(&out);
+    assert_eq!(v["command"], "restore_one");
+    assert_eq!(v["results"][0]["result"], "restored", "{v}");
+    let inv = inventory_to(&home, &inv_file);
+    assert_eq!(state_of(&inv, "x"), "managed");
+    let out = scenery(&home, &["local", "archive", "--json"]);
+    assert_eq!(json(&out)["items"], serde_json::json!([]));
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(
+        skill_copies(&home),
+        vec![(".claude/skills/x".to_string(), skill_md("MY X"))]
+    );
+    assert!(!data_dir(&home).exists(), "every backup was used");
+    // Manage leaves the empty shared folders it made, with or without
+    // restore-one; everything else is as it was.
+    let mut after = snapshot(&home);
+    after.remove(Path::new(".agents/skills"));
+    after.remove(Path::new(".agents"));
+    assert_eq!(after, before);
+}
+
+/// restore-one refuses (exit 3, nothing changes) when the name is managed
+/// again, and lists the removed copy under its own id.
+#[test]
+fn restore_one_refuses_a_name_managed_again() {
+    let (tmp, home) = bare_home();
+    let inv_file = tmp.path().join("inv.json");
+    write(&home.join(".claude/skills/x/SKILL.md"), &skill_md("OLD X"));
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let out = scenery(&home, &["local", "remove", "skill:shared:x"]);
+    assert_eq!(out.status.code(), Some(0));
+    write(&home.join(".agents/skills/x/SKILL.md"), &skill_md("NEW X"));
+    assert_eq!(manage_all(&home, &inv_file).0, Some(0));
+    let v = json(&scenery(&home, &["local", "archive", "--json"]));
+    let id = v["items"][0]["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("removed:x:"), "{v}");
+    let snap = snapshot(&home);
+    let out = scenery(&home, &["local", "restore-one", &id, "--json"]);
+    assert_eq!(out.status.code(), Some(3), "{}", json(&out));
+    assert_eq!(json(&out)["results"][0]["result"], "name_taken");
+    assert_eq!(snapshot(&home), snap);
+}
+
+// ── A different copy of a managed skill (choose a copy) ──────────────────────
+
+/// `notes` managed from the shared folder, then a different real folder
+/// put at Claude Code's path in place of Scenery's link. Returns the
+/// inventory file, rescanned.
+fn managed_with_stray(tmp: &Path, home: &Path) -> PathBuf {
+    let inv_file = tmp.join("inv.json");
+    let (code, v) = manage_all(home, &inv_file);
+    assert_eq!(code, Some(0), "{v}");
+    let link = home.join(".claude/skills/notes");
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    fs::remove_file(&link).unwrap();
+    write(
+        &link.join("SKILL.md"),
+        "---\nname: notes\ndescription: d\n---\nmy own copy\n",
+    );
+    let inv = inventory_to(home, &inv_file);
+    let state = |id: &str| {
+        inv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .map(|i| i["state"].clone())
+    };
+    assert_eq!(state("skill:shared:notes"), Some("managed".into()), "{inv}");
+    assert_eq!(
+        state("skill:claude-code:notes"),
+        Some("unmanaged".into()),
+        "{inv}"
+    );
+    inv_file
+}
+
+fn manage_ids(home: &Path, inv_file: &Path, ids: &[&str], keep: Option<&str>) -> Output {
+    let mut argv = vec!["local", "manage", "--from", inv_file.to_str().unwrap()];
+    for id in ids {
+        argv.extend(["--id", id]);
+    }
+    if let Some(k) = keep {
+        argv.extend(["--keep", k]);
+    }
+    argv.push("--json");
+    scenery(home, &argv)
+}
+
+/// Every file under `root` with its bytes (state.db left out).
+fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    snapshot(root)
+        .into_iter()
+        .filter(|(p, (k, ..))| *k == 'f' && !p.to_string_lossy().contains("state.db"))
+        .map(|(p, _)| (p.clone(), fs::read(root.join(&p)).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_stray_of_a_managed_skill_is_a_choice_and_restore_puts_it_back() {
+    let (tmp, home) = fixture();
+    let pre = contents(&home.join(".agents/skills/notes"));
+    let inv_file = managed_with_stray(tmp.path(), &home);
+    let stray = "skill:claude-code:notes";
+    let managed = "skill:shared:notes";
+
+    // No choice yet: both copies are candidates and nothing changes.
+    let before = (snapshot(&home), contents(&home));
+    let out = manage_ids(&home, &inv_file, &[stray], None);
+    assert_eq!(out.status.code(), Some(3), "{}", json(&out));
+    let v = json(&out);
+    assert_eq!(v["results"][0]["result"], "conflict", "{v}");
+    assert_eq!(
+        v["results"][0]["candidates"],
+        serde_json::json!([stray, managed])
+    );
+    assert_eq!((snapshot(&home), contents(&home)), before);
+
+    // The app's choice: both ids, keep the managed copy.
+    let out = manage_ids(&home, &inv_file, &[stray, managed], Some(managed));
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let v = json(&out);
+    assert!(
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["result"] == "managed"),
+        "{v}"
+    );
+    let link = home.join(".claude/skills/notes");
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let inv = inventory_to(&home, &inv_file);
+    assert!(
+        inv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| !(i["name"] == "notes" && i["state"] == "unmanaged")),
+        "{inv}"
+    );
+
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(contents(&home.join(".agents/skills/notes")), pre);
+    assert_eq!(
+        fs::read_to_string(link.join("SKILL.md")).unwrap(),
+        "---\nname: notes\ndescription: d\n---\nmy own copy\n"
+    );
+    assert!(!has_scenery_dir(&snapshot(&home)), "data dir left behind");
+}
+
+#[test]
+fn keeping_the_stray_replaces_the_managed_copy_and_restore_keeps_both() {
+    let (tmp, home) = fixture();
+    let pre = contents(&home.join(".agents/skills/notes"));
+    let inv_file = managed_with_stray(tmp.path(), &home);
+    let stray = "skill:claude-code:notes";
+    let out = manage_ids(
+        &home,
+        &inv_file,
+        &[stray, "skill:shared:notes"],
+        Some(stray),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(
+        fs::read_to_string(home.join(".agents/skills/notes/SKILL.md")).unwrap(),
+        "---\nname: notes\ndescription: d\n---\nmy own copy\n"
+    );
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    // The shared folder holds its pre-Scenery content, Claude Code's folder
+    // the copy that was there, and nothing is left in the data folder.
+    assert_eq!(contents(&home.join(".agents/skills/notes")), pre);
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/skills/notes/SKILL.md")).unwrap(),
+        "---\nname: notes\ndescription: d\n---\nmy own copy\n"
+    );
+    assert!(!has_scenery_dir(&snapshot(&home)), "data dir left behind");
+}
+
+/// A copy a Teams sign-in left behind (marker `auto_managed`, no free-mode
+/// row, no sidecar) and a different copy at Claude Code's path: free mode
+/// offers the choice, takes the leftover over, and restore leaves each copy
+/// where it was.
+#[test]
+fn a_teams_leftover_and_a_stray_are_a_choice_and_restore_keeps_both() {
+    let (tmp, home) = fixture();
+    let inv_file = tmp.path().join("inv.json");
+    let notes = home.join(".agents/skills/notes");
+    let pre = contents(&notes);
+    // Free mode's state exists (another skill is managed).
+    inventory_to(&home, &inv_file);
+    let out = manage_ids(&home, &inv_file, &["skill:claude-code:other"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let conn = rusqlite::Connection::open(data_dir(&home).join("state.db")).unwrap();
+    conn.execute(
+        "INSERT INTO managed_path_markers (path, kind, slug, installation_id, source_sha256, migrated_at, origin, skill_id)
+         VALUES (?1, 'skill', 'notes', 'inst-1', 'x', '2026-11-01T00:00:00Z', 'auto_managed', 'sk-notes')",
+        [notes.to_string_lossy()],
+    )
+    .unwrap();
+    drop(conn);
+    let stray_md = "---\nname: notes\ndescription: d\n---\nmy own copy\n";
+    write(&home.join(".claude/skills/notes/SKILL.md"), stray_md);
+    let inv = inventory_to(&home, &inv_file);
+    let shared = inv["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "skill:shared:notes")
+        .unwrap()
+        .clone();
+    assert_eq!(shared["state"], "managed", "{inv}");
+    let stray = "skill:claude-code:notes";
+    let managed = "skill:shared:notes";
+
+    let out = manage_ids(&home, &inv_file, &[stray], None);
+    assert_eq!(out.status.code(), Some(3), "{}", json(&out));
+    assert_eq!(
+        json(&out)["results"][0]["candidates"],
+        serde_json::json!([stray, managed])
+    );
+
+    let out = manage_ids(&home, &inv_file, &[stray, managed], Some(stray));
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(
+        fs::read_to_string(notes.join("SKILL.md")).unwrap(),
+        stray_md
+    );
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(contents(&notes), pre);
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/skills/notes/SKILL.md")).unwrap(),
+        stray_md
+    );
+}

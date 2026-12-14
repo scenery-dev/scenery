@@ -1,0 +1,14 @@
+{
+  "command": "archive",
+  "items": [
+    {
+      "backup": "~/Library/Application Support/Scenery/restore-backups/TS/adopted/notes",
+      "id": "skill:shared:notes",
+      "kind": "skill",
+      "name": "notes",
+      "removed_at": "2026-12-02T14:02:00.000000Z"
+    }
+  ],
+  "presence": "free_mode",
+  "schema": 1
+}

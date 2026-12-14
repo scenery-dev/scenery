@@ -78,7 +78,7 @@ struct AddRepositorySheet: View {
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .red)
+                    .scnNotice(tone: .critical)
             }
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()

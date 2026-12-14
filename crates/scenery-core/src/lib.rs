@@ -29,6 +29,8 @@ pub mod basic_check;
 pub mod binary_path;
 pub mod crash;
 mod crash_redact;
+pub mod device_uninstall_outbox;
+pub mod governed_plugins;
 pub mod local_state;
 pub mod managed;
 pub mod model;

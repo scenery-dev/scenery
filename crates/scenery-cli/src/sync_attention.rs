@@ -25,6 +25,8 @@
 //! alone (a skill path with no folder, an MCP slug that names no client) is
 //! left out and counted in `skipped` (present only when above 0). Exit 0, or 1
 //! with plain words on stderr when `state.db` is missing, locked or unreadable.
+//! A revoked MCP server installed for this device is listed `blocked` with
+//! reason `revoked`, id `mcp:shared:<key>`, as the inventory lists it.
 //!
 //! `sync now` asks the running daemon (socket method `sync/kick`) for one
 //! discoveries tick and one sync tick. Exit 0 started, 1 the runner is not
@@ -345,6 +347,31 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
                     .map(|r| scenery_core::path_mask::mask_user_paths(&r)),
             },
         );
+    }
+
+    // MCP servers installed for this device that IT revoked (the inventory's
+    // `mcp:shared:<key>` items, `blocked`/`revoked`) until the runner tears
+    // them down.
+    for name in rows(
+        conn,
+        "SELECT m.mcp_server_name FROM mcp_installations m \
+         JOIN artifact_revocations r \
+           ON r.artifact_type = 'mcp_server' AND r.artifact_key = m.mcp_server_id \
+         ORDER BY m.mcp_server_name",
+        |r| r.get::<_, String>(0),
+    )? {
+        let key = scenery_daemon::mcp_server_slug(&name);
+        if key.is_empty() || key == "scenery" {
+            continue;
+        }
+        let id = format!("mcp:shared:{key}");
+        found.entry(id.clone()).or_insert(AttentionItem {
+            id,
+            kind: "mcp".to_string(),
+            name,
+            state: "blocked",
+            reason: Some("revoked".to_string()),
+        });
     }
 
     Ok(AttentionReport {

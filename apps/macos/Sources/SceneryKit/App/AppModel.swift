@@ -4,31 +4,18 @@ public enum SelectionState: Equatable { case none, some, all }
 
 /// One bulk action on the ticked rows: what it is and how many ticked rows it applies to.
 public struct BulkAction: Equatable, Identifiable {
+    /// Remove is the only bulk action (the list has no Turn on / Turn off).
     public enum Kind: CaseIterable, Equatable {
-        case manage, disable, enable, remove
+        case remove
 
-        var rowAction: RowAction {
-            switch self {
-            case .manage: return .manage
-            case .disable: return .turnOff
-            case .enable: return .turnOn
-            case .remove: return .remove
-            }
-        }
+        var rowAction: RowAction { .remove }
     }
     public let kind: Kind
     public let count: Int
     public var id: Kind { kind }
-    /// "Manage", "Disable", "Enable" or "Remove".
-    public var label: String {
-        switch kind {
-        case .manage: return Copy.text(.manage)
-        case .disable: return Copy.text(.disable)
-        case .enable: return Copy.text(.enable)
-        case .remove: return Copy.text(.remove)
-        }
-    }
-    /// With the count, for the button: "Disable (2)".
+    /// "Remove".
+    public var label: String { Copy.text(.remove) }
+    /// With the count, for the button: "Remove (2)".
     public var title: String { Copy.format(.bulkTitle, label, count) }
 }
 
@@ -52,7 +39,7 @@ public struct LeadOutcome: Equatable {
 
 public enum ToolbarTrailing: Equatable { case status, enableSync }
 
-public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync, settings }
+public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
 
 /// What `scenery uninstall --yes` printed (it has no `--json`).
 public struct UninstallOutcome: Equatable {
@@ -78,8 +65,6 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var adoptionReport: AdoptionReport?
     /// The plain line shown while the adoption run works ("Scanning this Mac...").
     @Published public private(set) var progress: String?
-    /// Failing tools the user chose to turn on: item id -> content hash. Saved in app-state.json.
-    var acceptedFailing: [String: String] = [:]
     /// Copies the last automatic run could not manage (differing copies and the like): id -> content hash.
     /// Not tried again by the automatic step until their content changes; the user's own Manage still works.
     private var skippedByAuto: [String: String] = [:]
@@ -101,40 +86,81 @@ public final class AppModel: ObservableObject {
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
-            settingsShowing = false
         }
     }
     /// What `scenery sync attention` last listed (Teams mode); the menu bar model reads it and hands it here.
-    /// `NeedsYou` turns it into the sidebar row's count and filter, and the menu's number.
-    @Published public private(set) var syncAttention: [SyncAttentionItem] = [] { didSet { leaveEmptyNeedsYou() } }
-    /// How many tools need the user (0 outside Teams mode): the sidebar row's count and the menu's N.
-    public var needsYouCount: Int {
-        isTeamsMode ? NeedsYou.count(syncAttention, in: saved.map { ResultsSections.visible($0.snapshot.inventory) }) : 0
+    /// `ActionNeeded` turns it (with the blocked tools) into the Action needed list, its count and the menu's number.
+    @Published public private(set) var syncAttention: [SyncAttentionItem] = []
+    /// Action needed, in both modes: one row per tool that waits for the user.
+    public var actionNeededRows: [ActionNeededRow] {
+        // Teams mode counts what `sync attention` lists even before the first scan is saved.
+        let inventory = saved?.snapshot.inventory ?? Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: [])
+        return ActionNeeded.rows(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                 actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
+                                 market: pluginMarketIndex, attention: isTeamsMode ? syncAttention : [],
+                                 conflicted: Set(skippedByAuto.keys))
     }
+    /// How many tools need the user: the sidebar row's count and the menu's N.
+    public var needsYouCount: Int { actionNeededRows.count }
+    /// The tint of that count's badge in the sidebar (`ActionNeeded.badge`); nil when the list is empty.
+    public var needsYouBadge: RowMark? { ActionNeeded.badge(actionNeededRows) }
     public func setSyncAttention(_ items: [SyncAttentionItem]) {
         if items != syncAttention { syncAttention = items }
     }
-    /// "Action needed" selected and nothing needs the user any more: back to All.
-    private func leaveEmptyNeedsYou() {
-        if sidebarSelection == .needsYou, needsYouCount == 0 { sidebarSelection = .all }
+    /// The sidebar's kind counts: what each kind row lists.
+    public var categoryCounts: [SidebarCategory: Int] {
+        guard let inventory = saved?.snapshot.inventory else { return [:] }
+        return ResultsSections.categoryCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                              unmanageable: unmanageableIDs)
     }
-    /// The Settings page is the screen (the sidebar's Settings row). Not saved.
-    @Published public internal(set) var settingsShowing = false
+    /// The counts line under the title: what All tools lists.
+    public var displayCounts: Counts? {
+        guard let inventory = saved?.snapshot.inventory else { return nil }
+        return ResultsSections.displayCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                             unmanageable: unmanageableIDs)
+    }
+    /// One button of an Action needed row.
+    public func performActionNeeded(_ row: ActionNeededRow) async {
+        guard let button = row.button else { return }
+        switch button {
+        case .details: if let id = row.ids.first { showDetail(id) }
+        case .addToScenery, .chooseCopy: await perform(.manage, on: row.ids)
+        case .compare: await perform(.compareCopy, on: row.ids)
+        }
+    }
+    /// The Settings window is open, and whether it is the key window (a sheet asked for from it shows there).
+    /// Set by the shell; never saved.
+    @Published public private(set) var settingsWindowOpen = false
+    @Published public private(set) var settingsWindowKey = false
+    /// Opens the Settings window, or brings it to the front (the shell sets it; tests record it).
+    public var onOpenSettings: (@MainActor () -> Void)?
+    /// Brings the main window to the front (after a restore asked for from Settings, whose result shows there).
+    public var onShowMainWindow: (@MainActor () -> Void)?
     /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
     /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
     @Published public private(set) var selection: Set<String> = []
     /// The item whose detail page is open (a page, not a sheet). Not saved.
     @Published public internal(set) var detailItemID: String?
-    /// Set while the enable-failing confirm is up: exactly the ids it will turn on.
-    public private(set) var pendingEnableIDs: [String]?
-    /// The pending ids came from ticked rows (so a confirmed run clears the ticks).
-    private var pendingEnableFromSelection = false
     private var pendingBulkRemove = false
-    @Published public private(set) var lastSummary: ActionSummary?
+    @Published public internal(set) var lastSummary: ActionSummary?
     /// Teams mode: what "Use this copy instead" did (the runner's words, the backups, the portal for a catalog skill).
     @Published public internal(set) var useCopyNotice: UseCopyNotice?
     /// What the last clean Remove did (the row is gone by then).
     @Published public internal(set) var removeNotice: RemoveNotice?
+    // MARK: Archive state (logic in AppModel+Archive.swift)
+
+    /// The last `scenery local archive` list; nil until the Archive page is first opened (never read at launch).
+    @Published public internal(set) var archive: LocalArchiveReport?
+    /// The list is being read.
+    @Published public internal(set) var archiveLoading = false
+    /// Why the last read of the list failed; nil when it worked.
+    @Published public internal(set) var archiveError: RunnerError?
+    /// What the last clean Add back did ("Added notes back. ...").
+    @Published public internal(set) var addBackNotice: String?
+    /// The read started by opening the Archive page (tests and the snapshot tool wait for it).
+    public internal(set) var archiveTask: Task<Void, Never>?
+    /// Only the newest read of the list is shown.
+    var archiveGeneration = 0
     // MARK: Marketplace state (logic in AppModel+Market.swift)
 
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
@@ -308,14 +334,12 @@ public final class AppModel: ObservableObject {
         self.presentations = presentations ?? PresentationCoordinator()
         self.presentations.onChange = { [weak self] in self?.objectWillChange.send() }
         self.presentations.onEnded = { [weak self] p in self?.presentationEnded(p) }
+        self.presentations.windowFor = { [weak self] p in self?.presentationWindow(for: p) ?? .main }
     }
 
     /// A confirm sheet is gone by any path: what it was waiting for is forgotten.
     private func presentationEnded(_ p: Presentation) {
         switch p.kind {
-        case .enableFailing:
-            pendingEnableIDs = nil
-            pendingEnableFromSelection = false
         case .removeConfirm:
             pendingBulkRemove = false
         case .installFindings:
@@ -330,11 +354,6 @@ public final class AppModel: ObservableObject {
     // MARK: What is on screen (read from the coordinator)
 
     private var shown: Presentation? { presentations.current?.presentation }
-
-    /// The confirm before a failing tool is turned on: its rows.
-    public var confirmEnableFailing: [RowPresentation]? {
-        if case .enableFailing(let rows) = shown { return rows } else { return nil }
-    }
 
     /// The "part of Scenery for teams" sheet.
     public var upgradePrompt: UpgradeReason? {
@@ -381,7 +400,6 @@ public final class AppModel: ObservableObject {
         saved = scans.load()
         // The catalog shown at launch is the cache; no market command runs here.
         marketReport = marketStore?.load()
-        acceptedFailing = appState.load().acceptedFailing
         status = await readStatus()
         await finishLeftoverEnable()
         route = leftoverAgent ? (saved == nil ? .welcome : .results) : LaunchRouter.route(status: status, saved: saved)
@@ -538,15 +556,15 @@ public final class AppModel: ObservableObject {
         isTeamsMode ? SignInNotice.make(status?.signIn) : nil
     }
 
-    /// The notice's button is shown unless the user is already on Settings.
+    /// The notice's button is shown unless the Settings window is already open.
     public var signInNoticeButtonVisible: Bool {
-        signInNotice?.opensSettings == true && !(settingsShowing && route == .results) && route != .settings
+        signInNotice?.opensSettings == true && !settingsWindowOpen
     }
 
-    /// The sign-in notice's button: the runner section of Settings.
+    /// The sign-in notice's button: the Settings window (its Runner section).
     public func openSignInNotice() {
-        guard signInNotice?.opensSettings == true, !isBusy else { return }
-        if route == .status { openSettingsFromStatus() } else { selectSidebar(.settings) }
+        guard signInNotice?.opensSettings == true else { return }
+        openSettings()
     }
 
     public func showStatus() {
@@ -599,15 +617,16 @@ public final class AppModel: ObservableObject {
 
     // MARK: Selection and bulk actions
 
-    /// Ids of the listed rows (under the sidebar filter) that support at least one bulk
-    /// action (manage, disable, enable, remove). Rows that only offer the Teams upgrade are not selectable.
+    /// Ids of the listed rows (under the sidebar filter) that support the bulk action (Remove). Action needed has
+    /// no ticks.
     public var selectableIDs: [String] {
         let bulk: [RowAction] = BulkAction.Kind.allCases.map(\.rowAction)
         return visibleRows.filter { row in row.actions.contains(where: bulk.contains) }.map(\.id)
     }
 
     private var visibleRows: [RowPresentation] {
-        guard let inventory = saved?.snapshot.inventory else { return [] }
+        guard let inventory = saved?.snapshot.inventory, sidebarSelection != .needsYou, sidebarSelection != .archive
+        else { return [] }
         return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
                                     actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
                                     market: pluginMarketIndex, teamsMode: isTeamsMode, attention: syncAttention)
@@ -642,8 +661,6 @@ public final class AppModel: ObservableObject {
     /// A new scan is on screen: the open detail page and the ticks follow their tool by kind and name
     /// (ids change when a skill is managed), and whatever is gone is dropped.
     private func followScan(from old: SavedScan?) {
-        leaveEmptyNeedsYou()
-        if saved == nil { settingsShowing = false }
         let now = ResultsSections.visible(saved?.snapshot.inventory
             ?? Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: [])).items
         if let oldItems = old?.snapshot.inventory.items {
@@ -665,8 +682,7 @@ public final class AppModel: ObservableObject {
         if let id = detailItemID, !now.contains(where: { $0.id == id }) { detailItemID = nil }
     }
 
-    /// The bulk actions that apply to the ticked rows, in the order Manage,
-    /// Disable, Enable, Remove, each with how many ticked rows support it.
+    /// The bulk actions that apply to the ticked rows (Remove), each with how many ticked rows support it.
     /// An action no ticked row supports is not listed.
     public var bulkActions: [BulkAction] {
         BulkAction.Kind.allCases.compactMap { kind in
@@ -689,23 +705,12 @@ public final class AppModel: ObservableObject {
     }
 
     /// Runs one bulk action on the ticked rows that support it; the others are
-    /// skipped silently. Enable of a failing tool and Remove always ask first. The selection is cleared when the action is done.
+    /// skipped silently. Remove always asks first. The selection is cleared when the action is done.
     public func performBulk(_ kind: BulkAction.Kind) async {
         guard !isBusy else { return }
         let ids = bulkIDs(kind)
         guard !ids.isEmpty else { return }
         switch kind {
-        case .manage:
-            guard managementAllowed else { return }
-            finishBulk(await manage(ids: ids))
-        case .disable:
-            finishBulk(await perform(.turnOff, on: ids))
-        case .enable:
-            // A failing tool asks first; the ticks go once the confirmed run is done.
-            pendingEnableFromSelection = true
-            let ran = await perform(.turnOn, on: ids)
-            if pendingEnableIDs == nil { pendingEnableFromSelection = false }
-            finishBulk(ran)
         case .remove:
             pendingBulkRemove = true
             requestRemove(ids)
@@ -723,6 +728,7 @@ public final class AppModel: ObservableObject {
     public func showDetail(_ id: String) {
         guard let inventory = saved?.snapshot.inventory,
               ResultsSections.visible(inventory).items.contains(where: { $0.id == id }) else { return }
+        dismissSummary()  // a notice belongs to the page it appeared on
         detailItemID = id
     }
 
@@ -731,45 +737,68 @@ public final class AppModel: ObservableObject {
     /// the results first; the other screens (Enable sync, the restore report) hide the sidebar and own their
     /// Back or Close, so a click that reaches the model there is ignored. Nothing is saved.
     public func selectSidebar(_ target: SidebarTarget) {
-        if route == .status, target == .settings, !isBusy { return openSettingsFromStatus() }
         if route == .status, saved != nil, !isBusy { route = .results }
         guard resultsShowing else { return }
+        // A notice belongs to the page it appeared on: going to another page (or picking this one again) clears it.
+        dismissSummary()
         switch target {
-        case .category(var category):
-            // "Action needed" with nothing to show is All.
-            if category == .needsYou, needsYouCount == 0 { category = .all }
+        case .category(let category):
             // The setter resets the detail, repository and Settings state, also for the same category.
             sidebarSelection = category
             clearPluginPlan()
+            // The Archive is read when its page is opened, never on a timer or at launch.
+            if category == .archive { archiveTask = Task { await loadArchive() } }
         case .marketplace:
             guard marketplaceVisible else { return }
             sidebarSelection = sidebarSelection
             clearPluginPlan()
             marketplaceSelected = true
         case .repository(let id):
-            settingsShowing = false
             showRepository(id)
-        case .settings:
-            sidebarSelection = sidebarSelection
-            clearPluginPlan()
-            settingsShowing = true
         }
     }
 
-    /// Settings… (Cmd-,): on the results screen with no sheet showing.
-    public var canOpenSettings: Bool {
-        (resultsShowing || (route == .status && !isStarting)) && !presentationActive
+    /// Settings… (Cmd-,), the app menu's item: the Settings window, whatever the main window shows, once the
+    /// launch has finished. Opening it runs nothing by itself; the window reads the runner when it opens.
+    public var canOpenSettings: Bool { !isStarting }
+
+    /// Opens the Settings window (or brings it to the front: there is only one).
+    public func openSettings() {
+        guard canOpenSettings else { return }
+        onOpenSettings?()
+    }
+
+    /// The shell reports the Settings window's state.
+    public func settingsWindowChanged(open: Bool, key: Bool) {
+        if settingsWindowOpen != open { settingsWindowOpen = open }
+        let isKey = open && key
+        if settingsWindowKey != isKey { settingsWindowKey = isKey }
+    }
+
+    /// The Settings window opened (or came to the front): the runner's version and state are read now, never
+    /// at launch or on a timer.
+    public func settingsDidOpen() async {
+        await loadRunnerVersion()
+        await refreshRunner()
+    }
+
+    /// The sheets the Settings window can ask for (its Runner, restore, Teams and report actions) show there
+    /// while it is the key window; everything else, and anything asked for from the main window, shows there.
+    public func presentationWindow(for p: Presentation) -> PresentationWindow {
+        let fromSettings: [Presentation.Kind] = [.restartRunnerConfirm, .signOutConfirm, .restoreConfirm,
+                                                  .statusRestoreConfirm, .leadForm, .leadOutcome]
+        return settingsWindowKey && fromSettings.contains(p.kind) ? .settings : .main
     }
 
     /// The row the sidebar highlights.
     public var sidebarTarget: SidebarTarget {
-        if settingsShowing { return .settings }
         if marketplacePageShowing { return .marketplace }
         if marketplaceVisible, let id = marketSourceID { return .repository(id) }
         return .category(sidebarSelection)
     }
 
     public func closeDetail() {
+        dismissSummary()
         if returnToInstalledPage() { return }
         detailItemID = nil
         catalogDetailItemID = nil
@@ -896,35 +925,14 @@ public final class AppModel: ObservableObject {
         }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// The rows for just these copies: copies of one tool merge into one row.
-    private func mergedRows(forIDs ids: Set<String>) -> [RowPresentation] {
-        guard let inventory = saved?.snapshot.inventory else { return [] }
-        let subset = Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
-                               scannedAt: inventory.scannedAt, items: inventory.items.filter { ids.contains($0.id) },
-                               syncUnavailable: inventory.syncUnavailable)
-        return ResultsSections.rows(subset, managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
-                                    unmanageable: unmanageableIDs, market: pluginMarketIndex,
-                                    teamsMode: isTeamsMode)
-    }
-
-    /// The user accepted this tool's findings: in the app (Enable anyway), or
-    /// by installing it from a repository with `--accept-findings`, which the
-    /// runner reports with the hash it applies to. Either ends when the
-    /// content changes.
-    private func isAccepted(_ item: InventoryItem) -> Bool {
-        if acceptedFailing[item.id] == (item.contentHash ?? "") { return true }
-        if let hash = item.source?.acceptedContentHash, item.source?.acceptedFindings == true {
-            return hash == item.contentHash
-        }
-        return false
-    }
-
     /// What the report card shows now: the run's lists cut down to what is still
     /// true in the current scan (a tool the user has since turned on or managed drops out).
     public var adoptionReportToShow: AdoptionReport? {
         guard var report = adoptionReport, let inventory = saved?.snapshot.inventory else { return nil }
         let byID = Dictionary(inventory.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        report.turnedOff = report.turnedOff.filter { tool in tool.ids.contains { byID[$0]?.state == .disabled } }
+        report.withFindings = report.withFindings.filter { tool in
+            tool.ids.contains { byID[$0].map { !$0.check.findings.isEmpty } ?? false }
+        }
         report.needsChoice = report.needsChoice.filter { tool in tool.ids.contains { byID[$0]?.state == .unmanaged } }
         return report.isEmpty ? nil : report
     }
@@ -975,16 +983,15 @@ public final class AppModel: ObservableObject {
         case .welcome, .enableSync, .restoreReport:
             guard saved != nil else { return false }
             if route == .enableSync { enable = nil }
-            settingsShowing = false
             route = .results
-        case .status, .results, .settings:
+        case .status, .results:
             break
         }
         return true
     }
 
     /// Settings (the Runner section), from the menu bar item's sign-in line.
-    public func showSettings() { selectSidebar(.settings) }
+    public func showSettings() { openSettings() }
 
     /// From the notice or Settings: the tool's own page, on the results screen.
     public func reviewTool(_ id: String) {
@@ -997,9 +1004,9 @@ public final class AppModel: ObservableObject {
     public var setupMessage: String? { saved.map { SetupSummary.message($0.snapshot.inventory) } }
 
     /// "Get started" and Refresh. In free mode: scan; manage every skill that is not managed
-    /// (nothing is kept apart, differing copies stay for the user's choice); turn off every
-    /// failing tool the user has not turned on; rescan. When there is nothing to do, it is just a scan.
-    /// With a full runner it is just a scan.
+    /// (nothing is kept apart, differing copies stay for the user's choice in Action needed); rescan. A tool that
+    /// fails the check stays on, with its mark, and is listed in Action needed: nothing is turned off.
+    /// When there is nothing to do, it is just a scan. With a full runner it is just a scan.
     public func adoptAll() async {
         guard !isBusy else { return }
         // The runner on this Mac may have changed since launch (a full runner signed in): ask again.
@@ -1071,7 +1078,7 @@ public final class AppModel: ObservableObject {
             }
         }
 
-        // The scan after Step 1: managing changes ids and states, and Step 2 needs the new ones.
+        // The scan after Step 1: managing changes ids and states.
         var current = inventory
         if ran {
             progress = Copy.text(.scanning)
@@ -1084,34 +1091,6 @@ public final class AppModel: ObservableObject {
             }
         }
 
-        // Step 2: turn off every failing tool that can be turned off and was not turned on by the user.
-        var turnedOffIDs: [String] = []
-        // A full runner (seen by the status read or by the manage report) is never changed by the app.
-        if failure == nil, managementAllowed {
-            let offIDs = failingIDsToTurnOff(current)
-            if !offIDs.isEmpty {
-                let n = ResultsSections.toolCount(offIDs, in: current)
-                progress = n == 1 ? Copy.text(.progressTurningOffOne) : Copy.format(.progressTurningOffMany, n)
-                do {
-                    let result = try await runner.disable(offIDs)
-                    lastPresence = result.report.presence
-                    let summary = ActionSummarizer.summarize(result)
-                    summaries.append(summary)
-                    turnedOffIDs = summary.succeeded
-                } catch {
-                    failure = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
-                }
-                // The scan to show.
-                progress = Copy.text(.scanning)
-                do {
-                    let snapshot = try await runner.inventory()
-                    adopt(snapshot)
-                    current = snapshot.inventory
-                } catch {
-                    failure = failure ?? (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
-                }
-            }
-        }
         self.error = failure
         errorFromAdoption = failure != nil
         route = .results
@@ -1123,11 +1102,16 @@ public final class AppModel: ObservableObject {
             notices: summaries.flatMap(\.notices), failures: summaries.flatMap(\.failures))
         lastSummary = rest.isEmpty ? nil : rest
 
+        // The tools this run added that have findings: they stay on, and Action needed lists them.
+        let adoptedKeys = Set(managedNow.compactMap { itemsByID[$0] }.map(ResultsSections.toolKey))
+        let findingIDs = current.items.filter {
+            !$0.protected && !$0.check.findings.isEmpty && adoptedKeys.contains(ResultsSections.toolKey($0))
+        }.map(\.id)
         let report = AdoptionReport(
-            adopted: tools(managedNow, in: inventory), turnedOff: tools(turnedOffIDs, in: current),
+            adopted: tools(managedNow, in: inventory), withFindings: tools(findingIDs, in: current),
             needsChoice: tools(needsChoice, in: inventory),
             backupFolder: BackupLocation.commonFolder(of: backupMessages))
-        if !report.adopted.isEmpty || !report.turnedOff.isEmpty || !report.needsChoice.isEmpty {
+        if !report.adopted.isEmpty || !report.needsChoice.isEmpty {
             adoptionReport = report
         }
         await refreshMarketCatalog()
@@ -1142,71 +1126,9 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// The copies to turn off: each copy that itself fails the check (any finding), that the user
-    /// has not turned on, is not already off, and is a managed skill or a plugin the app can disable.
-    /// A copy that does not fail is never turned off because another copy of the tool does.
-    private func failingIDsToTurnOff(_ inventory: Inventory) -> [String] {
-        var ids: [String] = []
-        for item in inventory.items where !item.protected && item.state != .disabled && !isAccepted(item) {
-            let row = RowPresenter.make(item, managementAllowed: managementAllowed)
-            guard row.failing else { continue }
-            switch item.kind {
-            case .skill:
-                if item.state == .managed { ids.append(item.id) }
-            case .plugin:
-                // A whole plugin Scenery installed offers Remove, not Disable, but the check still turns it off.
-                if row.actions.contains(.turnOff) || (RowPresenter.isSharedPlugin(item) && item.state == .managed) {
-                    ids.append(item.id)
-                }
-            case .mcp, .unknown:
-                break
-            }
-        }
-        return ids
-    }
-
-    /// The enable-failing confirm's title and sentence (the tool's name when it is one tool).
-    public func enableFailingTexts(for rows: [RowPresentation]) -> (title: String, body: String) {
-        if rows.count == 1, let row = rows.first {
-            return (Copy.format(.enableFailingTitleOne, row.name), Copy.text(.enableFailingBodyOne))
-        }
-        return (Copy.format(.enableFailingTitleMany, rows.count), Copy.text(.enableFailingBodyMany))
-    }
-
-    /// Enable of a failing tool was confirmed: turns it on and remembers the choice for this content.
-    public func confirmEnableFailing() async {
-        guard let ids = pendingEnableIDs else { return }
-        let fromSelection = pendingEnableFromSelection
-        pendingEnableIDs = nil
-        pendingEnableFromSelection = false
-        presentations.dismiss(.enableFailing)
-        let ran = await turnOn(ids, remember: true)
-        if fromSelection { finishBulk(ran) }
-    }
-
-    public func cancelEnableFailing() {
-        pendingEnableIDs = nil
-        pendingEnableFromSelection = false
-        presentations.dismiss(.enableFailing)
-    }
-
-    private func turnOn(_ ids: [String], remember: Bool) async -> Bool {
-        let before = saved?.snapshot.inventory.items ?? []
-        let anyFailing = before.contains { ids.contains($0.id) && RowPresenter.make($0, managementAllowed: managementAllowed).failing }
-        // Every copy of the tools being turned on: a failing copy elsewhere must not undo the choice.
-        let keys = Set(before.filter { ids.contains($0.id) }.map(ResultsSections.toolKey))
-        let tool = Set(before.filter { keys.contains(ResultsSections.toolKey($0)) && !$0.protected }.map(\.id))
-        let ran = await run(needsFile: false) { runner, _ in try await runner.enable(ids) }
-        if ran, remember, anyFailing {
-            // The hash after the run (the copy is back where it was), else the one the user saw.
-            let after = Dictionary((saved?.snapshot.inventory.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let seen = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            for id in tool where after[id]?.state != .disabled {
-                acceptedFailing[id] = (after[id] ?? seen[id])?.contentHash ?? ""
-            }
-            try? appState.save(AppState(acceptedFailing: acceptedFailing))
-        }
-        return ran
+    /// Turn on, offered only for a tool turned off earlier: it runs at once (nothing asks first any more).
+    private func turnOn(_ ids: [String]) async -> Bool {
+        await run(needsFile: false) { runner, _ in try await runner.enable(ids) }
     }
 
     // MARK: Manage
@@ -1227,9 +1149,22 @@ public final class AppModel: ObservableObject {
         conflictQueue.removeAll { $0 == g }
         resolvingConflict = g
         defer { resolvingConflict = nil }
+        let kept = saved?.snapshot.inventory.items.first { $0.id == keep }
+        var result: LocalCommandResult?
         await run(needsFile: true) { runner, file in
-            try await runner.manage(from: file!, selection: .ids(g.candidates), keep: [keep])
+            let r = try await runner.manage(from: file!, selection: .ids(g.candidates), keep: [keep])
+            result = r
+            return r
         }
+        // A clean choice says what happened in plain words instead of a count.
+        guard let r = result, r.exitCode == 0, let kept, let s = lastSummary,
+              s.conflicts.isEmpty, s.changed.isEmpty, s.notices.isEmpty, s.failures.isEmpty, !s.fullRunnerRefused,
+              r.report.results.contains(where: { $0.id == keep && $0.result == .managed })
+        else { return }
+        lastSummary = nil
+        let others = g.candidates.count - 1
+        actionMessage = Copy.format(others > 1 ? .conflictKeptMany : .conflictKept,
+                                    ResultsSections.clientTitle(kept.client), kept.name)
     }
 
     /// The user pressed Cancel on the conflict sheet: forget the queue.
@@ -1290,51 +1225,14 @@ public final class AppModel: ObservableObject {
                 return false
             }
             return await manage(ids: eligible)
-        case .turnOff, .turnOn, .remove:
+        case .turnOn, .remove:
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             guard !eligible.isEmpty else {
                 promptForMcp(ids.compactMap { byId[$0] })
                 return false
             }
-            if action == .turnOn {
-                // A failing tool asks first, unless the user already accepted this content.
-                let items = saved?.snapshot.inventory.items.filter { eligible.contains($0.id) } ?? []
-                let failing = items.filter { RowPresenter.make($0, managementAllowed: managementAllowed).failing && !isAccepted($0) }
-                if !failing.isEmpty {
-                    pendingEnableIDs = eligible
-                    presentations.present(.enableFailing(mergedRows(forIDs: Set(failing.map(\.id)))))
-                    return false
-                }
-                return await turnOn(eligible, remember: false)
-            }
-            if action == .remove {
-                // A market plugin is removed whole, from every client, by the market's own uninstall.
-                let plugins = marketPluginItemIDs(for: eligible)
-                if !plugins.isEmpty {
-                    let others = eligible.filter { id in !plugins.keys.contains(id) }
-                    if !others.isEmpty { await run(needsFile: false) { runner, _ in try await runner.remove(others) } }
-                    await uninstall(Array(Set(plugins.values)).sorted())
-                    return true
-                }
-            }
-            if action == .turnOff {
-                return await run(needsFile: false) { runner, _ in try await runner.disable(eligible) }
-            }
-            let notice = removedNotice(eligible)
-            var result: LocalCommandResult?
-            let ran = await run(needsFile: false) { runner, _ in
-                let r = try await runner.remove(eligible)
-                result = r
-                return r
-            }
-            // Only a clean report (every copy removed) becomes the short notice; anything else stays in the
-            // summary as the runner worded it.
-            if let r = result, r.exitCode == 0, !r.report.results.isEmpty,
-               r.report.results.allSatisfy({ $0.result == .removed }) {
-                lastSummary = nil
-                removeNotice = notice
-            }
-            return ran
+            if action == .turnOn { return await turnOn(eligible) }
+            return await remove(eligible)
         case .update, .finishInstall:
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             let catalogIDs = Array(Set(marketPluginItemIDs(for: eligible).values)).sorted()
@@ -1382,6 +1280,31 @@ public final class AppModel: ObservableObject {
     }
 
     public func cancelChooseCopy() { presentations.dismiss(.chooseCopy) }
+
+    /// The diff a choose-a-copy sheet shows: the first copy of `ids` against the others, read-only. Teams mode asks
+    /// `sync compare` about a held copy (it compares with the synced copy, or with the other held copies); free mode
+    /// asks `local compare`. Any failure, refusal or empty comparison is `.unavailable`: the sheet works without
+    /// it, and Keep never waits for this.
+    public func compareCopies(ids: [String]) async -> CopyDiffState {
+        guard let items = saved?.snapshot.inventory.items else { return .unavailable }
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let copies = Set(ids).sorted().compactMap { byID[$0] }
+        // Teams: the runner compares a held copy, never the synced one. Free mode: a copy Scenery has not taken
+        // over (the managed copy is the one the others are compared with).
+        let ask = isTeamsMode ? copies.first { !($0.sync?.state == .synced && $0.sync?.own == true) }
+                              : copies.first { $0.state != .managed }
+        guard copies.count >= 2, let ask else { return .unavailable }
+        do {
+            let result = isTeamsMode ? try await runner.compareCopy(id: ask.id)
+                                     : try await runner.compareLocalCopy(id: ask.id)
+            guard result.exitCode == 0,
+                  let diff = CopyDiffPresentation.make(result.report, label: { byID[$0].map { ResultsSections.clientTitle($0.client) } })
+            else { return .unavailable }
+            return .ready(diff)
+        } catch {
+            return .unavailable
+        }
+    }
 
     /// Reveals that copy's folder in Finder. Nothing is run and the sheet stays.
     public func showCopyInFinder(_ id: String) {
@@ -1527,6 +1450,11 @@ public final class AppModel: ObservableObject {
         revealCopy(ChooseCopyPresentation.expand(path, home: home))
     }
 
+    /// A detail page's "Show in Finder" beside one copy's (`~`-masked) path. Nothing is run.
+    public func showPathInFinder(_ path: String) {
+        revealCopy(ChooseCopyPresentation.expand(path, home: home))
+    }
+
     /// The Use this copy notice's "Open in portal" (a catalog skill's branch is submitted for review there).
     public func openUseCopyPortal() {
         guard let id = useCopyNotice?.portalItemID else { return }
@@ -1534,7 +1462,7 @@ public final class AppModel: ObservableObject {
     }
 
     /// Inventory id -> catalog item id, for the whole market plugins among these inventory items.
-    private func marketPluginItemIDs(for ids: [String]) -> [String: String] {
+    func marketPluginItemIDs(for ids: [String]) -> [String: String] {
         guard marketplaceVisible, let items = saved?.snapshot.inventory.items else { return [:] }
         var out: [String: String] = [:]
         for item in items where ids.contains(item.id) && RowPresenter.isSharedPlugin(item) {
@@ -1561,11 +1489,43 @@ public final class AppModel: ObservableObject {
 
     /// The text of the confirmation shown before a Remove. In Teams mode the skill can be added again from the
     /// portal; in free mode a backup is kept.
+    /// The Remove sheet's title names what goes: "Remove github?", "Remove 3 tools?"; Teams mode adds "from this
+    /// Mac", since the tool stays in the portal.
+    public func confirmRemoveTitle(_ ids: [String]) -> String {
+        let (tools, name) = removedTools(ids)
+        let teams = wayBack(ids) == .portal
+        if tools == 1, let name { return Copy.format(teams ? .removeTitleOneTeams : .removeTitleOne, name) }
+        return Copy.format(teams ? .removeTitleManyTeams : .removeTitleMany, tools)
+    }
+
     public func confirmRemove(_ ids: [String]) -> String {
         let (tools, name) = removedTools(ids)
-        let teams = isTeamsMode
-        if tools == 1, let name { return Copy.format(teams ? .removeConfirmOneTeams : .removeConfirmOne, name) }
-        return Copy.format(teams ? .removeConfirmManyTeams : .removeConfirmMany, tools)
+        let (one, many): (CopyKey, CopyKey)
+        let way = wayBack(ids)
+        switch way {
+        case .portal: (one, many) = (.removeConfirmOneTeams, .removeConfirmManyTeams)
+        case .archive: (one, many) = (.removeConfirmOne, .removeConfirmMany)
+        case .marketplace: (one, many) = (.removeConfirmMarketOne, .removeConfirmMarketMany)
+        case .mixed: (one, many) = (.removeConfirmMixedMany, .removeConfirmMixedMany)
+        }
+        // The title names the tool or the count; the message says what happens.
+        if tools == 1, name != nil, one != .removeConfirmMixedMany {
+            let text = Copy.text(one)
+            if way == .portal, let extra = bundledPartsSentence(ids) { return text + " " + extra }
+            return text
+        }
+        return Copy.text(many)
+    }
+
+    /// A plugin's confirmation also says what came with it: its skills and MCP servers go too. Named when there
+    /// are three or fewer, counted otherwise; nil for anything that is not a plugin with parts.
+    private func bundledPartsSentence(_ ids: [String]) -> String? {
+        guard let item = saved?.snapshot.inventory.items.first(where: { ids.contains($0.id) && $0.kind == .plugin }),
+              let parts = item.parts else { return nil }
+        let names = parts.skills + parts.mcpServers
+        if names.isEmpty { return nil }
+        if names.count <= 3 { return Copy.format(.removeConfirmPluginNamed, names.joined(separator: Copy.text(.listComma))) }
+        return Copy.format(.removeConfirmPluginCount, names.count)
     }
 
     /// How many tools these copies are (copies of one tool are one tool to the user), and the name when it is one.
@@ -1575,18 +1535,45 @@ public final class AppModel: ObservableObject {
         return (1, saved?.snapshot.inventory.items.first { $0.id == first }?.name ?? ActionSummarizer.displayName(first))
     }
 
-    /// The notice a clean Remove of these copies shows, worked out before the run (the rows are gone after it).
-    private func removedNotice(_ ids: [String]) -> RemoveNotice {
-        let (tools, name) = removedTools(ids)
-        let teams = isTeamsMode
-        let text = tools == 1 && name != nil
-            ? Copy.format(teams ? .removedTeamsOne : .removedOne, name ?? "")
-            : Copy.format(teams ? .removedTeamsMany : .removedMany, tools)
-        return RemoveNotice(text: text, portal: teams)
+    /// Where a removed tool can be found again: the portal (Teams), the Archive, or the Marketplace (a skill or
+    /// plugin installed from a repository; it is in the Archive only when it was edited, so that is not promised).
+    enum WayBack { case portal, archive, marketplace, mixed }
+
+    /// The way back for these copies, from the saved scan.
+    func wayBack(_ ids: [String]) -> WayBack {
+        if isTeamsMode { return .portal }
+        let items = saved?.snapshot.inventory.items.filter { ids.contains($0.id) } ?? []
+        let market = items.filter { $0.source != nil || RowPresenter.isSharedPlugin($0) }
+        if market.isEmpty { return .archive }
+        return market.count == items.count ? .marketplace : .mixed
     }
 
-    /// The Remove notice's portal button: the user's own skills, where a removed skill can be added again.
-    public func openRemovedInPortal() { openPortal(.mySkills) }
+    /// The notice a clean Remove of these copies shows, worked out before the run (the rows are gone after it).
+    func removedNotice(_ ids: [String]) -> RemoveNotice {
+        let (tools, name) = removedTools(ids)
+        let way = wayBack(ids)
+        let one = tools == 1 && name != nil
+        switch way {
+        case .portal:
+            return RemoveNotice(text: one ? Copy.format(.removedTeamsOne, name ?? "") : Copy.format(.removedTeamsMany, tools),
+                                link: .portal, page: RemoveNotice.portalPage(for: removedItems(ids)))
+        case .archive:
+            return RemoveNotice(text: one ? Copy.format(.removedOne, name ?? "") : Copy.format(.removedMany, tools),
+                                link: .archive)
+        case .marketplace:
+            return RemoveNotice(text: one ? Copy.format(.removedMarketOne, name ?? "") : Copy.format(.removedMarketMany, tools),
+                                link: nil)
+        case .mixed:
+            return RemoveNotice(text: Copy.format(.removedMixedMany, tools), link: .archive)
+        }
+    }
+
+    /// The Remove notice's portal button: the user's own skills when only those were removed, else the catalog.
+    public func openRemovedInPortal() { openPortal(removeNotice?.page ?? .mySkills) }
+
+    private func removedItems(_ ids: [String]) -> [InventoryItem] {
+        saved?.snapshot.inventory.items.filter { ids.contains($0.id) } ?? []
+    }
 
     /// Remove always asks first: this only records what is waiting.
     public func requestRemove(_ ids: [String]) {
@@ -1615,7 +1602,7 @@ public final class AppModel: ObservableObject {
     public func confirmation(for p: Presentation) -> Confirmation? {
         switch p {
         case .removeConfirm(let ids):
-            return Confirmation(title: Copy.text(.remove), message: confirmRemove(ids),
+            return Confirmation(title: confirmRemoveTitle(ids), message: confirmRemove(ids),
                                 confirmLabel: Copy.text(.removeConfirmButton), cancelLabel: Copy.text(.cancel))
         case .restoreConfirm:
             return Confirmation(title: Copy.text(.restoreConfirmTitle), message: Copy.text(.restoreConfirmBody),
@@ -1631,7 +1618,7 @@ public final class AppModel: ObservableObject {
             return signOutConfirmation
         case .removeRepositoryConfirm(let id):
             return Confirmation(title: Copy.format(.removeRepositoryTitle, id), message: Copy.text(.removeRepositoryBody),
-                                confirmLabel: Copy.text(.removeRepository), cancelLabel: Copy.text(.cancel))
+                                confirmLabel: Copy.text(.removeConfirmButton), cancelLabel: Copy.text(.cancel))
         case .useCopyConfirm(let r):
             return useCopyConfirmation(r)
         default:
@@ -1676,6 +1663,8 @@ public final class AppModel: ObservableObject {
 
     public func confirmPendingRestore() async {
         presentations.dismiss(.restoreConfirm)
+        // Asked for from Settings: the report shows in the main window.
+        onShowMainWindow?()
         await restore()
     }
 
@@ -1690,6 +1679,8 @@ public final class AppModel: ObservableObject {
         defer { isBusy = false }
         restoreInterrupted = false
         let result: LocalCommandResult
+        // Whatever the restore did, the Archive is read again when its page is next opened.
+        forgetArchive()
         do {
             result = try await runner.restore()
         } catch {
@@ -1761,8 +1752,6 @@ public final class AppModel: ObservableObject {
     public func closeStatus() {
         guard !isBusy else { return }
         actionMessage = nil
-        // "See what's on this Mac" shows the list, never Settings left open behind the Status screen.
-        settingsShowing = false
         route = saved == nil ? .welcome : .results
     }
 
@@ -1868,6 +1857,9 @@ public final class AppModel: ObservableObject {
     public func runStatusRestore() async {
         presentations.dismiss(.statusRestoreConfirm)
         guard let handover, !isBusy, restoreOnStatusVisible else { return }
+        // Asked for from Settings: what the runner printed shows on the Status screen of the main window.
+        route = .status
+        onShowMainWindow?()
         isBusy = true
         defer { isBusy = false }
         error = nil
@@ -1913,14 +1905,7 @@ public final class AppModel: ObservableObject {
     /// After a restore: no report, no remembered choices, nothing skipped.
     private func forgetAdoption() {
         adoptionReport = nil
-        acceptedFailing = [:]
         skippedByAuto = [:]
-    }
-
-    /// Accepted findings from "Install anyway": the content hash the user saw, so a Refresh keeps the skill on.
-    func rememberAccepted(_ id: String, hash: String) {
-        acceptedFailing[id] = hash
-        try? appState.save(AppState(acceptedFailing: acceptedFailing))
     }
 
     public func dismissSummary() {
@@ -1928,13 +1913,14 @@ public final class AppModel: ObservableObject {
         actionMessage = nil
         useCopyNotice = nil
         removeNotice = nil
+        addBackNotice = nil
     }
 
     /// One runner command at a time. Runs it, shows what happened, rescans
     /// and saves. A thrown `RunnerError` leaves the saved scan alone.
     /// Returns whether the command ran (false: nothing was run, or the runner threw).
     @discardableResult
-    private func run(needsFile: Bool,
+    func run(needsFile: Bool,
                      _ command: (RunnerClient, URL?) async throws -> LocalCommandResult) async -> Bool {
         guard !isBusy else { return false }
         isBusy = true
@@ -1944,6 +1930,7 @@ public final class AppModel: ObservableObject {
         actionMessage = nil
         useCopyNotice = nil
         removeNotice = nil
+        addBackNotice = nil
         defer { isBusy = false }
         var file: URL?
         if needsFile {
@@ -1979,7 +1966,11 @@ public final class AppModel: ObservableObject {
         }
         // Shown after whatever is up now (a form opened before the run).
         presentations.removeQueued(.conflict)
-        if let next = conflictQueue.first(where: \.isChoosable) { presentations.present(.conflict(next)) }
+        if let next = conflictQueue.first(where: \.isChoosable) {
+            // The sheet asks about these copies: no notice behind it says the same.
+            lastSummary = ActionSummarizer.withoutChoosableConflicts(summary)
+            presentations.present(.conflict(next))
+        }
         return true
     }
 

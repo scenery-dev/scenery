@@ -14,6 +14,7 @@ struct EnableSyncView: View {
                 .font(Theme.Font.pageTitle)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
+            PageBanners(model: model)
             if let inventory = model.saved?.snapshot.inventory {
                 Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
                     .font(Theme.Font.small)
@@ -74,14 +75,14 @@ struct EnableSyncView: View {
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .red)
+                .scnNotice(tone: .critical)
         case .cancelled:
             Text(enable.failureText ?? Copy.text(.enableSignInFailed))
                 .font(Theme.Font.small)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .red)
+                .scnNotice(tone: .critical)
         case .explaining, .done:
             EmptyView()
         }

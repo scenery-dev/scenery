@@ -128,6 +128,7 @@ fn snapshot_installs_missing_desired_skill() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -168,6 +169,7 @@ fn snapshot_no_op_when_skill_already_installed() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -204,6 +206,7 @@ fn snapshot_emits_install_when_locally_present_but_backend_not_yet_installed() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -245,6 +248,7 @@ fn snapshot_deactivates_active_skill_when_state_is_deactivated() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -279,6 +283,7 @@ fn snapshot_purges_present_skill_when_state_is_removed() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -310,6 +315,7 @@ fn snapshot_no_purge_when_skill_not_locally_present() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -338,6 +344,7 @@ fn snapshot_mixed_batch_generates_correct_events() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
         InstallationRecord {
             installation_id: install_id(),
@@ -349,6 +356,7 @@ fn snapshot_mixed_batch_generates_correct_events() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
         InstallationRecord {
             installation_id: install_id(),
@@ -360,6 +368,7 @@ fn snapshot_mixed_batch_generates_correct_events() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
         InstallationRecord {
             installation_id: install_id(),
@@ -371,6 +380,7 @@ fn snapshot_mixed_batch_generates_correct_events() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
     ];
 
@@ -418,6 +428,7 @@ fn snapshot_installed_state_treated_like_desired_when_missing_locally() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -456,6 +467,7 @@ fn snapshot_installed_state_noop_when_already_present_locally() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -483,6 +495,7 @@ fn snapshot_skips_rows_with_unresolved_latest_version() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
         InstallationRecord {
             installation_id: install_id(),
@@ -494,6 +507,7 @@ fn snapshot_skips_rows_with_unresolved_latest_version() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         },
     ];
 
@@ -518,6 +532,7 @@ fn snapshot_skips_error_state_rows() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -548,6 +563,7 @@ fn snapshot_propagates_migrated_local_source_to_install_event() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -593,6 +609,7 @@ fn snapshot_propagates_none_source_when_backend_omits_it() {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }];
 
     let events = build_derived_events_blocking(installations, &state);
@@ -1146,6 +1163,7 @@ fn snapshot_records_folder_name_and_later_events_use_it() {
             authorship: None,
             branch_state: None,
             base_version: None,
+            desired_at: None,
         }],
         mcp_installations: None,
         plugin_installations: vec![],
@@ -1563,6 +1581,7 @@ fn desired_pdf() -> Vec<InstallationRecord> {
         authorship: None,
         branch_state: None,
         base_version: None,
+        desired_at: None,
     }]
 }
 
@@ -1628,6 +1647,7 @@ fn snapshot_never_installs_a_different_catalog_version_over_a_local_branch() {
         authorship: Some("catalog".into()),
         branch_state: branch.map(str::to_string),
         base_version: None,
+        desired_at: None,
     };
     // the backend still says branch: the new catalog version waits
     assert!(build_derived_events_blocking(vec![rec(Some("branch"))], &state).is_empty());

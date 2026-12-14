@@ -1,18 +1,16 @@
 import Foundation
 
-/// What the State column and detail page say about a tool in Teams mode, from `InventoryItem.sync`.
+/// What the detail page (and a row's mark tooltip) say about a tool in Teams mode, from `InventoryItem.sync`.
 public enum TeamsStatePresenter {
-    /// The chip for one item: "Portal" (managed and available on the portal), "Local" (only available
-    /// here) or "Disabled" (off: turned off by the user, or held by Scenery for any reason); nil without a sync
-    /// state or for a state this app version does not know.
-    /// `symbol` is the pill's leading SF Symbol: a cloud for Portal, a laptop for Local, a pause for Disabled.
-    public static func chip(_ sync: ItemSync?) -> (text: String, tone: ChipTone, symbol: String?)? {
+    /// The state in one word for one item (the report's State column): "Portal" (managed and available on the
+    /// portal), "Local" (only available here) or "Off" (turned off, or held by Scenery for any reason); nil without
+    /// a sync state or for a state this app version does not know.
+    public static func label(_ sync: ItemSync?) -> String? {
         guard let sync else { return nil }
         switch sync.state {
-        case .synced, .approved: return (Copy.text(.syncChipPortal), .green, Theme.Symbol.portal)
-        case .held, .turnedOff: return (Copy.text(.syncChipDisabled), .gray, Theme.Symbol.disabled)
-        case .tracked, .notSent, .inReview, .rejected, .blocked, .failed:
-            return (Copy.text(.syncChipLocal), .gray, Theme.Symbol.local)
+        case .synced, .approved: return Copy.text(.syncChipPortal)
+        case .held, .turnedOff: return Copy.text(.syncChipDisabled)
+        case .tracked, .notSent, .inReview, .rejected, .blocked, .failed: return Copy.text(.syncChipLocal)
         case .unknown: return nil
         }
     }
@@ -31,14 +29,6 @@ public enum TeamsStatePresenter {
         case .failed: return Copy.text(.syncReasonFailed)
         case .turnedOff: return Copy.text(.syncReasonTurnedOff)
         case .synced, .approved, .tracked, .notSent, .unknown: return nil
-        }
-    }
-
-    /// A row the user has to act on or look at: held, failed, blocked or rejected (the chip alone says only "Local").
-    static func needsMark(_ sync: ItemSync?) -> Bool {
-        switch sync?.state {
-        case .held?, .failed?, .blocked?, .rejected?: return true
-        default: return false
         }
     }
 

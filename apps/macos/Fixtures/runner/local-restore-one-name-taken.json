@@ -1,0 +1,13 @@
+{
+  "command": "restore_one",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "~/.claude/skills/notes is in use. Nothing was changed; move it away or remove that skill first, then add notes back.",
+      "result": "name_taken"
+    }
+  ],
+  "schema": 1
+}

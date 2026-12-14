@@ -1,0 +1,46 @@
+{
+  "against": [
+    {
+      "files": [
+        {
+          "binary_or_large": false,
+          "here": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "c4f987c66986718c6a1966d7b8085b99bf92d5122d67d865adcf78628debbb42",
+            "size": 76,
+            "target": null,
+            "text": "---\nname: notes\ndescription: Take notes.\n---\nThe Claude Code copy of notes.\n"
+          },
+          "other": {
+            "exec": false,
+            "kind": "file",
+            "sha256": "7a49aab8b8d09f75ae594c56b8c7c0e7a067ff6342291e78c5954c82ab7c128b",
+            "size": 71,
+            "target": null,
+            "text": "---\nname: notes\ndescription: Take notes.\n---\nThe shared copy of notes.\n"
+          },
+          "path": "SKILL.md",
+          "status": "changed",
+          "truncated": false
+        }
+      ],
+      "id": "skill:shared:notes",
+      "own": null,
+      "path": "~/.agents/skills/notes",
+      "published": false
+    }
+  ],
+  "command": "local_compare",
+  "here": {
+    "id": "skill:claude-code:notes",
+    "path": "~/.claude/skills/notes"
+  },
+  "id": "skill:claude-code:notes",
+  "message": "The copies differ.",
+  "name": "notes",
+  "presence": "free_mode",
+  "result": "compared",
+  "schema": 1,
+  "truncated": false
+}

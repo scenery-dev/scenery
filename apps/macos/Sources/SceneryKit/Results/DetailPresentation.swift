@@ -16,6 +16,18 @@ public struct DetailFinding: Equatable {
     public let reason: String
     /// How to fix it: the runner's `remediation`, or a generic line when it sent none.
     public let remediation: String
+
+    /// The severity in one word for the page: "Critical", "High" or "Finding".
+    public var severityTitle: String {
+        switch severity {
+        case .critical: return Copy.text(.markCritical)
+        case .high: return Copy.text(.findingSeverityHigh)
+        default: return Copy.text(.findingSeverityOther)
+        }
+    }
+
+    /// Where it matched, for the line under what failed: `file:line` and the rule ("SKILL.md:5 · rule.id").
+    public var whereLine: String { [location, ruleId].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 
 /// The findings of one client's copy of a tool; `clientLabel` is nil when every copy has the same findings.
@@ -54,8 +66,6 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let notFullyCheckedNote: String?
     /// The basic check's scope disclaimer.
     public let scopeNote: String
-    public let stateText: String
-    public let stateControl: StateControl
     public let actions: [RowAction]
     public let moreActions: [RowAction]
     /// "Installed from owner/repo (0123456)" for a skill installed from the Marketplace; nil otherwise.
@@ -74,8 +84,30 @@ public struct DetailPresentation: Equatable, Identifiable {
     public var holdLines: [String] = []
     /// Teams mode: why the tool is only local ("Copies differ", "Waiting for IT review"); nil when nothing to add.
     public var stateReason: String? = nil
-    /// False in Teams mode when there is no state to show: the page then has no State row.
+    /// False in Teams mode when the tool has no mark (no state to show): the page then has no State row.
     public var stateRowVisible = true
+    /// The list row's mark and its tooltip, shown by the title too.
+    public var mark: RowMark = .none
+    public var markHelp: String = ""
+    /// The state in words ("On", "Turned off earlier", "Online: managed through the Scenery portal").
+    public var stateWords: String = ""
+    /// Why the page offers no Remove, when the tool is on this Mac but Scenery cannot remove it; nil otherwise.
+    public var removalNote: String? = nil
+    /// The names of the skills a plugin bundles (they are not separate tools). Empty otherwise.
+    public var skillNames: [String] = []
+    /// The state in a few words, for the header ("On", "Waiting for IT review", "Blocked by your company");
+    /// empty when there is no state to show.
+    public var headline: String = ""
+    /// Short lines under the header that explain the state or a missing action (why there is no Remove,
+    /// why Turn on comes first). Empty when there is nothing to explain.
+    public var notes: [String] = []
+
+    /// The line under the name: the kind, the state, and that it failed the basic check when it did.
+    public var subtitle: String {
+        let kind = kindLabel.prefix(1).uppercased() + kindLabel.dropFirst()
+        return ([kind, headline] + (failing ? [Copy.text(.failedCheckLabel)] : []))
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 public enum DetailPresenter {
@@ -102,13 +134,8 @@ public enum DetailPresenter {
         let duplicate = teamsState
             ? RowPresenter.duplicate(row.ids, rows: Dictionary(perCopy.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
             : nil
-        // The page shows the state as a chip; the recommended action is a button under the card.
-        var stateControl = row.stateControl
-        if stateControl == .removeDuplicate, let chip = TeamsStatePresenter.chip(row.sync) {
-            stateControl = .label(chip.text, chip.tone, symbol: chip.symbol)
-        }
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
-        let installed = plugin != nil ? [] : items.map {
+        let installed = plugin?.clients?.isEmpty == false ? [] : items.map {
             InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: displayPath($0),
                           note: unmanageable.contains($0.id) ? Copy.text(.detailNotManagedClient) : nil)
         }
@@ -123,25 +150,95 @@ public enum DetailPresenter {
             note = Copy.text(.detailNotChecked)
         }
         let failing: Bool = { if case .fail = row.verdict { return true } else { return false } }()
+        let blocked = teamsState && items.contains { $0.sync?.state == .blocked }
+        let head = headline(items, row: row, teamsMode: teamsState, blocked: blocked, duplicate: duplicate != nil)
+        let scenery = sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage))
+        let removal = removalNote(items, row: row, teamsMode: teamsMode)
+        let turnOn: String? = plugin.flatMap { p in
+            guard RowPresenter.isOffAnywhere(p), let s = p.source.flatMap({ market[$0.itemId] }),
+                  s.updateAvailable || !s.missingClients.isEmpty else { return nil }
+            return Copy.text(.pluginTurnOnNote)
+        }
+        var notes: [String] = []
+        if blocked { notes.append(Copy.text(.detailBlockedWhere)) }
+        if head == Copy.text(.detailHeadCopiesDiffer) {
+            notes.append(Copy.text(.actionWhyCopyDiffers))
+        } else if scenery == Copy.text(.detailNoteNeedsChoice) {
+            notes.append(Copy.text(.detailNoteNeedsChoice))
+        }
+        if !teamsState, row.actions.contains(.teamsFeature) { notes.append(Copy.text(.detailTeamsFeatureNote)) }
+        if let removal { notes.append(removal) }
+        if let turnOn { notes.append(turnOn) }
         return DetailPresentation(
             id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
             notFullyCheckedNote: note, scopeNote: teamsMode ? "" : Copy.text(.basicCheckScope),
-            stateText: row.stateText, stateControl: stateControl, actions: row.actions, moreActions: row.moreActions,
+            actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
-            turnOnNote: plugin.flatMap { p in
-                guard RowPresenter.isOffAnywhere(p), let s = p.source.flatMap({ market[$0.itemId] }),
-                      s.updateAvailable || !s.missingClients.isEmpty else { return nil }
-                return Copy.text(.pluginTurnOnNote)
-            },
+            turnOnNote: turnOn,
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
-            sceneryNote: sceneryNote(items, failing: failing, offersManage: row.actions.contains(.manage)),
+            sceneryNote: scenery,
             holdLines: duplicate.map { duplicateLines($0, items) } ?? (teamsState ? TeamsStatePresenter.holdLines(items) : []),
             stateReason: duplicate.map { Copy.text($0.publishedID == nil ? .duplicateReasonPair : .duplicateReasonPublished) }
-                ?? (teamsState ? TeamsStatePresenter.reason(row.sync) : nil),
-            stateRowVisible: !(teamsMode && row.stateText.isEmpty && emptyLabel(row.stateControl)))
+                ?? (teamsState && !items.contains { $0.sync?.state == .blocked } ? TeamsStatePresenter.reason(row.sync) : nil),
+            stateRowVisible: !(teamsMode && row.mark == .none),
+            mark: row.mark, markHelp: row.markHelp,
+            stateWords: stateWords(items, row: row, teamsMode: teamsState),
+            removalNote: removal,
+            skillNames: plugin?.parts?.skills ?? [],
+            headline: head,
+            notes: notes)
+    }
+
+    /// The header's state in a few words. Teams: blocked, a duplicate, the sync reason, else the mark's word
+    /// (Online, Local only, Syncing). Free: turned off earlier, not added yet, copies differ, the Teams lock, or On.
+    private static func headline(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool, blocked: Bool,
+                                 duplicate: Bool) -> String {
+        if teamsMode {
+            if blocked { return Copy.text(.detailHeadBlocked) }
+            if duplicate { return Copy.text(.detailHeadDuplicate) }
+            if let reason = TeamsStatePresenter.reason(row.sync) { return reason }
+            return row.mark.label
+        }
+        if items.contains(where: { $0.state == .disabled }) { return Copy.text(.detailStateTurnedOffEarlier) }
+        if row.actions.contains(.manage) {
+            if !items.contains(where: { $0.state == .managed }) { return Copy.text(.detailHeadNotAdded) }
+            return row.mark == .warning ? Copy.text(.detailHeadCopiesDiffer) : Copy.text(.detailStateOn)
+        }
+        if row.actions.contains(.teamsFeature) { return Copy.text(.markTeamsFeature) }
+        return Copy.text(.detailStateOn)
+    }
+
+    /// The state in words: Teams from the mark (blocked says so); free mode "On", "Turned off earlier", found and
+    /// not added yet, or the Teams lock.
+    private static func stateWords(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool) -> String {
+        if teamsMode {
+            if items.contains(where: { $0.sync?.state == .blocked }) { return Copy.text(.detailBlockedNote) }
+            return row.mark.help
+        }
+        if items.contains(where: { $0.state == .disabled }) { return Copy.text(.detailStateTurnedOffEarlier) }
+        if row.actions.contains(.manage) {
+            if !items.contains(where: { $0.state == .managed }) { return Copy.text(.markFoundHelp) }
+            return row.mark == .warning ? Copy.text(.actionWhyCopyDiffers) : Copy.text(.detailStateOn)
+        }
+        if row.actions.contains(.teamsFeature) { return Copy.text(.markTeamsFeatureHelp) }
+        return Copy.text(.detailStateOn)
+    }
+
+    /// A plugin Claude Code installed itself is on this Mac but Scenery cannot remove it: the page says so.
+    /// (A copy in a client folder Scenery does not manage says so under that copy.)
+    private static func removalNote(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool) -> String? {
+        guard !row.actions.contains(.remove) else { return nil }
+        if items.contains(where: { $0.kind == .plugin && $0.client == "claude-code" && $0.state != .disabled }) {
+            return Copy.text(.detailNotRemovableClaudePlugin)
+        }
+        // Teams: an MCP server or plugin the user's own client holds, which Scenery did not install.
+        if teamsMode, items.contains(where: { ($0.kind == .mcp || $0.kind == .plugin) && $0.client != "shared" }) {
+            return Copy.text(.detailNotRemovableNotInstalled)
+        }
+        return nil
     }
 
     /// A duplicate's page names the copy that is not in use and what fixes it.
@@ -151,11 +248,6 @@ public enum DetailPresenter {
         }
         guard dup.publishedID != nil else { return [Copy.format(.duplicateFixPair, paths(items.map(\.id)))] }
         return [Copy.format(dup.canRemove ? .duplicateFixPublished : .duplicateFixCatalog, paths(dup.heldIDs))]
-    }
-
-    private static func emptyLabel(_ control: StateControl) -> Bool {
-        if case .label(let text, _, _) = control { return text.isEmpty }
-        return false
     }
 
     /// Commands, Agents, Skills, Hooks, MCP servers, then Language servers when there are any: the catalog
@@ -177,7 +269,6 @@ public enum DetailPresenter {
     private static func sceneryNote(_ items: [InventoryItem], failing: Bool, offersManage: Bool) -> String? {
         let skills = items.filter { $0.kind == .skill }
         guard !skills.isEmpty else { return nil }
-        if failing, skills.contains(where: { $0.state == .disabled }) { return Copy.text(.detailNoteTurnedOff) }
         if skills.allSatisfy({ $0.state == .managed && $0.source == nil }) { return Copy.text(.detailNoteManaged) }
         if offersManage, skills.contains(where: { $0.state == .unmanaged }) { return Copy.text(.detailNoteNeedsChoice) }
         return nil

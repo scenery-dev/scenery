@@ -309,6 +309,8 @@ fn make_mcp_snapshot_record(
         gateway_url: None,
         signed: None,
         state: state.to_string(),
+        source: None,
+        desired_at: None,
     }
 }
 

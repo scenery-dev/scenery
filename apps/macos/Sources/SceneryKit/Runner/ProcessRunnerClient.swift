@@ -80,6 +80,20 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         try await local(["restore"])
     }
 
+    /// Exit 0 with the list; exit 1 (the runner's data cannot be read, words on stderr) and anything else is
+    /// unreadable output.
+    public func archive() async throws -> LocalArchiveReport {
+        let out = try await executor.run(
+            helper, ["local", "archive", "--json"], environment: environment, timeout: Self.syncStatusTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        guard out.exitCode == 0 else { throw failure(out) }
+        return try decode(LocalArchiveReport.self, out)
+    }
+
+    public func restoreOne(_ ids: [String]) async throws -> LocalCommandResult {
+        try await local(["restore-one"], values: ids)
+    }
+
     /// `scenery local <args> --json [-- <values>]`. Exit 0, 1, 2 and 3 all
     /// carry a report; exit 2 with nothing on stdout is a usage error.
     /// `values` are the positional values: after `--`, so none can be read as
@@ -151,6 +165,18 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
     public func compareCopy(id: String) async throws -> SyncCompareResult {
         let out = try await executor.run(
             helper, ["sync", "compare", id, "--json"], environment: environment, timeout: Self.localTimeout)
+        if out.terminatedBySignal { throw unreadable(out) }
+        if out.exitCode == 2 && isBlank(out.stdout) {
+            throw RunnerError.usage(stderr: text(out.stderr))
+        }
+        guard (0...2).contains(out.exitCode) else { throw unreadable(out) }
+        return SyncCompareResult(report: try decode(SyncCompareReport.self, out), exitCode: out.exitCode)
+    }
+
+    /// Read-only, free mode. Same exit codes and report as `compareCopy`; the id goes after `--`.
+    public func compareLocalCopy(id: String) async throws -> SyncCompareResult {
+        let out = try await executor.run(
+            helper, ["local", "compare", "--json", "--", id], environment: environment, timeout: Self.localTimeout)
         if out.terminatedBySignal { throw unreadable(out) }
         if out.exitCode == 2 && isBlank(out.stdout) {
             throw RunnerError.usage(stderr: text(out.stderr))

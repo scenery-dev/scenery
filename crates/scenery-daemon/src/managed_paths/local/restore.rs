@@ -163,6 +163,13 @@ struct Ctx<'a> {
     home: &'a Path,
     conn: &'a Connection,
     hooks: &'a RestoreHooks,
+    /// Add back (`restore-one`): a removed tree with no original path of its
+    /// own goes to `~/.agents/skills/<slug>` (it is managed again there)
+    /// instead of `~/Scenery-restored`.
+    add_back: bool,
+    /// Add back in free mode: the replaced content a choice kept (`kept`)
+    /// stays in its backups; the caller names it in the new record.
+    carry_kept: bool,
 }
 
 impl Ctx<'_> {
@@ -270,6 +277,8 @@ pub(super) fn restore_all_with(
             home,
             conn: &conn,
             hooks,
+            add_back: false,
+            carry_kept: false,
         };
         let (skills, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.kind == "skill");
         let (stashed, rest): (Vec<_>, Vec<_>) =
@@ -488,16 +497,27 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
         None => row.prev_value.clone(),
     };
     let mut notes = keep_leftover_asides(ctx, slug, manage_record.as_deref(), set_aside)?;
-    let placed = match row.state.as_str() {
-        "managed" | "disabled" | STATE_SYNCED => {
-            restore_live(ctx, row, slug, &originals, set_aside, &mut notes)?
-        }
+    let choice = choice_in(manage_record.as_deref());
+    let mut tree_originals = choice.tree_originals(&originals);
+    if ctx.add_back && tree_originals.is_empty() && row.state == "removed" {
+        tree_originals.push(canonical_path(ctx.home, slug));
+    }
+    let mut placed = match row.state.as_str() {
+        "managed" | "disabled" | STATE_SYNCED => restore_live(
+            ctx,
+            row,
+            slug,
+            &tree_originals,
+            &choice,
+            set_aside,
+            &mut notes,
+        )?,
         "removed" => match rec.and_then(|r| r.removed_backup) {
             Some(b) => {
                 let backup = Some(PathBuf::from(b))
                     .filter(|b| is_real_dir(b))
                     .ok_or_else(|| "the backup of the removed skill is missing.".to_string())?;
-                restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?
+                restore_backup_to(ctx, slug, &backup, &tree_originals, set_aside, &mut notes)?
             }
             // A handed-over skill the user deleted: no tree was backed up at
             // removal (there was none), so each original comes back from its
@@ -506,7 +526,7 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
                 ctx,
                 slug,
                 manage_record.as_deref(),
-                &originals,
+                &tree_originals,
                 set_aside,
                 &mut notes,
             )?,
@@ -517,6 +537,7 @@ fn restore_skill(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> Ste
             )))
         }
     };
+    placed.extend(restore_choice(ctx, slug, &choice, set_aside, &mut notes)?);
     let canonical = canonical_path(ctx.home, slug);
     let key = skey(&canonical);
     if marker_is_ours(ctx.conn, &key, row) {
@@ -556,10 +577,25 @@ fn keep_edited_backups(
     prov: &MarketProvenance,
     set_aside: &mut Vec<String>,
 ) -> Step<Vec<String>> {
+    keep_edited_backups_but(ctx, row, prov, None, set_aside)
+}
+
+/// [`keep_edited_backups`], leaving out the backup `skip` (the one an Add
+/// back copies from).
+fn keep_edited_backups_but(
+    ctx: &Ctx,
+    row: &LocalItem,
+    prov: &MarketProvenance,
+    skip: Option<&str>,
+    set_aside: &mut Vec<String>,
+) -> Step<Vec<String>> {
     let slug = row.slug.as_str();
     let backups_root = ctx.root.join("restore-backups");
     let mut notes = Vec::new();
     for b in backups_named_by(row).unwrap_or_default() {
+        if skip == Some(b.as_str()) {
+            continue;
+        }
         let path = PathBuf::from(&b);
         if !is_real_dir(&path) || !inside(&backups_root, &path) {
             continue;
@@ -581,7 +617,7 @@ fn keep_edited_backups(
     Ok(notes)
 }
 
-fn is_installed_hash(prov: &MarketProvenance, hash: &str) -> bool {
+pub(super) fn is_installed_hash(prov: &MarketProvenance, hash: &str) -> bool {
     hash == prov.content_hash
         || prov
             .updating_to
@@ -741,6 +777,87 @@ fn restored_message(placed: &[String], notes: Vec<String>) -> String {
     msg
 }
 
+/// Put ONE archived (removed) row back the way whole-Mac restore does: its
+/// removed tree's backup is copied to each of its original paths (a skill
+/// installed from a linked repo: to `~/.agents/skills/<slug>`), and the row
+/// goes. The caller holds the command lock, has finished or undone
+/// interrupted work, and has checked that no path is taken. Never touches the
+/// backup itself. `Ok` carries the message; anything set aside (a market
+/// backup holding edits) is added to `set_aside`. A removed tree with no
+/// original path of its own (a choice gave each path its own backup back)
+/// goes to `~/.agents/skills/<slug>`. `carry_kept`: the content a choice kept
+/// aside stays in its backups (the caller names it in the record it writes).
+pub(super) fn restore_one_locked(
+    state: &AppState,
+    home: &Path,
+    conn: &Connection,
+    row: &LocalItem,
+    set_aside: &mut Vec<String>,
+    carry_kept: bool,
+) -> Result<String, String> {
+    let root = state.root_dir.as_std_path();
+    let hooks = RestoreHooks::real();
+    let ctx = Ctx {
+        state,
+        root,
+        home,
+        conn,
+        hooks: &hooks,
+        add_back: true,
+        carry_kept,
+    };
+    let done = match market_of(row) {
+        Some(prov) => restore_market_one(&ctx, row, &prov, set_aside),
+        None if row.kind == REMOVED_STASH_KIND => restore_stashed(&ctx, row, set_aside),
+        None => restore_skill(&ctx, row, set_aside),
+    };
+    let _ = remove_tree(&root.join(STAGING));
+    match done {
+        Ok(m) => Ok(m),
+        Err(Stop::Fail(why)) => Err(why),
+        Err(Stop::Crash) => Err("simulated crash".into()),
+    }
+}
+
+/// [`restore_one_locked`] of a skill installed from a linked repo whose
+/// removed tree held the user's edits: that tree goes to
+/// `~/.agents/skills/<slug>` (it has no other original path); the row's other
+/// backups are handled as whole restore handles them.
+fn restore_market_one(
+    ctx: &Ctx,
+    row: &LocalItem,
+    prov: &MarketProvenance,
+    set_aside: &mut Vec<String>,
+) -> Step<String> {
+    let slug = row.slug.as_str();
+    validate_single_component("skill name", slug).map_err(|e| ctx.m(e))?;
+    let rec = parse_record(row.prev_value.as_deref())
+        .filter(|r| r.op.is_none() && row.state == "removed")
+        .ok_or_else(|| "it is not a settled removed record.".to_string())?;
+    let backup = rec
+        .removed_backup
+        .clone()
+        .filter(|b| inside(&ctx.root.join("restore-backups"), Path::new(b)))
+        .ok_or_else(|| "its backup is not inside the backup folder.".to_string())?;
+    if !is_real_dir(Path::new(&backup)) {
+        return Err(Stop::Fail(
+            "the backup of the removed skill is missing.".to_string(),
+        ));
+    }
+    let mut notes = keep_edited_backups_but(ctx, row, prov, Some(&backup), set_aside)?;
+    let canonical = canonical_path(ctx.home, slug);
+    let placed = restore_from(
+        ctx,
+        slug,
+        Path::new(&backup),
+        std::slice::from_ref(&canonical),
+        set_aside,
+        &mut notes,
+    )?;
+    local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
+    Ok(restored_message(&placed, notes))
+}
+
 /// Restore a removed skill kept aside under its own row (see the module
 /// docs): its removed tree's backup goes to each of its own free original
 /// paths, one copy under `~/Scenery-restored` if any is taken. Never touches
@@ -790,9 +907,151 @@ fn restore_stashed(ctx: &Ctx, row: &LocalItem, set_aside: &mut Vec<String>) -> S
         ));
     }
     let mut notes = keep_leftover_asides(ctx, slug, rec.manage_record.as_deref(), set_aside)?;
-    let placed = restore_from(ctx, slug, &backup, &originals, set_aside, &mut notes)?;
+    let choice = choice_in(rec.manage_record.as_deref());
+    let mut tree_originals = choice.tree_originals(&originals);
+    if ctx.add_back && tree_originals.is_empty() {
+        tree_originals.push(canonical_path(ctx.home, slug));
+    }
+    let mut placed = restore_backup_to(ctx, slug, &backup, &tree_originals, set_aside, &mut notes)?;
+    placed.extend(restore_choice(ctx, slug, &choice, set_aside, &mut notes)?);
     local_state::delete(ctx.conn, &row.id).map_err(|e| ctx.m(e))?;
     Ok(restored_message(&placed, notes))
+}
+
+/// What a choice between differing copies left for restore: the originals
+/// that get their own backup back instead of the skill's tree, and the
+/// replaced content kept under `~/Scenery-restored` (see `PendingInfo`).
+#[derive(Default)]
+struct ChoiceLeft {
+    replaced: BTreeMap<String, String>,
+    kept: Vec<String>,
+}
+
+impl ChoiceLeft {
+    /// The originals that get the skill's own tree. Pure.
+    fn tree_originals(&self, originals: &[PathBuf]) -> Vec<PathBuf> {
+        originals
+            .iter()
+            .filter(|o| !self.replaced.contains_key(&skey(o)))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The choice a manage record carries (nothing when it has none or cannot be
+/// read; the record was validated by [`keep_leftover_asides`]). Pure.
+fn choice_in(record: Option<&str>) -> ChoiceLeft {
+    record
+        .and_then(|s| serde_json::from_str::<PendingInfo>(s).ok())
+        .map(|i| ChoiceLeft {
+            replaced: i.replaced,
+            kept: i.kept,
+        })
+        .unwrap_or_default()
+}
+
+/// [`restore_from`], except that with no original path left for the tree (a
+/// choice gave each one its own backup back) one copy is kept under
+/// `~/Scenery-restored` instead. Never touches `backup`.
+fn restore_backup_to(
+    ctx: &Ctx,
+    slug: &str,
+    backup: &Path,
+    originals: &[PathBuf],
+    set_aside: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    if !originals.is_empty() {
+        return restore_from(ctx, slug, backup, originals, set_aside, notes);
+    }
+    let dest = keep_backup_copy(ctx, slug, backup)?;
+    let shown = ctx.t(&dest);
+    set_aside.push(shown.clone());
+    notes.push(format!("The copy you kept is at {shown}."));
+    Ok(Vec::new())
+}
+
+/// A verified copy of the backup `b` (without Scenery's sidecar) under
+/// `~/Scenery-restored/<slug>[-N]`, or the identical copy an earlier run cut
+/// short already put there. Never touches `b`.
+fn keep_backup_copy(ctx: &Ctx, slug: &str, b: &Path) -> Step<PathBuf> {
+    if let Some(existing) = already_kept(ctx.home, slug, b) {
+        return Ok(existing);
+    }
+    let staged = stage_copy(ctx, slug, b)?;
+    let dest = set_aside_dir(ctx.home, slug, &staged).map_err(|e| ctx.m(e))?;
+    if let Some(token) = staged.parent() {
+        let _ = fs::remove_dir(token);
+    }
+    Ok(dest)
+}
+
+/// After the skill's tree is back: every original a choice replaced gets
+/// its own backup back (one copy under `~/Scenery-restored` when the path
+/// now holds something else), and every replaced content with no path of
+/// its own is kept under `~/Scenery-restored`. Idempotent: an original that
+/// already holds its backup counts as done, and a kept copy already there is
+/// not made twice. Returns the originals that now hold their content.
+fn restore_choice(
+    ctx: &Ctx,
+    slug: &str,
+    choice: &ChoiceLeft,
+    set_aside: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Step<Vec<String>> {
+    let backups_root = ctx.root.join("restore-backups");
+    let usable = |b: &str| {
+        let p = PathBuf::from(b);
+        (inside(&backups_root, &p) && is_real_dir(&p)).then_some(p)
+    };
+    let mut placed = Vec::new();
+    for (orig, b) in &choice.replaced {
+        let o = PathBuf::from(orig);
+        let backup = usable(b).ok_or_else(|| format!("the backup of {} is missing.", ctx.t(&o)))?;
+        let (done, free, taken) = classify(&backup, std::slice::from_ref(&o));
+        if !done.is_empty() {
+            if has_our_sidecar(&o) {
+                fs::remove_file(o.join(SIDECAR)).map_err(|e| {
+                    format!("could not remove Scenery's marker file: {}.", ctx.m(e))
+                })?;
+            }
+            placed.push(ctx.t(&o));
+        } else if !free.is_empty() {
+            place_copy(ctx, slug, &backup, &o)?;
+            placed.push(ctx.t(&o));
+            ctx.crash(RestoreStage::AfterCopy)?;
+        } else if !taken.is_empty() {
+            if let Some(dest) = keep_copy(ctx, slug, &backup, true, &o)? {
+                let shown = ctx.t(&dest);
+                set_aside.push(shown.clone());
+                notes.push(format!(
+                    "{} now holds something else, so it was left as it is; the copy that was there is at {shown}.",
+                    ctx.t(&o)
+                ));
+            }
+            ctx.crash(RestoreStage::AfterAsideCopy)?;
+        }
+    }
+    // Add back names these in the skill's new record instead.
+    let kept: &[String] = if ctx.carry_kept { &[] } else { &choice.kept };
+    for b in kept {
+        // Gone: a run cut short already used it, or it was deleted.
+        let Some(backup) = usable(b) else { continue };
+        // Its content is already back at an original path.
+        let back = choice
+            .replaced
+            .values()
+            .any(|r| usable(r).is_some_and(|r| tree_equal(&backup, &r, Some(SIDECAR), true)));
+        if back {
+            continue;
+        }
+        let dest = keep_backup_copy(ctx, slug, &backup)?;
+        let shown = ctx.t(&dest);
+        set_aside.push(shown.clone());
+        notes.push(format!("A copy you replaced is kept at {shown}."));
+        ctx.crash(RestoreStage::AfterAsideCopy)?;
+    }
+    Ok(placed)
 }
 
 /// Copies a manage moved aside and could not delete (they differ from their
@@ -839,12 +1098,15 @@ fn keep_leftover_asides(
 }
 
 /// A `managed` or `disabled` skill (steps 1 to 5 of the module docs).
+/// `originals` are the original paths that get the tree (a choice gives the
+/// others their own backup, see [`restore_choice`], run after this).
 /// Returns the original paths that now hold the tree.
 fn restore_live(
     ctx: &Ctx,
     row: &LocalItem,
     slug: &str,
     originals: &[PathBuf],
+    choice: &ChoiceLeft,
     set_aside: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Step<Vec<String>> {
@@ -865,14 +1127,27 @@ fn restore_live(
     } else {
         ctx.root.join("disabled").join(slug)
     };
-    let ours = is_real_dir(&src)
+    // The shared path is an original a choice gives its own backup back, and
+    // it already holds that backup: an earlier run cut short moved the tree
+    // away and put the backup there.
+    let backup_back = choice
+        .replaced
+        .get(&skey(&src))
+        .is_some_and(|b| is_real_dir(&src) && tree_equal(&src, Path::new(b), Some(SIDECAR), true));
+    let ours = !backup_back
+        && is_real_dir(&src)
         && (!managed
             || has_row_sidecar(&src, row)
             || marker_is_ours(ctx.conn, &skey(&canonical), row));
     if !ours {
         // Moved by an earlier run cut short, or gone: fill what is missing
         // from the backups.
-        if managed && exists_no_follow(&canonical) && !originals.iter().any(|o| o == &canonical) {
+        if managed
+            && !backup_back
+            && exists_no_follow(&canonical)
+            && !originals.iter().any(|o| o == &canonical)
+            && !choice.replaced.contains_key(&skey(&canonical))
+        {
             notes.push(format!(
                 "{} is not Scenery's copy, so it was left as it is.",
                 ctx.t(&canonical)
@@ -925,8 +1200,15 @@ fn restore_live(
                 placed.push(ctx.t(o));
             }
             None => {
-                if let Some(dest) = keep_copy(ctx, slug, &src, false, &taken[0])? {
-                    set_aside.push(ctx.t(&dest));
+                // No original path takes the tree (each holds something else,
+                // or a choice gives each its own backup back): keep it.
+                let stand_in = taken.first().cloned().unwrap_or_else(|| src.clone());
+                if let Some(dest) = keep_copy(ctx, slug, &src, false, &stand_in)? {
+                    let shown = ctx.t(&dest);
+                    if taken.is_empty() {
+                        notes.push(format!("The copy you kept is at {shown}."));
+                    }
+                    set_aside.push(shown);
                 }
             }
         }
@@ -1046,7 +1328,10 @@ fn fill_from_backups(ctx: &Ctx, slug: &str, originals: &[PathBuf]) -> Step<Vec<S
 
 /// Split the original paths: already holding `tree` (or being it), free, and
 /// holding something else. Read-only.
-fn classify(tree: &Path, originals: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+pub(super) fn classify(
+    tree: &Path,
+    originals: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
     let (mut done, mut free, mut taken) = (Vec::new(), Vec::new(), Vec::new());
     for o in originals {
         if same_path(o, tree) || (is_real_dir(o) && tree_equal(o, tree, Some(SIDECAR), true)) {

@@ -66,7 +66,12 @@
 //! command lock). Shared helpers are `pub(super)` and state what they never
 //! delete.
 
+mod archive;
 mod compare;
+mod device_remove;
+pub use device_remove::{governed_mcp_slug, remove_governed_mcp};
+mod device_remove_plugin;
+pub use device_remove_plugin::{governed_plugin_slug, remove_governed_plugin};
 pub(crate) mod fsops;
 mod handover;
 pub(crate) mod json_edit;
@@ -98,6 +103,7 @@ pub(crate) mod toml_block;
 
 use super::{conversion::recover_interrupted, links::link_dir, links::LinkMode};
 use anyhow::Result;
+pub use archive::{archive_items, restore_one, ArchiveItem};
 pub use handover::{
     has_handover_work, is_handover_version, run_handover_tick, HandoverSummary,
     HANDOVER_VERSION_KEY_PREFIX,
@@ -170,6 +176,9 @@ pub enum LocalOutcome {
     Compared,
     Changed,
     Conflict,
+    /// `restore-one`: a tool of that name (or something at its path) exists
+    /// again; nothing was changed.
+    NameTaken,
     Refused,
     Protected,
     PaidOnly,
@@ -321,13 +330,17 @@ pub fn disable_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult
     ops::run_command_own(state, home, id, &ops::OpHooks::real(), own_toggle::disable)
 }
 
-/// Remove one of the user's OWN skills (the same rule as
-/// [`disable_own_skill`], plus an own skill the user turned off here) while a
-/// full runner manages this Mac: the user uninstall of `scenery skill
-/// uninstall` (gone from every AI client on this Mac, a backup of edits never
-/// uploaded, the backend archive queued in the uninstall outbox). Anything
-/// else is `Refused` and nothing changes. See `own_remove.rs`.
-pub fn remove_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+/// Remove a skill from this Mac while a full runner manages it (the Mac app's
+/// Teams Remove). The user's OWN skills (the same rule as
+/// [`disable_own_skill`], plus an own skill the user turned off here) go
+/// through the user uninstall of `scenery skill uninstall` (gone from every AI
+/// client on this Mac, a backup of edits never uploaded, the backend archive
+/// queued in the uninstall outbox; see `own_remove.rs`). An active catalog
+/// install goes through the per-device catalog uninstall (the
+/// `deactivated` PATCH queued in `device_uninstall_outbox`; see
+/// `device_remove.rs`). A blocked skill and anything else is `Refused` and
+/// nothing changes.
+pub fn remove_skill_under_runner(state: &AppState, home: &Path, id: &str) -> LocalResult {
     let r = ops::run_command_own(
         state,
         home,
@@ -335,11 +348,26 @@ pub fn remove_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult 
         &ops::OpHooks::real(),
         own_toggle::may_remove,
     );
-    if r.result != LocalOutcome::Removed || r.message != own_toggle::MAY_REMOVE {
+    let slug = id.strip_prefix("skill:shared:").unwrap_or_default();
+    if r.result != LocalOutcome::Removed {
         return r;
     }
-    let slug = id.strip_prefix("skill:shared:").unwrap_or_default();
-    own_remove::remove(state, home, id, slug)
+    if r.message == own_toggle::MAY_REMOVE {
+        return own_remove::remove(state, home, id, slug);
+    }
+    if r.message != own_toggle::MAY_REMOVE_CATALOG {
+        return r;
+    }
+    let registry_id = rusqlite::Connection::open(&state.db_path)
+        .ok()
+        .and_then(|c| {
+            let marker = own_toggle::skill_marker_id(&c, slug);
+            device_remove::catalog_registry_id(&c, state, slug, marker.as_deref())
+        });
+    match registry_id {
+        Some(rid) => device_remove::remove_catalog_skill(state, home, id, slug, &rid),
+        None => LocalResult::new(id, LocalOutcome::Refused, device_remove::NOT_INSTALLED),
+    }
 }
 
 /// Turn a turned-off skill (state `disabled`) back on: the copy moves back
@@ -511,6 +539,10 @@ mod toml_block_tests;
 mod ops_tests;
 
 #[cfg(test)]
+mod device_remove_plugin_tests;
+#[cfg(test)]
+mod device_remove_tests;
+#[cfg(test)]
 mod own_toggle_tests;
 
 #[cfg(test)]
@@ -518,6 +550,9 @@ mod plugins_tests;
 
 #[cfg(test)]
 mod restore_tests;
+
+#[cfg(test)]
+mod choose_tests;
 
 #[cfg(test)]
 mod market_install_tests;

@@ -12,8 +12,10 @@
 #[cfg(test)]
 mod backend_fixture_tests;
 pub(crate) mod mcp_verify;
+pub(crate) mod plugin_bookkeeping;
 pub(crate) mod plugin_verify;
 pub mod reconciler;
+pub(crate) mod removal_settle;
 mod revoke_gate;
 pub mod sse_client;
 pub(crate) mod trust_apply;

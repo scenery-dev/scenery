@@ -1,11 +1,10 @@
 import SceneryKit
 import SwiftUI
 
-/// Remove, Restore original setup, the Status-screen restore, Sign out and
-/// Restart runner. Return and Escape go through `Confirmation`: for a
-/// destructive sheet Cancel is the default button and only a click confirms;
-/// a routine confirmation (Restart runner) is a primary default button, so
-/// Return confirms it. Escape always cancels.
+/// Remove, Restore original setup, Remove repository, Sign out, Restart runner and Use this copy. The title
+/// names the thing ("Remove github?"). Buttons in Mac order from `Confirmation.buttons`: Cancel at the leading
+/// side of the group (Escape), the confirming button at the trailing edge. A destructive confirm is drawn
+/// destructive and Return never presses it (Return cancels, as Escape does); a routine one is the Return default.
 struct ConfirmationSheet: View {
     let confirmation: Confirmation
     let onAnswer: (ConfirmationChoice) -> Void
@@ -18,36 +17,43 @@ struct ConfirmationSheet: View {
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Theme.Metric.gapSmall) {
-                // Escape: not drawn, only its shortcut.
-                Button(confirmation.cancelLabel) { onAnswer(confirmation.choice(for: .escape)) }
-                    .keyboardShortcut(.cancelAction)
-                    .opacity(0)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
                 Spacer()
-                if confirmation.defaultChoice == .confirm {
-                    Button(confirmation.cancelLabel) { onAnswer(.cancel) }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                    // Return.
-                    Button(confirmation.confirmLabel) { onAnswer(confirmation.choice(for: .returnKey)) }
-                        .buttonStyle(ScnButtonStyle(.primary))
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    if confirmation.isDestructive {
-                        Button(confirmation.confirmLabel, role: .destructive) { onAnswer(.confirm) }
-                            .buttonStyle(ScnButtonStyle(.danger))
-                    } else {
-                        Button(confirmation.confirmLabel) { onAnswer(.confirm) }
-                            .buttonStyle(ScnButtonStyle(.primary))
-                    }
-                    // Return.
-                    Button(confirmation.cancelLabel) { onAnswer(confirmation.choice(for: .returnKey)) }
-                        .buttonStyle(ScnButtonStyle(.secondary))
-                        .keyboardShortcut(.defaultAction)
+                ForEach(Array(confirmation.buttons.enumerated()), id: \.offset) { _, button in
+                    self.button(button)
                 }
             }
+            // Return when Cancel is the default: not drawn, only its shortcut (Cancel itself holds Escape).
+            .background(Group {
+                if confirmation.defaultChoice == .cancel {
+                    Button("") { onAnswer(confirmation.choice(for: .returnKey)) }
+                        .keyboardShortcut(.defaultAction)
+                        .opacity(0).frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+            })
         }
         .scnSheet()
         .frame(minWidth: 420, maxWidth: 520)
+    }
+
+    @ViewBuilder private func button(_ b: ConfirmationButton) -> some View {
+        switch b.role {
+        case .cancel:
+            Button(b.label, role: .cancel) { onAnswer(confirmation.choice(for: .escape)) }
+                .buttonStyle(ScnButtonStyle(.secondary))
+                .keyboardShortcut(.cancelAction)
+        case .destructive:
+            Button(b.label, role: .destructive) { onAnswer(.confirm) }
+                .buttonStyle(ScnButtonStyle(.danger))
+        case .confirm:
+            if b.isDefault {
+                Button(b.label) { onAnswer(.confirm) }
+                    .buttonStyle(ScnButtonStyle(.primary))
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                Button(b.label) { onAnswer(.confirm) }
+                    .buttonStyle(ScnButtonStyle(.primary))
+            }
+        }
     }
 }

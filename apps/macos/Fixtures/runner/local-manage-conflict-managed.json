@@ -1,0 +1,16 @@
+{
+  "command": "manage",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [
+        "skill:claude-code:notes",
+        "skill:shared:notes"
+      ],
+      "id": "skill:claude-code:notes",
+      "message": "~/.agents/skills/notes is already managed and differs from this copy. Choose which one to keep; nothing was changed.",
+      "result": "conflict"
+    }
+  ],
+  "schema": 1
+}

@@ -462,7 +462,7 @@ struct ConfirmationTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = await scanned(try FakeRunnerClient(inventory: "inventory-managed.json"), folder)
         let remove = try #require(m.confirmation(for: .removeConfirm(["skill:shared:fetcher"])))
-        #expect(remove.title == Copy.text(.remove))
+        #expect(remove.title == Copy.format(.removeTitleOne, "fetcher"))
         #expect(remove.message == m.confirmRemove(["skill:shared:fetcher"]))
         #expect(remove.confirmLabel == Copy.text(.removeConfirmButton))
         #expect(remove.cancelLabel == Copy.text(.cancel))
@@ -477,7 +477,7 @@ struct ConfirmationTests {
             #expect(c.choice(for: .returnKey) == .cancel)
             #expect(c.choice(for: .escape) == .cancel)
         }
-        #expect(m.confirmation(for: .enableFailing([])) == nil)
+        #expect(m.confirmation(for: .upgrade(.mcp(name: "github"))) == nil)
     }
 
     @Test func return_on_remove_does_not_remove() async throws {

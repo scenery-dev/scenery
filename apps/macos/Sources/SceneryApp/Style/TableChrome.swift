@@ -11,16 +11,17 @@ struct ScnRowDivider: View {
     }
 }
 
-/// Fixed column widths: [checkbox] Name (the rest) State [more].
+/// Fixed column widths. The tools list: [checkbox] mark, Name (the rest), [Remove]. The Marketplace's catalog
+/// keeps its State column.
 enum TableColumns {
     static let gap: CGFloat = 12
     static let inset: CGFloat = Theme.Metric.cellHorizontal
     static let checkbox: CGFloat = 20
+    static let mark: CGFloat = 16
+    /// The catalog's State column.
     static let state: CGFloat = 124
-    /// Teams mode: wide enough for "Waiting for IT review" on one line.
-    static let stateTeams: CGFloat = 190
-    static func state(teams: Bool) -> CGFloat { teams ? stateTeams : state }
-    static let more: CGFloat = 40
+    /// The quiet Remove (or an Action needed row's button) at a row's end.
+    static let action: CGFloat = 120
 }
 
 /// The user-facing title of a row action.
@@ -28,9 +29,8 @@ enum RowActionTitle {
     static func text(_ action: RowAction) -> String {
         switch action {
         case .manage: return Copy.text(.manage)
-        case .turnOff: return Copy.text(.disable)
         case .turnOn: return Copy.text(.enable)
-        case .remove: return Copy.text(.remove)
+        case .remove: return Copy.text(.removeEllipsis)
         case .shareWithTeam: return Copy.text(.shareWithTeam)
         case .teamsFeature: return Copy.text(.stateTeamsFeature)
         case .details: return Copy.text(.details)
@@ -49,6 +49,8 @@ enum RowActionTitle {
 struct TriStateCheckbox: NSViewRepresentable {
     let state: SelectionState
     let label: String
+    /// Drawn beside the box (the counts line's "Select all"); empty draws the box alone.
+    var title: String = ""
     let action: () -> Void
 
     final class Coordinator: NSObject {
@@ -66,6 +68,10 @@ struct TriStateCheckbox: NSViewRepresentable {
 
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.action = action
+        if button.title != title {
+            button.title = title
+            button.font = NSFont.systemFont(ofSize: 13)
+        }
         button.setAccessibilityLabel(label)
         button.toolTip = label
         // The click cycles the button's own state; the model's answer is what is shown.
@@ -73,81 +79,6 @@ struct TriStateCheckbox: NSViewRepresentable {
         case .none: button.state = .off
         case .some: button.state = .mixed
         case .all: button.state = .on
-        }
-    }
-}
-
-/// The State column and the detail page's state control: a button for what can
-/// be done, a status pill for a label, the clickable lock for a Teams feature.
-struct StateControlView: View {
-    let control: StateControl
-    let isTeamsFeature: Bool
-    let isBusy: Bool
-    let onAction: (RowAction) -> Void
-
-    var body: some View {
-        switch control {
-        case .manage: stateButton(.manage, color: Theme.accent)
-        case .disable: stateButton(.turnOff, color: Theme.red)
-        case .enable: stateButton(.turnOn, color: Theme.accent)
-        case .remove: stateButton(.remove, color: Theme.red)
-        case .removeDuplicate: stateButton(.removeDuplicate, color: Theme.accent)
-        case .label(let text, let tone, let symbol):
-            if isTeamsFeature {
-                // Only a lock; the click opens the upgrade sheet, which is the way to reach out.
-                Button { onAction(.teamsFeature) } label: {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.textMuted)
-                        .frame(minWidth: 28, minHeight: 28, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(Copy.text(.teamsLockHelp))
-                .accessibilityLabel(Copy.text(.teamsLockHelp))
-                .disabled(isBusy)
-            } else if !text.isEmpty {
-                ChipView(text: text, tone: tone, symbol: symbol, lines: 2)
-            }
-        }
-    }
-
-    private func stateButton(_ action: RowAction, color: Color) -> some View {
-        Button(RowActionTitle.text(action)) { onAction(action) }
-            .buttonStyle(ScnButtonStyle(.pill(color), size: .sm))
-            .lineLimit(1)
-            .fixedSize()
-            .disabled(isBusy)
-    }
-}
-
-/// The warning icon beside a failing tool's name: red for critical, orange for
-/// a warning, with a VoiceOver label and a tooltip. Nothing for any other verdict.
-struct FailIcon: View {
-    let verdict: CheckVerdict
-
-    var body: some View {
-        if case .fail = verdict {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
-                .foregroundColor(ChipTone(for: verdict).foreground)
-                .help(Copy.text(.failedCheckHelp))
-                .accessibilityLabel(Copy.text(.failedCheckLabel))
-        }
-    }
-}
-
-/// The same warning triangle for a Teams row that is held, failed, blocked or rejected.
-struct SyncAttentionIcon: View {
-    let show: Bool
-
-    var body: some View {
-        if show {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
-                .foregroundColor(ChipTone.orange.foreground)
-                .help(Copy.text(.syncAttentionHelp))
-                .accessibilityLabel(Copy.text(.syncAttentionHelp))
         }
     }
 }

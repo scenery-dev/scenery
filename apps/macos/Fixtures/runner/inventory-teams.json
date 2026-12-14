@@ -116,6 +116,118 @@
         "worst": null
       },
       "client": "shared",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:shared:jira",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "Jira",
+      "paid_only": false,
+      "path": "~/Library/Application Support/Scenery/managed-mcp.json#jira",
+      "protected": false,
+      "state": "managed",
+      "sync": {
+        "own": false,
+        "state": "synced"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": null,
+      "enabled": null,
+      "id": "mcp:shared:linear",
+      "kind": "mcp",
+      "marketplace": null,
+      "name": "Linear",
+      "paid_only": false,
+      "path": "~/.claude.json#linear",
+      "protected": false,
+      "state": "managed",
+      "sync": {
+        "own": false,
+        "state": "synced"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "enabled": null,
+      "id": "plugin:shared:toolkit@scenery",
+      "kind": "plugin",
+      "marketplace": "scenery",
+      "name": "toolkit",
+      "paid_only": false,
+      "parts": {
+        "agents": [],
+        "commands": [],
+        "hooks": 0,
+        "mcp_servers": [
+          "Notion"
+        ],
+        "skills": [
+          "pdf"
+        ]
+      },
+      "path": "~/.claude/plugins/cache/scenery/toolkit/1.0.0",
+      "protected": false,
+      "state": "managed",
+      "sync": {
+        "own": false,
+        "state": "synced"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "cd579d626b75bd37d7387ee8d2649a92bbafc93e5cb7857239d93ab89e7c60f2",
+      "enabled": null,
+      "id": "skill:shared:catalog",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "catalog",
+      "paid_only": false,
+      "path": "~/.agents/skills/catalog",
+      "protected": false,
+      "state": "managed",
+      "sync": {
+        "own": false,
+        "skill_id": "sk-catalog",
+        "state": "synced"
+      }
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
       "content_hash": "0eb01300795d37d16504ac95adeea7de8888e0a11f7a3d45af2f75993a66ffcc",
       "enabled": null,
       "id": "skill:shared:linked",

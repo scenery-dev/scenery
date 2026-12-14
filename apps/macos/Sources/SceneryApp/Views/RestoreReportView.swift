@@ -15,6 +15,7 @@ struct RestoreReportView: View {
                 .font(Theme.Font.pageTitle)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
+            PageBanners(model: model)
             Text(RestoreReportBuilder.body(report))
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textMuted)
@@ -76,7 +77,7 @@ struct RestoreReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .blue)
+        .scnNotice(tone: .info)
     }
 
     private func noticeList(_ notices: [ItemNotice], color: Color) -> some View {

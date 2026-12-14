@@ -910,7 +910,7 @@ fn local_remove_of_an_own_skill_is_the_user_uninstall() {
                 live_own(synced)
             };
 
-            let r = crate::managed_paths::local::remove_own_skill(&fx.state, &fx.home, ID);
+            let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
 
             assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
             assert!(r.message.contains("Scenery portal"), "{}", r.message);
@@ -929,25 +929,154 @@ fn local_remove_of_an_own_skill_is_the_user_uninstall() {
     }
 }
 
-/// A skill that is not the user's own (a catalog install) is refused: nothing
-/// changes, nothing is queued.
-#[test]
-fn local_remove_refuses_a_skill_that_is_not_the_users_own() {
+/// A catalog install (not the user's own): the same skill fixture with the
+/// marker's `auto_managed` origin cleared and this device's installation id.
+fn live_catalog() -> Fx {
+    // The CLI registers these at start; the user uninstall needs them.
+    crate::managed_paths::register_core_hooks();
     let fx = live_own(false);
+    let conn = Connection::open(&fx.state.db_path).unwrap();
+    conn.execute("UPDATE managed_path_markers SET origin = NULL", [])
+        .unwrap();
+    conn.execute(
+        "UPDATE installed_skills SET installation_id = ?1",
+        [CATALOG_INSTALL.to_string()],
+    )
+    .unwrap();
+    fx
+}
+
+const CATALOG_INSTALL: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333);
+
+fn device_outbox(fx: &Fx) -> Vec<(String, String, String)> {
+    let conn = Connection::open(&fx.state.db_path).unwrap();
+    let mut st = conn
+        .prepare("SELECT kind, installation_id, ref_id FROM device_uninstall_outbox")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn stale_active_snapshot() -> Vec<crate::sync::sse_client::InstallationRecord> {
+    vec![crate::sync::sse_client::InstallationRecord {
+        installation_id: CATALOG_INSTALL,
+        skill_id: REGISTRY_ID.to_string(),
+        version: "1.0.0".to_string(),
+        state: "installed".to_string(),
+        source: None,
+        local_slug: None,
+        authorship: None,
+        branch_state: None,
+        base_version: None,
+        desired_at: None,
+    }]
+}
+
+/// The Mac app's Teams Remove of a catalog skill, offline: gone from every
+/// client, the unsynced branch edit copied first, the install rows dropped,
+/// the `deactivated` PATCH queued (no network call), and a reconciler pass
+/// over a stale snapshot that still lists it `installed` does not bring it
+/// back.
+#[test]
+fn local_remove_of_a_catalog_skill_is_the_per_device_uninstall() {
+    let fx = live_catalog();
+
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+    assert!(
+        r.message.starts_with(
+            "Removed from every AI client on this Mac. You can add it again from the Scenery portal."
+        ),
+        "{}",
+        r.message
+    );
+    assert_nothing_client_readable(&fx);
+    assert_eq!(install_rows(&fx), 0, "the registry install is dropped");
+    assert_eq!(
+        outbox_row(&fx),
+        None,
+        "not an own skill: nothing to archive"
+    );
+    assert_eq!(
+        device_outbox(&fx),
+        vec![(
+            "skill".to_string(),
+            CATALOG_INSTALL.to_string(),
+            REGISTRY_ID.to_string()
+        )]
+    );
+    // The edit was never uploaded: a copy was kept under ~/Scenery-uninstall-*.
+    let kept = tree(&fx.home)
+        .into_iter()
+        .any(|(k, v)| k.starts_with("Scenery-uninstall-") && v == b"my own edit");
+    assert!(kept, "the unsynced edit is copied first");
+    // A stale snapshot still says `installed`: no install is derived.
+    assert!(
+        super::build_derived_events_blocking(stale_active_snapshot(), &fx.state).is_empty(),
+        "a removed catalog skill is not reinstalled while its deactivation is queued"
+    );
+    // A daemon restart does not change that.
+    let again = AppState::bootstrap_in(fx.state.root_dir.clone()).unwrap();
+    assert!(super::build_derived_events_blocking(stale_active_snapshot(), &again).is_empty());
+    // Control: it is the queued deactivation that holds it back.
+    assert!(scenery_core::device_uninstall_outbox::clear(
+        &again,
+        scenery_core::device_uninstall_outbox::Kind::Skill,
+        REGISTRY_ID,
+        "x"
+    )
+    .unwrap());
+    assert_eq!(
+        super::build_derived_events_blocking(stale_active_snapshot(), &again).len(),
+        1
+    );
+}
+
+/// A catalog skill IT blocked is refused: nothing changes, nothing is queued.
+#[test]
+fn local_remove_refuses_a_blocked_catalog_skill() {
+    let fx = live_catalog();
     Connection::open(&fx.state.db_path)
         .unwrap()
-        .execute("UPDATE managed_path_markers SET origin = NULL", [])
+        .execute(
+            "INSERT INTO artifact_revocations (artifact_type, artifact_key, version) \
+             VALUES ('skill', ?1, '')",
+            [REGISTRY_ID],
+        )
         .unwrap();
     let before = tree(&fx.home);
 
-    let r = crate::managed_paths::local::remove_own_skill(&fx.state, &fx.home, ID);
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
 
     assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
-    assert_eq!(r.message, "Scenery is already managing this Mac");
+    assert!(r.message.contains("blocked"), "{}", r.message);
+    assert_eq!(tree(&fx.home), before);
+    assert_eq!(install_rows(&fx), 1);
+    assert!(device_outbox(&fx).is_empty());
+}
+
+/// A skill Scenery did not install here (not own, no install row) is
+/// refused: nothing changes, nothing is queued.
+#[test]
+fn local_remove_refuses_a_skill_with_no_installation() {
+    let fx = live_catalog();
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute("DELETE FROM installed_skills", [])
+        .unwrap();
+    let before = tree(&fx.home);
+
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert!(r.message.contains("nothing to remove"), "{}", r.message);
     assert_eq!(tree(&fx.home), before);
     assert!(fx.home.join(".agents/skills").join(SLUG).is_dir());
-    assert_eq!(install_rows(&fx), 1);
     assert_eq!(outbox_row(&fx), None);
+    assert!(device_outbox(&fx).is_empty());
 }
 
 /// The removal resolves client folders from `HOME`; a caller whose home is
@@ -959,9 +1088,83 @@ fn local_remove_with_another_home_changes_nothing() {
     std::fs::create_dir_all(&other).unwrap();
     let before = tree(&fx.home);
 
-    let r = crate::managed_paths::local::remove_own_skill(&fx.state, &other, ID);
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &other, ID);
 
     assert_ne!(r.result, LocalOutcome::Removed, "{}", r.message);
     assert_eq!(tree(&fx.home), before);
     assert_eq!(outbox_row(&fx), None);
+}
+
+/// Finding 4: a registry install with no installation id is refused: it could
+/// not be queued, and removing it anyway would let the next snapshot bring it
+/// back. Nothing changes.
+#[test]
+fn local_remove_refuses_a_registry_install_with_no_installation_id() {
+    let fx = live_catalog();
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE installed_skills SET installation_id = NULL, source = 'registry'",
+            [],
+        )
+        .unwrap();
+    let before = tree(&fx.home);
+
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert!(
+        r.message
+            .starts_with("Scenery has no record of this tool's installation"),
+        "{}",
+        r.message
+    );
+    assert_eq!(tree(&fx.home), before);
+    assert_eq!(install_rows(&fx), 1);
+    assert!(device_outbox(&fx).is_empty());
+}
+
+/// Finding 4: the row is queued before anything is torn down; when it cannot
+/// be written (here a trigger stands in for a locked or full database)
+/// nothing is removed.
+#[test]
+fn local_remove_removes_nothing_when_the_removal_cannot_be_queued() {
+    let fx = live_catalog();
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_rows BEFORE INSERT ON device_uninstall_outbox \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let before = tree(&fx.home);
+
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("Nothing was changed"), "{}", r.message);
+    assert_eq!(tree(&fx.home), before);
+    assert_eq!(install_rows(&fx), 1);
+}
+
+/// Finding 4: a teardown that fails takes the queued row back.
+#[test]
+fn local_remove_takes_the_row_back_when_the_teardown_fails() {
+    let fx = live_catalog();
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER keep_rows BEFORE DELETE ON installed_skills \
+             BEGIN SELECT RAISE(ABORT, 'locked'); END;",
+        )
+        .unwrap();
+
+    let r = crate::managed_paths::local::remove_skill_under_runner(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(
+        device_outbox(&fx).is_empty(),
+        "the queued row is taken back"
+    );
+    assert_eq!(install_rows(&fx), 1);
 }

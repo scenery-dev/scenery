@@ -7,42 +7,7 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // On a detail page the banner sits under the page title instead.
-            if let error = model.error, !model.detailPageShowing, !model.catalogDetailShowing {
-                Self.errorBanner(model, error)
-                    .padding([.horizontal, .top], Theme.Metric.pagePadding)
-            }
-            if let notice = model.launchNotice {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(notice)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 12)
-                    Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
-                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .blue)
-                .padding([.horizontal, .top], Theme.Metric.pagePadding)
-            }
-            if let notice = model.signInNotice {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(notice.text)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 12)
-                    if model.signInNoticeButtonVisible {
-                        Button(Copy.text(.openSettings)) { model.openSignInNotice() }
-                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                            .disabled(model.isBusy)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .orange)
-                .padding([.horizontal, .top], Theme.Metric.pagePadding)
-            }
+            // Every page shows the error and the notices under its own title (`PageBanners`).
             screen
         }
         .frame(minWidth: 560, minHeight: 400)
@@ -69,15 +34,15 @@ struct RootView: View {
         switch model.route {
         case .results:
             if let scan = model.saved {
-                ResultsView(model: model, scan: scan, onScanAgain: startScan)
+                ResultsView(model: model, scan: scan)
             } else {
-                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
+                WelcomeView(model: model, onScan: startScan)
             }
         case .restoreReport:
             if let report = model.restoreReport {
                 RestoreReportView(model: model, report: report)
             } else {
-                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
+                WelcomeView(model: model, onScan: startScan)
             }
         case .status:
             StatusView(model: model)
@@ -85,26 +50,10 @@ struct RootView: View {
             if let enable = model.enable {
                 EnableSyncView(model: model, enable: enable)
             } else {
-                WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
+                WelcomeView(model: model, onScan: startScan)
             }
-        case .settings:
-            // Settings already draws its own cards, so this page is a plain scroll view (no card around them).
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                    Button { model.closeStandaloneSettings() } label: {
-                        Label(Copy.text(.back), systemImage: "chevron.left")
-                    }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                    .keyboardShortcut(.cancelAction)
-                    SettingsView(model: model)
-                }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(Theme.Metric.pagePadding)
-                .frame(maxWidth: .infinity)
-            }
-            .background(Theme.background)
         case .welcome:
-            WelcomeView(isBusy: model.isBusy, progress: model.progress, onScan: startScan)
+            WelcomeView(model: model, onScan: startScan)
         }
     }
 

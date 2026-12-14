@@ -22,6 +22,8 @@ struct CatalogDetailView<Banners: View>: View {
     /// The card's one button (the model decides).
     var cardAction: PluginCardAction? = nil
     var onRunPluginAction: (PluginCardAction) -> Void = { _ in }
+    /// The width the page has (the column is capped at `DetailMetric.column`).
+    var width: CGFloat = DetailMetric.column
     @ViewBuilder let banners: () -> Banners
 
     private var item: CatalogItem { detail.item }
@@ -30,38 +32,38 @@ struct CatalogDetailView<Banners: View>: View {
         detail.findings.isEmpty ? nil : (detail.findings.contains { $0.severity == .critical } ? .critical : .high)
     }
 
+    private var column: CGFloat { min(max(width, 0), DetailMetric.column) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            titleRow
-            banners()
-            if let description = item.description, !description.isEmpty {
-                Text(description)
-                    .font(Theme.Font.body)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                header
+                banners()
+                if let owner = detail.partOf { partOfNotice(owner) }
+                if let note = detail.note, detail.partOf == nil {
+                    Text(note)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .scnNotice(tone: .info)
+                }
+                if let description = item.description, !description.isEmpty {
+                    Text(description)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            detailsCard
+            detailsSection
             if hasCard { installCard }
-            if isPlugin { pluginCard }
+            if isPlugin && !detail.memberSkills.isEmpty { memberSkillsSection }
             if (item.check.status != .notChecked || !detail.findings.isEmpty) && !(hasCard && PluginCardPresenter.showsFindings(
                     planLoaded: plan != nil, resultsShowing: !results.isEmpty, findings: detail.findings.count)) {
-                findingsCard
+                findingsSection
             }
-            if let owner = detail.partOf { partOfNotice(owner) }
-            if let note = detail.note, detail.partOf == nil {
-                Text(note)
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .blue)
-            }
-            actionsRow
-            Text(Copy.text(.basicCheckScope))
-                .font(Theme.Font.note)
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: column, alignment: .leading)
         .background(
             Button("", action: onBack)
                 .keyboardShortcut(.cancelAction)
@@ -81,51 +83,71 @@ struct CatalogDetailView<Banners: View>: View {
                 .disabled(isBusy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .blue)
+        .scnNotice(tone: .info)
     }
 
-    private var titleRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(item.name)
-                .font(Theme.Font.pageTitle)
-                .kerning(Theme.Metric.pageTitleTracking)
-                .foregroundColor(Theme.text)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            CatalogFailIcon(worst: worst, size: 20)
-            ChipView(text: Copy.text(isPlugin ? .catalogKindPlugin : .catalogKindSkill), tone: .gray)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private var detailsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            DetailFieldRow(label: Copy.text(.catalogSourceLabel)) {
-                Text(detail.repoLine).font(Theme.Font.small).foregroundColor(Theme.text)
-                    .textSelection(.enabled)
-            }
-            DetailFieldRow(label: Copy.text(.catalogInstallsToLabel)) {
-                Text(detail.installsTo).font(Theme.Font.small).foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            DetailFieldRow(label: Copy.text(.detailState)) { stateView }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
-    }
-
-    @ViewBuilder private var stateView: some View {
+    /// The state in words for the header's line under the name.
+    private var stateWords: String {
         switch item.state {
-        case .installed: ChipView(text: Copy.text(.catalogInstalled), tone: .gray, symbol: Theme.Symbol.installed)
-        case .updateAvailable:
-            ChipView(text: Copy.text(.catalogUpdate), tone: .blue)
-        case .notSupported: ChipView(text: Copy.text(.catalogNotSupported), tone: .gray)
-        case .nameTaken: ChipView(text: Copy.text(.catalogNameTaken), tone: .gray)
-        case .contentsOnly: ChipView(text: Copy.text(.catalogContentsOnly), tone: .gray)
-        case .available: Text(Copy.text(.catalogNotInstalled)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-        case .unknown: EmptyView()
+        case .installed: return Copy.text(.catalogInstalled)
+        case .updateAvailable: return Copy.text(.catalogStateUpdate)
+        case .notSupported: return Copy.text(.catalogNotSupported)
+        case .nameTaken: return Copy.text(.catalogNameTaken)
+        case .contentsOnly: return Copy.text(.catalogContentsOnly)
+        case .available: return Copy.text(.catalogNotInstalled)
+        case .unknown: return ""
+        }
+    }
+
+    private var subtitle: String {
+        ([Copy.text(isPlugin ? .catalogKindPlugin : .catalogKindSkill), stateWords]
+            + (worst == nil ? [] : [Copy.text(.failedCheckLabel)]))
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var header: some View {
+        let titles = actionTitles
+        return DetailHeader(
+            name: item.name, subtitle: subtitle, notes: [], hasMark: worst != nil,
+            width: column, actionsWidth: DetailActionsWidth.of(titles),
+            mark: {
+                RowMarkView(mark: worst == .critical ? .critical : .warning,
+                            help: Copy.text(worst == .critical ? .catalogFindingCritical : .catalogFindingWarning),
+                            size: DetailMetric.markSize)
+            },
+            actions: { actionButtons.disabled(isBusy) })
+    }
+
+    /// Where it comes from, where it installs, and (a plugin) what it contains.
+    private var detailsSection: some View {
+        DetailSection(title: Copy.text(.detailSectionDetails)) {
+            DetailForm {
+                DetailFieldRow(label: Copy.text(.catalogSourceLabel)) {
+                    Text(detail.repoLine).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DetailFieldRow(label: Copy.text(.catalogInstallsToLabel)) {
+                    Text(detail.installsTo).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if isPlugin {
+                    DetailFieldRow(label: Copy.text(.catalogContains)) {
+                        Text(detail.contents.map { "\($0.label) \($0.count)" }.joined(separator: "  ·  "))
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !detail.mcpServers.isEmpty {
+                        DetailFieldRow(label: Copy.text(.detailMcpServers)) {
+                            Text(detail.mcpServers.joined(separator: ", "))
+                                .font(Theme.Font.mono).foregroundColor(Theme.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -143,40 +165,18 @@ struct CatalogDetailView<Banners: View>: View {
                           onRun: onRunPluginAction, onRetry: { onOpen(item.id) })
     }
 
-    private var pluginCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            DetailFieldRow(label: Copy.text(.catalogContains)) {
-                Text(detail.contents.map { "\($0.label) \($0.count)" }.joined(separator: "  ·  "))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !detail.mcpServers.isEmpty {
-                DetailFieldRow(label: Copy.text(.catalogMcpShort)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(detail.mcpServers, id: \.self) { name in
-                            Text(name).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
-                        }
-                        Text(Copy.text(.catalogMcpListed))
-                            .font(Theme.Font.note).foregroundColor(Theme.textMuted)
-                    }
+    /// A plugin's skills, each with its own button.
+    private var memberSkillsSection: some View {
+        DetailSection(title: Copy.text(.catalogPluginSkills)) {
+            VStack(spacing: 0) {
+                ForEach(Array(detail.memberSkills.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 { ScnRowDivider() }
+                    memberRow(row)
                 }
             }
-            if !detail.memberSkills.isEmpty {
-                ScnRowDivider()
-                Text(Copy.text(.catalogPluginSkills))
-                    .font(Theme.Font.sectionTitle)
-                    .foregroundColor(Theme.text)
-                VStack(spacing: 0) {
-                    ForEach(Array(detail.memberSkills.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 { ScnRowDivider() }
-                        memberRow(row)
-                    }
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnCard(padding: EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
     }
 
     private func memberRow(_ row: CatalogRow) -> some View {
@@ -186,7 +186,9 @@ struct CatalogDetailView<Banners: View>: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(row.name).font(.system(size: 15, weight: .medium)).foregroundColor(Theme.text)
                             .lineLimit(1).truncationMode(.tail)
-                        CatalogFailIcon(worst: row.failing ? (row.worst ?? .high) : nil)
+                        if row.mark != .none {
+                            RowMarkView(mark: row.mark, help: row.markHelp, size: 13)
+                        }
                     }
                     if let description = row.description, !description.isEmpty {
                         Text(description).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
@@ -209,51 +211,48 @@ struct CatalogDetailView<Banners: View>: View {
 
     // MARK: Findings
 
-    private var findingsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(Copy.text(.detailCheck))
-                .font(Theme.Font.sectionTitle)
-                .foregroundColor(Theme.text)
+    private var findingsSection: some View {
+        DetailSection(title: Copy.text(.detailCheck)) {
             if detail.findings.isEmpty {
-                Text(Copy.text(item.check.status == .noKnownIndicators ? .detailNoFindings : .detailNotChecked))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                DetailQuietLine(text: Copy.text(item.check.status == .noKnownIndicators ? .detailNoFindings : .detailNotChecked),
+                                mark: item.check.status == .noKnownIndicators ? .none : .warning)
             } else {
-                ForEach(Array(detail.findings.enumerated()), id: \.offset) { index, finding in
-                    if index > 0 { ScnRowDivider() }
-                    FindingRow(finding: finding)
-                }
+                FindingsCard(groups: [(nil, detail.findings)])
             }
+            Text(Copy.text(.basicCheckScope))
+                .font(Theme.Font.note)
+                .foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
     }
 
     // MARK: Buttons
 
-    @ViewBuilder private var actionsRow: some View {
-        let canInstall = item.kind == "skill" && item.state == .available
-        // A skill installed with a plugin is updated and removed with the plugin.
-        let alone = detail.partOf == nil
-        let canUpdate = item.kind == "skill" && item.state == .updateAvailable && alone
-        let canUninstall = item.kind == "skill" && (item.state == .installed || item.state == .updateAvailable) && alone
-        if canInstall || canUpdate || canUninstall {
-            HStack(spacing: 12) {
-                if canInstall {
-                    Button(Copy.text(.catalogInstall)) { onInstall([item.id]) }
-                        .buttonStyle(ScnButtonStyle(.primary))
-                }
-                if canUpdate {
-                    Button(Copy.text(.catalogUpdate)) { onUpdate([item.id]) }
-                        .buttonStyle(ScnButtonStyle(.primary))
-                }
-                if canUninstall {
-                    Button(Copy.text(.catalogUninstall)) { onUninstall([item.id]) }
-                        .buttonStyle(ScnButtonStyle(.danger))
-                }
-            }
-            .disabled(isBusy)
+    private var canInstall: Bool { item.kind == "skill" && item.state == .available }
+    // A skill installed with a plugin is updated and removed with the plugin.
+    private var canUpdate: Bool { item.kind == "skill" && item.state == .updateAvailable && detail.partOf == nil }
+    private var canUninstall: Bool {
+        item.kind == "skill" && (item.state == .installed || item.state == .updateAvailable) && detail.partOf == nil
+    }
+
+    private var actionTitles: [String] {
+        [canInstall ? Copy.text(.catalogInstall) : nil, canUpdate ? Copy.text(.catalogUpdate) : nil,
+         canUninstall ? Copy.text(.catalogUninstall) : nil].compactMap { $0 }
+    }
+
+    /// Install or Update (prominent), then Uninstall (destructive). A plugin's button lives on its card.
+    @ViewBuilder private var actionButtons: some View {
+        if canInstall {
+            Button(Copy.text(.catalogInstall)) { onInstall([item.id]) }
+                .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+        }
+        if canUpdate {
+            Button(Copy.text(.catalogUpdate)) { onUpdate([item.id]) }
+                .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+        }
+        if canUninstall {
+            Button(Copy.text(.catalogUninstall)) { onUninstall([item.id]) }
+                .buttonStyle(ScnButtonStyle(.danger, size: .sm))
         }
     }
 }

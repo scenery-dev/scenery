@@ -59,24 +59,20 @@ struct SettingsSidebarTests {
         #expect(m.sidebarTarget == .category(.all))
     }
 
-    @Test func settings_row_shows_settings_and_every_other_row_leaves_it() async throws {
+    @Test func settings_open_their_own_window_and_leave_the_page_alone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await model(folder: folder)
+        var opened = 0
+        m.onOpenSettings = { opened += 1 }
         m.selectSidebar(.category(.skills))
         m.showDetail(try #require(m.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id))
-        m.selectSidebar(.settings)
-        #expect(m.settingsShowing && m.sidebarTarget == .settings)
-        #expect(!m.detailPageShowing && m.detail == nil && !m.canGoBack)
         #expect(m.canOpenSettings)
-        m.selectSidebar(.settings)  // again: still Settings
-        #expect(m.settingsShowing)
-        m.selectSidebar(.category(.skills))
-        #expect(!m.settingsShowing && m.sidebarTarget == .category(.skills))
-        m.selectSidebar(.settings)
-        m.selectSidebar(.repository(repo))
-        #expect(!m.settingsShowing && m.marketSourceID == repo)
-        m.selectSidebar(.settings)
-        #expect(m.marketSourceID == nil && m.settingsShowing)
+        m.openSettings()
+        #expect(opened == 1)
+        // The main window's page is untouched: Settings is a window, not a page.
+        #expect(m.detailPageShowing && m.sidebarTarget == .category(.skills))
+        m.openSettings()
+        #expect(opened == 2, "every Settings… asks the shell, which brings the one window to the front")
     }
 
     @Test func clicks_follow_the_route() async throws {
@@ -84,8 +80,8 @@ struct SettingsSidebarTests {
         let m = try await model(handover: FakeHandoverClient(status: .success(makeStatus())), folder: folder)
         m.openEnable()
         #expect(m.route == .enableSync)
-        m.selectSidebar(.settings)  // that screen has its own Close; the sidebar is hidden there
-        #expect(m.route == .enableSync && !m.settingsShowing)
+        m.selectSidebar(.category(.skills))  // that screen has its own Close; the sidebar is hidden there
+        #expect(m.route == .enableSync)
         m.closeEnable()
         m.showStatus()
         #expect(m.route == .status)
@@ -99,22 +95,24 @@ struct SettingsSidebarTests {
                          scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          presentations: steadyCoordinator())
         await m.start()
-        m.selectSidebar(.settings)
-        #expect(!m.settingsShowing && !m.canOpenSettings)
+        m.selectSidebar(.category(.skills))
+        #expect(m.sidebarTarget == .category(.all))
+        // Settings is app-level: it opens whatever the main window shows, once the launch has finished.
+        #expect(m.canOpenSettings)
     }
 
     // MARK: Message and backups
 
     @Test func setup_message_words() {
-        #expect(SetupSummary.message(managed: 12, turnedOff: 0, needsChoice: 0)
+        #expect(SetupSummary.message(managed: 12, withFindings: 0, needsChoice: 0)
             == "Scenery now manages 12 skills. The originals are backed up.")
-        #expect(SetupSummary.message(managed: 1, turnedOff: 0, needsChoice: 0)
+        #expect(SetupSummary.message(managed: 1, withFindings: 0, needsChoice: 0)
             == "Scenery now manages 1 skill. The original is backed up.")
-        #expect(SetupSummary.message(managed: 3, turnedOff: 2, needsChoice: 1)
-            == "Scenery now manages 3 skills. The originals are backed up. 2 were turned off by the check. 1 needs your choice.")
-        #expect(SetupSummary.message(managed: 0, turnedOff: 1, needsChoice: 2)
-            == "Scenery checked this Mac. 1 was turned off by the check. 2 need your choice.")
-        #expect(SetupSummary.message(managed: 0, turnedOff: 0, needsChoice: 0) == "Scenery is not managing any skills yet.")
+        #expect(SetupSummary.message(managed: 3, withFindings: 2, needsChoice: 1)
+            == "Scenery now manages 3 skills. The originals are backed up. 2 have findings. 1 needs your choice.")
+        #expect(SetupSummary.message(managed: 0, withFindings: 1, needsChoice: 2)
+            == "Scenery checked this Mac. 1 has findings. 2 need your choice.")
+        #expect(SetupSummary.message(managed: 0, withFindings: 0, needsChoice: 0) == "Scenery is not managing any skills yet.")
     }
 
     @Test func settings_message_comes_from_the_saved_scan_not_the_notice() async throws {
@@ -147,7 +145,8 @@ struct SettingsSidebarTests {
         let managed = makeItem(client: "shared", name: "a", state: .managed)
         #expect(DetailPresenter.make(managed, managementAllowed: true).sceneryNote == Copy.text(.detailNoteManaged))
         let off = makeItem(client: "shared", name: "b", state: .disabled, status: .findings, worst: .critical, findings: bad)
-        #expect(DetailPresenter.make(off, managementAllowed: true).sceneryNote == Copy.text(.detailNoteTurnedOff))
+        // Turned off earlier with a finding: the state says so ("Turned off earlier"); the note says it is managed.
+        #expect(DetailPresenter.make(off, managementAllowed: true).stateWords == Copy.text(.detailStateTurnedOffEarlier))
         let waiting = makeItem(name: "c", state: .unmanaged)
         #expect(DetailPresenter.make(waiting, managementAllowed: true).sceneryNote == Copy.text(.detailNoteNeedsChoice))
         let mcp = makeItem(kind: .mcp, name: "gh")

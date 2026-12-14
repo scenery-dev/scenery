@@ -1750,3 +1750,95 @@ mod teams_sync {
         assert!(inv.items.iter().all(|i| i.sync.is_none()));
     }
 }
+
+// ── Teams mode: MCP servers installed for this device ─────────────────────────
+
+/// A runner data folder whose `state.db` lists two MCP installations (one
+/// stdio server the pusher gave a `~/.claude.json` entry, one brokered remote
+/// server with no client entry), one of them revoked; and `~/.claude.json`
+/// with that per-server entry plus Scenery's own `scenery` entry.
+fn governed_mcp_world(fx: &Fixture) -> PathBuf {
+    let root = fx.home.join("Library/Application Support/Scenery");
+    fs::create_dir_all(&root).unwrap();
+    let db = root.join("state.db");
+    let conn = scenery_core::state::ephemeral_schema_connection().unwrap();
+    conn.execute_batch(
+        "INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, \
+           package_source, server_config, auth_type, gateway_url) VALUES \
+           ('srv-gh', 'inst-gh', 'GitHub', 'npm', \
+            '{\"command\":\"npx\",\"args\":[\"-y\",\"@x/gh\"]}', 'none', NULL), \
+           ('srv-sl', 'inst-sl', 'Slack Remote', 'remote', NULL, 'oauth2', 'https://gw.example/mcp/sl'); \
+         INSERT INTO artifact_revocations (artifact_type, artifact_key, version) \
+           VALUES ('mcp_server', 'srv-sl', '');",
+    )
+    .unwrap();
+    conn.execute("VACUUM INTO ?1", rusqlite::params![db.to_string_lossy()])
+        .unwrap();
+    let cfg = serde_json::json!({"mcpServers": {
+        "github": {"command": "scenery", "args": ["mcp", "serve", "--server", "github"]},
+        "scenery": {"command": "/opt/homebrew/bin/scenery", "args": ["mcp", "serve"]}
+    }});
+    fs::write(fx.home.join(".claude.json"), cfg.to_string()).unwrap();
+    db
+}
+
+#[test]
+fn teams_inventory_lists_mcp_servers_installed_for_this_device() {
+    let fx = Fixture::new();
+    let db = governed_mcp_world(&fx);
+    let inv = collect_with_sync(&fx.home, Some(&db), OffsetDateTime::UNIX_EPOCH, true).unwrap();
+    let all = ids(&inv);
+    assert!(all.contains(&"mcp:shared:github"), "{all:?}");
+    assert!(all.contains(&"mcp:shared:slack-remote"), "{all:?}");
+    assert!(
+        !all.contains(&"mcp:claude-code:github"),
+        "the per-server entry is folded into the item: {all:?}"
+    );
+    let by = |id: &str| inv.items.iter().find(|i| i.id == id).unwrap();
+    let gh = by("mcp:shared:github");
+    assert_eq!(gh.kind, "mcp");
+    assert_eq!(gh.client, "shared");
+    assert_eq!(gh.name, "GitHub");
+    assert_eq!(gh.path, "~/.claude.json#github");
+    assert_eq!(gh.state, "managed");
+    assert!(!gh.protected && !gh.paid_only);
+    let sync = gh.sync.as_ref().unwrap();
+    assert_eq!((sync.state, sync.own), ("synced", false));
+    // A brokered server with no client entry of its own: one item, its path
+    // is Scenery's list of the servers it serves; IT revoked this one.
+    let sl = by("mcp:shared:slack-remote");
+    assert!(sl.path.starts_with('~'), "{}", sl.path);
+    assert!(
+        sl.path.ends_with("managed-mcp.json#slack-remote"),
+        "{}",
+        sl.path
+    );
+    let sync = sl.sync.as_ref().unwrap();
+    assert_eq!(sync.state, "blocked");
+    assert_eq!(sync.reason.as_deref(), Some("revoked"));
+    // Scenery's own entry stays protected.
+    let own = inv
+        .items
+        .iter()
+        .find(|i| i.kind == "mcp" && i.name == "scenery")
+        .unwrap();
+    assert!(own.protected);
+}
+
+#[test]
+fn free_mode_inventory_keeps_mcp_installations_out_of_the_list() {
+    let fx = Fixture::new();
+    let db = governed_mcp_world(&fx);
+    let inv = fx.collect(Some(&db));
+    let all = ids(&inv);
+    assert!(
+        all.iter().all(|id| !id.starts_with("mcp:shared:")),
+        "{all:?}"
+    );
+    let entry = inv
+        .items
+        .iter()
+        .find(|i| i.id == "mcp:claude-code:github")
+        .unwrap();
+    assert!(entry.protected && entry.paid_only && entry.sync.is_none());
+}

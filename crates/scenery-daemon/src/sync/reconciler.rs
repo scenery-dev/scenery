@@ -409,6 +409,63 @@ pub(crate) fn registry_key_for(state: &AppState, local: &str) -> String {
         .unwrap_or_else(|| local.to_string())
 }
 
+/// For a live install event: drop the pending removal of that tool (the
+/// own-skill tombstone, the device-uninstall row). `false` when a device row
+/// could not be cleared (state.db stayed locked); the caller then skips the
+/// install. Any other event: `true`.
+async fn clear_pending_removal(state: &Arc<AppState>, event: &SyncEvent) -> bool {
+    use scenery_core::device_uninstall_outbox::{self as outbox, Kind};
+    let (kind, ref_id, iid) = match event {
+        SyncEvent::Install {
+            skill_id,
+            installation_id,
+            ..
+        } => (Kind::Skill, skill_id.clone(), installation_id.to_string()),
+        SyncEvent::InstallMcp {
+            mcp_server_id,
+            installation_id,
+            ..
+        } => (
+            Kind::Mcp,
+            mcp_server_id.to_string(),
+            installation_id.to_string(),
+        ),
+        SyncEvent::InstallPlugin {
+            plugin_slug,
+            installation_id,
+            ..
+        } => (
+            Kind::Plugin,
+            plugin_slug.clone(),
+            installation_id.to_string(),
+        ),
+        _ => return true,
+    };
+    let st = Arc::clone(state);
+    let r = tokio::task::spawn_blocking(move || {
+        if kind == Kind::Skill && scenery_core::own_uninstall_outbox::clear(&st, &ref_id) {
+            info!(skill_id = %ref_id, "reconciler: portal reinstall clears the pending-uninstall tombstone");
+        }
+        let r = outbox::clear(&st, kind, &ref_id, &iid);
+        if let Ok(true) = r {
+            info!(kind = kind.as_str(), id = %ref_id, "reconciler: portal reinstall clears the pending device removal");
+        }
+        r
+    })
+    .await;
+    match r {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
+            warn!(error = %format!("{e:#}"), "reconciler: could not clear a pending device removal; the install waits for the next sync");
+            false
+        }
+        Err(e) => {
+            warn!(error = %e, "reconciler: clearing a pending device removal panicked; the install waits for the next sync");
+            false
+        }
+    }
+}
+
 // Event handler fans out over shared reconciler state; grouping into a struct is churn without clarity.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_event(
@@ -459,13 +516,22 @@ async fn dispatch_event(
         }
         _ => {}
     }
-    // A live `install` event is an explicit request (a portal Reinstall): it
-    // overrides a pending-uninstall tombstone. Snapshot-derived installs never
-    // reach this function (they are filtered in `build_derived_events_blocking`).
-    if let SyncEvent::Install { skill_id, .. } = &event {
-        if scenery_core::own_uninstall_outbox::clear(state, skill_id) {
-            info!(skill_id = %skill_id, "reconciler: portal reinstall clears the pending-uninstall tombstone");
-        }
+    // A live install event is an explicit request (a portal Reinstall): it
+    // overrides a pending-uninstall tombstone or device removal. Snapshot-
+    // derived installs never reach this function (they are filtered in the
+    // snapshot diffs). A removal that cannot be cleared must not be installed
+    // over (the drain would then deactivate the reinstall): the next snapshot
+    // sees the reinstall and settles it.
+    if !clear_pending_removal(state, &event).await {
+        return;
+    }
+    if let SyncEvent::InstallMcp {
+        mcp_server_id,
+        source: Some(source),
+        ..
+    } = &event
+    {
+        super::plugin_bookkeeping::record_mcp_source(state, &mcp_server_id.to_string(), source);
     }
     let event = localize_skill_names(event, state);
     match event {
@@ -529,6 +595,7 @@ async fn dispatch_event(
             gateway_server_id,
             gateway_url,
             signed,
+            source: _,
         } => {
             spawn_install_mcp(
                 installation_id,
@@ -845,7 +912,16 @@ async fn dispatch_event(
             // that does emit the key, even when `records` is empty (a device
             // with zero MCP installs) — reconcile against it, including
             // removing every local install as orphans.
+            if mcp_installations.is_none() {
+                // No list: pending removals are only verified.
+                let st = Arc::clone(state);
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::removal_settle::mcp(&st, None);
+                })
+                .await;
+            }
             if let Some(records) = mcp_installations {
+                super::plugin_bookkeeping::record_mcp_sources(state, &records);
                 let mcp_derived = build_derived_mcp_events(
                     records,
                     Arc::clone(state),
@@ -866,6 +942,7 @@ async fn dispatch_event(
                             gateway_server_id,
                             gateway_url,
                             signed,
+                            source: _,
                         } => {
                             spawn_install_mcp(
                                 installation_id,
@@ -921,8 +998,15 @@ async fn dispatch_event(
             // exact same function the live `install_plugin` SSE event uses
             // (see `SyncEvent::InstallPlugin` arm above) — no separate
             // snapshot-only install path.
+            if plugin_installations.is_empty() {
+                let st = Arc::clone(state);
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::removal_settle::plugins(&st, None);
+                })
+                .await;
+            }
             if !plugin_installations.is_empty() {
-                let plugin_derived = build_derived_plugin_events(plugin_installations).await;
+                let plugin_derived = plugin_snapshot_diff(state, plugin_installations).await;
                 for d in plugin_derived.events {
                     match d {
                         SyncEvent::InstallPlugin {
@@ -969,7 +1053,7 @@ async fn dispatch_event(
                 // Orphans and `state == "removed"` rows: locked local purge,
                 // no PATCH callback (see `spawn_purge_plugin` doc comment).
                 for slug in plugin_derived.silent_purges {
-                    spawn_purge_plugin(slug, skill_locks, install_tasks);
+                    spawn_purge_plugin(slug, state, skill_locks, install_tasks);
                 }
             }
         }
@@ -1284,6 +1368,18 @@ async fn handle_install_plugin(
     {
         Ok(()) => {
             decrement_pending_inc_installed(stats);
+            {
+                let st = Arc::clone(state);
+                let (slug, iid, ver) = (
+                    plugin_slug.to_string(),
+                    installation_id.to_string(),
+                    version.to_string(),
+                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::plugin_bookkeeping::installed(&st, &slug, &iid, &ver)
+                })
+                .await;
+            }
             report_plugin_installation_status(
                 installation_id,
                 "installed",
@@ -1569,8 +1665,11 @@ fn spawn_deactivate_plugin(
     install_tasks.spawn(async move {
         let _plugin_guard = lock.lock_owned().await;
         let slug = plugin_slug.clone();
+        let st_rm = Arc::clone(&st);
         let res = tokio::task::spawn_blocking(move || {
-            crate::managed_paths::uninstall_plugin_bundle(&plugin_slug)
+            crate::managed_paths::uninstall_plugin_bundle(&plugin_slug)?;
+            super::plugin_bookkeeping::removed(&st_rm, &plugin_slug);
+            Ok::<(), anyhow::Error>(())
         })
         .await;
         match res {
@@ -1610,15 +1709,19 @@ fn spawn_deactivate_plugin(
 /// `install_plugin` for the same slug (RB1 fix round 2).
 fn spawn_purge_plugin(
     plugin_slug: String,
+    state: &Arc<AppState>,
     skill_locks: &SkillLockMap,
     install_tasks: &mut tokio::task::JoinSet<bool>,
 ) {
     let lock = skill_lock(skill_locks, &format!("plugin:{plugin_slug}"));
+    let st = Arc::clone(state);
     install_tasks.spawn(async move {
         let _plugin_guard = lock.lock_owned().await;
         let slug = plugin_slug.clone();
         let res = tokio::task::spawn_blocking(move || {
-            crate::managed_paths::uninstall_plugin_bundle(&plugin_slug)
+            crate::managed_paths::uninstall_plugin_bundle(&plugin_slug)?;
+            super::plugin_bookkeeping::removed(&st, &plugin_slug);
+            Ok::<(), anyhow::Error>(())
         })
         .await;
         match res {
@@ -2406,7 +2509,7 @@ async fn handle_install_mcp(
 /// both plain `&self` methods) — callers already running on a blocking
 /// thread (the snapshot diff) call it directly; `handle_deactivate_mcp`
 /// wraps it in `spawn_blocking`.
-fn teardown_mcp_server_locally(
+pub(crate) fn teardown_mcp_server_locally(
     mcp_server_id: &str,
     state: &AppState,
     backend_registry: &BackendRegistry,
@@ -4034,6 +4137,10 @@ pub(crate) fn build_derived_events_blocking(
         }
     };
 
+    // Portal reinstalls of tools removed here drop their pending removals
+    // before anything is derived (see `removal_settle`).
+    super::removal_settle::skills(state, &installations);
+
     // Build a map of locally installed skills: skill_id → (version, deactivated).
     let local_state = load_local_skill_state(&conn);
 
@@ -4140,6 +4247,16 @@ pub(crate) fn build_derived_events_blocking(
                     debug!(
                         skill_id = %record.skill_id,
                         "reconciler: snapshot install skipped — uninstalled by the user, archive pending"
+                    );
+                } else if scenery_core::device_uninstall_outbox::is_pending(
+                    state,
+                    scenery_core::device_uninstall_outbox::Kind::Skill,
+                    &record.skill_id,
+                    &record.installation_id.to_string(),
+                ) {
+                    debug!(
+                        skill_id = %record.skill_id,
+                        "reconciler: snapshot install skipped — removed from this device by the user, deactivation pending"
                     );
                 } else if !(locally_satisfied && backend_in_sync) {
                     events.push(SyncEvent::Install {
@@ -4264,6 +4381,8 @@ pub(crate) fn build_derived_mcp_events_blocking(
     backend_registry: &BackendRegistry,
     pusher: Option<&ManagedPathsPusher>,
 ) -> Vec<SyncEvent> {
+    super::removal_settle::mcp(state, Some(&records));
+
     // Load current local state: mcp_server_id → installation_id (string).
     let local_rows = match state.list_mcp_installs() {
         Ok(r) => r,
@@ -4321,6 +4440,24 @@ pub(crate) fn build_derived_mcp_events_blocking(
             // "pending_approval" is a state only a 2.2.0 runner reported; it is
             // treated like "desired" so the install runs and activates it.
             "desired" | "installing" | "installed" | "pending_approval" => {
+                // The user removed it from this device and the backend has
+                // not confirmed the deactivation yet: never reinstall it. A
+                // row still here means the local teardown stopped part-way;
+                // finish it (the handler also reports `deactivated`).
+                if scenery_core::device_uninstall_outbox::is_pending(
+                    state,
+                    scenery_core::device_uninstall_outbox::Kind::Mcp,
+                    &server_id_str,
+                    &record.installation_id.to_string(),
+                ) {
+                    if installed_ids.contains(&server_id_str) {
+                        events.push(SyncEvent::DeactivateMcp {
+                            installation_id: record.installation_id,
+                            mcp_server_id: record.mcp_server_id,
+                        });
+                    }
+                    continue;
+                }
                 if !installed_ids.contains(&server_id_str) {
                     events.push(SyncEvent::InstallMcp {
                         installation_id: record.installation_id,
@@ -4333,6 +4470,7 @@ pub(crate) fn build_derived_mcp_events_blocking(
                         gateway_server_id: record.gateway_server_id.clone(),
                         gateway_url: record.gateway_url.clone(),
                         signed: record.signed.clone(),
+                        source: record.source.clone(),
                     });
                 } else if record.state == "pending_approval"
                     || statement_changed(&approval_rows, &server_id_str, record.signed.as_ref())
@@ -4355,6 +4493,7 @@ pub(crate) fn build_derived_mcp_events_blocking(
                         gateway_server_id: record.gateway_server_id.clone(),
                         gateway_url: record.gateway_url.clone(),
                         signed: record.signed.clone(),
+                        source: record.source.clone(),
                     });
                 }
             }
@@ -4477,6 +4616,40 @@ pub(crate) struct PluginDiff {
 /// returns entries registered under the `scenery` marketplace, so a
 /// plugin the user installed manually from elsewhere is never touched by
 /// this diff.
+/// The snapshot's plugin diff, with the runner's bookkeeping: installation
+/// ids backfilled for plugins already here, and plugins the user removed from
+/// this device held back while their deactivation is queued (see
+/// `plugin_bookkeeping`).
+async fn plugin_snapshot_diff(
+    state: &Arc<AppState>,
+    records: Vec<PluginInstallationRecord>,
+) -> PluginDiff {
+    let mut diff = build_derived_plugin_events(records.clone()).await;
+    let st = Arc::clone(state);
+    tokio::task::spawn_blocking(move || {
+        super::plugin_bookkeeping::backfill_installed_plugins(&st, &records);
+        super::plugin_bookkeeping::hold_pending_removals(&st, &records, &mut diff);
+        diff
+    })
+    .await
+    .unwrap_or_else(|e| {
+        warn!(error = %e, "reconciler: plugin bookkeeping task panicked");
+        PluginDiff::default()
+    })
+}
+
+/// [`plugin_snapshot_diff`] for tests (blocking).
+#[cfg(test)]
+pub(crate) fn plugin_snapshot_diff_blocking_for_test(
+    state: &AppState,
+    records: Vec<PluginInstallationRecord>,
+) -> PluginDiff {
+    let mut diff = build_derived_plugin_events_blocking(records.clone());
+    super::plugin_bookkeeping::backfill_installed_plugins(state, &records);
+    super::plugin_bookkeeping::hold_pending_removals(state, &records, &mut diff);
+    diff
+}
+
 async fn build_derived_plugin_events(records: Vec<PluginInstallationRecord>) -> PluginDiff {
     tokio::task::spawn_blocking(move || build_derived_plugin_events_blocking(records))
         .await

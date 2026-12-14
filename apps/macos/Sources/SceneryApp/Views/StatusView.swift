@@ -1,96 +1,93 @@
 import SceneryKit
 import SwiftUI
 
-/// Scenery through sync on this Mac: account, counts and backups, "Open
-/// Settings" for the runner, and "Restore original setup" (`scenery uninstall --yes`,
-/// hidden when MDM manages Scenery) with what it did in plain words; the runner's raw output is behind "Show details".
+/// Scenery through sync on this Mac, laid out like a detail page: a header with the account line and the
+/// actions at its trailing edge (See what's on this Mac, Settings…, the portal), then the facts (what Scenery
+/// manages, the backups). Restore original setup lives in Settings; its result (what `scenery uninstall --yes`
+/// printed) shows here, with Done in the header and the runner's raw output behind "Show details".
 struct StatusView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: AppModel
     @State private var detailsOpen = false
 
     var body: some View {
-        ScnCardScreen {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(model.uninstallOutcome.map { UninstallSummary.make($0).title } ?? Copy.text(.statusTitle))
-                .font(Theme.Font.pageTitle)
-                .kerning(Theme.Metric.pageTitleTracking)
-                .foregroundColor(Theme.text)
-            if let message = model.actionMessage {
-                Text(message).font(Theme.Font.body).foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        PageScreen(column: PageMetric.formColumn) { width in
             if let outcome = model.uninstallOutcome {
-                uninstallBlock(outcome)
-            } else if let status = model.status {
-                details(StatusPresentation.make(status, bundledRunnerVersion: model.runnerOutdated ? model.bundledRunnerVersion : nil))
-            } else if model.handedOver {
-                Text(Copy.text(.statusSignedIn)).font(Theme.Font.body).foregroundColor(Theme.text)
-            }
-            if model.uninstallOutcome != nil {
-                HStack {
-                    Spacer()
-                    Button(Copy.text(.restoreDone)) { model.closeUninstallOutcome() }
-                        .buttonStyle(ScnButtonStyle(.primary))
-                }
+                outcomePage(outcome, width: width)
             } else {
-                // The plain buttons share one row and Restore (or the IT note)
-                // sits on its own row below, so no label wraps at the default
-                // or the minimum window size.
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
-                            .buttonStyle(ScnButtonStyle(.secondary))
-                            .fixedSize()
-                            .disabled(model.isBusy)
-                        Button(Copy.text(.openSettings)) { model.openSettingsFromStatus() }
-                            .buttonStyle(ScnButtonStyle(.secondary))
-                            .fixedSize()
-                            .disabled(model.isBusy)
-                        if model.isTeamsMode {
-                            Button(Copy.text(.openPortal)) { model.openPortal(.home) }
-                                .buttonStyle(ScnButtonStyle(.secondary))
-                                .fixedSize()
-                                .accessibilityLabel(Copy.text(.openPortal))
-                        }
-                        Spacer(minLength: 0)
-                        if model.isBusy { ProgressView().controlSize(.small) }
-                    }
-                    if !model.restoreOnStatusVisible && model.status?.hasRunner == true {
-                        Text(Copy.text(.statusManagedByIT)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if model.restoreOnStatusVisible && (model.status?.hasRunner == true || model.handedOver) {
-                        Button(Copy.text(.restoreButton)) { model.requestStatusRestore() }
-                            .buttonStyle(ScnButtonStyle(.danger))
-                            .fixedSize()
-                            .disabled(model.isBusy)
-                    }
-                }
+                statusPage(width: width)
             }
-        }
         }
     }
 
-    private func details(_ p: StatusPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(p.account).font(Theme.Font.body).foregroundColor(Theme.text)
-            if let note = p.signInNote {
-                Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+    private func statusPage(width: CGFloat) -> some View {
+        let p = model.status.map {
+            StatusPresentation.make($0, bundledRunnerVersion: model.runnerOutdated ? model.bundledRunnerVersion : nil)
+        }
+        let subtitle = p?.account ?? (model.handedOver ? Copy.text(.statusSignedIn) : "")
+        var titles = [Copy.text(.statusSeeResults), Copy.text(.openSettings)]
+        if model.isTeamsMode { titles.append(Copy.text(.openPortal)) }
+        return Group {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                PageHeader(
+                    title: Copy.text(.statusTitle), subtitle: subtitle, notes: [p?.signInNote].compactMap { $0 },
+                    width: width, busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil,
+                    actionsWidth: DetailActionsWidth.of(titles)) {
+                    Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
+                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                        .disabled(model.isBusy)
+                    Button(Copy.text(.openSettings)) { model.openSettings() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    if model.isTeamsMode {
+                        Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                            .accessibilityHint(Copy.text(.opensInBrowser))
+                    }
+                }
+                PageBanners(model: model)
+                if let message = model.actionMessage { notice(message, tone: .warning) }
+                if let notice = p?.notice { self.notice(notice, tone: .info) }
             }
-            if let notice = p.notice {
-                Text(notice).font(Theme.Font.small).foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .blue)
-            }
-            ForEach([p.managed].compactMap { $0 }, id: \.self) { line in
-                Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
-            }
-            if let backups = p.backups {
-                Text(backups).font(Theme.Font.mono).foregroundColor(Theme.textMuted).textSelection(.enabled)
+            if let p, p.managedCounts != nil || p.backupPath != nil {
+                DetailForm {
+                    if let counts = p.managedCounts {
+                        DetailFieldRow(label: Copy.text(.statusManagedLabel)) {
+                            Text(counts).font(Theme.Font.small).foregroundColor(Theme.text)
+                        }
+                    }
+                    if let path = p.backupPath {
+                        DetailFieldRow(label: Copy.text(.statusBackupsLabel)) {
+                            Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func outcomePage(_ outcome: UninstallOutcome, width: CGFloat) -> some View {
+        Group {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                PageHeader(
+                    title: UninstallSummary.make(outcome).title, width: width,
+                    actionsWidth: DetailActionsWidth.of([Copy.text(.restoreDone)])) {
+                    Button(Copy.text(.restoreDone)) { model.closeUninstallOutcome() }
+                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                        .keyboardShortcut(.defaultAction)
+                }
+                PageBanners(model: model)
+                if let message = model.actionMessage { notice(message, tone: .warning) }
+            }
+            uninstallBlock(outcome)
+        }
+    }
+
+    private func notice(_ text: String, tone: ChipTone) -> some View {
+        Text(text).font(Theme.Font.small).foregroundColor(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: tone)
     }
 
     private func uninstallBlock(_ outcome: UninstallOutcome) -> some View {
@@ -110,7 +107,7 @@ struct StatusView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .orange)
+                .scnNotice(tone: .warning)
             }
             if !summary.setAside.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -122,7 +119,7 @@ struct StatusView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .blue)
+                .scnNotice(tone: .info)
             }
             HStack(spacing: 8) {
                 Button(Copy.text(detailsOpen ? .uninstallHideDetails : .uninstallShowDetails)) { detailsOpen.toggle() }

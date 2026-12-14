@@ -513,7 +513,21 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     }
 
     // Backend archive of user-uninstalled own skills, retried until confirmed.
-    managed_paths::own_uninstall::spawn_retry_loop(Arc::new(state.clone()));
+    // Also sends the `deactivated` PATCH of catalog skills and MCP servers
+    // the user removed from this device; an MCP server's live backend is
+    // stopped first, and the connected shims hear the tool list changed.
+    let outbox_registry = Arc::clone(&vh_registry);
+    let outbox_list_changed = list_changed_tx.clone();
+    managed_paths::own_uninstall::spawn_retry_loop(
+        Arc::new(state.clone()),
+        Arc::clone(&tick_kicks.outbox),
+        Arc::new(move |key: &str| {
+            if outbox_registry.remove_backend(key) {
+                info!(aggregator_key = %key, "removed an MCP server the user removed from this device");
+                let _ = outbox_list_changed.send(());
+            }
+        }),
+    );
 
     if let Some(ref m) = managed_config {
         info!(
@@ -2488,6 +2502,10 @@ async fn register_with_backend(
     state
         .set_sync_state("device_id", &reg.device_id)
         .context("failed to persist device_id")?;
+    // Device removals queued under an earlier pairing can never be sent.
+    if let Err(e) = scenery_core::device_uninstall_outbox::drop_other_pairings(&state) {
+        warn!(error = %format!("{e:#}"), "could not drop device removals of an earlier pairing");
+    }
 
     // Pin the org the first time we learn it. An already-stored value is only
     // replaced by a re-pair (CLI), never silently by the daemon.

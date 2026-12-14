@@ -21,15 +21,18 @@ struct SidebarFilterTests {
     }
 
     @Test func all_equals_todays_sections() {
-        let today = ResultsSections.rows(inventory, managementAllowed: true)
-        let all = ResultsSections.rows(inventory, category: .all, managementAllowed: true)
+        // Under a runner the app cannot manage with, nothing here is hidden.
+        let today = ResultsSections.rows(inventory, managementAllowed: false)
+        let all = ResultsSections.rows(inventory, category: .all, managementAllowed: false)
         #expect(all == today)
+        // Free mode: the skills not added yet wait in Action needed.
+        #expect(ResultsSections.rows(inventory, category: .all, managementAllowed: true).map(\.name) == ["plug", "srv", "srv2"])
     }
 
     @Test func filter_lists_one_flat_name_ordered_list() {
         let mcp = ResultsSections.rows(inventory, category: .mcp, managementAllowed: true)
         #expect(mcp.map(\.id) == ["mcp:claude-code:srv", "mcp:shared:srv2"])
-        let skills = ResultsSections.rows(inventory, category: .skills, managementAllowed: true)
+        let skills = ResultsSections.rows(inventory, category: .skills, managementAllowed: false)
         #expect(skills.map(\.id) == ["skill:cursor:a-skill", "skill:claude-code:b-skill"])
     }
 

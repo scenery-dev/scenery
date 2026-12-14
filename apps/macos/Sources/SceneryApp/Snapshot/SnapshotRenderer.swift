@@ -33,6 +33,8 @@ enum SnapshotRenderer {
         var tall = false
         /// Taller still (2800): the whole Settings page with a check list, About included.
         var full = false
+        /// Drawn once per appearance at exactly this size (the Settings window's content).
+        var size: CGSize? = nil
         let make: () async throws -> AnyView
     }
 
@@ -49,7 +51,9 @@ enum SnapshotRenderer {
         defer { try? fm.removeItem(at: scratch) }
         let context = Context(scratch: scratch)
         var failures = 0
-        for scenario in scenarios(context) {
+        // SCENERY_SNAPSHOTS_ONLY=<prefix>: render only the scenes whose name starts with it (a quicker look).
+        let only = ProcessInfo.processInfo.environment["SCENERY_SNAPSHOTS_ONLY"] ?? ""
+        for scenario in scenarios(context) where scenario.name.hasPrefix(only) {
             let view: AnyView
             do { view = try await scenario.make() } catch {
                 FileHandle.standardError.write(Data("skipped \(scenario.name): \(error)\n".utf8))
@@ -59,10 +63,10 @@ enum SnapshotRenderer {
             // Let the model's own tasks settle before drawing.
             await settle(0.3)
             for dark in [false, true] {
-                for (suffix, size) in sizes where !(scenario.fit && !suffix.isEmpty) {
+                for (suffix, size) in sizes where !((scenario.fit || scenario.size != nil) && !suffix.isEmpty) {
                     let file = directory.appendingPathComponent("\(scenario.name)-\(dark ? "dark" : "light")\(suffix).png")
                     do {
-                        try await draw(view, size: scenario.fit ? nil : (scenario.full ? CGSize(width: size.width, height: 2800) : (scenario.tall ? CGSize(width: size.width, height: 1400) : size)),
+                        try await draw(view, size: scenario.fit ? nil : (scenario.size ?? (scenario.full ? CGSize(width: size.width, height: 2800) : (scenario.tall ? CGSize(width: size.width, height: 1400) : size))),
                                        dark: dark, to: file)
                     } catch {
                         FileHandle.standardError.write(Data("failed \(file.lastPathComponent): \(error)\n".utf8))
@@ -71,16 +75,38 @@ enum SnapshotRenderer {
                 }
             }
         }
-        // The whole window, title bar and toolbar included, from the real shell.
-        for (name, status) in [("window-results", "status-none.json"), ("window-results-status", "status-user-agent-signed-in.json")] {
+        // The whole window, title bar and toolbar included, from the real shell: the title per section, the
+        // toolbar's page actions, the list column cap on a wide window and the minimum size.
+        for shot in windowShots(context) where shot.name.hasPrefix(only) {
             for dark in [false, true] {
                 do {
-                    let model = try await context.model(status: status)
-                    await model.scan()
-                    try await drawWindow(model: model, dark: dark,
-                                         to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                    if ProcessInfo.processInfo.environment["SCENERY_SNAPSHOTS_TRACE"] != nil {
+                        FileHandle.standardError.write(Data("shot \(shot.name)\n".utf8))
+                    }
+                    let model = try await shot.make()
+                    if ProcessInfo.processInfo.environment["SCENERY_SNAPSHOTS_TRACE"] != nil {
+                        FileHandle.standardError.write(Data("made \(shot.name)\n".utf8))
+                    }
+                    try await drawWindow(model: model, size: shot.size, dark: dark,
+                                         to: directory.appendingPathComponent("\(shot.name)-\(dark ? "dark" : "light").png"))
                 } catch {
-                    FileHandle.standardError.write(Data("failed window shot: \(error)\n".utf8))
+                    FileHandle.standardError.write(Data("failed window shot \(shot.name): \(error)\n".utf8))
+                    failures += 1
+                }
+            }
+        }
+        // The Settings window, title bar included.
+        for (name, status) in [("window-settings-free", "status-none.json"),
+                               ("window-settings-paid", "status-user-agent-signed-in.json")] where name.hasPrefix(only) {
+            for dark in [false, true] {
+                do {
+                    let model = try await context.model(inventory: "inventory-managed.json", status: status,
+                                                        appAgent: status != "status-none.json")
+                    await model.settingsDidOpen()
+                    try await drawSettingsWindow(model: model, dark: dark,
+                                                 to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                } catch {
+                    FileHandle.standardError.write(Data("failed settings window shot: \(error)\n".utf8))
                     failures += 1
                 }
             }
@@ -90,13 +116,90 @@ enum SnapshotRenderer {
 
     /// Draws the real `WindowShell` window (frame view, so the title bar and
     /// toolbar come with it) without showing it on screen.
-    private static func drawWindow(model: AppModel, dark: Bool, to file: URL) async throws {
+    private struct WindowShot {
+        let name: String
+        var size = CGSize(width: 1100, height: 680)
+        let make: () async throws -> AppModel
+    }
+
+    private static func windowShots(_ c: Context) -> [WindowShot] {
+        let wide = CGSize(width: 1600, height: 760)
+        let minimum = CGSize(width: 900, height: 560)
+        func teams() async throws -> AppModel {
+            let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                      appAgent: true)
+            m.closeStatus()
+            return m
+        }
+        return [
+            WindowShot(name: "window-detail") {
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                if let id = m.saved?.snapshot.inventory.items.first(where: { $0.kind == .skill })?.id { m.showDetail(id) }
+                return m
+            },
+            WindowShot(name: "window-results") { try await c.model(inventory: try c.freeNeededInventory()) },
+            WindowShot(name: "window-results-wide", size: wide) { try await c.model(inventory: try c.freeNeededInventory()) },
+            WindowShot(name: "window-results-min", size: minimum) { try await c.model(inventory: try c.freeNeededInventory()) },
+            WindowShot(name: "window-results-teams") { try await teams() },
+            WindowShot(name: "window-results-teams-min", size: minimum) { try await teams() },
+            WindowShot(name: "window-action-needed") {
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selectSidebar(.category(.needsYou))
+                return m
+            },
+            WindowShot(name: "window-archive") {
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                return m
+            },
+            WindowShot(name: "window-catalog") {
+                try await c.marketModel(try mixedCatalog(c), open: demoRepo)
+            },
+            WindowShot(name: "window-marketplace") {
+                let m = try await c.marketModel(try mixedCatalog(c), open: nil)
+                m.selectSidebar(.marketplace)
+                return m
+            },
+            WindowShot(name: "window-status") {
+                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
+                m.showStatus()
+                return m
+            },
+            WindowShot(name: "window-welcome") { try await c.model(inventory: nil) },
+        ]
+    }
+
+    /// Draws the real Settings window (title bar included) off-screen.
+    private static func drawSettingsWindow(model: AppModel, dark: Bool, to file: URL) async throws {
+        let settings = SettingsWindow(model: model)
+        let window = settings.window
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        try await drawFrame(of: window, to: file)
+        window.contentViewController = nil
+    }
+
+    private static func drawFrame(of window: NSWindow, to file: URL) async throws {
+        await settle(0.3)
+        guard let frameView = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
+        frameView.layoutSubtreeIfNeeded()
+        await settle(0.2)
+        guard let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        frameView.cacheDisplay(in: frameView.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: file, options: .atomic)
+    }
+
+    private static func drawWindow(model: AppModel, size: CGSize, dark: Bool, to file: URL) async throws {
         let shell = WindowShell()
         let window = shell.window
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.appearance = appearance
         shell.install(model: model)
-        window.setFrame(NSRect(x: -20000, y: -20000, width: 1100, height: 680), display: false)
+        window.setFrame(NSRect(x: -20000, y: -20000, width: size.width, height: size.height), display: false)
         await settle(0.3)
         guard let frameView = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
         frameView.layoutSubtreeIfNeeded()
@@ -233,6 +336,25 @@ enum SnapshotRenderer {
         func compareCopy(id: String) async throws -> SyncCompareResult {
             SyncCompareResult(report: try SnapshotRenderer.decode(SyncCompareReport.self, "sync-compare.json"), exitCode: 0)
         }
+        /// What `local archive` answers, one file per read, the last repeating.
+        var archiveFiles = ["local-archive.json"]
+        private var archiveReads = 0
+        /// What `local restore-one` answers.
+        var restoreOneFile = "local-restore-one.json"
+        private func nextArchiveRead() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            archiveReads += 1
+            return archiveReads - 1
+        }
+        func archive() async throws -> LocalArchiveReport {
+            let n = nextArchiveRead()
+            return try SnapshotRenderer.decode(LocalArchiveReport.self, archiveFiles[min(n, archiveFiles.count - 1)])
+        }
+        func restoreOne(_ ids: [String]) async throws -> LocalCommandResult {
+            let r = try SnapshotRenderer.decode(LocalReport.self, restoreOneFile)
+            return LocalCommandResult(report: r, exitCode: r.results.contains { $0.result == .nameTaken } ? 3 : 0)
+        }
         /// The recorded `--use` report is the user's own skill; `useCatalog` answers as a catalog skill.
         var useCatalog = false
         func useCopy(id: String) async throws -> LocalCommandResult {
@@ -326,12 +448,12 @@ enum SnapshotRenderer {
             return file.path
         }
 
-        /// The scan after a run that turned `fetcher` off and left the two `notes` copies unmanaged, and the report of that turn-off.
+        /// The scan after a run that added the skills (`fetcher` fails the check and stays on) and left the two
+        /// `notes` copies unmanaged, and a disable report (no longer used by the run; kept for the runner fake).
         func adoptedFiles() throws -> (inventory: String, disable: String) {
             var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData("inventory-managed.json")) as? [String: Any] ?? [:]
             var items = object["items"] as? [[String: Any]] ?? []
             for i in items.indices {
-                if items[i]["id"] as? String == "skill:shared:fetcher" { items[i]["state"] = "disabled" }
                 if items[i]["id"] as? String == "skill:shared:notes" {
                     items[i]["state"] = "unmanaged"
                     var copy = items[i]
@@ -404,6 +526,50 @@ enum SnapshotRenderer {
             return file.path
         }
 
+        /// Free mode after a run: `fetcher` added and failing (on), `pdf-tools` turned off earlier, the two `notes`
+        /// copies differ and wait for a choice: written to the scratch folder.
+        func freeNeededInventory() throws -> String {
+            let (after, _) = try adoptedFiles()
+            var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData(after)) as? [String: Any] ?? [:]
+            var items = object["items"] as? [[String: Any]] ?? []
+            for i in items.indices where items[i]["id"] as? String == "skill:shared:pdf-tools" { items[i]["state"] = "disabled" }
+            for i in items.indices where items[i]["id"] as? String == "skill:claude-code:notes" { items[i]["content_hash"] = "other" }
+            object["items"] = items
+            let file = scratch.appendingPathComponent("free-needed.json")
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
+        /// `inventory-teams.json` plus one skill in every sync state, so All tools shows every mark, and one IT
+        /// blocked (only in Action needed): written to the scratch folder.
+        func teamsMarksInventory() throws -> String {
+            guard var object = try JSONSerialization.jsonObject(
+                with: fixtureData("inventory-teams.json")) as? [String: Any],
+                var items = object["items"] as? [[String: Any]],
+                let template = items.first(where: { $0["id"] as? String == "skill:shared:mine" })
+            else { throw CocoaError(.fileReadCorruptFile) }
+            func skill(_ name: String, _ state: String, reason: String? = nil, itemState: String = "managed") -> [String: Any] {
+                var copy = template
+                copy["id"] = "skill:shared:\(name)"
+                copy["name"] = name
+                copy["path"] = "~/.agents/skills/\(name)"
+                copy["state"] = itemState
+                var sync: [String: Any] = ["state": state, "own": state == "synced", "skill_id": "sk-\(name)"]
+                if let reason { sync["reason"] = reason }
+                copy["sync"] = sync
+                return copy
+            }
+            items += [skill("release-notes", "not_sent", itemState: "unmanaged"),
+                      skill("db-admin", "failed", reason: "scan_rejected"),
+                      skill("fetcher", "rejected"),
+                      skill("old-deploy", "blocked", reason: "revoked")]
+            object["items"] = items
+            let file = scratch.appendingPathComponent("teams-marks.json")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
         /// `file` without the items `ids` (what the runner lists after a Remove): written to the scratch folder.
         func inventoryWithout(_ file: String, _ ids: Set<String>) throws -> String {
             guard var object = try JSONSerialization.jsonObject(with: fixtureData(file)) as? [String: Any],
@@ -423,7 +589,8 @@ enum SnapshotRenderer {
                    later: [String] = [],
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
                    marketFile: String? = nil, planFile: String? = nil,
-                   planNeverAnswers: Bool = false, useCatalog: Bool = false) async throws -> AppModel {
+                   planNeverAnswers: Bool = false, useCatalog: Bool = false,
+                   archive: [String] = ["local-archive.json"], restoreOne: String = "local-restore-one.json") async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -441,6 +608,8 @@ enum SnapshotRenderer {
             let runner = FixtureRunner(inventoryFile: inventory ?? "inventory-unmanaged.json", localFile: local,
                                        disableFile: disable, later: later)
             runner.useCatalog = useCatalog
+            runner.archiveFiles = archive
+            runner.restoreOneFile = restoreOne
             let model = AppModel(
                 runner: runner,
                 scans: scans, appState: AppStateStore(folder: folder),
@@ -457,7 +626,7 @@ enum SnapshotRenderer {
     private static func inventory(_ file: String) throws -> Inventory { try decode(Inventory.self, file) }
 
     /// A `sync compare` report with a longer SKILL.md, built from the fixture's shape.
-    private static func longCompare() throws -> SyncCompareReport {
+    private static func longCompare(extraCopy: Bool = false) throws -> SyncCompareReport {
         let published = (1...40).map { "Line \($0) of the published copy.\n" }.joined()
         var mine = published.replacingOccurrences(of: "Line 4 of", with: "Line four of")
             .replacingOccurrences(of: "Line 30 of the published copy.\n", with: "A new line 30.\r\nAnd one more.\n")
@@ -470,11 +639,8 @@ enum SnapshotRenderer {
             ["path": path, "status": status, "binary_or_large": false, "truncated": false,
              "here": here ?? NSNull(), "other": other ?? NSNull()]
         }
-        let object: [String: Any] = [
-            "schema": 1, "command": "sync_compare", "presence": "full_runner", "id": "skill:claude-code:notes",
-            "result": "compared", "message": "The copies differ.", "name": "notes", "truncated": false,
-            "here": ["id": "skill:claude-code:notes", "path": "~/.claude/skills/notes"],
-            "against": [["id": "skill:shared:notes", "path": "~/.agents/skills/notes", "published": true, "own": true,
+        var against: [[String: Any]] = [["id": "skill:shared:notes", "path": "~/.agents/skills/notes", "published": true,
+                         "own": true,
                          "files": [
                             file("SKILL.md", "changed", here: side(mine), other: side(published)),
                             file("scripts/run.sh", "changed", here: side(nil, kind: "symlink", target: "~/bin/run.sh"),
@@ -482,10 +648,25 @@ enum SnapshotRenderer {
                             file("notes/old.md", "only_other", here: nil, other: side("Old notes.\n")),
                             file("a.md", "same", here: side("a"), other: side("a")),
                             file("b.md", "same", here: side("b"), other: side("b")),
-                         ]]]]
+                         ]]]
+        if extraCopy {
+            against.append(["id": "skill:cursor:notes", "path": "~/.cursor/skills/notes", "published": false, "own": NSNull(),
+                            "files": [file("SKILL.md", "changed", here: side(mine), other: side("A third copy.\n"))]])
+        }
+        let object: [String: Any] = [
+            "schema": 1, "command": "sync_compare", "presence": "full_runner", "id": "skill:claude-code:notes",
+            "result": "compared", "message": "The copies differ.", "name": "notes", "truncated": false,
+            "here": ["id": "skill:claude-code:notes", "path": "~/.claude/skills/notes"],
+            "against": against]
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
         return try d.decode(SyncCompareReport.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    /// The client name a snapshot copy id stands for.
+    private static func clientLabel(_ id: String) -> String? {
+        let client = id.split(separator: ":").dropFirst().first.map(String.init) ?? id
+        return ResultsSections.clientTitle(client)
     }
 
     private static func sheet<V: View>(_ v: V) -> AnyView {
@@ -798,29 +979,60 @@ enum SnapshotRenderer {
 
     private static func scenarios(_ c: Context) -> [Scenario] {
         func root(_ model: AppModel) -> AnyView { AnyView(ShellPreview(model: model)) }
+        /// The Settings window's content at the window's width, tall enough to show every section.
+        func settingsWindow(_ model: AppModel) -> AnyView { AnyView(SettingsWindowView(model: model)) }
+        let settingsSize = CGSize(width: SettingsWindow.size.width, height: 1100)
         return marketScenarios(c, root) + [
+            Scenario(name: "chip-gallery", fit: true) { AnyView(ChipGallery()) },
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
+            Scenario(name: "results-free-marks") {
+                // Free All tools after a run: the failing skill (critical), one turned off earlier (warning), the MCP lock.
+                root(try await c.model(inventory: try c.freeNeededInventory()))
+            },
+            Scenario(name: "results-free-action-needed") {
+                // Free Action needed: a finding, a tool turned off earlier, copies that differ.
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selectSidebar(.category(.needsYou))
+                return root(m)
+            },
+            Scenario(name: "detail-free-turned-off-earlier") {
+                let m = try await c.model(inventory: "inventory-disabled.json")
+                m.showDetail("skill:shared:pdf-tools")
+                return root(m)
+            },
             Scenario(name: "results-adopted") {
-                // Get started on a Mac with skills: manage, turn off the one that failed, one pair of copies left to choose.
+                // Get started on a Mac with skills: manage (the failing one stays on), one pair of copies left to choose.
                 let (after, off) = try c.adoptedFiles()
                 let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", disable: off,
                                           later: ["inventory-managed.json", after], makeBackups: true)
                 await m.adoptAll()
                 return root(m)
             },
-            Scenario(name: "results-settings", tall: true) {
-                // The Settings page after the same run (with sync on offer, as on a Mac with no full runner).
+            Scenario(name: "settings-free", size: settingsSize) {
+                // The Settings window after the same run (with sync on offer, as on a Mac with no full runner).
                 let (after, off) = try c.adoptedFiles()
                 let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", status: "status-none.json",
                                           disable: off, later: ["inventory-managed.json", after], makeBackups: true)
                 await m.adoptAll()
-                m.selectSidebar(.settings)
-                return root(m)
+                await m.settingsDidOpen()
+                return settingsWindow(m)
             },
             Scenario(name: "results-mcp-lock") {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 m.selectSidebar(.category(.mcp))
+                return root(m)
+            },
+            Scenario(name: "detail-free-mcp") {
+                // Free mode, an MCP server: the lock, "Teams feature" and one note; the lock is the only action.
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.showDetail("mcp:claude-code:github")
+                return root(m)
+            },
+            Scenario(name: "detail-free-claude-plugin") {
+                // Free mode, a plugin Claude Code installed itself: no Remove, and a note says why.
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.showDetail("plugin:claude-code:acme-toolkit@acme")
                 return root(m)
             },
             Scenario(name: "detail-managed-note") {
@@ -836,6 +1048,56 @@ enum SnapshotRenderer {
                                           later: [after])
                 await m.scan()
                 m.requestRemove(["skill:shared:fetcher"])
+                await m.confirmPendingRemove()
+                return root(m)
+            },
+            Scenario(name: "archive-free") {
+                // The Archive in free mode: one removed skill with Add back.
+                let m = try await c.model(inventory: "inventory-managed.json")
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                return root(m)
+            },
+            Scenario(name: "archive-empty") {
+                let m = try await c.model(inventory: "inventory-managed.json", archive: ["local-archive-empty.json"])
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                return root(m)
+            },
+            Scenario(name: "archive-added-back") {
+                // After Add back: the notice, and the Archive is empty again.
+                let m = try await c.model(inventory: "inventory-managed.json",
+                                          archive: ["local-archive.json", "local-archive-empty.json"])
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                await m.addBack("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "archive-name-taken") {
+                // Add back refused because the name is in use: the runner's words, nothing changed.
+                let m = try await c.model(inventory: "inventory-managed.json",
+                                          restoreOne: "local-restore-one-name-taken.json")
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                await m.addBack("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "archive-teams") {
+                // Teams mode: the line about skills in the portal, then the list.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                return root(m)
+            },
+            Scenario(name: "results-removed-market") {
+                // Free mode, after Remove of a skill installed from the Marketplace: it is installed again from there.
+                let after = try c.inventoryWithout("inventory-market.json", ["skill:shared:proofread"])
+                let m = try await c.model(inventory: "inventory-market.json", local: "local-remove.json", later: [after])
+                await m.scan()
+                m.requestRemove(["skill:shared:proofread"])
                 await m.confirmPendingRemove()
                 return root(m)
             },
@@ -890,7 +1152,7 @@ enum SnapshotRenderer {
                 return root(m)
             },
             Scenario(name: "results-failing-disabled") {
-                // A skill Scenery turned off that also failed the check: warning icon, dimmed name.
+                // A skill turned off earlier that also failed the check: its alert mark, a plain name.
                 let file = try c.inventoryWithFinding("inventory-disabled.json", id: nil, onlyDisabledSkill: true, name: "failing-disabled.json")
                 return root(try await c.model(inventory: file))
             },
@@ -905,6 +1167,24 @@ enum SnapshotRenderer {
             Scenario(name: "results-filter-plugins") {
                 let m = try await c.model(inventory: "inventory-managed.json")
                 m.sidebarSelection = .plugins
+                return root(m)
+            },
+            Scenario(name: "detail-long-name") {
+                // A long name and a long path: the title wraps, the path is cut in the middle, the actions stay in the header.
+                var object = try JSONSerialization.jsonObject(with: fixtureData("inventory-managed.json")) as? [String: Any] ?? [:]
+                var items = object["items"] as? [[String: Any]] ?? []
+                var id = ""
+                if let i = items.firstIndex(where: { $0["id"] as? String == "skill:shared:fetcher" }) {
+                    items[i]["name"] = "a-skill-with-a-really-long-name-that-keeps-going-and-going-until-the-column-runs-out"
+                    items[i]["path"] = "~/.agents/skills/some/deeply/nested/folder/structure/that/is/very/long/indeed/a-skill-with-a-really-long-name"
+                    id = items[i]["id"] as? String ?? ""
+                }
+                object["items"] = items
+                let file = c.scratch.appendingPathComponent("long-name-detail.json")
+                try FileManager.default.createDirectory(at: c.scratch, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: object).write(to: file)
+                let m = try await c.model(inventory: file.path)
+                m.showDetail(id)
                 return root(m)
             },
             Scenario(name: "results-long-names") {
@@ -943,6 +1223,31 @@ enum SnapshotRenderer {
                 m.closeStatus()
                 // What the menu bar model hands over from `sync attention`: the sidebar's first row appears.
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                return root(m)
+            },
+            Scenario(name: "results-teams-marks") {
+                // Teams All tools with every mark: online, local only, syncing, warning, critical.
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                return root(m)
+            },
+            Scenario(name: "results-teams-action-needed-blocked") {
+                // Teams Action needed: the blocked tool (only here), the check's refusal, and the held ones.
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
+                m.selectSidebar(.category(.needsYou))
+                return root(m)
+            },
+            Scenario(name: "detail-teams-blocked") {
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.selectSidebar(.category(.needsYou))
+                m.showDetail("skill:shared:old-deploy")
                 return root(m)
             },
             Scenario(name: "results-teams-needs-you") {
@@ -1039,50 +1344,76 @@ enum SnapshotRenderer {
                 await m.confirmPendingRemove()
                 return root(m)
             },
-            Scenario(name: "settings-teams-sign-in-again", full: true) {
+            Scenario(name: "results-teams-removed-mcp") {
+                // After Remove of an MCP server IT enabled for this device: the same portal notice.
+                let after = try c.inventoryWithout("inventory-teams.json", ["mcp:shared:linear"])
+                let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams-mcp.json",
+                                          status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
+                m.closeStatus()
+                await m.scan()
+                m.requestRemove(["mcp:shared:linear"])
+                await m.confirmPendingRemove()
+                return root(m)
+            },
+            Scenario(name: "detail-teams-plugin") {
+                // A plugin Claude Code installed itself in Teams mode: no Remove; its page says Scenery cannot remove it.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.showDetail("plugin:claude-code:acme-toolkit@acme")
+                return root(m)
+            },
+            Scenario(name: "detail-teams-governed-plugin") {
+                // A catalog plugin in Teams mode: Remove, and what it includes (skills, MCP servers).
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.showDetail("plugin:shared:toolkit@scenery")
+                return root(m)
+            },
+            Scenario(name: "results-teams-removed-plugin") {
+                // After Remove of a catalog plugin: the same portal notice.
+                let after = try c.inventoryWithout("inventory-teams.json", ["plugin:shared:toolkit@scenery"])
+                let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams-plugin.json",
+                                          status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
+                m.closeStatus()
+                await m.scan()
+                m.requestRemove(["plugin:shared:toolkit@scenery"])
+                await m.confirmPendingRemove()
+                return root(m)
+            },
+            Scenario(name: "settings-teams-sign-in-again", size: settingsSize) {
                 // Teams mode, the runner cannot read its sign-in: "Sign in again" leads the Runner buttons.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
                 m.closeStatus()
-                m.selectSidebar(.settings)
-                return root(m)
+                await m.settingsDidOpen()
+                return settingsWindow(m)
             },
             Scenario(name: "status-signed-in") {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.showStatus()
                 return root(m)
             },
-            Scenario(name: "settings-runner-paid", full: true) {
-                // Paid mode after "Run a check": rows, buttons and one line per check.
+            Scenario(name: "settings-runner-paid", size: CGSize(width: SettingsWindow.size.width, height: 1500)) {
+                // Paid mode after "Run a check": the facts, the buttons and the check list (marks only on warn/fail).
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
-                m.selectSidebar(.settings)
+                await m.settingsDidOpen()
                 await m.runCheck()
-                return root(m)
+                return settingsWindow(m)
             },
-            Scenario(name: "settings-runner-paid-copied", full: true) {
+            Scenario(name: "settings-runner-paid-copied", size: settingsSize) {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
-                m.selectSidebar(.settings)
+                await m.settingsDidOpen()
                 await m.runCheck()
-                // After the page's own refresh on appear (which clears it), as a click would come.
-                return AnyView(root(m).task {
-                    await settle(0.1)
-                    _ = m.copySupportText()
-                })
+                _ = m.copySupportText()
+                return settingsWindow(m)
             },
-            Scenario(name: "settings-runner-brew", tall: true) {
-                // Homebrew runs the runner: the command instead of Restart.
+            Scenario(name: "settings-runner-brew", size: settingsSize) {
+                // Homebrew runs the runner: the command instead of Restart; IT manages it, so no Restore.
                 let m = try await c.model(status: "status-brew-old-daemon.json")
-                m.selectSidebar(.settings)
-                await m.refreshRunner()
-                return root(m)
-            },
-            Scenario(name: "settings-standalone") {
-                // Paid, no saved scan: Settings opened from Status as its own page.
-                let m = try await c.model(inventory: nil, status: "status-user-agent-signed-in.json", appAgent: true)
-                m.showStatus()
-                m.openSettingsFromStatus()
-                await m.refreshRunner()
-                return root(m)
+                await m.settingsDidOpen()
+                return settingsWindow(m)
             },
             Scenario(name: "sheet-confirm-restart-runner", fit: true) {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
@@ -1136,13 +1467,6 @@ enum SnapshotRenderer {
                 await m.restore()
                 return root(m)
             },
-            Scenario(name: "sheet-enable-failing", fit: true) {
-                let inv = try inventory("inventory-unmanaged.json")
-                let rows = inv.items.map { RowPresenter.make($0, managementAllowed: true) }.filter(\.flagged)
-                let m = try await c.model()
-                let texts = m.enableFailingTexts(for: rows)
-                return sheet(EnableFailingSheet(rows: rows, title: texts.title, message: texts.body, onConfirm: {}, onCancel: {}))
-            },
             Scenario(name: "sheet-upgrade", fit: true) {
                 sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))
             },
@@ -1187,6 +1511,68 @@ enum SnapshotRenderer {
                 ])
                 return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
             },
+            Scenario(name: "sheet-choose-copy-diff", fit: true) {
+                // Teams: two copies, the first file of the diff open under the list.
+                let items = try inventory("inventory-teams.json").items
+                let when = Date(timeIntervalSince1970: 1_765_000_000)
+                guard let choice = ChooseCopyPresentation.make(
+                    ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items,
+                    modified: { $0.client == "shared" ? when : nil }),
+                    let diff = CopyDiffPresentation.make(try longCompare(), label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
+                                             diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-choose-copy-diff-three", fit: true) {
+                // Three copies: the first against a menu of the others.
+                let when = Date(timeIntervalSince1970: 1_765_000_000)
+                let choice = ChooseCopyPresentation(name: "notes", copies: [
+                    .init(id: "skill:claude-code:notes", client: "Claude Code", path: "~/.claude/skills/notes", modified: when),
+                    .init(id: "skill:cursor:notes", client: "Cursor", path: "~/.cursor/skills/notes", modified: when),
+                    .init(id: "skill:shared:notes", client: "Shared", path: "~/.agents/skills/notes", modified: when),
+                ])
+                guard let diff = CopyDiffPresentation.make(try longCompare(extraCopy: true), label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
+                                             diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-choose-copy-diff-unavailable", fit: true) {
+                let items = try inventory("inventory-teams.json").items
+                guard let choice = ChooseCopyPresentation.make(
+                    ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items, modified: { _ in nil })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
+                                             diff: .unavailable))
+            },
+            Scenario(name: "sheet-conflict-diff", fit: true) {
+                // Free mode: the copies `local compare` found different.
+                let report = try decode(LocalReport.self, "local-manage-conflict.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                guard let diff = CopyDiffPresentation.make(try decode(SyncCompareReport.self, "local-compare.json"),
+                                                           label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
+                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-conflict-managed", fit: true) {
+                // Free mode: a different copy of a skill Scenery already manages (the managed copy is in use now).
+                let report = try decode(LocalReport.self, "local-manage-conflict-managed.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                guard let diff = CopyDiffPresentation.make(
+                    try decode(SyncCompareReport.self, "local-compare-managed.json"), label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-stray.json"),
+                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-conflict-loading", fit: true) {
+                let report = try decode(LocalReport.self, "local-manage-conflict.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
+                    onKeep: { _ in }, onCancel: {}, diff: .loading))
+            },
             Scenario(name: "sheet-use-copy-confirm", fit: true) {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
@@ -1220,12 +1606,52 @@ enum SnapshotRenderer {
                 guard let confirmation = m.confirmation(for: .removeConfirm([id])) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
+            Scenario(name: "sheet-confirm-remove-plugin-teams", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                guard let confirmation = m.confirmation(for: .removeConfirm(["plugin:shared:toolkit@scenery"]))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
             Scenario(name: "sheet-confirm-restore", fit: true) {
                 let m = try await c.model()
                 guard let confirmation = m.confirmation(for: .restoreConfirm) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
         ]
+    }
+}
+
+/// Every chip tone with its real label, in a grid: the scene reviewed when the palette changes.
+private struct ChipGallery: View {
+    private let chips: [(String, ChipTone, String?)] = [
+        (Copy.text(.catalogInstalled), .installed, Theme.Symbol.installed),
+        (Copy.text(.catalogUpdate), .update, nil),
+        (Copy.text(.catalogKindSkill), .info, nil),
+        (Copy.text(.catalogNotSupported), .unavailable, nil),
+        (Copy.text(.checkChipCritical), .critical, Theme.Symbol.critical),
+        (Copy.text(.checkChipWarning), .warning, Theme.Symbol.warning),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                HStack(spacing: 16) {
+                    Text(String(describing: chip.1)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                        .frame(width: 110, alignment: .leading)
+                    ChipView(text: chip.0, tone: chip.1, symbol: chip.2)
+                        .frame(width: 210, alignment: .leading)
+                    Text(verbatim: "Row").font(Theme.Font.small).foregroundColor(Theme.text)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(width: 520, alignment: .leading)
+                .background(Theme.card)
+                .overlay(Rectangle().fill(Theme.border).frame(height: 1), alignment: .bottom)
+            }
+        }
+        .padding(24)
+        .background(Theme.background)
     }
 }
 #endif

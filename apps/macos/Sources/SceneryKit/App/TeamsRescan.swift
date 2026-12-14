@@ -51,7 +51,7 @@ public final class TeamsRescan {
 
     private var mayRun: Bool {
         app.isTeamsMode && !app.isBusy && !app.presentationActive
-            && [.results, .status, .settings].contains(app.route)
+            && [.results, .status].contains(app.route)
     }
 
     private func request() {

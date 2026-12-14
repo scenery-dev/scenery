@@ -1,0 +1,13 @@
+{
+  "command": "restore_one",
+  "presence": "free_mode",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:notes",
+      "message": "Added back. It is in every AI client on this Mac again.",
+      "result": "restored"
+    }
+  ],
+  "schema": 1
+}

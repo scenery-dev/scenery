@@ -122,15 +122,32 @@ fn finish(state: &AppState, slug: &str) {
     });
 }
 
-/// Retry the backend archive+deactivate of user-uninstalled own skills until it
-/// is confirmed (survives restarts: the queue is in state.db). Due entries are
-/// tried every [`RETRY_TICK`]; each entry backs off on its own schedule.
-pub fn spawn_retry_loop(state: std::sync::Arc<AppState>) -> tokio::task::JoinHandle<()> {
+/// Called with an MCP server's aggregator key when the device outbox is about
+/// to send its deactivation: the daemon stops the live backend (its stdio
+/// child) so no AI client keeps its tools.
+pub type McpRemovedHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Retry the backend calls of user uninstalls until each is confirmed: the
+/// archive+deactivate of own skills (`own_uninstall_outbox`) and the
+/// `deactivated` PATCH of catalog skills and MCP servers removed from this
+/// device (`device_uninstall_outbox`). Both queues are in state.db, so they
+/// survive restarts. Due entries are tried every [`RETRY_TICK`] and on each
+/// `kick` (`sync/kick`: Sync now, or a CLI removal); each entry backs off on
+/// its own schedule. One loop for both: no extra timer.
+pub fn spawn_retry_loop(
+    state: std::sync::Arc<AppState>,
+    kick: std::sync::Arc<tokio::sync::Notify>,
+    on_mcp_removed: McpRemovedHook,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(RETRY_TICK);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = kick.notified() => {}
+            }
             retry_due(&state).await;
+            retry_device_due(&state, &on_mcp_removed).await;
         }
     })
 }
@@ -161,6 +178,40 @@ pub async fn retry_due(state: &std::sync::Arc<AppState>) -> usize {
                 warn!(skill_id = %skill, error = %err, "own-uninstall: backend not reachable yet; will retry")
             }
             Err(err) => warn!(error = %err, "own-uninstall: retry task panicked"),
+        }
+    }
+    done
+}
+
+/// One pass over the due device-uninstall entries. An MCP server's live
+/// backend is stopped first (idempotent; the CLI that queued it cannot reach
+/// the daemon's aggregator). Returns how many the backend confirmed.
+pub async fn retry_device_due(
+    state: &std::sync::Arc<AppState>,
+    on_mcp_removed: &McpRemovedHook,
+) -> usize {
+    use scenery_core::device_uninstall_outbox as outbox;
+    let st = std::sync::Arc::clone(state);
+    let entries = tokio::task::spawn_blocking(move || outbox::due(&st))
+        .await
+        .unwrap_or_default();
+    let mut done = 0;
+    for e in entries {
+        if e.kind == outbox::Kind::Mcp {
+            on_mcp_removed(&e.local_name);
+        }
+        let st = std::sync::Arc::clone(state);
+        let (kind, iid) = (e.kind.as_str(), e.installation_id.clone());
+        match tokio::task::spawn_blocking(move || outbox::process(&st, &e)).await {
+            Ok(Ok(true)) => {
+                info!(kind, installation_id = %iid, "device-uninstall: backend confirmed the deactivation");
+                done += 1;
+            }
+            Ok(Ok(false)) => {}
+            Ok(Err(err)) => {
+                warn!(kind, installation_id = %iid, error = %err, "device-uninstall: backend not reachable yet; will retry")
+            }
+            Err(err) => warn!(error = %err, "device-uninstall: retry task panicked"),
         }
     }
     done

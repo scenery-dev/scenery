@@ -16,22 +16,22 @@ public struct ReportTool: Equatable, Identifiable {
 public struct AdoptionReport: Equatable {
     /// Skills Scenery now manages because of this run.
     public var adopted: [ReportTool]
-    /// Tools turned off because they failed the basic check.
-    public var turnedOff: [ReportTool]
+    /// Tools this run added that have a check finding. They stay on; Action needed lists them.
+    public var withFindings: [ReportTool]
     /// Differing copies the run left alone for the user to choose between.
     public var needsChoice: [ReportTool]
     /// `~`-masked folder that holds the backups of the originals (nil when none was named).
     public var backupFolder: String?
 
-    public init(adopted: [ReportTool], turnedOff: [ReportTool], needsChoice: [ReportTool],
+    public init(adopted: [ReportTool], withFindings: [ReportTool], needsChoice: [ReportTool],
                 backupFolder: String?) {
         self.adopted = adopted
-        self.turnedOff = turnedOff
+        self.withFindings = withFindings
         self.needsChoice = needsChoice
         self.backupFolder = backupFolder
     }
 
-    public var isEmpty: Bool { adopted.isEmpty && turnedOff.isEmpty && needsChoice.isEmpty }
+    public var isEmpty: Bool { adopted.isEmpty && withFindings.isEmpty && needsChoice.isEmpty }
 }
 
 public enum BackupLocation {

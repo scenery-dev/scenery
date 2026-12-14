@@ -12,10 +12,15 @@ private let userOff = "plugin:claude-code:user-off@acme"
 private let github = "mcp:claude-code:github"
 private let official = "plugin:claude-code:github@claude-plugins-official"
 
+private let fetcherShared = "skill:shared:fetcher"
+private let notesShared = "skill:shared:notes"
+private let pdfShared = "skill:shared:pdf-tools"
+
+/// Ticks: only rows with Remove (the only bulk action) can be ticked.
 @MainActor
 struct SelectionTests {
-    private func scanned(_ folder: AppFolder, _ inventory: String = "inventory-unmanaged.json",
-                         local: String = "local-manage-keep.json") async throws -> (AppModel, FakeRunnerClient) {
+    private func scanned(_ folder: AppFolder, _ inventory: String = "inventory-managed.json",
+                         local: String = "local-remove.json") async throws -> (AppModel, FakeRunnerClient) {
         let fake = try FakeRunnerClient(inventory: inventory, local: local)
         let m = AppModel(runner: fake, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          presentations: steadyCoordinator())
@@ -24,12 +29,12 @@ struct SelectionTests {
         return (m, fake)
     }
 
-    @Test func selectable_rows_have_an_action_and_are_listed() async throws {
+    @Test func selectable_rows_offer_remove_and_are_listed() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         let ids = Set(m.selectableIDs)
-        #expect(ids.contains(fetcher) && ids.contains(acme))
-        #expect(!ids.contains(userOff))  // no action
+        #expect(ids.contains(fetcherShared) && ids.contains(notesShared))
+        #expect(!ids.contains(acme))  // Claude Code installed it: no Remove
         #expect(!ids.contains(github))  // only the Teams upgrade: not selectable
         #expect(!ids.contains(official))  // protected, not listed
     }
@@ -38,32 +43,33 @@ struct SelectionTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         #expect(m.selectionState == .none)
-        m.toggleSelection(notes)
-        #expect(m.selection == [notes] && m.selectionState == .some)
-        m.toggleSelection(notes)
+        m.toggleSelection(notesShared)
+        #expect(m.selection == [notesShared] && m.selectionState == .some)
+        m.toggleSelection(notesShared)
         #expect(m.selection.isEmpty && m.selectionState == .none)
-        m.toggleSelection(userOff)  // not selectable
+        m.toggleSelection(acme)  // not selectable
         m.toggleSelection(official)
         #expect(m.selection.isEmpty)
         m.selectAll()
         #expect(m.selection == Set(m.selectableIDs) && m.selectionState == .all)
-        m.toggleSelection(notes)
+        m.toggleSelection(notesShared)
         #expect(m.selectionState == .some)
         m.selectNone()
         #expect(m.selection.isEmpty && m.selectionState == .none)
     }
 
-    @Test func select_all_follows_the_sidebar_filter() async throws {
+    @Test func select_all_follows_the_sidebar_filter_and_action_needed_has_no_ticks() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
-        m.sidebarSelection = .plugins
-        m.selectAll()
-        #expect(m.selection == [acme])
-        #expect(m.selectionState == .all)
         m.sidebarSelection = .skills
-        #expect(m.selection.isEmpty)  // pruned to what is listed
         m.selectAll()
         #expect(m.selection.allSatisfy { $0.hasPrefix("skill:") } && !m.selection.isEmpty)
+        #expect(m.selectionState == .all)
+        m.sidebarSelection = .plugins
+        #expect(m.selection.isEmpty)  // pruned to what is listed
+        m.sidebarSelection = .needsYou
+        m.selectAll()
+        #expect(m.selection.isEmpty && m.selectableIDs.isEmpty)
     }
 
     @Test func scan_clears_and_refresh_prunes_the_selection() async throws {
@@ -72,99 +78,63 @@ struct SelectionTests {
         m.selectAll()
         await m.scan()
         #expect(m.selection.isEmpty)
-        m.toggleSelection(notes); m.toggleSelection(pdf)
+        m.toggleSelection(notesShared); m.toggleSelection(pdfShared)
         // The next scan no longer has pdf-tools: an action's rescan prunes it.
-        var inv = try Fixtures.inventory("inventory-unmanaged.json")
+        var inv = try Fixtures.inventory("inventory-managed.json")
         inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
-                        items: inv.items.filter { $0.id != pdf })
+                        items: inv.items.filter { $0.id != pdfShared })
         fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
-        await m.perform(.manage, on: [fetcher])
-        #expect(m.selection == [notes])
+        await m.perform(.remove, on: [fetcherShared])
+        #expect(m.selection == [notesShared])
     }
 
-    @Test func bulk_actions_list_only_what_applies_with_counts() async throws {
+    @Test func bulk_actions_list_only_remove_with_its_count() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         #expect(m.bulkActions.isEmpty)
-        m.toggleSelection(notes); m.toggleSelection(pdf); m.toggleSelection(acme); m.toggleSelection(github)
+        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme); m.toggleSelection(github)
         let actions = m.bulkActions
-        #expect(actions.map(\.kind) == [.manage, .disable])
-        #expect(actions.map(\.count) == [2, 1])
-        #expect(actions.map(\.title) == ["Manage (2)", "Disable (1)"])
-    }
-
-    @Test func bulk_disable_and_enable_send_only_applicable_ids_and_clear() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder, "inventory-disabled.json", local: "local-disable.json")
-        // pdf-tools and acme are disabled by Scenery; notes is managed.
-        let pdfShared = "skill:shared:pdf-tools", notesShared = "skill:shared:notes"
-        m.toggleSelection(pdfShared); m.toggleSelection(acme); m.toggleSelection(notesShared); m.toggleSelection(userOff)
-        // The managed skill offers Remove, not Disable, so no Disable is offered for these rows.
-        #expect(m.bulkActions.map(\.kind) == [.enable, .remove])
-        #expect(m.bulkActions.map(\.count) == [2, 2])
-        await m.performBulk(.enable)
-        #expect(Set(try #require(enabled(fake))) == [pdfShared, acme])
-        #expect(m.selection.isEmpty)
-        // Ticking only the managed skill offers no Disable either; Disable is for a plugin Claude Code installed.
-        m.toggleSelection(notesShared)
-        #expect(m.bulkActions.map(\.kind) == [.remove])
-        await m.performBulk(.disable)
-        #expect(!fake.calls.contains { if case .disable = $0 { return true } else { return false } })
-    }
-
-    private func enabled(_ f: FakeRunnerClient) -> [String]? {
-        for case .enable(let ids) in f.calls { return ids }
-        return nil
-    }
-
-    @Test func bulk_manage_of_unflagged_rows_runs_with_exactly_those_ids() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
-        m.toggleSelection(notes); m.toggleSelection(pdf); m.toggleSelection(acme)
-        await m.performBulk(.manage)
-        let file = ScanStore(folder: folder).fileURL
-        #expect(fake.calls.contains(.manage(file, .ids([notes, notesCopy, pdf]), [])))
-        #expect(m.selection.isEmpty)
-    }
-
-    @Test func bulk_manage_of_flagged_rows_runs_without_asking() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
-        m.toggleSelection(fetcher); m.toggleSelection(notes)
-        await m.performBulk(.manage)
-        #expect(m.presentations.current == nil)
-        let file = ScanStore(folder: folder).fileURL
-        #expect(fake.calls.contains(.manage(file, .ids([fetcher, notes, notesCopy]), [])))
-        #expect(m.selection.isEmpty)
+        #expect(actions.map(\.kind) == [.remove])
+        #expect(actions.map(\.count) == [2])
+        #expect(actions.map(\.title) == ["Remove (2)…"])
     }
 
     @Test func bulk_remove_goes_through_the_confirmation() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder, "inventory-managed.json", local: "local-remove.json")
-        m.toggleSelection("skill:shared:notes"); m.toggleSelection("skill:shared:pdf-tools"); m.toggleSelection(acme)
-        #expect(m.bulkActions.map(\.kind) == [.disable, .remove])
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
+        #expect(m.bulkActions.map(\.kind) == [.remove])
         await m.performBulk(.remove)
-        #expect(m.pendingRemove == ["skill:shared:notes", "skill:shared:pdf-tools"])
+        #expect(m.pendingRemove == [notesShared, pdfShared])
         #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
         await m.confirmPendingRemove()
-        #expect(fake.calls.contains(.remove(["skill:shared:notes", "skill:shared:pdf-tools"])))
+        #expect(fake.calls.contains(.remove([notesShared, pdfShared])))
         #expect(m.selection.isEmpty)
+    }
+
+    @Test func a_thrown_bulk_remove_keeps_the_ticks() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(notesShared)
+        fake.localResult = .failure(.helperMissing)
+        await m.performBulk(.remove)
+        await m.confirmPendingRemove()
+        #expect(m.selection == [notesShared])
     }
 
     @Test func cancelling_a_bulk_remove_keeps_the_selection() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, _) = try await scanned(folder, "inventory-managed.json", local: "local-remove.json")
-        m.toggleSelection("skill:shared:notes")
+        let (m, _) = try await scanned(folder)
+        m.toggleSelection(notesShared)
         await m.performBulk(.remove)
         m.cancelRemove()
-        #expect(m.selection == ["skill:shared:notes"])
+        #expect(m.selection == [notesShared])
     }
 
     @Test func manage_all_ignores_the_selection_and_the_filter() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
+        let (m, fake) = try await scanned(folder, "inventory-unmanaged.json", local: "local-manage-keep.json")
         m.sidebarSelection = .plugins
-        m.toggleSelection(acme)
         await m.manageAll()
         let file = ScanStore(folder: folder).fileURL
         let all = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: true).filter { $0.actions.contains(.manage) }.flatMap(\.ids)
@@ -207,7 +177,7 @@ struct DetailAndHiddenTests {
         let (m, _) = try await scanned(folder)
         m.showDetail(fetcher)
         let d = try #require(m.detail)
-        #expect(d.name == "fetcher" && d.kindLabel == "skill")
+        #expect(d.name == "fetcher" && d.kindLabel == "Skill")
         #expect(d.installedIn == [InstalledCopy(id: fetcher, clientLabel: "Claude Code", path: "~/.claude/skills/fetcher")])
         #expect(d.verdict == .fail(.critical) && d.failing)
         let f = try #require(d.findings.first)
@@ -220,8 +190,7 @@ struct DetailAndHiddenTests {
         #expect(d.nextSteps == Copy.text(.detailNextSteps))
         #expect(d.notFullyCheckedNote == nil)
         #expect(d.scopeNote == Copy.text(.basicCheckScope))
-        #expect(d.stateControl == .manage)
-        #expect(d.moreActions == [.details])
+        #expect(d.moreActions == [.details, .manage])
     }
 
     @Test func detail_of_a_no_findings_skill() throws {
@@ -229,9 +198,8 @@ struct DetailAndHiddenTests {
         let d = DetailPresenter.make(item, managementAllowed: true)
         #expect(d.verdict == .none && d.findings.isEmpty && d.notFullyCheckedNote == nil)
         #expect(!d.failing && d.nextSteps.isEmpty)
-        #expect(d.stateText == "managed · all clients")
-        #expect(d.stateControl == .remove)
-        #expect(d.moreActions == [.details, .shareWithTeam])
+        #expect(d.stateWords == Copy.text(.detailStateOn))
+        #expect(d.moreActions == [.details, .remove, .shareWithTeam])
     }
 
     @Test func detail_of_not_checked_and_incomplete_items() throws {
@@ -279,16 +247,19 @@ struct DetailAndHiddenTests {
 
     @Test func protected_items_are_hidden_from_sections_and_counts() throws {
         let inv = try Fixtures.inventory("inventory-unmanaged.json")
-        let listed = ResultsSections.rows(inv, category: .all, managementAllowed: true).map(\.id)
-        #expect(!listed.contains(official))
-        #expect(listed.count == inv.items.count - 2)  // one protected, two copies of notes in one row
+        // Under a runner the app cannot manage with (nothing hidden as "not added yet").
+        let listed = ResultsSections.rows(inv, category: .all, managementAllowed: false).map(\.id)
+        #expect(!listed.contains(official) && !listed.contains(userOff))  // protected; off in Claude Code
+        #expect(listed.count == inv.items.count - 3)  // those two, and two copies of notes in one row
         let counts = ResultsSections.displayCounts(inv)
-        #expect(counts.plugins == 2 && counts.skills == 3 && counts.mcpServers == 1)
+        #expect(counts.plugins == 1 && counts.skills == 3 && counts.mcpServers == 1)
         #expect(ResultsSections.counts(inv).plugins == 3)
         let side = ResultsSections.categoryCounts(inv)
-        #expect(side[.all] == inv.items.count - 2 && side[.plugins] == 2)
-        #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id)
-            == [acme, userOff])
+        #expect(side[.all] == inv.items.count - 3 && side[.plugins] == 1)
+        #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id) == [acme])
+        // Free mode: the skills not added yet wait in Action needed, not in All tools.
+        #expect(ResultsSections.rows(inv, category: .skills, managementAllowed: true).isEmpty)
+        #expect(ResultsSections.categoryCounts(inv, managementAllowed: true)[.skills] == 0)
     }
 
     @Test func the_report_and_lead_totals_leave_protected_items_out() throws {
@@ -296,7 +267,8 @@ struct DetailAndHiddenTests {
         let html = ReportBuilder.html(inventory: inv, generatedAt: Date(timeIntervalSince1970: 0), machineName: nil)
         #expect(!html.contains("claude-plugins-official"))
         #expect(!html.contains("~/.claude/plugins/cache/claude-plugins-official"))
-        #expect(html.contains(ResultsModel.countsLine(ResultsSections.displayCounts(inv))))
+        // The report lists every tool found (a plugin off in Claude Code too); only protected items are left out.
+        #expect(html.contains(ResultsModel.countsLine(ResultsSections.counts(ResultsSections.visible(inv)))))
     }
 
     @Test func the_lead_summary_uses_the_listed_totals() async throws {
@@ -323,29 +295,26 @@ struct StateControlTests {
 
     @Test func every_row_kind() throws {
         let u = "inventory-unmanaged.json"
-        #expect(try row(u, notes).stateControl == .manage)
-        #expect(try row(u, notes).moreActions == [.details])
+        #expect(try row(u, notes).actions.first == .manage)
+        #expect(try row(u, notes).moreActions == [.details, .manage])
         let managed = try row("inventory-managed.json", "skill:shared:notes")
-        #expect(managed.stateControl == .remove && managed.moreActions == [.details, .shareWithTeam])
         let off = try row("inventory-disabled.json", "skill:shared:pdf-tools")
-        #expect(off.stateControl == .enable && off.moreActions == [.details, .remove])
-        #expect(try row(u, acme).stateControl == .disable && row(u, acme).moreActions == [.details])
-        #expect(try row("inventory-disabled.json", acme).stateControl == .enable)
-        #expect(try row(u, userOff).stateControl == .label("disabled in Claude Code", .gray))
+        #expect(try row(u, acme).actions.isEmpty && row(u, acme).moreActions == [.details])
+        #expect(try row("inventory-disabled.json", acme).actions == [.turnOn])
+        #expect(try row(u, userOff).stateText == "Off in Claude Code")
         #expect(try row(u, userOff).moreActions == [.details])
-        #expect(try row(u, github).stateControl == .label("Teams feature", .blue))
+        #expect(try row(u, github).stateText == "Teams feature")
         #expect(try row(u, github).actions == [.teamsFeature])
-        #expect(try row(u, official).stateControl == .label("built in · left alone", .gray))
+        #expect(try row(u, official).stateText == "built in · left alone")
     }
 
     @Test func no_actions_for_an_old_daemon_or_a_full_runner() throws {
         let old = try row("inventory-managed.json", "skill:shared:notes", actions: false)
         #expect(old.actions.isEmpty && old.moreActions == [.details])
-        #expect(old.stateControl == .label("managed · all clients", .blue))
         let full = try row("inventory-unmanaged.json", notes, allowed: false)
-        #expect(full.actions.isEmpty && full.stateControl == .label("", .gray))
+        #expect(full.actions.isEmpty && full.stateText.isEmpty)
         // Enable survives under a full runner.
-        #expect(try row("inventory-disabled.json", "skill:shared:pdf-tools", allowed: false).stateControl == .enable)
+        #expect(try row("inventory-disabled.json", "skill:shared:pdf-tools", allowed: false).actions == [.turnOn])
     }
 
     @Test func verdict_for_every_check_tone_and_never_green() throws {
@@ -353,9 +322,9 @@ struct StateControlTests {
         #expect(CheckVerdict(.warning) == .fail(.warning))
         #expect(CheckVerdict(.critical) == .fail(.critical))
         #expect(CheckVerdict(.muted) == .notChecked)
-        #expect(ChipTone(for: CheckVerdict.fail(.critical)) == .red)
-        #expect(ChipTone(for: CheckVerdict.fail(.warning)) == .orange)
-        #expect(ChipTone(for: CheckVerdict.none) == .gray && ChipTone(for: CheckVerdict.notChecked) == .gray)
+        #expect(ChipTone(for: CheckVerdict.fail(.critical)) == .critical)
+        #expect(ChipTone(for: CheckVerdict.fail(.warning)) == .warning)
+        #expect(ChipTone(for: CheckVerdict.none) == .info && ChipTone(for: CheckVerdict.notChecked) == .info)
         let f = [makeFinding("x", severity: .high)]
         let cases: [(CheckStatus, [Finding], CheckVerdict)] = [
             (.noKnownIndicators, [], .none), (.findings, f, .fail(.warning)),
@@ -370,16 +339,26 @@ struct StateControlTests {
 
     @Test func copy_has_no_old_labels() {
         for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose && key != .chooseCopy
-            && key != .chooseCopyTitle && key != .duplicateFixPair {
+            && key != .chooseCopyTitle && key != .duplicateFixPair && key != .actionChooseCopy && key != .actionWhyCopyDiffers {
             // "Choose the one to keep" stays (conflictTitle); the Teams hold line "Choose the copy to keep."
             // (holdFixChoose) and the button "Choose a copy" (chooseCopy) and the sheet title "Choose the copy of %@ to keep" (chooseCopyTitle) are the exact texts the brief requires, and "Choose" there is not the old
             // "Select..." menu label this test guards against.
             let t = Copy.text(key)
-            for banned in ["Turn off", "Turn on", "Scan again", "Scan Again", "Choose", "Select..."] {
+            for banned in ["Scan again", "Scan Again", "Choose", "Select..."] {
                 #expect(!t.contains(banned), "\(key): \(t)")
             }
         }
-        #expect(Copy.text(.disable) == "Disable" && Copy.text(.enable) == "Enable")
+        #expect(Copy.text(.enable) == "Turn on" && Copy.text(.manage) == "Add to Scenery")
+        // No "Enable", "Disable", "Disabled" or "Manage" on the tool actions, marks or Action needed.
+        let banned = try! NSRegularExpression(pattern: #"\b(Enable|Disable|Disabled|Manage)\b"#)
+        let toolKeys: [CopyKey] = [.manage, .enable, .remove, .details, .actionChooseCopy, .actionCompare,
+                                   .markOnline, .markLocal, .markSyncing, .markWarning, .markCritical, .markTeamsFeature,
+                                   .detailStateOn, .detailStateTurnedOffEarlier, .actionWhyTurnedOffEarlier,
+                                   .actionWhyFound, .actionWhyBlocked, .stateOff, .syncChipDisabled]
+        for key in toolKeys {
+            let t = Copy.text(key)
+            #expect(banned.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) == nil, "\(key): \(t)")
+        }
         #expect(Copy.text(.refresh) == "Refresh" && Copy.text(.menuRefresh) == "Refresh")
     }
 }
@@ -431,42 +410,10 @@ struct ReviewFixWaveTests {
     @Test func single_flagged_manage_runs_with_exactly_that_id_and_keeps_other_ticks() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
-        m.toggleSelection(pdf)
         await m.perform(.manage, on: [fetcher])
         #expect(m.presentations.current == nil)
         let file = ScanStore(folder: folder).fileURL
         #expect(manageCalls(fake) == [.manage(file, .ids([fetcher]), [])])
-        #expect(m.selection == [pdf])
-    }
-
-    @Test func a_failed_or_thrown_bulk_action_keeps_the_ticks() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder)
-        m.toggleSelection(notes); m.toggleSelection(pdf)
-        fake.localResult = .failure(.helperMissing)
-        await m.performBulk(.manage)
-        #expect(m.selection == [notes, pdf])
-        // A flagged row too: the runner throws, ticks stay.
-        m.toggleSelection(fetcher)
-        await m.performBulk(.manage)
-        #expect(m.selection == [notes, pdf, fetcher])
-        // The next scan's rescan drops a vanished row from the ticks.
-        var inv = try Fixtures.inventory("inventory-unmanaged.json")
-        inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
-                        items: inv.items.filter { $0.id != pdf })
-        fake.inventoryResult = .success(InventorySnapshot(inventory: inv, raw: try JSONEncoder().encode(inv)))
-        await m.performBulk(.manage)
-        #expect(m.selection == [notes, fetcher])
-    }
-
-    @Test func a_thrown_bulk_disable_keeps_the_ticks() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, fake) = try await scanned(folder, local: "local-disable.json", inventory: "inventory-managed.json")
-        let notesShared = "skill:shared:notes"
-        m.toggleSelection(notesShared)
-        fake.localResult = .failure(.helperMissing)
-        await m.performBulk(.disable)
-        #expect(m.selection == [notesShared])
     }
 
     @Test func a_dismissed_remove_confirm_is_not_remembered_as_bulk() async throws {
@@ -483,11 +430,12 @@ struct ReviewFixWaveTests {
         #expect(m.selection == ticked)  // not treated as the dismissed bulk remove
     }
 
-    @Test func bulk_manage_with_a_conflict_opens_the_conflict_sheet() async throws {
+    @Test func choose_a_copy_with_a_conflict_opens_the_conflict_sheet() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder, local: "local-manage-conflict.json")
-        m.toggleSelection(notes)
-        await m.performBulk(.manage)
+        // Action needed's Choose a copy runs the same manage, which opens the sheet.
+        let row = try #require(m.actionNeededRows.first { $0.name == "notes" })
+        await m.performActionNeeded(row)
         let group = try #require(m.pendingConflict)
         #expect(group.candidates == ["skill:claude-code:notes", "skill:shared:notes"])
     }
@@ -495,8 +443,7 @@ struct ReviewFixWaveTests {
     @Test func the_bulk_bar_has_nothing_to_show_without_bulk_actions() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder, local: "local-manage-refused.json")
-        m.toggleSelection(notes)
-        await m.performBulk(.manage)  // the full-runner refusal turns management off
+        await m.perform(.manage, on: [notes])  // the full-runner refusal turns management off
         #expect(m.selection.isEmpty || m.bulkActions.isEmpty)
         #expect(m.selection.isSubset(of: Set(m.selectableIDs)))
     }

@@ -90,14 +90,12 @@ struct MarketModelTests {
         #expect(!m.marketplacePageShowing && m.sidebarTarget == .repository(repo))
         m.selectSidebar(.marketplace)
         #expect(m.marketplacePageShowing && m.currentSource == nil)
-        // A category and Settings leave it too.
+        // A category leaves it too; Settings (its own window) does not.
         m.selectSidebar(.category(.skills))
         #expect(!m.marketplacePageShowing && m.sidebarTarget == .category(.skills))
         m.selectSidebar(.marketplace)
-        m.selectSidebar(.settings)
-        #expect(!m.marketplacePageShowing && m.sidebarTarget == .settings)
-        m.selectSidebar(.marketplace)
-        #expect(!m.settingsShowing && m.marketplacePageShowing)
+        m.openSettings()
+        #expect(m.marketplacePageShowing && m.sidebarTarget == .marketplace)
     }
 
     @Test func marketplace_target_is_ignored_when_the_marketplace_is_hidden() async throws {
@@ -213,12 +211,11 @@ struct MarketModelTests {
         await m.confirmInstallAnyway()
         await m.adoptAll()
         #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
-        // Saved to app-state.json, so a relaunch keeps it.
-        #expect(AppStateStore(folder: folder).load().acceptedFailing["skill:shared:fetcher"]
-                == "ad2d90f9abaf75aba048c12899a76d283d980b62be77a5ce4584712cfbde15c2")
+        // Nothing is written: the app never turns a failing tool off, so there is nothing to remember.
+        #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }
 
-    @Test func without_accept_refresh_turns_the_failing_skill_off() async throws {
+    @Test func without_accept_refresh_leaves_the_failing_skill_on() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         // The fixture is the Mac after `--accept-findings`; take that away.
         var inv = try Fixtures.inventory("inventory-market.json")
@@ -235,7 +232,8 @@ struct MarketModelTests {
         let runner = ScriptedRunner([inv])
         let m = try await model(runner, try FakeMarketClient(), folder)
         await m.adoptAll()
-        #expect(runner.calls.contains(.disable(["skill:shared:fetcher"])))
+        #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
+        #expect(m.actionNeededRows.contains { $0.name == "fetcher" })
     }
 
     @Test func a_skill_accepted_on_the_command_line_stays_on_after_refresh() async throws {
@@ -570,26 +568,9 @@ struct PluginModelTests {
         await m.confirmInstallAnyway()
         #expect(market.calls.contains(.install([riskyItem], true)))
         #expect(m.presentations.current == nil)
-        // Remembered against the inventory's own hash, not the catalog's.
-        let hash = try #require(try Fixtures.inventory("inventory-market-plugin-accepted.json").items.first { $0.id == riskyRow }?.contentHash)
-        #expect(AppStateStore(folder: folder).load().acceptedFailing[riskyRow] == hash)
-        #expect(hash != "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52", "the catalog hash is a different fingerprint")
     }
 
-    @Test func a_plugin_missing_from_the_rescan_is_not_remembered_with_the_catalog_hash() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let market = try FakeMarketClient(install: ["market-install-plugin-findings.json", "market-install-plugin-accepted.json"])
-        // The rescan does not list the plugin.
-        let runner = try plain()
-        let m = try await model(runner, market, folder, cache: "market-install-plugin-accepted.json")
-        await m.installPlugin(riskyItem)
-        await m.confirmInstallAnyway()
-        #expect(market.calls.contains(.install([riskyItem], true)))
-        #expect(AppStateStore(folder: folder).load().acceptedFailing.isEmpty)
-    }
-
-    /// The scan the runner shows for the accepted plugin, with the runner's own acceptance taken out so only
-    /// the app's `acceptedFailing` can keep it on.
+    /// The scan the runner shows for the installed plugin, with the runner's own acceptance taken out.
     private func riskyScan(hash: String) throws -> Inventory {
         let base = try Fixtures.inventory("inventory-market-plugin-accepted.json")
         let p = try #require(base.items.first { $0.id == riskyRow })
@@ -603,7 +584,7 @@ struct PluginModelTests {
         return Inventory(schema: 1, runnerVersion: "2.8.3", scannedAt: base.scannedAt, items: [item])
     }
 
-    @Test func an_accepted_plugin_stays_on_until_its_content_changes_then_turns_off_as_one_item() async throws {
+    @Test func a_failing_plugin_stays_on_whatever_its_content() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let market = try FakeMarketClient(install: ["market-install-plugin-findings.json", "market-install-plugin-accepted.json"])
         let runner = ScriptedRunner([try riskyScan(hash: "h1")])
@@ -611,16 +592,13 @@ struct PluginModelTests {
                                 cache: "market-install-plugin-accepted.json")
         await m.installPlugin(riskyItem)
         await m.confirmInstallAnyway()
-        #expect(AppStateStore(folder: folder).load().acceptedFailing[riskyRow] == "h1")
         func disables() -> [[String]] {
             runner.calls.compactMap { if case .disable(let ids) = $0 { return ids } else { return nil } }
         }
         await m.adoptAll()
-        #expect(disables().isEmpty, "accepted with Install anyway: left on")
-        // Its content changes and it still fails.
         runner.inventories = [try riskyScan(hash: "h2")]
         await m.adoptAll()
-        #expect(disables() == [[riskyRow]], "one item, by the plugin id; no part skill is named")
+        #expect(disables().isEmpty)
     }
 
     @Test func install_plugin_stores_client_results_and_rescans_once() async throws {
@@ -686,8 +664,6 @@ struct PluginModelTests {
         await m.perform(.remove, on: [writingRow])
         #expect(market.calls == [.uninstall([planID])])
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
-        // A plugin Scenery installed offers Remove, not Disable.
-        await m.perform(.turnOff, on: [writingRow])
         #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
@@ -741,7 +717,7 @@ struct PluginModelTests {
         #expect(!m.managementAllowed && !m.marketplaceVisible)
         #expect(m.pluginMarketIndex.isEmpty)
         #expect(try rows(m).first { $0.id == writingRow }?.actions == [])
-        for action in [RowAction.turnOff, .remove, .update, .finishInstall] {
+        for action in [RowAction.turnOn, .remove, .update, .finishInstall] {
             #expect(await m.perform(action, on: [writingRow]) == false)
         }
         #expect(market.calls.isEmpty)
@@ -796,21 +772,15 @@ struct PluginModelTests {
         #expect(m.pluginCardAction == .finishInstall)
     }
 
-    @Test func adoption_turns_off_failing_market_plugin_unless_accepted() async throws {
+    @Test func adoption_leaves_a_failing_market_plugin_on_with_its_mark() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let runner = ScriptedRunner([try riskyScan(hash: "h1")])
         let m = try await model(runner, try FakeMarketClient(), folder, inventory: "inventory-market-plugin-accepted.json",
                                 cache: "market-install-plugin-accepted.json")
         await m.adoptAll()
-        let disables = runner.calls.compactMap { call -> [String]? in if case .disable(let ids) = call { return ids } else { return nil } }
-        #expect(disables == [[riskyRow]])
-        // The runner's own acceptance (still matching this content) keeps it on.
-        let folder2 = tempFolder(); defer { cleanUp(folder2) }
-        let kept = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin-accepted.json")])
-        let m2 = try await model(kept, try FakeMarketClient(), folder2, inventory: "inventory-market-plugin-accepted.json",
-                                 cache: "market-install-plugin-accepted.json")
-        await m2.adoptAll()
-        #expect(!kept.calls.contains { if case .disable = $0 { return true } else { return false } })
+        #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
+        let row = try #require(m.actionNeededRows.first { $0.id == riskyRow })
+        #expect(row.mark.isAlert && row.button == .details)
     }
 }
 

@@ -1,0 +1,49 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 2,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "dad35924e2464ab1a61da8d868f0a01e811f6b3bdaf4dd7a1b876c7873a62d08",
+      "enabled": null,
+      "id": "skill:claude-code:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.claude/skills/notes",
+      "protected": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "shared",
+      "content_hash": "644d8279bff81dffe08a4b7f318612f55438b7157380f53881649af3c45f82d0",
+      "enabled": null,
+      "id": "skill:shared:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.agents/skills/notes",
+      "protected": false,
+      "state": "managed"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

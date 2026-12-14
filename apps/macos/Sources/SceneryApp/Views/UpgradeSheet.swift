@@ -13,8 +13,9 @@ struct UpgradeSheet: View {
             ScnDialogTitle(headline)
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
-                Button(Copy.text(.close), action: onClose)
+                Button(Copy.text(.close), role: .cancel, action: onClose)
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
                 Button(Copy.text(.enableSync), action: onEnableSync)
                     .buttonStyle(ScnButtonStyle(.secondary))
                 Button(Copy.text(.requestDemo), action: onRequestDemo)

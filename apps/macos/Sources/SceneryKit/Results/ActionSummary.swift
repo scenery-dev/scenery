@@ -13,6 +13,13 @@ public struct ConflictGroup: Equatable, Identifiable {
 
     /// A "keep this one" choice needs at least two copies to choose between.
     public var isChoosable: Bool { candidates.count >= 2 }
+
+    /// How the choose sheet names one copy: its client, and for the copy Scenery manages, that it is the one in
+    /// use now (the other candidates are copies Scenery has not taken over).
+    public static func copyTitle(_ item: InventoryItem) -> String {
+        let client = ResultsSections.clientTitle(item.client)
+        return item.state == .managed ? Copy.format(.conflictInUse, client) : client
+    }
 }
 
 public struct ItemNotice: Equatable {
@@ -85,6 +92,10 @@ public enum ActionSummarizer {
                 }
             case .changed:
                 changed.append(item.id)
+            case .nameTaken:
+                // Nothing was changed; the runner says what holds the name.
+                sawConflict = true
+                notices.append(ItemNotice(id: item.id, text: item.message))
             case .refused:
                 // Only a full runner means "managed through sync"; an
                 // item-level refusal (e.g. already managed) keeps its message.
@@ -128,6 +139,14 @@ public enum ActionSummarizer {
     /// Turn on, Turn off and choosing a copy say why they were refused (for example IT removed the skill): shown as the runner worded it.
     private static func saysWhy(_ command: String, _ message: String) -> Bool {
         ["enable", "disable", "sync_choose"].contains(command) && !message.isEmpty
+    }
+
+    /// The summary without the conflicts a choose sheet asks about; nil when nothing else is left to say.
+    public static func withoutChoosableConflicts(_ s: ActionSummary) -> ActionSummary? {
+        let rest = ActionSummary(
+            succeeded: s.succeeded, conflicts: s.conflicts.filter { !$0.isChoosable }, changed: s.changed,
+            fullRunnerRefused: s.fullRunnerRefused, notices: s.notices, failures: s.failures)
+        return rest.isEmpty ? nil : rest
     }
 
     /// `group` was just resolved and the runner still reports it: say so as a

@@ -3,59 +3,72 @@ import SwiftUI
 
 /// The results screen's category list: a native source-list `List` with
 /// single selection and arrow-key navigation. The selected row is highlighted by the row itself
-/// (`Theme.sidebarSelected`), not by the list's own drawing, which is tinted clear. Settings sits
-/// pinned below the list, apart from the other rows.
+/// (`Theme.sidebarSelected`), not by the list's own drawing, which is tinted clear. Settings is not here: it is
+/// its own window (the app menu's Settings…, Cmd-,).
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
     static let symbols: [SidebarCategory: String] = [
-        .all: "square.grid.2x2", .needsYou: "exclamationmark.circle", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
+        .all: "square.grid.2x2", .needsYou: "exclamationmark.circle", .archive: "archivebox", .skills: "sparkles", .plugins: "puzzlepiece.extension", .mcp: "server.rack",
     ]
+
+    /// The width of the trailing count column: a plain number and the badge are both centred in it.
+    static let countColumn: CGFloat = 22
 
     /// Arrow keys and clicks on a new row go through the list's selection; a click on the row that is
     /// already highlighted never reaches that binding, so each row also reports its own click. Both end
     /// in `selectSidebar`, which shows the page and leaves any detail page.
     var body: some View {
-        let counts = model.saved.map { ResultsSections.categoryCounts($0.snapshot.inventory) } ?? [:]
+        let counts = model.categoryCounts
+        // All tools and Action needed (always there, with its count), then the kind rows. Under a hairline: the
+        // Archive (no count: it is read only when opened). The Marketplace is pinned to the bottom of the sidebar.
+        let order: [SidebarCategory] = [.all, .needsYou, .skills, .mcp, .plugins]
         List(selection: Binding<SidebarTarget?>(
-            get: { model.settingsShowing ? nil : model.sidebarTarget },
+            get: { model.sidebarTarget },
             set: { new in if let new { model.selectSidebar(new) } })) {
-            if model.needsYouCount > 0 {
-                // Teams mode, only while something needs the user: first, above All.
-                row(.needsYou, count: model.needsYouCount)
-                    .tag(SidebarTarget.category(.needsYou) as SidebarTarget?)
-                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(.needsYou)) })
+            ForEach(order, id: \.self) { category in
+                // Action needed shows no number at all when nothing needs the user.
+                categoryRow(category, count: category == .needsYou
+                    ? (model.needsYouCount > 0 ? model.needsYouCount : nil) : counts[category] ?? 0)
             }
-            ForEach(SidebarCategory.allCases, id: \.self) { category in
-                row(category, count: counts[category] ?? 0)
-                    .tag(SidebarTarget.category(category) as SidebarTarget?)
-                    .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(category)) })
-            }
-            if model.marketplaceVisible {
-                // A hairline, not a blank gap, sets the Marketplace apart from what is on this Mac.
-                Section(header: Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
-                    .padding(.leading, 2).padding(.trailing, 14).accessibilityHidden(true)) {
-                    marketplaceRow
-                        .tag(SidebarTarget.marketplace as SidebarTarget?)
-                        .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.marketplace) })
-                    ForEach(model.marketReport?.sources ?? []) { source in
-                        repositoryRow(source)
-                            .tag(SidebarTarget.repository(source.id) as SidebarTarget?)
-                            .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.repository(source.id)) })
-                    }
-                }
+            // A hairline, not a blank gap, sets the Archive apart from what is on this Mac.
+            Section(header: Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
+                .padding(.leading, 2).padding(.trailing, 14).accessibilityHidden(true)) {
+                categoryRow(.archive, count: nil)
             }
         }
         .listStyle(.sidebar)
         .tint(.clear)  // our own row highlight is the only one
         .accessibilityLabel(Copy.text(.sidebarLabel))
-        .safeAreaInset(edge: .bottom, spacing: 0) { settingsFooter }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if model.marketplaceVisible { marketplaceBlock } }
+        .background(Theme.chrome)
+    }
+
+    private func categoryRow(_ category: SidebarCategory, count: Int?) -> some View {
+        row(category, count: count)
+            .tag(SidebarTarget.category(category) as SidebarTarget?)
+            .simultaneousGesture(TapGesture().onEnded { model.selectSidebar(.category(category)) })
+    }
+
+    /// The Marketplace and its linked repositories, pinned to the bottom of the sidebar (outside the list, so
+    /// they are reached by click, not by the list's arrow keys).
+    private var marketplaceBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
+                .padding(.bottom, 6).accessibilityHidden(true)
+            Button { model.selectSidebar(.marketplace) } label: { marketplaceRow }.buttonStyle(.plain)
+            ForEach(model.marketReport?.sources ?? []) { source in
+                Button { model.selectSidebar(.repository(source.id)) } label: { repositoryRow(source) }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)  // lines the row and its hairline up with the list's rows
+        .padding(.bottom, 10)
         .background(Theme.chrome)
     }
 
     /// One sidebar row's look: icon, title, optional count, and the selected highlight.
     private func rowLabel(symbol: String, title: String, truncation: Text.TruncationMode = .tail,
-                          count: Int?, selected: Bool) -> some View {
+                          count: Int?, badge: RowMark? = nil, selected: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol)
                 .frame(width: 18)
@@ -67,11 +80,24 @@ struct SidebarView: View {
                 .lineLimit(1)
                 .truncationMode(truncation)
             Spacer(minLength: 4)
-            if let count {
+            if let count, let badge, let tint = Theme.MarkTokens.token(badge)?.color {
+                // Action needed: a filled capsule in the worst row's mark colour. The shape, not only the
+                // colour, sets it apart from the plain counts.
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(Theme.card)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 18, minHeight: 16)
+                    .background(Capsule().fill(tint))
+                    .frame(minWidth: Self.countColumn)
+            } else if let count {
+                // Centred in the same column as the badge, so every row's number lines up.
                 Text("\(count)")
                     .font(Theme.Font.meta)
                     .monospacedDigit()
                     .foregroundColor(selected ? Theme.text : Theme.textMuted)
+                    .frame(minWidth: Self.countColumn)
             }
         }
         .padding(.vertical, 3)
@@ -79,24 +105,6 @@ struct SidebarView: View {
         .background(RoundedRectangle(cornerRadius: Theme.Metric.input)
             .fill(selected ? Theme.sidebarSelected : Color.clear))
         .contentShape(Rectangle())
-    }
-
-    /// Settings, pinned to the bottom edge under a hairline.
-    private var settingsFooter: some View {
-        let selected = model.settingsShowing
-        return VStack(spacing: 0) {
-            Rectangle().fill(Theme.border).frame(height: Theme.Metric.hairline)
-            Button { model.selectSidebar(.settings) } label: {
-                rowLabel(symbol: "gearshape", title: Copy.text(.sidebarSettings), count: nil, selected: selected)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Copy.text(.sidebarSettings))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .padding(.horizontal, 16)  // lines the icon and title up with the list rows
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-        }
-        .background(Theme.chrome)
     }
 
     private func repositoryRow(_ source: MarketSource) -> some View {
@@ -125,11 +133,15 @@ struct SidebarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func row(_ category: SidebarCategory, count: Int) -> some View {
+    private func row(_ category: SidebarCategory, count: Int?) -> some View {
         let selected = model.sidebarTarget == .category(category)
-        return rowLabel(symbol: Self.symbols[category] ?? "circle", title: category.title, count: count, selected: selected)
+        let badge = category == .needsYou ? model.needsYouBadge : nil
+        let counted = count.map { "\(category.title), \($0 == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, $0))" }
+            ?? category.title
+        return rowLabel(symbol: Self.symbols[category] ?? "circle", title: category.title, count: count, badge: badge,
+                        selected: selected)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(category.title), \(count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count))")
+        .accessibilityLabel(badge.map { "\(counted), \($0.label)" } ?? counted)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

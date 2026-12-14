@@ -1,0 +1,13 @@
+{
+  "command": "remove",
+  "presence": "full_runner",
+  "results": [
+    {
+      "candidates": [],
+      "id": "skill:shared:catalog",
+      "message": "Removed from every AI client on this Mac. You can add it again from the Scenery portal.",
+      "result": "removed"
+    }
+  ],
+  "schema": 1
+}

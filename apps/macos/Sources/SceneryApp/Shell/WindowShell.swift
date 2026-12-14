@@ -3,10 +3,11 @@ import Combine
 import SceneryKit
 import SwiftUI
 
-/// The hand-built main window: unified toolbar (brand at the leading edge,
-/// Status at the trailing edge) over an `NSSplitViewController`
-/// with a native sidebar item and the screen. Nothing here sets an autosave
-/// name, so the window, toolbar and split never write preferences.
+/// The hand-built main window: a unified toolbar over an `NSSplitViewController` with a native sidebar and the
+/// screen. The window title is the current section's name (`AppModel.windowTitle`); Back sits at the toolbar's
+/// leading edge on a page, and the page's own actions (`AppModel.toolbarActions`: Refresh, the Teams portal links,
+/// a catalog's Refresh and menu, Add Repository…, Status) at its trailing edge; each is also in the View menu.
+/// Nothing here sets an autosave name, so the window, toolbar and split never write preferences.
 @MainActor
 final class WindowShell: NSObject, NSToolbarDelegate {
     static let defaultSize = NSSize(width: 1100, height: 680)
@@ -14,10 +15,27 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     static let sidebarWidth: CGFloat = 248
     static let sidebarMinWidth: CGFloat = 200
 
-    private enum Item {
+    enum Item {
         static let back = NSToolbarItem.Identifier("scenery.back")
-        static let brand = NSToolbarItem.Identifier("scenery.brand")
+        static let refresh = NSToolbarItem.Identifier("scenery.refresh")
+        static let share = NSToolbarItem.Identifier("scenery.share")
+        static let requestMcp = NSToolbarItem.Identifier("scenery.request-mcp")
+        static let refreshRepository = NSToolbarItem.Identifier("scenery.refresh-repository")
+        static let repositoryMenu = NSToolbarItem.Identifier("scenery.repository-menu")
+        static let addRepository = NSToolbarItem.Identifier("scenery.add-repository")
         static let status = NSToolbarItem.Identifier("scenery.status")
+
+        static func of(_ action: ToolbarAction) -> NSToolbarItem.Identifier {
+            switch action {
+            case .refresh: return refresh
+            case .shareWithTeam: return share
+            case .requestMcp: return requestMcp
+            case .refreshRepository: return refreshRepository
+            case .repositoryMenu: return repositoryMenu
+            case .addRepository: return addRepository
+            case .status: return status
+            }
+        }
     }
 
     let window: NSWindow
@@ -26,7 +44,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private var sidebarItem: NSSplitViewItem?
     private var toolbar: NSToolbar?
     private var subscription: AnyCancellable?
-    private var statusButton: NSButton?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
     /// What the shell last set the sidebar to; a difference means the user dragged the divider.
@@ -38,9 +55,9 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         super.init()
-        // The wordmark is the visible title; the text stays for the Window menu and VoiceOver.
+        // The section's name, set from the model; the app's name until the model is installed.
         window.title = Copy.text(.appName)
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.contentMinSize = Self.minimumSize
@@ -106,85 +123,142 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         syncToolbarItems()
     }
 
-    /// The trailing button: Status when management is off. Enable sync lives in Settings (and the View menu).
-    private var wantedTrailing: NSToolbarItem.Identifier? {
-        model?.toolbarTrailing == .status ? Item.status : nil
-    }
-
+    /// The toolbar follows the screen: Back while there is a page to leave, then a flexible space and the page's
+    /// actions. Items are swapped only when the set changes; their enabled state follows the model every time.
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
-        // Back is in the toolbar only while there is something to go back to; the order stays
-        // back, brand, flexible space, status.
-        let hasBack = toolbar.items.contains { $0.itemIdentifier == Item.back }
-        if model.canGoBack, !hasBack {
-            toolbar.insertItem(withItemIdentifier: Item.back, at: 0)
-        } else if !model.canGoBack, hasBack,
-                  let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == Item.back }) {
-            toolbar.removeItem(at: i)
+        if window.title != model.windowTitle { window.title = model.windowTitle }
+        var wanted: [NSToolbarItem.Identifier] = model.canGoBack ? [Item.back] : []
+        wanted.append(.flexibleSpace)
+        wanted += model.toolbarActions.map(Item.of)
+        if toolbar.items.map(\.itemIdentifier) != wanted {
+            while !toolbar.items.isEmpty { toolbar.removeItem(at: toolbar.items.count - 1) }
+            for (i, id) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: id, at: i) }
         }
-        let wanted = wantedTrailing
-        let current = toolbar.items.map(\.itemIdentifier)
-        if current.last != wanted && !(wanted == nil && !current.contains(Item.status)) {
-            for (i, id) in current.enumerated().reversed() where id == Item.status {
-                toolbar.removeItem(at: i)
+        for item in toolbar.items {
+            guard let action = model.toolbarActions.first(where: { Item.of($0) == item.itemIdentifier }) else { continue }
+            item.isEnabled = model.toolbarActionEnabled(action)
+            if action == .repositoryMenu, let menuItem = item as? NSMenuToolbarItem {
+                menuItem.menu = repositoryMenu()
             }
-            if let wanted { toolbar.insertItem(withItemIdentifier: wanted, at: toolbar.items.count) }
         }
-        toolbar.validateVisibleItems()
-        statusButton?.isEnabled = !model.isBusy
     }
 
     // MARK: NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.brand, .flexibleSpace]
+        [.flexibleSpace]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.back, Item.brand, .flexibleSpace, Item.status]
+        [Item.back, .flexibleSpace] + ToolbarAction.allCases.map(Item.of)
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: id)
         switch id {
         case Item.back:
-            item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: Copy.text(.back))
-            item.label = Copy.text(.back)
-            item.paletteLabel = item.label
-            item.toolTip = Copy.text(.back)
-            item.target = self
-            item.action = #selector(goBack)
-            // Navigational items sit in the leading navigation group (macOS 13+);
-            // older systems show the same bordered button.
+            let item = symbolItem(id, "chevron.left", Copy.text(.back), #selector(goBack))
+            // Navigational items sit in the leading navigation group (macOS 13+).
             if #available(macOS 13.0, *) { item.isNavigational = true }
-            if #available(macOS 15.0, *) { item.isBordered = true }
-        case Item.brand:
-            let host = NSHostingView(rootView: BrandView())
-            host.frame.size = host.fittingSize
-            item.view = host
-            item.label = Copy.text(.brandName)
-            item.paletteLabel = Copy.text(.brandName)
-        case Item.status:
-            let button = makeButton(Copy.text(.statusButton), #selector(showStatus))
-            statusButton = button
-            item.view = button
-            item.label = Copy.text(.statusButton)
+            return item
+        case Item.refresh:
+            return symbolItem(id, "arrow.clockwise", Copy.text(.toolbarRefreshLabel), #selector(refresh))
+        case Item.share:
+            return titledItem(id, Copy.text(.portalLinkShare), #selector(openShare), hint: true)
+        case Item.requestMcp:
+            return titledItem(id, Copy.text(.portalLinkRequestMcp), #selector(openRequestMcp), hint: true)
+        case Item.refreshRepository:
+            return symbolItem(id, "arrow.clockwise", Copy.text(.refreshRepository), #selector(refreshRepository))
+        case Item.repositoryMenu:
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.image = NSImage(systemSymbolName: "ellipsis.circle",
+                                 accessibilityDescription: Copy.text(.toolbarRepositoryMenu))
+            item.label = Copy.text(.toolbarRepositoryMenu)
             item.paletteLabel = item.label
+            item.toolTip = item.label
+            item.showsIndicator = true
+            item.menu = repositoryMenu()
+            return item
+        case Item.addRepository:
+            return titledItem(id, Copy.text(.addRepository), #selector(addRepository))
+        case Item.status:
+            return titledItem(id, Copy.text(.statusButton), #selector(showStatus))
         default:
             return nil
         }
+    }
+
+    /// An icon button with its label for VoiceOver, the tooltip and the overflow menu.
+    private func symbolItem(_ id: NSToolbarItem.Identifier, _ symbol: String, _ label: String,
+                            _ action: Selector) -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        item.label = label
+        item.paletteLabel = label
+        item.toolTip = label
+        item.target = self
+        item.action = action
+        item.isBordered = true
+        // The shell sets isEnabled from the model; AppKit's own validation would override it.
+        item.autovalidates = false
         return item
     }
 
-    private func makeButton(_ title: String, _ action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.bezelStyle = .texturedRounded
-        button.setAccessibilityLabel(title)
-        button.isEnabled = !(model?.isBusy ?? false)
-        return button
+    /// A bordered button with a text title (sentence case).
+    private func titledItem(_ id: NSToolbarItem.Identifier, _ title: String, _ action: Selector,
+                            hint: Bool = false) -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.title = title
+        item.label = title
+        item.paletteLabel = title
+        item.toolTip = hint ? title + " (" + Copy.text(.opensInBrowser) + ")" : nil
+        item.target = self
+        item.action = action
+        item.isBordered = true
+        // The shell sets isEnabled from the model; AppKit's own validation would override it.
+        item.autovalidates = false
+        return item
+    }
+
+    /// The catalog's menu: View on GitHub, then Remove Repository….
+    private func repositoryMenu() -> NSMenu {
+        let menu = NSMenu()
+        guard let source = model?.currentSource else { return menu }
+        if source.webURL != nil {
+            let open = NSMenuItem(title: Copy.text(.viewOnGitHub), action: #selector(openOnGitHub), keyEquivalent: "")
+            open.target = self
+            menu.addItem(open)
+            menu.addItem(.separator())
+        }
+        let remove = NSMenuItem(title: Copy.text(.removeRepositoryMenu), action: #selector(removeRepository),
+                                keyEquivalent: "")
+        remove.target = self
+        menu.addItem(remove)
+        return menu
     }
 
     @objc private func goBack() { model?.closeDetail() }
     @objc private func showStatus() { model?.showStatus() }
+    @objc private func refresh() {
+        guard let model, model.canScanAgain else { return }
+        Task { @MainActor in await model.adoptAll() }
+    }
+    @objc private func openShare() { model?.openPortal(.shareSkills) }
+    @objc private func openRequestMcp() { model?.openPortal(.requestMcp) }
+    @objc private func refreshRepository() {
+        guard let model, model.canRefreshRepository, let id = model.currentSource?.id else { return }
+        Task { @MainActor in await model.refreshRepository(id) }
+    }
+    @objc private func addRepository() {
+        guard let model, model.canAddRepository else { return }
+        model.requestAddRepository()
+    }
+    @objc private func openOnGitHub() {
+        if let source = model?.currentSource { ExternalLinks.openRepository(source) }
+    }
+    @objc private func removeRepository() {
+        guard let model, !model.isBusy, let id = model.currentSource?.id else { return }
+        model.requestRemoveRepository(id)
+    }
 }

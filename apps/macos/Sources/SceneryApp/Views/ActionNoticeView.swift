@@ -25,15 +25,17 @@ struct ActionNoticeView: View {
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: hasFailures ? .orange : .blue)
+            .scnNotice(tone: hasFailures ? .warning : .info)
         }
     }
 }
 
-/// What a clean Remove did: one line, and in Teams mode a link to the user's skills in the portal.
+/// What a clean Remove did: one line, and the button that leads back to the tool (the portal in Teams mode, the
+/// Archive in free mode; none for a Marketplace tool).
 struct RemoveNoticeView: View {
     let notice: RemoveNotice
     let onPortal: () -> Void
+    let onArchive: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -43,7 +45,8 @@ struct RemoveNoticeView: View {
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if notice.portal {
+                switch notice.link {
+                case .portal?:
                     Button(action: onPortal) {
                         HStack(spacing: 6) {
                             Text(Copy.text(.openPortal))
@@ -52,6 +55,11 @@ struct RemoveNoticeView: View {
                     }
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     .accessibilityHint(Copy.text(.opensInBrowser))
+                case .archive?:
+                    Button(Copy.text(.openArchive), action: onArchive)
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                case nil:
+                    EmptyView()
                 }
             }
             Spacer(minLength: 12)
@@ -59,6 +67,26 @@ struct RemoveNoticeView: View {
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .blue)
+        .scnNotice(tone: .info)
+    }
+}
+
+/// One plain line with a Dismiss button (Add back worked).
+struct PlainNoticeView: View {
+    let text: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(text)
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            Button(Copy.text(.dismiss), action: onDismiss)
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnNotice(tone: .info)
     }
 }

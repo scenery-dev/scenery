@@ -119,31 +119,26 @@ struct SyncCompareDecodingTests {
 struct DuplicatePresentationTests {
     @Test func held_and_turned_off_read_disabled() {
         for (state, reason) in [(SyncState.held, "slug_collision"), (.held, "secrets_detected"), (.held, nil), (.turnedOff, nil)] {
-            let chip = TeamsStatePresenter.chip(ItemSync(state: state, reason: reason, own: false))
-            #expect(chip?.text == "Disabled", "\(state)")
-            #expect(chip?.tone == .gray && chip?.symbol == Theme.Symbol.disabled, "\(state)")
+            #expect(TeamsStatePresenter.label(ItemSync(state: state, reason: reason, own: false)) == "Off", "\(state)")
         }
-        #expect(TeamsStatePresenter.chip(ItemSync(state: .synced, own: true))?.text == "Portal")
-        #expect(TeamsStatePresenter.chip(ItemSync(state: .inReview, own: false))?.text == "Local")
-        #expect(Theme.Symbol.disabled == "pause.circle.fill")
+        #expect(TeamsStatePresenter.label(ItemSync(state: .synced, own: true)) == "Portal")
+        #expect(TeamsStatePresenter.label(ItemSync(state: .inReview, own: false)) == "Local")
     }
 
     @Test func a_duplicate_of_the_users_published_skill_offers_remove_duplicate_on_its_row() throws {
         let row = try notesRow(try teamsInventory(synced: true))
-        #expect(row.stateControl == .removeDuplicate)
         #expect(row.actions.contains(.removeDuplicate) && row.actions.contains(.compareCopy) && row.actions.contains(.useCopy))
         #expect(!row.actions.contains(.chooseCopy))
-        #expect(row.menuActions == [.details, .compareCopy, .useCopy, .openInPortal])
-        #expect(row.needsAttentionMark)
+        #expect(row.menuActions == [.details, .removeDuplicate, .compareCopy, .useCopy, .openInPortal])
+        #expect(row.mark == .warning)
     }
 
     @Test func a_plain_pair_keeps_choose_a_copy_and_adds_compare() throws {
         let row = try notesRow(try teamsInventory())
-        #expect(row.stateControl == .label("Disabled", .gray, symbol: Theme.Symbol.disabled))
         #expect(row.actions.contains(.chooseCopy) && row.actions.contains(.compareCopy))
         #expect(!row.actions.contains(.useCopy) && !row.actions.contains(.removeDuplicate))
         #expect(row.menuActions == [.details, .chooseCopy, .compareCopy, .openInPortal])
-        #expect(row.needsAttentionMark)
+        #expect(row.mark == .warning)
     }
 
     @Test func beside_a_catalog_skill_only_compare_and_use_are_offered() throws {
@@ -151,7 +146,6 @@ struct DuplicatePresentationTests {
         let row = try notesRow(try teamsInventory(synced: false))
         #expect(!row.actions.contains(.removeDuplicate) && !row.actions.contains(.chooseCopy))
         #expect(row.actions.contains(.compareCopy) && row.actions.contains(.useCopy))
-        #expect(row.stateControl == .label("Disabled", .gray, symbol: Theme.Symbol.disabled))
     }
 
     @Test func another_hold_reason_is_not_a_duplicate() throws {
@@ -159,22 +153,22 @@ struct DuplicatePresentationTests {
         #expect(!row.actions.contains(.removeDuplicate) && !row.actions.contains(.compareCopy))
         let detail = try notesDetail(try teamsInventory(synced: true, strayReason: "secrets_detected"))
         #expect(detail.stateReason == "Contains a secret")
-        #expect(detail.stateText == "Disabled")
+        #expect(detail.mark == .warning)
         #expect(detail.holdLines == ["Remove the secret from the skill, then refresh."])
     }
 
     @Test func a_turned_off_own_skill_keeps_its_enable_button() throws {
         let inv = try teamsInventory()
+        // Turned off: not in All tools; Action needed lists it with a warning and its page offers Turn on.
         let rows = ResultsSections.rows(inv, category: .all, managementAllowed: false, teamsMode: true)
-        let parked = try #require(rows.first { $0.name == "parked" })
-        #expect(parked.stateControl == .enable)
-        #expect(parked.stateText == "Disabled")
-        #expect(!parked.needsAttentionMark)
+        #expect(!rows.contains { $0.name == "parked" })
+        let needed = ActionNeeded.rows(inv, teamsMode: true, managementAllowed: false, attention: [])
+        let parked = try #require(needed.first { $0.name == "parked" })
+        #expect(parked.mark == .warning && parked.button == .details)
     }
 
     @Test func the_page_of_a_published_duplicate_says_why_and_where() throws {
         let d = try notesDetail(try teamsInventory(synced: true))
-        #expect(d.stateControl == .label("Disabled", .gray, symbol: Theme.Symbol.disabled))
         #expect(d.stateReason == "Duplicate: another copy of this skill is already published.")
         #expect(d.holdLines == [
             "This copy is not in use: ~/.claude/skills/notes. Remove duplicate moves it to your backups, and "

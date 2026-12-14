@@ -1050,6 +1050,16 @@ fn apply_schema(conn: &Connection) -> Result<()> {
     }
     conn.execute_batch(SCHEMA_AUTO_MANAGE_SQL)
         .context("failed to apply auto-manage schema additions")?;
+    // A state.db made by a dev build before these columns existed.
+    for sql in [
+        "ALTER TABLE device_uninstall_outbox ADD COLUMN generation TEXT",
+        "ALTER TABLE device_uninstall_outbox ADD COLUMN device_id TEXT",
+        "ALTER TABLE device_uninstall_outbox ADD COLUMN verified INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE device_uninstall_outbox ADD COLUMN confirmed_at INTEGER",
+        "ALTER TABLE own_uninstall_outbox ADD COLUMN confirmed_at INTEGER",
+    ] {
+        add_column_if_missing(conn, sql)?;
+    }
 
     // Broadcast-model artifact revocation: durable local cache of the
     // backend's revocation list, reconciled on every snapshot/connect.
@@ -1423,6 +1433,59 @@ CREATE TABLE IF NOT EXISTS own_uninstall_outbox (
     created_at      INTEGER NOT NULL,
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_try_at     INTEGER NOT NULL DEFAULT 0
+);
+-- A catalog skill or MCP server the user removed from this device (Teams
+-- Remove, `scenery skill uninstall`) whose `deactivated` PATCH the backend has
+-- not confirmed yet. The reconciler never reinstalls these and the daemon
+-- retries the PATCH until it is confirmed. See `device_uninstall_outbox`.
+CREATE TABLE IF NOT EXISTS device_uninstall_outbox (
+    kind            TEXT NOT NULL,
+    installation_id TEXT NOT NULL,
+    ref_id          TEXT NOT NULL,
+    local_name      TEXT NOT NULL,
+    registry_url    TEXT NOT NULL,
+    created_at      INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_try_at     INTEGER NOT NULL DEFAULT 0,
+    -- The backend `desired_at` of the installation the user removed (from the
+    -- last snapshot), NULL when unknown: a snapshot record re-desired after
+    -- it is a portal reinstall.
+    generation      TEXT,
+    -- `sync_state.device_id` when recorded: a row of an earlier pairing is
+    -- dropped.
+    device_id       TEXT,
+    -- 1 once a snapshot applied after the removal did not show a reinstall:
+    -- only then is the PATCH sent.
+    verified        INTEGER NOT NULL DEFAULT 0,
+    -- When the backend confirmed the PATCH: the row stays as a tombstone until
+    -- a later snapshot shows the installation inactive (or a day passes).
+    confirmed_at    INTEGER,
+    PRIMARY KEY (kind, installation_id)
+);
+-- The backend `desired_at` of each installation of this device, from the
+-- last snapshot (forgotten on a live install). See `device_uninstall_outbox`.
+CREATE TABLE IF NOT EXISTS install_generations (
+    kind            TEXT NOT NULL,
+    installation_id TEXT NOT NULL,
+    desired_at      TEXT NOT NULL,
+    PRIMARY KEY (kind, installation_id)
+);
+-- A catalog plugin installed on this device through Scenery: the backend's
+-- installation id for this device (what Teams Remove deactivates). Written
+-- when the runner installs it, backfilled from the sync snapshot. See
+-- `governed_plugins`.
+CREATE TABLE IF NOT EXISTS governed_plugins (
+    plugin_slug     TEXT PRIMARY KEY,
+    installation_id TEXT NOT NULL,
+    version         TEXT NOT NULL,
+    recorded_at     TEXT NOT NULL
+);
+-- The backend's `source` of each MCP installation of this device
+-- (`plugin:<slug>` for a plugin's MCP server), keyed by server id so it does
+-- not depend on when the `mcp_installations` row is written.
+CREATE TABLE IF NOT EXISTS mcp_install_sources (
+    mcp_server_id TEXT PRIMARY KEY,
+    source        TEXT NOT NULL
 );
 -- Phase 9a: who owns each managed skill (the snapshot's `authorship`) and the
 -- local-edit state the runner reports: the version the tree is based on, the

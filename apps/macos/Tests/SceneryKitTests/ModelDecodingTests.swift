@@ -5,7 +5,8 @@ import Testing
 struct ModelDecodingTests {
     @Test func decodes_every_runner_fixture() throws {
         let manifest = try Fixtures.manifest()
-        #expect(manifest.count == 79)
+        // Grows as the runner records more fixtures; every one is decoded below.
+        #expect(manifest.count >= 83)
         for entry in manifest {
             // `market` reports have their own model and tests (MarketDecodingTests).
             if entry.file.hasPrefix("market-") { continue }
@@ -31,6 +32,14 @@ struct ModelDecodingTests {
                 #expect((r.result == .compared) == (entry.exit == 0), "\(entry.file)")
                 continue
             }
+            // `local compare` answers with the same shape, under its own command name.
+            if entry.argv.prefix(2) == ["local", "compare"] {
+                #expect((0...2).contains(entry.exit), "\(entry.file)")
+                let r = try RunnerJSON.decoder().decode(SyncCompareReport.self, from: Fixtures.data(entry.file))
+                #expect(r.schema == 1 && r.command == "local_compare" && r.presence == .freeMode, "\(entry.file)")
+                #expect((r.result == .compared) == (entry.exit == 0), "\(entry.file)")
+                continue
+            }
             if entry.argv.prefix(2) == ["sync", "choose"] {
                 let r = try Fixtures.report(entry.file)
                 #expect(r.schema == 1 && r.command == "sync_choose", "\(entry.file)")
@@ -39,6 +48,14 @@ struct ModelDecodingTests {
             }
             // `sign out` reports likewise.
             if entry.file.hasPrefix("sign-out") { continue }
+            // `local archive` has its own list shape.
+            if entry.argv.prefix(2) == ["local", "archive"] {
+                let a = try Fixtures.archive(entry.file)
+                #expect(a.schema == 1 && a.command == "archive" && a.presence != .unknown, "\(entry.file)")
+                #expect(a.items.allSatisfy { $0.kind != .unknown && !$0.backup.isEmpty }, "\(entry.file)")
+                #expect(entry.exit == 0, "\(entry.file)")
+                continue
+            }
             if entry.argv.first == "inventory" {
                 let inv = try Fixtures.inventory(entry.file)
                 #expect(inv.schema == 1, "\(entry.file)")
@@ -53,7 +70,9 @@ struct ModelDecodingTests {
             } else {
                 let report = try Fixtures.report(entry.file)
                 #expect(report.schema == 1, "\(entry.file)")
-                #expect(report.command == entry.argv[1], "\(entry.file)")
+                // The JSON names a command with an underscore where the argument has a dash (`restore-one`).
+                #expect(report.command == entry.argv[1].replacingOccurrences(of: "-", with: "_"), "\(entry.file)")
+                #expect(report.results.allSatisfy { $0.result != .unknown }, "\(entry.file)")
             }
         }
     }
@@ -145,6 +164,29 @@ struct ModelDecodingTests {
         let refused = try Fixtures.report("local-restore-refused.json")
         #expect(refused.presence == .fullRunner)
         #expect(refused.results.map(\.result) == [.refused])
+    }
+
+    @Test func archive_lists_each_removed_tool_with_its_removal_time() throws {
+        let a = try Fixtures.archive("local-archive.json")
+        #expect(a.presence == .freeMode)
+        let notes = try #require(a.items.first)
+        #expect(a.items.count == 1)
+        #expect(notes.id == "skill:shared:notes" && notes.kind == .skill && notes.name == "notes")
+        #expect(notes.backup.hasPrefix("~/"))
+        #expect(notes.removedDate == RunnerJSON.parseDate("2026-12-02T14:02:00Z"))
+        #expect(try Fixtures.archive("local-archive-empty.json").items.isEmpty)
+        // A removal the runner has no time for.
+        let json = #"{"schema": 1, "command": "archive", "presence": "full_runner", "items": [{"id": "skill:shared:x", "kind": "skill", "name": "x", "removed_at": null, "backup": "~/b"}]}"#
+        let none = try RunnerJSON.decoder().decode(LocalArchiveReport.self, from: Data(json.utf8))
+        #expect(none.items.first?.removedDate == nil && none.presence == .fullRunner)
+    }
+
+    @Test func restore_one_outcomes() throws {
+        let done = try Fixtures.report("local-restore-one.json")
+        #expect(done.command == "restore_one" && done.results.map(\.result) == [.restored])
+        let taken = try Fixtures.report("local-restore-one-name-taken.json")
+        #expect(taken.results.map(\.result) == [.nameTaken])
+        #expect(try Fixtures.entry("local-restore-one-name-taken.json").exit == 3)
     }
 
     @Test func unknown_values_decode_as_unknown() throws {

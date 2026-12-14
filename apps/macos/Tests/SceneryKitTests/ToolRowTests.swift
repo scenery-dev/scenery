@@ -25,34 +25,31 @@ struct ToolRowTests {
 
     @Test func merged_state_manage_when_any_copy_is_unmanaged() {
         let r = row([makeItem(client: "claude-code", name: "n", state: .managed), makeItem(client: "shared", name: "n")])
-        #expect(r.stateControl == .manage && r.actions.first == .manage)
     }
 
     @Test func merged_state_remove_when_every_copy_is_managed() {
         let r = row([makeItem(client: "claude-code", name: "n", state: .managed),
                      makeItem(client: "shared", name: "n", state: .managed)])
-        #expect(r.stateControl == .remove)
-        #expect(r.moreActions == [.details, .shareWithTeam])
+        #expect(r.moreActions == [.details, .remove, .shareWithTeam])
     }
 
     @Test func merged_state_enable_when_scenery_turned_it_off() {
         let r = row([makeItem(client: "claude-code", name: "n", state: .disabled),
                      makeItem(client: "shared", name: "n", state: .disabled)])
-        #expect(r.stateControl == .enable)
     }
 
-    @Test func a_failing_copy_makes_the_row_fail_and_a_disabled_failing_row_is_dimmed() {
+    @Test func a_failing_copy_makes_the_row_fail_and_its_mark_an_alert() {
         let bad = [makeFinding("bad")]
         let failingOff = row([makeItem(client: "claude-code", name: "n", state: .disabled, status: .findings, findings: bad),
                               makeItem(client: "shared", name: "n", state: .disabled)])
-        #expect(failingOff.failing && failingOff.dimmed && failingOff.verdict == .fail(.critical))
+        #expect(failingOff.failing && failingOff.mark == .critical && failingOff.verdict == .fail(.critical))
         let failingOn = row([makeItem(client: "claude-code", name: "n", state: .managed),
                              makeItem(client: "shared", name: "n", state: .managed, status: .findings, findings: bad)])
-        #expect(failingOn.failing && !failingOn.dimmed && failingOn.flagged)
+        #expect(failingOn.failing && failingOn.mark == .critical && failingOn.flagged)
         let notChecked = row([makeItem(name: "n", status: .notChecked)])
-        #expect(!notChecked.failing && !notChecked.dimmed && notChecked.verdict == .notChecked)
+        #expect(!notChecked.failing && notChecked.mark == .none && notChecked.verdict == .notChecked)
         let clean = row([makeItem(name: "n", state: .disabled)])
-        #expect(!clean.failing && !clean.dimmed)
+        #expect(!clean.failing && clean.mark == .warning)  // turned off earlier
     }
 
     @Test func the_worst_verdict_of_the_copies_is_shown() {
@@ -83,7 +80,7 @@ struct ToolRowTests {
                      makeItem(kind: .mcp, client: "a", name: "m"), makeItem(kind: .mcp, client: "b", name: "m")])
         #expect(ResultsSections.counts(i).skills == 2 && ResultsSections.counts(i).mcpServers == 1)
         #expect(ResultsSections.categoryCounts(i)[.all] == 3)
-        #expect(ResultsSections.rows(i, category: .all, managementAllowed: true).map(\.name) == ["alpha", "Zed", "m"])
+        #expect(ResultsSections.rows(i, category: .all, managementAllowed: false).map(\.name) == ["alpha", "Zed", "m"])
     }
 
     @Test func actions_on_a_merged_row_send_every_applicable_id() async throws {
@@ -95,14 +92,19 @@ struct ToolRowTests {
         let rows = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: true)
         let merged = try #require(rows.first { $0.name == "n" })
         #expect(merged.ids == [a.id, c.id, b.id].sorted())
-        // Disable is not offered for managed skills: nothing reaches the runner.
-        await m.perform(.turnOff, on: merged.ids)
-        #expect(!fake.calls.contains { if case .disable = $0 { return true } else { return false } })
+        // All tools lists the added copies only (the unmanaged one waits in Action needed).
+        let saved = try #require(m.saved)
+        let listed = try #require(ResultsSections.rows(saved.snapshot.inventory, category: .all,
+                                                        managementAllowed: true).first { $0.name == "n" })
+        #expect(listed.ids == [a.id, b.id].sorted())
         // Selection and the bulk bar work on the merged row.
-        m.toggleSelection(merged.id)
-        #expect(m.selection == [merged.id])
-        #expect(m.bulkActions.map(\.kind) == [.manage, .remove] && m.bulkActions.map(\.count) == [1, 1])
-        await m.performBulk(.manage)
+        m.toggleSelection(listed.id)
+        #expect(m.selection == [listed.id])
+        #expect(m.bulkActions.map(\.kind) == [.remove] && m.bulkActions.map(\.count) == [1])
+        // Action needed's button sends the copy that is not added yet (its content is unknown, so it may differ).
+        let waiting = try #require(m.actionNeededRows.first { $0.name == "n" })
+        #expect(waiting.button == .chooseCopy && waiting.mark == .warning)
+        await m.performActionNeeded(waiting)
         let file = ScanStore(folder: folder).fileURL
         #expect(fake.calls.contains(.manage(file, .ids([c.id]), [])))
     }

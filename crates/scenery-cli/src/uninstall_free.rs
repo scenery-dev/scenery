@@ -54,7 +54,7 @@ const MERGES: &str = "merges";
 
 /// Tables only the full runner writes. Any row in one of them means the
 /// data dir is not free mode's alone.
-const FULL_RUNNER_TABLES: [&str; 10] = [
+const FULL_RUNNER_TABLES: [&str; 12] = [
     "installed_skills",
     "mcp_installations",
     "tracked_skills",
@@ -64,6 +64,8 @@ const FULL_RUNNER_TABLES: [&str; 10] = [
     "skill_link_copies",
     "adopt_pending_takeovers",
     "own_uninstall_outbox",
+    "device_uninstall_outbox",
+    "install_generations",
     "auto_manage_attempts",
 ];
 

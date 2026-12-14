@@ -43,17 +43,17 @@ struct InstallFindingsSheet: View {
                 list.panel(contrast)
             }
             HStack(spacing: Theme.Metric.gapSmall) {
-                // Escape: not drawn, only its shortcut.
+                // Return cancels too (installing needs a deliberate click): not drawn, only its shortcut.
                 Button(Copy.text(.cancel), action: onCancel)
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(.defaultAction)
                     .opacity(0)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
                 Spacer()
-                // Return cancels: installing needs a deliberate click.
-                Button(Copy.text(.cancel), action: onCancel)
+                // Cancel at the leading side of the group (Escape); Install anyway trailing, never the default.
+                Button(Copy.text(.cancel), role: .cancel, action: onCancel)
                     .buttonStyle(ScnButtonStyle(.secondary))
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.cancelAction)
                 Button(Copy.text(.installAnyway), action: onInstall)
                     .buttonStyle(ScnButtonStyle(.primary))
             }

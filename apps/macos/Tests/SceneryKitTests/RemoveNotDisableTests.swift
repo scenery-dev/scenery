@@ -42,44 +42,34 @@ struct RemoveNotDisableTests {
     @Test func a_managed_skill_offers_remove_as_its_state_button_and_no_disable() {
         let r = free(makeItem(kind: .skill, client: "shared", name: "x", state: .managed))
         #expect(r.actions == [.remove, .shareWithTeam])
-        #expect(!r.actions.contains(.turnOff))
-        #expect(r.stateControl == .remove)
-        // Remove is the button, so the menu does not repeat it.
-        #expect(r.moreActions == [.details, .shareWithTeam])
+        #expect(r.moreActions == [.details, .remove, .shareWithTeam])
     }
 
     @Test func a_turned_off_skill_keeps_enable_with_remove_in_its_menu() {
         let r = free(makeItem(kind: .skill, client: "shared", name: "x", state: .disabled))
         #expect(r.actions == [.turnOn, .remove])
-        #expect(r.stateControl == .enable)
-        #expect(r.moreActions == [.details, .remove])
+        #expect(r.moreActions == [.details, .turnOn, .remove])
     }
 
-    @Test func a_plugin_claude_code_installed_keeps_disable_and_enable() {
+    @Test func a_plugin_claude_code_installed_offers_nothing_while_on_and_turn_on_when_off_earlier() {
         let on = free(makeItem(kind: .plugin, name: "acme@m", enabled: true))
-        #expect(on.actions == [.turnOff])
-        #expect(on.stateControl == .disable)
+        #expect(on.actions.isEmpty && !on.removable)
         let off = free(makeItem(kind: .plugin, name: "acme@m", state: .disabled, enabled: false))
         #expect(off.actions == [.turnOn])
-        #expect(off.stateControl == .enable)
     }
 
     @Test func a_plugin_scenery_installed_offers_remove_not_disable() {
         let on = free(sharedPlugin(.managed))
         #expect(on.actions == [.remove])
-        #expect(on.stateControl == .remove)
         let off = free(sharedPlugin(.disabled))
         #expect(off.actions == [.turnOn, .remove])
-        #expect(off.stateControl == .enable)
     }
 
     @Test func merged_copies_of_a_managed_skill_read_remove() {
         let a = free(makeItem(id: "skill:shared:x", kind: .skill, client: "shared", name: "x", state: .managed))
         let b = free(makeItem(id: "skill:shared:x2", kind: .skill, client: "shared", name: "x", state: .managed))
         let r = RowPresenter.merge([a, b])
-        #expect(r.stateControl == .remove)
-        #expect(!r.actions.contains(.turnOff))
-        #expect(!r.moreActions.contains(.remove))
+        #expect(r.moreActions.contains(.remove))
     }
 
     // MARK: Rows, Teams mode
@@ -87,24 +77,23 @@ struct RemoveNotDisableTests {
     @Test func teams_own_synced_skill_offers_remove_not_disable() {
         let item = teamsSkill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: true), state: .managed)
         let r = RowPresenter.make(item, managementAllowed: false, teamsMode: true)
-        #expect(r.actions.contains(.remove) && !r.actions.contains(.turnOff))
-        #expect(r.moreActions == [.details, .openInPortal, .remove])
-        if case .label = r.stateControl {} else { Issue.record("Teams shows the sync state, not a button") }
+        #expect(r.actions.contains(.remove) && r.removable)
+        #expect(r.moreActions == [.details, .remove, .openInPortal])
+        #expect(r.mark == .online)
     }
 
-    @Test func teams_catalog_and_turned_off_skills_offer_no_remove() {
+    @Test func teams_catalog_skills_offer_remove_and_turned_off_skills_do_not() {
         let catalog = teamsSkill("a", sync: ItemSync(state: .synced, skillId: "sk-a", own: false), state: .managed)
-        #expect(!RowPresenter.make(catalog, managementAllowed: false, teamsMode: true).actions.contains(.remove))
+        #expect(RowPresenter.make(catalog, managementAllowed: false, teamsMode: true).actions.contains(.remove))
         // A turned-off skill keeps Enable (the inventory cannot say whether it is the user's own).
         let off = teamsSkill("b", sync: ItemSync(state: .turnedOff, own: false), state: .disabled)
         let r = RowPresenter.make(off, managementAllowed: false, teamsMode: true)
-        #expect(r.stateControl == .enable)
         #expect(!r.actions.contains(.remove))
     }
 
     // MARK: Bulk bar
 
-    @Test func bulk_disable_is_offered_only_for_a_claude_code_plugin() async throws {
+    @Test func remove_is_the_only_bulk_action_and_a_claude_code_plugin_cannot_be_ticked() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
@@ -114,13 +103,13 @@ struct RemoveNotDisableTests {
         m.toggleSelection("skill:shared:fetcher")
         #expect(m.bulkActions.map(\.kind) == [.remove])
         m.toggleSelection("plugin:claude-code:acme-toolkit@acme")
-        #expect(m.bulkActions.map(\.kind) == [.disable, .remove])
-        #expect(m.bulkActions.first { $0.kind == .disable }?.count == 1)
+        #expect(m.bulkActions.map(\.kind) == [.remove])
+        #expect(!m.selection.contains("plugin:claude-code:acme-toolkit@acme"))
     }
 
     // MARK: Remove and its notice
 
-    @Test func free_mode_remove_drops_the_row_and_says_restore_brings_it_back() async throws {
+    @Test func free_mode_remove_drops_the_row_and_says_it_is_in_the_archive() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
@@ -133,8 +122,7 @@ struct RemoveNotDisableTests {
         await m.confirmPendingRemove()
         #expect(f.calls.contains(.remove(["skill:shared:fetcher"])))
         #expect(!listed(m).contains("skill:shared:fetcher"))
-        #expect(m.removeNotice == RemoveNotice(
-            text: "Removed fetcher. A backup is kept, and Restore original setup brings it back.", portal: false))
+        #expect(m.removeNotice == RemoveNotice(text: "Removed fetcher. It is in the Archive.", link: .archive))
         #expect(m.lastSummary == nil)
         m.dismissSummary()
         #expect(m.removeNotice == nil)
@@ -166,7 +154,7 @@ struct RemoveNotDisableTests {
                          urlOpener: { opened.urls.append($0) })
         await m.start()
         #expect(m.isTeamsMode)
-        #expect(m.confirmRemove(["skill:shared:mine"])
+        #expect((m.confirmRemoveTitle(["skill:shared:mine"]) + " " + m.confirmRemove(["skill:shared:mine"]))
             == "Remove mine from this Mac? It disappears from every AI client here. You can add it again from the Scenery portal.")
         f.inventoryResult = .success(try without(["skill:shared:mine"], from: "inventory-teams.json"))
         // Only the own synced copy is sent; a held copy is dropped.
@@ -175,7 +163,7 @@ struct RemoveNotDisableTests {
         #expect(f.calls.contains(.remove(["skill:shared:mine"])))
         #expect(!listed(m).contains("skill:shared:mine"))
         #expect(m.removeNotice == RemoveNotice(text: "Removed mine. You can add it again from the Scenery portal.",
-                                               portal: true))
+                                               link: .portal))
         m.openRemovedInPortal()
         #expect(opened.urls == [URL(string: "https://dev.scenery.dev/portal/skills/mine")!])
     }
@@ -184,18 +172,25 @@ struct RemoveNotDisableTests {
 
     @Test func remove_texts_are_exact() {
         let expected: [(CopyKey, String)] = [
-            (.removedOne, "Removed %@. A backup is kept, and Restore original setup brings it back."),
-            (.removedMany, "Removed %d tools. A backup is kept, and Restore original setup brings them back."),
+            (.removedOne, "Removed %@. It is in the Archive."),
+            (.removedMany, "Removed %d tools. They are in the Archive."),
+            (.removedMarketOne, "Removed %@. You can install it again from the Marketplace."),
+            (.removedMarketMany, "Removed %d tools. You can install them again from the Marketplace."),
             (.removedTeamsOne, "Removed %@. You can add it again from the Scenery portal."),
-            (.removedTeamsMany, "Removed %d skills. You can add them again from the Scenery portal."),
+            (.removedTeamsMany, "Removed %d tools. You can add them again from the Scenery portal."),
+            (.removeConfirmOne, "It disappears from every AI client. It goes to the Archive, where you can add it back."),
+            (.removeConfirmMarketOne,
+             "It disappears from every AI client. You can install it again from the Marketplace."),
             (.removeConfirmOneTeams,
-             "Remove %@ from this Mac? It disappears from every AI client here. You can add it again from the Scenery portal."),
+             "It disappears from every AI client here. You can add it again from the Scenery portal."),
             (.removeConfirmManyTeams,
-             "Remove %d skills from this Mac? They disappear from every AI client here. You can add them again from the Scenery portal."),
+             "They disappear from every AI client here. You can add them again from the Scenery portal."),
         ]
         for (key, text) in expected {
             #expect(Copy.text(key) == text, "\(key)")
             #expect(!text.contains("\u{2014}"), "\(key)")
+            // The way back is the Archive, the Marketplace or the portal, never a whole-Mac restore.
+            #expect(!text.contains("Restore original setup"), "\(key)")
         }
     }
 }

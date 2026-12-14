@@ -28,7 +28,7 @@ struct LeadFormView: View {
                     ForEach(errors, id: \.self) { Text($0).font(Theme.Font.small).foregroundColor(Theme.text) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .red)
+                .scnNotice(tone: .critical)
             }
             if let notice = model.registryNotice {
                 Text(notice).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
@@ -39,8 +39,9 @@ struct LeadFormView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()
-                Button(Copy.text(.cancel)) { model.closeLeadForm() }
+                Button(Copy.text(.cancel), role: .cancel) { model.closeLeadForm() }
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
                 Button(Copy.text(.leadSend)) {
                     if flow?.form.errors.isEmpty == false { showErrors = true; return }
                     Task { await model.submitLeadFlow() }

@@ -1,22 +1,6 @@
 import SceneryKit
 import SwiftUI
 
-/// The warning icon beside a catalog item the basic check found something in: red for critical, orange otherwise.
-struct CatalogFailIcon: View {
-    let worst: Severity?
-    var size: CGFloat = 13
-
-    var body: some View {
-        if let worst {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: size))
-                .foregroundColor((worst == .critical ? ChipTone.red : ChipTone.orange).foreground)
-                .help(Copy.text(.failedCheckHelp))
-                .accessibilityLabel(Copy.text(.failedCheckLabel))
-        }
-    }
-}
-
 /// What a catalog item's state cell shows: a button for Install and Update, a muted label for the rest.
 struct CatalogStateView: View {
     let button: CatalogButton
@@ -37,7 +21,7 @@ struct CatalogStateView: View {
                 .buttonStyle(ScnButtonStyle(.pill(Theme.accent), size: .sm))
                 .lineLimit(1).fixedSize().disabled(isBusy)
         case .installed:
-            ChipView(text: Copy.text(.catalogInstalled), tone: .gray, symbol: Theme.Symbol.installed)
+            ChipView(text: Copy.text(.catalogInstalled), tone: .installed, symbol: Theme.Symbol.installed)
         case .notSupported:
             muted(Copy.text(.catalogNotSupported))
         case .nameTaken:
@@ -62,7 +46,7 @@ struct CatalogStateView: View {
 }
 
 /// One catalog item as a table row, laid out like an installed one:
-/// [checkbox] Name and description · State. Clicking the row opens its detail page.
+/// [checkbox] mark, name and description · State. Clicking the row opens its detail page.
 struct CatalogRowView: View {
     let row: CatalogRow
     let selected: Bool
@@ -82,6 +66,8 @@ struct CatalogRowView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if row.selectable { onToggle() } }
             Group {
+                // The tools list's marks: critical is the cross in a circle, any other finding the triangle.
+                RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 CatalogStateView(button: row.button, isPlugin: row.kindLabel == Copy.text(.catalogKindPlugin),
                                  reason: row.reason, isBusy: isBusy, onInstall: onInstall, onUpdate: onUpdate)
@@ -117,7 +103,6 @@ struct CatalogRowView: View {
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    CatalogFailIcon(worst: row.failing ? (row.worst ?? .high) : nil)
                     Text(row.kindLabel)
                         .font(Theme.Font.note)
                         .foregroundColor(Theme.textMuted)
@@ -141,6 +126,6 @@ struct CatalogRowView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(row.failing ? "\(row.name), \(Copy.text(.failedCheckLabel))" : row.name)
+        .accessibilityLabel(row.mark == .none ? row.name : "\(row.name), \(row.markHelp)")
     }
 }

@@ -13,6 +13,7 @@ struct CatalogView: View {
         let rows = model.catalogRows
         VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
             header
+            PageBanners(model: model)
             if model.lastSummary != nil || model.actionMessage != nil {
                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
             }
@@ -22,7 +23,7 @@ struct CatalogView: View {
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .orange)
+                    .scnNotice(tone: .warning)
             }
             bulkBar
             if rows.isEmpty {
@@ -47,56 +48,14 @@ struct CatalogView: View {
                 table(rows)
             }
         }
+        .frame(width: width, alignment: .leading)
     }
 
+    /// The repository's name, its commit and download date. Refresh, View on GitHub and Remove Repository… are
+    /// in the toolbar (and the View menu, and the sidebar row's context menu).
     private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(source.id)
-                    .font(Theme.Font.pageTitle)
-                    .kerning(Theme.Metric.pageTitleTracking)
-                    .foregroundColor(Theme.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 10) {
-                    Text(sourceLine)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
-                        .lineLimit(1)
-                    if source.webURL != nil {
-                        Button { ExternalLinks.openRepository(source) } label: {
-                            HStack(spacing: 3) {
-                                Text(Copy.text(.viewOnGitHub))
-                                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
-                                    .accessibilityHidden(true)
-                            }
-                            .font(Theme.Font.small)
-                            .foregroundColor(Theme.accent)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(.isLink)
-                        .help(source.url)
-                    }
-                }
-            }
-            Spacer(minLength: 12)
-            if model.isBusy { ProgressView().controlSize(.small) }
-            Button { Task { await model.refreshRepository(source.id) } } label: {
-                Image(systemName: "arrow.clockwise")
-                    .accessibilityLabel(Copy.text(.refreshRepository))
-                    .help(Copy.text(.refreshRepository))
-            }
-            .buttonStyle(ScnButtonStyle(.secondary))
-            .disabled(model.isBusy)
-            PopUpMenuButton(
-                title: Copy.text(.moreActions), variant: .secondary,
-                items: [PopUpMenuButton.Item(title: Copy.text(.removeRepositoryMenu), isEnabled: !model.isBusy,
-                                             action: { model.requestRemoveRepository(source.id) }, isDestructive: true)],
-                symbol: "ellipsis")
-                .fixedSize()
-                .disabled(model.isBusy)
-        }
+        PageHeader(title: source.id, subtitle: sourceLine, subtitleHelp: source.url, width: width,
+                   busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil)
     }
 
     private var sourceLine: String {
@@ -167,6 +126,7 @@ struct CatalogView: View {
             }
             .frame(width: TableColumns.checkbox)
             .offset(x: 2)
+            Color.clear.frame(width: TableColumns.mark, height: 1)
             label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             label(.columnState).frame(width: TableColumns.state, alignment: .leading)
         }
@@ -176,9 +136,9 @@ struct CatalogView: View {
     }
 
     private func label(_ key: CopyKey) -> some View {
-        Text(Copy.text(key).uppercased())
-            .font(Theme.Font.micro)
-            .kerning(Theme.Metric.microTracking)
+        // Sentence case, in the detail page's heading style: the catalog has two columns of data.
+        Text(Copy.text(key))
+            .font(Theme.Font.meta.weight(.semibold))
             .foregroundColor(Theme.textMuted)
             .lineLimit(1)
     }

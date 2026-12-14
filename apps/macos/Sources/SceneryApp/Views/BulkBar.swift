@@ -15,7 +15,7 @@ struct BulkBar: View {
                     .foregroundColor(Theme.text)
                 ForEach(model.bulkActions) { bulk in
                     Button(bulk.title) { Task { await model.performBulk(bulk.kind) } }
-                        .buttonStyle(ScnButtonStyle(bulk.kind == .disable || bulk.kind == .remove ? .danger : .secondary, size: .sm))
+                        .buttonStyle(ScnButtonStyle(.danger, size: .sm))
                         .disabled(model.isBusy)
                 }
                 Spacer(minLength: 8)

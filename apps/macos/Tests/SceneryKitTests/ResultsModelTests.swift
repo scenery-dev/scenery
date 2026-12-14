@@ -20,7 +20,7 @@ struct ResultsSectionsTests {
             makeItem(kind: .skill, name: "b"), makeItem(kind: .skill, name: "A"), makeItem(kind: .plugin, name: "y"),
         ])
         let names = ResultsSections.rows(inv, managementAllowed: true).map { "\($0.kindLabel):\($0.name)" }
-        #expect(names == ["skill:A", "skill:b", "plugin:y", "plugin:z", "MCP server:a"])
+        #expect(names == ["Skill:A", "Skill:b", "Plugin:y", "Plugin:z", "MCP server:a"])
     }
 
     @Test func counts_from_unmanaged_fixture() throws {
@@ -39,9 +39,9 @@ struct ResultsSectionsTests {
         #expect(rows.count == 7)
         let notes = try #require(rows.first { $0.name == "notes" })
         #expect(notes.ids == ["skill:claude-code:notes", "skill:shared:notes"])
-        let skillNames = rows.filter { $0.kindLabel == "skill" }.map(\.name)
+        let skillNames = rows.filter { $0.kindLabel == "Skill" }.map(\.name)
         #expect(skillNames == skillNames.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
-        #expect(rows.prefix(3).allSatisfy { $0.kindLabel == "skill" })
+        #expect(rows.prefix(3).allSatisfy { $0.kindLabel == "Skill" })
     }
 
     @Test func counts_line_wording() {
@@ -58,7 +58,7 @@ struct ResultsSectionsTests {
         let date = try #require(inv.scannedDate)
         let now = date.addingTimeInterval(3 * 3600)
         let text = ResultsModel.scannedText(inv, now: now)
-        #expect(text.hasPrefix("scanned "))
+        #expect(text.hasPrefix("Scanned "))
         #expect(text.contains("3 hours ago"))
         #expect(!ResultsModel.scannedAbsolute(inv).isEmpty)
     }
@@ -70,10 +70,10 @@ struct ResultsSectionsTests {
         let inv = try Fixtures.inventory("inventory-unmanaged.json")
         let date = try #require(inv.scannedDate)
         for offset in [0.0, 0.4, 30, 59, -5] {
-            #expect(ResultsModel.scannedText(inv, now: date.addingTimeInterval(offset)) == "scanned just now",
+            #expect(ResultsModel.scannedText(inv, now: date.addingTimeInterval(offset)) == "Scanned just now",
                     "\(offset)")
         }
-        #expect(Copy.text(.scannedJustNow) == "scanned just now")
+        #expect(Copy.text(.scannedJustNow) == "Scanned just now")
         #expect(ResultsModel.scannedText(inv, now: date.addingTimeInterval(120)).contains("2 minutes ago"))
     }
 }
@@ -258,7 +258,6 @@ struct SharedPluginRowTests {
     @Test func shared_plugin_row_offers_remove_not_disable() throws {
         let row = RowPresenter.make(try pluginItem(), managementAllowed: true)
         #expect(row.actions == [.remove])
-        #expect(row.stateControl == .remove)
         // The state text no longer says "listed only".
         #expect(!row.stateText.contains(Copy.text(.stateListedOnly)))
         let off = RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true)
@@ -284,13 +283,12 @@ struct SharedPluginRowTests {
     @Test func the_menu_lists_update_and_finish_install_after_details_and_before_remove() throws {
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         let row = RowPresenter.make(try pluginItem(), managementAllowed: true, market: both)
-        // Remove is the state button of a plugin that is on, so the menu does not repeat it.
-        #expect(row.menuActions == [.details, .update, .finishInstall])
-        #expect(row.moreActions == [.details])
-        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true).menuActions == [.details])
-        // Turned off: Enable is the button and Remove stays in the menu.
+        // The menu is the details page's list: Update and Finish install first, Remove last, each once.
+        #expect(row.menuActions == [.details, .update, .finishInstall, .remove])
+        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true).menuActions == [.details, .remove])
+        // Turned off: Turn on and Remove.
         let off = RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both)
-        #expect(off.menuActions == [.details, .remove])
+        #expect(off.menuActions == [.details, .turnOn, .remove])
     }
 
     @Test func with_a_full_runner_the_shared_plugin_row_is_read_only() throws {

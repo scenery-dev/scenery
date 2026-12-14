@@ -1,0 +1,125 @@
+import AppKit
+import SceneryKit
+import SwiftUI
+
+/// The measures of the main window's pages besides the detail page: lists read in a column capped like a
+/// reading column (rows do not stretch across a wide window), leading-aligned as the detail page is.
+enum PageMetric {
+    /// The widest a list (All tools, Action needed, Archive, a catalog) gets.
+    static let listColumn: CGFloat = 860
+    /// Status and Welcome: the detail page's own column.
+    static let formColumn: CGFloat = DetailMetric.column
+}
+
+/// A page's header, laid out like the detail page's: the title, one quiet line of state, short notes, and the
+/// page's own actions at the trailing edge (under the title when the column is narrow). While a run is going,
+/// a small spinner and its progress line sit with the actions.
+struct PageHeader<Actions: View>: View {
+    let title: String
+    var subtitle: String = ""
+    var subtitleHelp: String? = nil
+    var notes: [String] = []
+    let width: CGFloat
+    /// The progress line while the model runs something (nil: nothing runs).
+    var busyText: String? = nil
+    /// The width the page's own actions need on one line (0 when there are none).
+    var actionsWidth: CGFloat = 0
+    @ViewBuilder let actions: () -> Actions
+
+    private var busyWidth: CGFloat {
+        guard let busyText else { return 0 }
+        let font = NSFont.systemFont(ofSize: 13)
+        return ceil((busyText as NSString).size(withAttributes: [.font: font]).width) + 24
+    }
+
+    var body: some View {
+        let total = actionsWidth + busyWidth + (actionsWidth > 0 && busyWidth > 0 ? DetailMetric.actionSpacing : 0)
+        DetailHeader(
+            name: title, subtitle: subtitle, subtitleHelp: subtitleHelp, notes: notes, hasMark: false,
+            width: width, actionsWidth: total,
+            mark: { EmptyView() },
+            actions: {
+                if let busyText {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(busyText)
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.textMuted)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                actions()
+            })
+    }
+}
+
+extension PageHeader where Actions == EmptyView {
+    init(title: String, subtitle: String = "", subtitleHelp: String? = nil, notes: [String] = [], width: CGFloat,
+         busyText: String? = nil) {
+        self.init(title: title, subtitle: subtitle, subtitleHelp: subtitleHelp, notes: notes, width: width,
+                  busyText: busyText, actionsWidth: 0, actions: { EmptyView() })
+    }
+}
+
+/// The window's notices that belong to no single action: a runner error (with Retry), the launch notice and the
+/// sign-in notice. Every page shows them in the same place, right under its title, as the detail page does.
+struct PageBanners: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if let error = model.error {
+            RootView.errorBanner(model, error)
+        }
+        if let notice = model.launchNotice {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(notice)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: .info)
+        }
+        if let notice = model.signInNotice {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(notice.text)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                if model.signInNoticeButtonVisible {
+                    Button(Copy.text(.openSettings)) { model.openSignInNotice() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: .warning)
+        }
+    }
+}
+
+/// A leading-aligned page in the main window (Status, Welcome): the detail page's column and padding, scrolling
+/// as a whole, instead of a card floating in the middle of an empty window.
+struct PageScreen<Content: View>: View {
+    let column: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = min(max(0, geo.size.width - 2 * Theme.Metric.pagePadding), column)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
+                    content(width)
+                }
+                .frame(width: width, alignment: .topLeading)
+                .padding(Theme.Metric.pagePadding)
+                .frame(width: geo.size.width, alignment: .topLeading)
+            }
+        }
+        .background(Theme.background)
+    }
+}

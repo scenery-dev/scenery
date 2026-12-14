@@ -30,20 +30,6 @@ use rusqlite::{Connection, OptionalExtension};
 use scenery_core::{installer, own_uninstall_outbox, state::AppState};
 use std::path::Path;
 
-/// The registry URL the daemon signed in to (the newest sign-in), else the
-/// one it last synced with, else the default.
-fn registry_url(conn: &Connection) -> String {
-    let text = |sql: &str| {
-        conn.query_row(sql, [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-    };
-    text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1")
-        .or_else(|| text("SELECT value FROM sync_state WHERE key = 'registry_url'"))
-        .unwrap_or_else(|| scenery_core::DEFAULT_REGISTRY_URL.to_string())
-}
-
 /// Run the user uninstall of own skill `slug` (already checked to be the
 /// user's own). See the module docs.
 pub(super) fn remove(state: &AppState, home: &Path, id: &str, slug: &str) -> LocalResult {
@@ -142,7 +128,7 @@ pub(super) fn remove(state: &AppState, home: &Path, id: &str, slug: &str) -> Loc
             local_slug: own.local_slug.clone(),
             installation_id: own.installation_id.clone(),
             local_edits: own.local_edits,
-            registry_url: registry_url(&conn),
+            registry_url: super::super::catalog_uninstall::signed_in_registry_url(&conn),
             attempts: 0,
             next_try_at: 0,
         },

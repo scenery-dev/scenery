@@ -11,6 +11,9 @@ public struct StatusPresentation: Equatable {
     public let managed: String?
     /// Shown in mono.
     public let backups: String?
+    /// The facts form's values: "1 skill · 0 plugins · 1 MCP server" and the backup folder alone.
+    public var managedCounts: String? = nil
+    public var backupPath: String? = nil
 
     /// `bundledRunnerVersion` is the runner inside this app (nil: no
     /// version check).
@@ -32,7 +35,11 @@ public struct StatusPresentation: Equatable {
             managed: Copy.format(.statusManaging, count(s.managed.skills, .countSkillOne, .countSkillMany),
                                  count(s.managed.plugins, .countPluginOne, .countPluginMany),
                                  count(s.managed.mcp, .countMcpOne, .countMcpMany)),
-            backups: s.backupLocation.map { Copy.format(.statusBackups, $0) })
+            backups: s.backupLocation.map { Copy.format(.statusBackups, $0) },
+            managedCounts: Copy.format(.statusManagedCounts, count(s.managed.skills, .countSkillOne, .countSkillMany),
+                                       count(s.managed.plugins, .countPluginOne, .countPluginMany),
+                                       count(s.managed.mcp, .countMcpOne, .countMcpMany)),
+            backupPath: s.backupLocation)
     }
 
     /// "Signed in as ada@example.com · Example Co", or what is known of it.

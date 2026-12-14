@@ -23,6 +23,22 @@ public struct CatalogRow: Equatable, Identifiable {
     public let worst: Severity?
     /// A skill that offers Install or Update, so it can be ticked.
     public let selectable: Bool
+
+    /// The row's mark, the same marks as the tools list: a critical finding is the cross in a circle, any
+    /// other finding the triangle, nothing found no mark.
+    public var mark: RowMark {
+        guard failing else { return .none }
+        return worst == .critical ? .critical : .warning
+    }
+
+    /// The mark's tooltip and VoiceOver words.
+    public var markHelp: String {
+        switch mark {
+        case .critical: return Copy.text(.catalogFindingCritical)
+        case .warning: return Copy.text(.catalogFindingWarning)
+        default: return ""
+        }
+    }
 }
 
 public struct LabelledCount: Equatable {

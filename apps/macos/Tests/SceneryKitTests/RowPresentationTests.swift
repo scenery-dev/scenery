@@ -12,8 +12,8 @@ private func row(_ file: String, _ id: String, allowed: Bool = true) throws -> R
 
 struct RowPresentationTests {
     @Test func kind_labels() throws {
-        #expect(try row("inventory-unmanaged.json", "skill:claude-code:notes").kindLabel == "skill")
-        #expect(try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme").kindLabel == "plugin")
+        #expect(try row("inventory-unmanaged.json", "skill:claude-code:notes").kindLabel == "Skill")
+        #expect(try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme").kindLabel == "Plugin")
         #expect(try row("inventory-unmanaged.json", "mcp:claude-code:github").kindLabel == "MCP server")
     }
 
@@ -57,38 +57,38 @@ struct RowPresentationTests {
     @Test func managed_skill_actions() throws {
         let r = try row("inventory-managed.json", "skill:shared:notes")
         #expect(r.actions == [.remove, .shareWithTeam])
-        #expect(r.stateText == "managed · all clients")
+        #expect(r.stateText == "In Scenery")
     }
 
     @Test func disabled_skill_actions() throws {
         let r = try row("inventory-disabled.json", "skill:shared:pdf-tools")
         #expect(r.actions == [.turnOn, .remove])
-        #expect(r.stateText == "disabled")
+        #expect(r.stateText == "Off")
     }
 
-    @Test func plugin_on_shows_turn_off() throws {
+    @Test func plugin_on_offers_nothing() throws {
         let r = try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme")
-        #expect(r.actions == [.turnOff])
-        #expect(r.stateText == "enabled")
+        #expect(r.actions.isEmpty && !r.removable)
+        #expect(r.stateText == "On")
     }
 
     @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
         let r = try row("inventory-disabled.json", "plugin:claude-code:user-off@acme")
         #expect(r.actions.isEmpty)
-        #expect(r.stateText == "disabled in Claude Code")
+        #expect(r.stateText == "Off in Claude Code")
     }
 
     @Test func plugin_scenery_turned_off_shows_turn_on() {
         let r = RowPresenter.make(
             makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: true)
         #expect(r.actions == [.turnOn])
-        #expect(r.stateText == "disabled")
+        #expect(r.stateText == "Off")
     }
 
     @Test func plugin_with_unknown_enabled_state() {
         let r = RowPresenter.make(makeItem(kind: .plugin, enabled: nil), managementAllowed: true)
         #expect(r.stateText == "")
-        #expect(r.actions == [.turnOff])
+        #expect(r.actions.isEmpty)
     }
 
     @Test func official_plugin_is_left_alone() throws {
@@ -100,7 +100,7 @@ struct RowPresentationTests {
     @Test func other_clients_plugins_are_listed_only() {
         let on = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: true), managementAllowed: true)
         #expect(on.actions.isEmpty)
-        #expect(on.stateText == "enabled · listed only")
+        #expect(on.stateText == "On · listed only")
         let unknown = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: nil), managementAllowed: true)
         #expect(unknown.stateText == "listed only")
     }
@@ -117,7 +117,6 @@ struct RowPresentationTests {
                                     managementAllowed: false, teamsMode: true)
         #expect(mcp.actions.isEmpty)
         #expect(mcp.stateText.isEmpty)
-        #expect(mcp.stateControl == .label("", ChipTone(for: RowChipState.off)))
         #expect(mcp.menuActions == [.details])
         let paid = RowPresenter.make(makeItem(kind: .skill, paidOnly: true), managementAllowed: false, teamsMode: true)
         #expect(!paid.actions.contains(.teamsFeature) && paid.stateText != "Teams feature")

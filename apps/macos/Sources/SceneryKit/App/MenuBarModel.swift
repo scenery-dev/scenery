@@ -308,7 +308,7 @@ public final class MenuBarModel: ObservableObject {
         if app.enable?.isRunning == true { return }
         switch item.action {
         case .settings:
-            app.showResultsForMenuBar()
+            // The Settings window, in front of the main one.
             app.showSettings()
         case .needsYou:
             // Nothing saved yet: scan first (unstructured, so cancelling this navigation never reaches the

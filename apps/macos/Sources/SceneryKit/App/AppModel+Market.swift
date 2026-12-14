@@ -9,7 +9,7 @@ extension AppModel {
     public var marketplaceVisible: Bool { market != nil && managementAllowed && resultsShowing }
 
     /// The Marketplace page is the screen: picked, and the Marketplace is still there (free mode).
-    public var marketplacePageShowing: Bool { marketplaceVisible && marketplaceSelected && !settingsShowing }
+    public var marketplacePageShowing: Bool { marketplaceVisible && marketplaceSelected }
 
     /// The linked repository whose catalog is the screen.
     public var currentSource: MarketSource? {
@@ -483,23 +483,6 @@ extension AppModel {
             for r in results where !r.clients.isEmpty {
                 pluginResults[r.id] = r.clients
                 pluginResultsAfterUpdate[r.id] = update.contains(r.id)
-            }
-            if accept {
-                // What the user accepted stays on: a Refresh does not turn it off while its content is unchanged.
-                // The hash is the one the rescan now shows for the installed item: for a plugin it is a live
-                // fingerprint of what Claude Code loads, not the catalog's.
-                let scanned = Dictionary((saved?.snapshot.inventory.items ?? []).map { ($0.id, $0) },
-                                         uniquingKeysWith: { a, _ in a })
-                for r in results where (r.result == .installed || r.result == .updated) && !r.findings.isEmpty {
-                    guard let id = r.inventoryId else { continue }
-                    if !r.clients.isEmpty {
-                        // A plugin: only the scanned item's hash is comparable. If the rescan does not list it,
-                        // nothing is remembered (the runner's own `accepted_content_hash` covers it).
-                        if let hash = scanned[id]?.contentHash { rememberAccepted(id, hash: hash) }
-                    } else {
-                        rememberAccepted(id, hash: scanned[id]?.contentHash ?? r.contentHash ?? "")
-                    }
-                }
             }
             let asking = results.filter { $0.result == .hasFindings }
             if !asking.isEmpty {

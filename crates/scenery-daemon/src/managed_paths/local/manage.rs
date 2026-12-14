@@ -106,6 +106,19 @@ pub(super) enum Plan {
     InPlace,
     /// Nothing at the canonical path yet.
     Create,
+    /// The canonical copy is Scenery's and the user chose another copy's
+    /// content for it: the canonical copy is backed up and replaced.
+    Replace,
+}
+
+/// What [`choose_plan`] decided.
+pub(super) struct Choice {
+    plan: Plan,
+    /// The source whose content wins (none: the canonical copy stays).
+    winner: Option<usize>,
+    /// Sources whose content differs from the copy kept: each is set aside
+    /// so restore puts it back (see `PendingInfo::replaced`).
+    losers: Vec<usize>,
 }
 
 /// Everything `execute` (and the in-process undo) needs.
@@ -124,6 +137,10 @@ pub(super) struct Ctx<'a> {
     pub(super) conn: &'a Connection,
     pub(super) backups: &'a [(PathBuf, camino::Utf8PathBuf)],
     pub(super) hooks: &'a Hooks,
+    /// Sources set aside because they differ from the copy kept.
+    pub(super) losers: &'a [usize],
+    /// [`Plan::Replace`]: the managed copy's marker row before the run.
+    pub(super) prior_marker: Option<super::record::PriorMarker>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,6 +212,143 @@ fn run(
     } else {
         DbOwnership::Untracked
     };
+    // A copy a full runner took over (marker `auto_managed`) and left behind
+    // after it went away, with no free-mode record: free mode takes it over
+    // like any copy the user has, its current content being its original
+    // (restore leaves it in place). Its marker row is put back on an undo.
+    let leftover = matches!(own, DbOwnership::Verified | DbOwnership::EditedOwn)
+        && is_runner_leftover(&conn, slug, &canonical);
+    let own = if leftover {
+        DbOwnership::Untracked
+    } else {
+        own
+    };
+    let ours = matches!(own, DbOwnership::Verified | DbOwnership::EditedOwn);
+
+    // Free mode's own managed copy takes part in a choice with a differing
+    // copy as one more source. When the caller did not list it, it stands
+    // in under its inventory id; its result is not reported.
+    let named = sources.iter().any(|s| same_path(&s.path, &canonical));
+    if (ours || leftover) && !named {
+        let mut ext: Vec<SkillSource> = sources
+            .iter()
+            .map(|s| SkillSource {
+                id: s.id.clone(),
+                path: s.path.clone(),
+                expected_hash: s.expected_hash.clone(),
+            })
+            .collect();
+        ext.push(SkillSource {
+            id: row_id(slug),
+            path: canonical.clone(),
+            expected_hash: None,
+        });
+        let mut ext_out: Vec<Option<LocalResult>> = vec![None; ext.len()];
+        let at = Paths {
+            canonical: &canonical,
+            claude_link: &claude_link,
+            leftover,
+        };
+        plan_and_run(
+            state,
+            home,
+            slug,
+            &ext,
+            keep,
+            hooks,
+            &mut ext_out,
+            &conn,
+            own,
+            at,
+        );
+        for (i, r) in ext_out.into_iter().take(out.len()).enumerate() {
+            out[i] = r;
+        }
+        return;
+    }
+    let at = Paths {
+        canonical: &canonical,
+        claude_link: &claude_link,
+        leftover,
+    };
+    plan_and_run(state, home, slug, sources, keep, hooks, out, &conn, own, at);
+}
+
+/// The canonical and Claude Code paths of the slug.
+#[derive(Clone, Copy)]
+struct Paths<'a> {
+    canonical: &'a Path,
+    claude_link: &'a Path,
+    /// The canonical copy is a full runner's leftover ([`is_runner_leftover`]).
+    leftover: bool,
+}
+
+/// Is the copy at `canonical` one a full runner took over and left behind:
+/// its marker row is `auto_managed` and free mode has no row for the name?
+/// Read-only.
+fn is_runner_leftover(conn: &Connection, slug: &str, canonical: &Path) -> bool {
+    let origin = super::super::marker::marker_provenance(conn, &skey(canonical)).origin;
+    origin.as_deref() == Some(super::super::marker::ORIGIN_AUTO_MANAGED)
+        && matches!(local_state::get(conn, &row_id(slug)), Ok(None))
+}
+
+/// Is the managed copy one the user may replace by choosing another copy:
+/// free mode's own (`local_managed` marker), its row `managed`, not installed
+/// from a linked repo? Read-only.
+fn choosable_managed(conn: &Connection, slug: &str, canonical: &Path) -> bool {
+    let origin = super::super::marker::marker_provenance(conn, &skey(canonical)).origin;
+    if origin.as_deref() != Some(ORIGIN_LOCAL_MANAGED) {
+        return false;
+    }
+    match local_state::get(conn, &row_id(slug)) {
+        Ok(Some(row)) => row.state == "managed" && super::record::market_of(&row).is_none(),
+        _ => false,
+    }
+}
+
+/// The marker row at `canonical`, for an undo to put back. Read-only.
+fn read_prior_marker(conn: &Connection, canonical: &Path) -> Result<super::record::PriorMarker> {
+    let key = skey(canonical);
+    let (source_sha256, migrated_at, installation_id): (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT source_sha256, migrated_at, installation_id FROM managed_path_markers WHERE path = ?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .context("could not read the ownership record of the shared copy")?;
+    let prov = super::super::marker::marker_provenance(conn, &key);
+    Ok(super::record::PriorMarker {
+        source_sha256,
+        migrated_at,
+        origin: prov.origin,
+        tree_hash: prov.tree_hash,
+        hash_version: prov.hash_version,
+        installation_id,
+        skill_id: prov.skill_id,
+        skill_uuid: prov.skill_uuid,
+    })
+}
+
+/// The rest of [`run`]: classify, check, choose, back up, execute, report.
+#[allow(clippy::too_many_arguments)]
+fn plan_and_run(
+    state: &AppState,
+    home: &Path,
+    slug: &str,
+    sources: &[SkillSource],
+    keep: Option<&str>,
+    hooks: &Hooks,
+    out: &mut Out,
+    conn: &Connection,
+    own: DbOwnership,
+    at: Paths,
+) {
+    let Paths {
+        canonical,
+        claude_link,
+        leftover,
+    } = at;
+    let (canonical, claude_link) = (canonical.to_path_buf(), claude_link.to_path_buf());
     let ours = matches!(own, DbOwnership::Verified | DbOwnership::EditedOwn);
 
     let live = classify_sources(home, slug, sources, ours, &canonical, out);
@@ -230,11 +384,67 @@ fn run(
         return;
     }
 
-    let Some((plan, winner)) =
-        choose_plan(home, sources, &todo, ours, &canonical, &hashes, keep, out)
+    let canon_src = ours
+        .then(|| {
+            live.iter()
+                .copied()
+                .find(|&i| same_path(&sources[i].path, &canonical))
+        })
+        .flatten()
+        .filter(|_| choosable_managed(conn, slug, &canonical));
+    let pick = Pick {
+        ours,
+        canon_src,
+        keep,
+    };
+    let Some(Choice {
+        plan,
+        winner,
+        losers,
+    }) = choose_plan(home, sources, &todo, &pick, &canonical, &hashes, out)
     else {
         return;
     };
+    let mut prior_marker = None;
+    if leftover {
+        // The runner's marker row goes back as it was if this run is undone.
+        match read_prior_marker(conn, &canonical) {
+            Ok(m) => prior_marker = Some(m),
+            Err(e) => {
+                fill_idx(
+                    out,
+                    &todo,
+                    sources,
+                    LocalOutcome::Failed,
+                    &format!("{}. Nothing was changed.", mask(home, &format!("{e:#}"))),
+                    vec![],
+                );
+                return;
+            }
+        }
+    }
+    if let (Plan::Replace, Some(c)) = (&plan, canon_src) {
+        // An undo puts the managed copy's marker row back as it is now.
+        match read_prior_marker(conn, &canonical) {
+            Ok(m) => prior_marker = Some(m),
+            Err(e) => {
+                let mut idx = todo.clone();
+                idx.push(c);
+                fill_idx(
+                    out,
+                    &idx,
+                    sources,
+                    LocalOutcome::Failed,
+                    &format!("{}. Nothing was changed.", mask(home, &format!("{e:#}"))),
+                    vec![],
+                );
+                return;
+            }
+        }
+        // The shared copy is backed up and replaced like any other source.
+        out[c] = None;
+        todo.push(c);
+    }
     let Some(link_already_ok) =
         check_claude_path(home, sources, &todo, &canonical, &claude_link, out)
     else {
@@ -253,7 +463,7 @@ fn run(
 
     // A removed skill of this name keeps its record (and so its backup)
     // under its own row: restore still brings it back.
-    if let Err(e) = stash_removed_row(&conn, slug) {
+    if let Err(e) = stash_removed_row(conn, slug) {
         fill_idx(
             out,
             &todo,
@@ -295,14 +505,31 @@ fn run(
         canonical: &canonical,
         claude_link: &claude_link,
         link_already_ok,
-        conn: &conn,
+        conn,
         backups: &backups,
         hooks,
+        losers: &losers,
+        prior_marker,
     };
     let mut info = PendingInfo::default();
     let mut notes: Vec<String> = Vec::new();
     let result = execute(&ctx, &mut info, &mut notes);
     report(&ctx, result, &mut info, &notes, &replaced, &kept, out);
+    // The managed copy the user chose to keep, once the others are set aside.
+    let done = todo.iter().all(|&i| {
+        out[i]
+            .as_ref()
+            .is_some_and(|r| r.result == LocalOutcome::Managed)
+    });
+    if let (Plan::Existing, Some(c), false, true) = (&plan, canon_src, losers.is_empty(), done) {
+        set(
+            out,
+            c,
+            sources,
+            LocalOutcome::Managed,
+            "Kept. This copy stays in use.",
+        );
+    }
 }
 
 /// Open `state.db`; on failure every source is `Failed`.
@@ -541,22 +768,31 @@ fn check_unchanged(
     Some(hashes)
 }
 
+/// What the user asked to keep, and what the managed copy is.
+struct Pick<'a> {
+    /// The canonical copy is Scenery's.
+    ours: bool,
+    /// The source that is Scenery's managed copy, when the user may replace
+    /// it by choosing another copy ([`choosable_managed`]).
+    canon_src: Option<usize>,
+    keep: Option<&'a str>,
+}
+
 /// Decide what wins and where it goes; `None` once results are set
 /// (`Conflict` / `Failed`).
-#[allow(clippy::too_many_arguments)]
 fn choose_plan(
     home: &Path,
     sources: &[SkillSource],
     todo: &[usize],
-    ours: bool,
+    pick: &Pick,
     canonical: &Path,
     hashes: &BTreeMap<usize, String>,
-    keep: Option<&str>,
     out: &mut Out,
-) -> Option<(Plan, Option<usize>)> {
+) -> Option<Choice> {
+    let keep = pick.keep;
     let todo_ids: Vec<String> = todo.iter().map(|&i| sources[i].id.clone()).collect();
     let canonical_in_todo = todo.iter().any(|&i| same_path(&sources[i].path, canonical));
-    if ours {
+    if pick.ours {
         let canon_hash = match survey(canonical) {
             Ok(sv) => sv.tree_hash,
             Err(e) => {
@@ -574,7 +810,16 @@ fn choose_plan(
                 return None;
             }
         };
-        if todo.iter().any(|i| hashes[i] != canon_hash) {
+        if todo.iter().all(|i| hashes[i] == canon_hash) {
+            return Some(Choice {
+                plan: Plan::Existing,
+                winner: None,
+                losers: Vec::new(),
+            });
+        }
+        let Some(c) = pick.canon_src else {
+            // Not a copy the user can replace (installed from a linked repo,
+            // or not free mode's own): nothing to choose between.
             fill_idx(
                 out,
                 todo,
@@ -587,8 +832,44 @@ fn choose_plan(
                 todo_ids,
             );
             return None;
+        };
+        let differ_from = |h: &String| todo.iter().copied().filter(|i| &hashes[i] != h).collect();
+        let kept_same = keep
+            .and_then(|k| todo.iter().find(|&&i| sources[i].id == k))
+            .is_some_and(|i| hashes[i] == canon_hash);
+        if keep == Some(sources[c].id.as_str()) || kept_same {
+            // The managed copy stays (or a copy with the same content was
+            // chosen); every differing copy is set aside.
+            return Some(Choice {
+                plan: Plan::Existing,
+                winner: None,
+                losers: differ_from(&canon_hash),
+            });
         }
-        return Some((Plan::Existing, None));
+        if let Some(w) = keep.and_then(|k| todo.iter().copied().find(|&i| sources[i].id == k)) {
+            // Another copy's content becomes the managed copy's.
+            return Some(Choice {
+                plan: Plan::Replace,
+                winner: Some(w),
+                losers: differ_from(&hashes[&w]),
+            });
+        }
+        let mut candidates = todo_ids;
+        candidates.push(sources[c].id.clone());
+        let mut idx = todo.to_vec();
+        idx.push(c);
+        fill_idx(
+            out,
+            &idx,
+            sources,
+            LocalOutcome::Conflict,
+            &format!(
+                "{} is already managed and differs from this copy. Choose which one to keep; nothing was changed.",
+                tilde(home, canonical)
+            ),
+            candidates,
+        );
+        return None;
     }
     if exists_no_follow(canonical) && !canonical_in_todo {
         fill_idx(
@@ -632,7 +913,20 @@ fn choose_plan(
     } else {
         Plan::Create
     };
-    Some((plan, winner))
+    // The copies the user did not keep go back to their own paths on restore.
+    let losers = match winner {
+        Some(w) if differ => todo
+            .iter()
+            .copied()
+            .filter(|i| hashes[i] != hashes[&w])
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(Choice {
+        plan,
+        winner,
+        losers,
+    })
 }
 
 /// The Claude Code path must be free, one of our sources, or already resolve
@@ -763,7 +1057,13 @@ fn report(
             };
             for (n, &i) in todo.iter().enumerate() {
                 let own_backup = tilde(home, backups[n].1.as_std_path());
-                let msg = if replaced[n] && winner != Some(i) {
+                let msg = if matches!(ctx.plan, Plan::Replace)
+                    && same_path(&sources[i].path, canonical)
+                {
+                    format!(
+                        "Replaced by the copy you kept. The content it had is backed up at {own_backup}."
+                    )
+                } else if replaced[n] && winner != Some(i) {
                     format!(
                         "Replaced by the copy you kept ({}). This copy is backed up at {own_backup}.",
                         tilde(home, canonical)
@@ -936,6 +1236,7 @@ fn write_pending_record(
     info.canonical_existed = exists_no_follow(canonical);
     info.canonical_touched = touched;
     info.prior = prior;
+    info.prior_marker = ctx.prior_marker.clone();
     let mut dirs: Vec<PathBuf> = Vec::new();
     if touched {
         dirs.extend(
@@ -1248,12 +1549,19 @@ fn finish_managed(
         conn,
         ..
     } = *ctx;
-    let mut original_paths: Vec<String> = info
+    let prior_paths: Vec<String> = info
         .prior
         .as_ref()
         .map(|p| p.original_paths.clone())
         .unwrap_or_default();
+    let replacing = matches!(ctx.plan, Plan::Replace);
+    let canon_key = skey(canonical);
+    let mut original_paths = prior_paths.clone();
     for p in originals {
+        // The managed copy replaced by another copy is no original of its own.
+        if replacing && *p == canon_key {
+            continue;
+        }
         if !original_paths.contains(p) {
             original_paths.push(p.clone());
         }
@@ -1279,18 +1587,67 @@ fn finish_managed(
         .as_ref()
         .map(|p| p.backups.clone())
         .unwrap_or_default();
+    let mut replaced = prior
+        .as_ref()
+        .map(|p| p.replaced.clone())
+        .unwrap_or_default();
+    let mut kept = prior.as_ref().map(|p| p.kept.clone()).unwrap_or_default();
     let mut asides = prior.map(|p| p.asides).unwrap_or_default();
+    // A copy the user did not keep goes back to its own path on restore. A
+    // path whose pre-Scenery original is already recorded keeps that one;
+    // the later copy's backup is kept beside instead.
+    let loser_keys: Vec<String> = ctx
+        .losers
+        .iter()
+        .map(|&i| skey(&ctx.sources[i].path))
+        .collect();
+    for k in &loser_keys {
+        let Some(b) = info.backups.get(k) else {
+            continue;
+        };
+        if prior_paths.contains(k) {
+            kept.push(b.clone());
+        } else {
+            replaced.insert(k.clone(), b.clone());
+        }
+    }
+    if replacing {
+        // The content that was in use is kept, and every earlier original
+        // goes back to what it held before Scenery.
+        if let Some(b) = info.backups.get(&canon_key) {
+            kept.push(b.clone());
+        }
+        for o in &prior_paths {
+            if let Some(b) = backups.get(o) {
+                replaced.entry(o.clone()).or_insert_with(|| b.clone());
+            }
+        }
+        // The kept copy (or one equal to it) at a path whose pre-Scenery
+        // original is recorded: that path gets its original back, so this
+        // copy's backup is named here, never left unnamed.
+        for o in originals {
+            if *o == canon_key || !prior_paths.contains(o) || loser_keys.contains(o) {
+                continue;
+            }
+            if let Some(b) = info.backups.get(o) {
+                kept.push(b.clone());
+            }
+        }
+    }
     for (k, v) in &info.backups {
+        if replacing && *k == canon_key && !prior_paths.contains(k) {
+            continue; // named in `kept`
+        }
         // A path backed up again keeps its older (pre-Scenery) backup named;
         // the newer one equals the shared copy and is never purged unnamed.
         backups.entry(k.clone()).or_insert_with(|| v.clone());
     }
     asides.extend(info.asides.clone());
     let record = |asides: BTreeMap<String, String>| -> Result<String, Fail> {
-        Ok(
-            serde_json::to_string(&managed_record(backups.clone(), asides))
-                .context("encode the managed record")?,
-        )
+        let mut rec = managed_record(backups.clone(), asides);
+        rec.replaced = replaced.clone();
+        rec.kept = kept.clone();
+        Ok(serde_json::to_string(&rec).context("encode the managed record")?)
     };
     local_state::upsert(conn, &managed(Some(record(asides.clone())?)))?;
     crash(ctx, Stage::AfterManaged)?;

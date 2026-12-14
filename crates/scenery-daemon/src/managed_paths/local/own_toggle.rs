@@ -520,13 +520,30 @@ fn refused(ctx: &OpCtx) -> LocalResult {
 /// The message [`may_remove`] answers with when the skill may be removed.
 pub(super) const MAY_REMOVE: &str = "This is your own skill; it may be removed.";
 
+/// The message [`may_remove`] answers with when the skill is an active
+/// catalog install this device may uninstall (see `device_remove.rs`).
+pub(super) const MAY_REMOVE_CATALOG: &str = "This is a catalog skill; it may be removed.";
+
+/// The registry id on the skill marker row of folder `slug`, if any.
+pub(super) fn skill_marker_id(conn: &Connection, slug: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT skill_id FROM managed_path_markers WHERE kind = 'skill' AND slug = ?1 \
+         AND skill_id IS NOT NULL LIMIT 1",
+        [slug],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
 /// May `scenery local remove` take this skill off the Mac under a full
-/// runner? The same ownership rule as turn off: a live skill whose sync view
-/// says `own` (auto-managed, or handed over and `synced`), or an own skill the
-/// user turned off here (its `disabled` row carries the own record). Changes
-/// nothing: `Removed` with [`MAY_REMOVE`] means yes (the caller then runs the
-/// user uninstall, see `own_remove.rs`); anything else is the final answer
-/// (`Refused` for every other skill, `Failed` when the record cannot be read).
+/// runner? A live skill whose sync view says `own` (auto-managed, or handed
+/// over and `synced`), or an own skill the user turned off here (its
+/// `disabled` row carries the own record): yes, `Removed` with [`MAY_REMOVE`]
+/// (the caller then runs the user uninstall, see `own_remove.rs`). An active
+/// catalog install that IT did not block: `Removed` with
+/// [`MAY_REMOVE_CATALOG`] (the per-device uninstall, `device_remove.rs`).
+/// Changes nothing. Anything else is the final answer: `Refused` (blocked,
+/// or not installed through Scenery), `Failed` when the record cannot be read.
 pub(super) fn may_remove(ctx: &OpCtx, _carried: Option<String>) -> LocalResult {
     let unreadable = |e: String| {
         ctx.result(
@@ -538,7 +555,7 @@ pub(super) fn may_remove(ctx: &OpCtx, _carried: Option<String>) -> LocalResult {
         "own" | STATE_SYNCED => {
             match sync_view::for_item(ctx.conn, "skill", &ctx.slug, &ctx.canonical) {
                 Ok(v) if v.own => ctx.result(LocalOutcome::Removed, MAY_REMOVE),
-                Ok(_) => refused(ctx),
+                Ok(v) => may_remove_catalog(ctx, &v),
                 Err(e) => unreadable(ctx.m(e)),
             }
         }
@@ -548,6 +565,28 @@ pub(super) fn may_remove(ctx: &OpCtx, _carried: Option<String>) -> LocalResult {
             Err(e) => unreadable(ctx.m(e)),
         },
         _ => refused(ctx),
+    }
+}
+
+/// A skill that is not the user's own: an active catalog install may be
+/// removed unless IT blocked it.
+fn may_remove_catalog(ctx: &OpCtx, v: &sync_view::SyncView) -> LocalResult {
+    let marker = skill_marker_id(ctx.conn, &ctx.slug);
+    let rid = super::device_remove::catalog_registry_id(
+        ctx.conn,
+        ctx.state,
+        &ctx.slug,
+        v.skill_id.as_deref().or(marker.as_deref()),
+    );
+    let revoked = rid.as_deref().is_some_and(|r| {
+        scenery_core::revocation::is_revoked(ctx.state, "skill", r, None).unwrap_or(false)
+    });
+    if v.state == "blocked" || revoked {
+        return ctx.result(LocalOutcome::Refused, super::device_remove::BLOCKED);
+    }
+    match rid {
+        Some(_) => ctx.result(LocalOutcome::Removed, MAY_REMOVE_CATALOG),
+        None => ctx.result(LocalOutcome::Refused, super::device_remove::NOT_INSTALLED),
     }
 }
 

@@ -916,6 +916,7 @@ async fn device_exchange_first_run(
                 warn!(error = %e, "mcp http: failed to persist device_id");
                 return Err(AuthFailure::Invalid("persist_device_id_failed"));
             }
+            let _ = scenery_core::device_uninstall_outbox::drop_other_pairings(&state.ctx.state);
             let _ = state
                 .ctx
                 .state

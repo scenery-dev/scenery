@@ -193,6 +193,13 @@ pub fn collect_with_sync(
     items.extend(plugins);
     mark_market_sources(&conn, home, state_db.and_then(Path::parent), &mut items);
     fold_market_plugins(&conn, home, state_db.and_then(Path::parent), &mut items);
+    // Teams mode: MCP servers and plugins installed for this device through
+    // Scenery are ordinary items (with their own `sync`), not protected
+    // entries; a plugin's MCP servers are folded into the plugin.
+    if let (true, true, Some(root)) = (with_sync, db_opened, state_db.and_then(Path::parent)) {
+        super::inventory_governed_mcp::fold(&conn, home, root, &mut items);
+        super::inventory_governed_plugin::fold(&conn, home, &mut items);
+    }
     items.sort_by(|a, b| {
         (&a.client, &a.kind, &a.name)
             .cmp(&(&b.client, &b.kind, &b.name))
@@ -466,7 +473,8 @@ fn attach_sync(conn: &Connection, home: &Path, items: &mut [InventoryItem]) -> R
         Some(rest) => home.join(rest),
         None => PathBuf::from(p),
     };
-    for it in items {
+    // An item that came with its own `sync` (a governed MCP server) keeps it.
+    for it in items.iter_mut().filter(|i| i.sync.is_none()) {
         let (slug, path) = match it.kind.as_str() {
             "plugin" => {
                 let key = it.id.splitn(3, ':').nth(2).unwrap_or(&it.name).to_string();

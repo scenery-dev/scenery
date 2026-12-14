@@ -15,9 +15,10 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    disable_own_skill, disable_skill, enable_skill, enable_skill_under_runner, manage_skill,
-    market_plugin_row_ids, plugin_preflight, remove_own_skill, remove_skill,
-    set_market_plugin_enabled, set_plugin_enabled, set_plugin_enabled_under_runner,
+    archive_items, disable_own_skill, disable_skill, enable_skill, enable_skill_under_runner,
+    governed_plugin_slug, manage_skill, market_plugin_row_ids, plugin_preflight,
+    remove_governed_mcp, remove_governed_plugin, remove_skill, remove_skill_under_runner,
+    restore_one, set_market_plugin_enabled, set_plugin_enabled, set_plugin_enabled_under_runner,
     uninstall_market_plugin, LocalOutcome, LocalResult, SkillSource,
 };
 use scenery_daemon::market::MarketOutcome;
@@ -26,6 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const FULL_RUNNER_MSG: &str = "Scenery is already managing this Mac";
+
+/// `remove` of a plugin Scenery did not install, under a full runner.
+const PLUGIN_NOT_GOVERNED: &str =
+    "Scenery did not install this plugin on this Mac, so there is nothing to remove here. Nothing was changed.";
 
 #[derive(Debug, Clone, Args)]
 pub struct LocalArgs {
@@ -45,6 +50,21 @@ pub enum LocalCommand {
     Remove(IdsArgs),
     /// Put everything free mode changed back where it was.
     Restore(JsonArgs),
+    /// List the skills removed from this Mac that can be added back.
+    Archive(JsonArgs),
+    /// Add removed skills back from the Archive (never over anything).
+    RestoreOne(IdsArgs),
+    /// Show how the differing copies of one skill differ (read-only).
+    Compare(CompareArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CompareArgs {
+    /// Inventory id of one copy, as printed by `scenery inventory --json`.
+    pub id: String,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -170,7 +190,7 @@ struct Report<'a> {
     data_kept: Option<Option<&'a str>>,
 }
 
-fn presence_name(p: RunnerPresence) -> &'static str {
+pub(crate) fn presence_name(p: RunnerPresence) -> &'static str {
     match p {
         RunnerPresence::None => "none",
         RunnerPresence::FreeMode => "free_mode",
@@ -219,10 +239,12 @@ fn exit_code(results: &[LocalResult], refused: bool) -> i32 {
     // refused item never hides them.
     if results.iter().any(|r| r.result == LocalOutcome::Failed) {
         1
-    } else if results
-        .iter()
-        .any(|r| matches!(r.result, LocalOutcome::Changed | LocalOutcome::Conflict))
-    {
+    } else if results.iter().any(|r| {
+        matches!(
+            r.result,
+            LocalOutcome::Changed | LocalOutcome::Conflict | LocalOutcome::NameTaken
+        )
+    }) {
         3
     } else if refused {
         2
@@ -278,6 +300,12 @@ pub(crate) fn run_to_kick(
     env: &LocalEnv,
     out: &mut dyn std::io::Write,
 ) -> Result<(i32, bool)> {
+    if let LocalCommand::Compare(a) = &args.command {
+        return Ok((
+            crate::local_compare::run_in(env, &a.id, a.json, out)?,
+            false,
+        ));
+    }
     if env.euid == 0 {
         eprintln!(
             "scenery local: refusing to run as root. Run it as the user whose \
@@ -297,6 +325,9 @@ pub(crate) fn run_to_kick(
         LocalCommand::Enable(a) => (toggle(&a.ids, true, env), a.json),
         LocalCommand::Remove(a) => (remove(&a.ids, env), a.json),
         LocalCommand::Restore(a) => (restore(env), a.json),
+        LocalCommand::Archive(a) => return Ok((archive(env, a.json, out)?, false)),
+        LocalCommand::RestoreOne(a) => (restore_ids(&a.ids, env), a.json),
+        LocalCommand::Compare(_) => unreachable!("handled above"),
     };
     let kick = done.kick;
     Ok((emit(&done, env.presence, json, out)?, kick))
@@ -570,10 +601,51 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
     let mut state = LazyState::new(&env.root);
     let mut refused_any = false;
     let mut results = Vec::new();
+    let under_runner = env.presence == RunnerPresence::FullRunner;
     for id in ids {
         let r = match id_kind(id) {
+            // Teams Remove of an MCP server installed through Scenery: the
+            // per-device uninstall (see `device_remove.rs`).
+            IdKind::Mcp if under_runner => {
+                let r = if db_exists(env) {
+                    match state.get() {
+                        Ok(s) => {
+                            let mut r = remove_governed_mcp(s, &env.home, id);
+                            r.message = mask_text(env, &r.message);
+                            r
+                        }
+                        Err(e) => state_failed(id, &e),
+                    }
+                } else {
+                    refused(id)
+                };
+                if r.result == LocalOutcome::Refused {
+                    refused_any = true;
+                }
+                r
+            }
             IdKind::Mcp => paid_only(id),
             IdKind::Unknown => not_found(id),
+            // Teams Remove of a catalog plugin installed through Scenery: the
+            // per-device uninstall (see `device_remove_plugin.rs`). Anything
+            // else (a plugin Scenery did not install) is refused.
+            IdKind::Plugin if under_runner => {
+                let r = match (governed_plugin_slug(id), db_exists(env)) {
+                    (Some(_), true) => match state.get() {
+                        Ok(s) => {
+                            let mut r = remove_governed_plugin(s, &env.home, id);
+                            r.message = mask_text(env, &r.message);
+                            r
+                        }
+                        Err(e) => state_failed(id, &e),
+                    },
+                    _ => LocalResult::new(id, LocalOutcome::Refused, PLUGIN_NOT_GOVERNED),
+                };
+                if r.result == LocalOutcome::Refused {
+                    refused_any = true;
+                }
+                r
+            }
             IdKind::Plugin if market_plugin_row(id, env).is_some() => {
                 let row = market_plugin_row(id, env).unwrap_or_default();
                 remove_market_plugin(id, &row, env, &mut state, &mut refused_any)
@@ -599,7 +671,7 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 // through the user uninstall (anything else answers
                 // `refused`, nothing changed).
                 Ok(s) if env.presence == RunnerPresence::FullRunner => {
-                    let mut r = remove_own_skill(s, &env.home, id);
+                    let mut r = remove_skill_under_runner(s, &env.home, id);
                     if r.result == LocalOutcome::Refused {
                         refused_any = true;
                     }
@@ -614,11 +686,102 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
     }
     let mut d = Done::new("remove", results);
     d.refused = refused_any;
-    d.kick = env.presence == RunnerPresence::FullRunner
-        && ids
-            .iter()
-            .zip(&d.results)
-            .any(|(id, r)| id_kind(id) == IdKind::Skill && r.result == LocalOutcome::Removed);
+    d.kick = under_runner
+        && ids.iter().zip(&d.results).any(|(id, r)| {
+            matches!(id_kind(id), IdKind::Skill | IdKind::Mcp | IdKind::Plugin)
+                && r.result == LocalOutcome::Removed
+        });
+    d
+}
+
+// ── archive / restore-one ─────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct ArchiveReport<'a> {
+    schema: u32,
+    command: &'a str,
+    presence: &'a str,
+    items: &'a [scenery_daemon::managed_paths::local::ArchiveItem],
+}
+
+/// `archive`: read-only. Opens `state.db` the way `status` does (no journal,
+/// `-wal` or `-shm` file is created); with no `state.db` the Archive is
+/// empty. Exit 0, or 1 when `state.db` cannot be read (words on stderr).
+fn archive(env: &LocalEnv, json: bool, out: &mut dyn std::io::Write) -> Result<i32> {
+    let root = env.root.as_std_path();
+    let db = root.join("state.db");
+    let items = if db.exists() {
+        let read = scenery_core::state::open_read_only_no_new_files(&db)
+            .map_err(anyhow::Error::from)
+            .and_then(|conn| archive_items(&conn, root, &env.home));
+        match read {
+            Ok(items) => items,
+            Err(e) => {
+                eprintln!(
+                    "scenery local: could not read Scenery's state: {}",
+                    mask_text(env, &format!("{e:#}"))
+                );
+                return Ok(1);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if json {
+        let r = ArchiveReport {
+            schema: 1,
+            command: "archive",
+            presence: presence_name(env.presence),
+            items: &items,
+        };
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else if items.is_empty() {
+        writeln!(out, "Nothing has been removed from this Mac.")?;
+    } else {
+        for i in &items {
+            writeln!(
+                out,
+                "{}  {}  removed {}  backup {}",
+                i.id,
+                i.name,
+                i.removed_at.as_deref().unwrap_or("at an unknown time"),
+                i.backup
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+/// `restore-one`: add archived skills back, one result per id.
+fn restore_ids(ids: &[String], env: &LocalEnv) -> Done {
+    let mut state = LazyState::new(&env.root);
+    let mut refused_any = false;
+    let mut results = Vec::new();
+    let under_runner = env.presence == RunnerPresence::FullRunner;
+    for id in ids {
+        let archived = id.starts_with("skill:shared:") || id.starts_with("removed:");
+        let r = if !archived || !db_exists(env) {
+            LocalResult::new(
+                id,
+                LocalOutcome::NotFound,
+                "This is not in the Archive; nothing was changed.",
+            )
+        } else {
+            match state.get() {
+                Ok(s) => {
+                    let mut r = restore_one(s, &env.home, id, under_runner);
+                    r.message = mask_text(env, &r.message);
+                    r
+                }
+                Err(e) => state_failed(id, &e),
+            }
+        };
+        refused_any |= r.result == LocalOutcome::Refused;
+        results.push(r);
+    }
+    let mut d = Done::new("restore_one", results);
+    d.refused = refused_any;
+    d.kick = under_runner && d.results.iter().any(|r| r.result == LocalOutcome::Restored);
     d
 }
 
@@ -777,7 +940,20 @@ fn plan_manage(requested: &[(String, Option<&InvItem>)], home: &Path) -> ManageP
         results: Vec::new(),
         groups: BTreeMap::new(),
     };
+    // A managed copy asked for together with an unmanaged copy of its name
+    // takes part in that choice (keep it, or replace it with the other).
+    let choosing: BTreeSet<&str> = requested
+        .iter()
+        .filter_map(|(_, i)| i.filter(|i| manageable_skill(i)).map(|i| i.name.as_str()))
+        .collect();
     for (slot, (id, item)) in requested.iter().enumerate() {
+        let counterpart = item.is_some_and(|i| {
+            i.kind == "skill"
+                && i.state == "managed"
+                && !i.protected
+                && !i.paid_only
+                && choosing.contains(i.name.as_str())
+        });
         let early = match item {
             None => Some(not_found(id)),
             Some(i) if i.kind == "mcp" || i.paid_only || id_kind(id) == IdKind::Mcp => {
@@ -793,7 +969,7 @@ fn plan_manage(requested: &[(String, Option<&InvItem>)], home: &Path) -> ManageP
                 LocalOutcome::Unsupported,
                 "Only skills can be managed in free mode; nothing was changed.",
             )),
-            Some(i) if i.state != "unmanaged" => Some(LocalResult::new(
+            Some(i) if i.state != "unmanaged" && !counterpart => Some(LocalResult::new(
                 id,
                 LocalOutcome::Refused,
                 format!("Already {}; nothing was changed.", i.state),
@@ -840,10 +1016,13 @@ fn manage(args: &ManageArgs, env: &LocalEnv) -> std::result::Result<Done, Usage>
                 expected_hash: s.expected_hash.clone(),
             })
             .collect();
+        // The managed copy of the name (`skill:shared:<name>`) may be kept
+        // even when it was not asked for: the runner finds it itself.
+        let managed_id = format!("skill:shared:{slug}");
         let keep = args
             .keep
             .iter()
-            .find(|k| sources.iter().any(|s| &s.id == *k))
+            .find(|k| sources.iter().any(|s| &s.id == *k) || **k == managed_id)
             .map(String::as_str);
         let results = match state.get() {
             Ok(s) => manage_skill(s, &env.home, slug, &sources, keep),

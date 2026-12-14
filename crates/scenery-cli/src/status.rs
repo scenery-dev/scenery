@@ -427,9 +427,11 @@ fn is_plugin_member(prev_value: &str) -> bool {
 }
 
 /// Every MCP server Scenery manages or brokers on this Mac, each once (by
-/// name, case-insensitive): servers it took over from a client config (MCP
+/// its key, case-insensitive): servers it took over from a client config (MCP
 /// markers) and servers installed or brokered from the catalog
-/// (`mcp_installations`).
+/// (`mcp_installations`, keyed by the aggregator key the inventory's
+/// `mcp:shared:<key>` item and the pusher's marker row use, so a server with
+/// both counts once).
 fn managed_mcp(db: &Db) -> u64 {
     let mut names: BTreeSet<String> = db
         .strings("SELECT slug FROM managed_path_markers WHERE kind = 'mcp'")
@@ -439,7 +441,7 @@ fn managed_mcp(db: &Db) -> u64 {
     names.extend(
         db.strings("SELECT mcp_server_name FROM mcp_installations")
             .into_iter()
-            .map(|n| n.to_lowercase()),
+            .map(|n| scenery_daemon::mcp_server_slug(&n)),
     );
     names.len() as u64
 }

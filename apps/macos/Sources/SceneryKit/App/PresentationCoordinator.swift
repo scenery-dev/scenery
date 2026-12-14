@@ -2,7 +2,6 @@ import Foundation
 
 /// Every sheet the window can show (confirmations are sheets too), with what it shows.
 public enum Presentation: Equatable {
-    case enableFailing([RowPresentation])
     case upgrade(UpgradeReason)
     case leadForm(LeadFlow)
     case leadOutcome(LeadOutcome)
@@ -19,7 +18,7 @@ public enum Presentation: Equatable {
     case restartRunnerConfirm, signOutConfirm
 
     public enum Kind: Equatable {
-        case enableFailing, upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
+        case upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
         case restartRunnerConfirm, signOutConfirm
@@ -27,7 +26,6 @@ public enum Presentation: Equatable {
 
     public var kind: Kind {
         switch self {
-        case .enableFailing: return .enableFailing
         case .upgrade: return .upgrade
         case .leadForm: return .leadForm
         case .leadOutcome: return .leadOutcome
@@ -47,10 +45,15 @@ public enum Presentation: Equatable {
     }
 }
 
+/// The window a sheet shows in: the main window, or the Settings window for what was asked for there.
+public enum PresentationWindow: Equatable { case main, settings }
+
 /// One presentation on screen; the id tells one showing from the next.
 public struct PresentedItem: Identifiable, Equatable {
     public let id: Int
     public var presentation: Presentation
+    /// Decided when it is shown.
+    public var window: PresentationWindow = .main
 }
 
 /// The one place that decides which sheet is up. SwiftUI drops a
@@ -78,6 +81,8 @@ public final class PresentationCoordinator {
     /// Called whenever the current presentation ends by any path (the model
     /// closed it, the system dismissed it, or it was never shown and timed out).
     var onEnded: ((Presentation) -> Void)?
+    /// Which window shows a presentation, asked when it is shown (the main window when unset).
+    var windowFor: ((Presentation) -> PresentationWindow)?
 
     private let isWindowVisible: @MainActor () -> Bool
     private let showTimeout: TimeInterval
@@ -190,7 +195,7 @@ public final class PresentationCoordinator {
     }
 
     private func show(_ p: Presentation) {
-        let item = PresentedItem(id: nextID, presentation: p)
+        let item = PresentedItem(id: nextID, presentation: p, window: windowFor?(p) ?? .main)
         nextID += 1
         shownID = nil
         current = item

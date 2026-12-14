@@ -135,6 +135,11 @@ extension Fixtures {
         try RunnerJSON.decoder().decode(SyncAttentionReport.self, from: data(file))
     }
 
+    /// `scenery local archive --json` (`local-archive*.json`).
+    static func archive(_ file: String) throws -> LocalArchiveReport {
+        try RunnerJSON.decoder().decode(LocalArchiveReport.self, from: data(file))
+    }
+
     static func syncNow(_ file: String) throws -> SyncNowResult {
         try RunnerJSON.decoder().decode(SyncNowResult.self, from: data(file))
     }

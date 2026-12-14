@@ -88,6 +88,39 @@ pub(super) struct PendingInfo {
     /// Set on a skill installed from a linked repo (pending and managed rows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) market: Option<MarketProvenance>,
+    /// Original path -> the backup restore puts back there instead of the
+    /// shared copy: the path held a copy that differed from the one the user
+    /// kept, so its own content is what it held before Scenery (managed
+    /// rows). Every value is also in `backups`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) replaced: BTreeMap<String, String>,
+    /// Backups of content a choice replaced that has no original path of its
+    /// own to go back to (the shared copy replaced by another copy, or a
+    /// later copy at a path whose pre-Scenery original is already recorded).
+    /// Restore keeps each under `~/Scenery-restored` (managed rows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) kept: Vec<String>,
+    /// The marker row of the shared copy before a run that replaces it with
+    /// another copy: an undo writes it back (pending rows only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prior_marker: Option<PriorMarker>,
+}
+
+/// The `managed_path_markers` row of a managed copy, kept while a run
+/// replaces that copy's content so an undo can put the row back as it was.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct PriorMarker {
+    pub(super) source_sha256: String,
+    pub(super) migrated_at: String,
+    pub(super) origin: Option<String>,
+    pub(super) tree_hash: Option<String>,
+    pub(super) hash_version: Option<u32>,
+    #[serde(default)]
+    pub(super) installation_id: Option<String>,
+    #[serde(default)]
+    pub(super) skill_id: Option<String>,
+    #[serde(default)]
+    pub(super) skill_uuid: Option<String>,
 }
 
 /// The `local_items` id of a skill (`skill:shared:<slug>`, the inventory id). Pure.
@@ -200,7 +233,15 @@ pub(super) fn validate_info(
             return Err("an aside path is not <data>/asides/<token>/<name>".into());
         }
     }
-    if let Some(w) = &info.winner_backup {
+    for (orig, backup) in &info.replaced {
+        if !recorded_original_ok(home, slug, Path::new(orig)) {
+            return Err("an original path is not a skill folder Scenery manages".into());
+        }
+        if !inside(&backups_root, Path::new(backup)) {
+            return Err("a backup path is outside the backup folder".into());
+        }
+    }
+    for w in info.winner_backup.iter().chain(&info.kept) {
         if !inside(&backups_root, Path::new(w)) {
             return Err("a backup path is outside the backup folder".into());
         }
@@ -222,6 +263,9 @@ pub(super) fn backups_named_by(row: &LocalItem) -> Option<Vec<String>> {
     if let Some(prev) = row.prev_value.as_deref() {
         named_in(prev, &mut out, 0)?;
     }
+    // A backup a choice put back at its path is named twice; list it once.
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|b| seen.insert(b.clone()));
     Some(out)
 }
 
@@ -241,6 +285,8 @@ fn named_in(prev: &str, out: &mut Vec<String>, depth: usize) -> Option<()> {
     }
     let info: PendingInfo = serde_json::from_str(prev).ok()?;
     out.extend(info.backups.into_values());
+    out.extend(info.replaced.into_values());
+    out.extend(info.kept);
     if let Some(m) = info.market {
         out.extend(m.update_backups);
     }
@@ -252,7 +298,8 @@ fn named_in(prev: &str, out: &mut Vec<String>, depth: usize) -> Option<()> {
 
 /// The record a `managed` row keeps: the backups of every original (so
 /// restore and the purge know exactly which backups are this skill's) and
-/// any aside copies not yet deleted. Pure.
+/// any aside copies not yet deleted. A choice between differing copies adds
+/// `replaced` and `kept` to it. Pure.
 pub(super) fn managed_record(
     backups: BTreeMap<String, String>,
     asides: BTreeMap<String, String>,

@@ -81,8 +81,39 @@ struct ProcessRunnerClientTests {
     @Test func every_local_fixture_exit_code_gives_a_report() async throws {
         for entry in try Fixtures.manifest() where entry.argv.first == "local" {
             let exec = try FakeExecutor(fixture: entry.file)
+            if entry.argv.prefix(2) == ["local", "archive"] {
+                // The list has its own shape (exit 0 only).
+                let list = try await client(exec).archive()
+                #expect(list == (try Fixtures.archive(entry.file)), "\(entry.file)")
+                continue
+            }
+            if entry.argv.prefix(2) == ["local", "compare"] {
+                // The comparison has its own report shape (see CopyDiffTests).
+                let r = try await client(exec).compareLocalCopy(id: entry.argv[2])
+                #expect(r.exitCode == entry.exit, "\(entry.file)")
+                continue
+            }
             let result = try await client(exec).restore()
             #expect(result.exitCode == entry.exit, "\(entry.file)")
+        }
+    }
+
+    @Test func archive_and_restore_one_run_the_local_commands() async throws {
+        let exec = try FakeExecutor(fixture: "local-archive.json")
+        let list = try await client(exec).archive()
+        #expect(list.items.map(\.id) == ["skill:shared:notes"])
+        #expect(exec.calls.last?.arguments == ["local", "archive", "--json"])
+
+        let taken = try FakeExecutor(fixture: "local-restore-one-name-taken.json")
+        let r = try await client(taken).restoreOne(["skill:shared:notes"])
+        #expect(r.exitCode == 3 && r.report.results.map(\.result) == [.nameTaken])
+        #expect(taken.calls.last?.arguments == ["local", "restore-one", "--json", "--", "skill:shared:notes"])
+    }
+
+    @Test func archive_exit_1_is_unreadable_output() async throws {
+        let exec = FakeExecutor(exitCode: 1, stdout: Data(), stderr: "state.db is locked")
+        await expectError(.unreadableOutput(exitCode: 1, stderr: "state.db is locked")) {
+            _ = try await client(exec).archive()
         }
     }
 

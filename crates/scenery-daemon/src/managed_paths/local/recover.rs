@@ -6,13 +6,16 @@
 
 use super::super::conversion::remove_tree;
 use super::super::links::link_is_intact;
-use super::super::marker::{delete_marker_row, marker_provenance, ORIGIN_LOCAL_MANAGED};
+use super::super::marker::{
+    delete_marker_row, insert_db_marker, marker_provenance, set_marker_provenance,
+    ManagedPathMarker, Provenance, ORIGIN_LOCAL_MANAGED,
+};
 use super::compare::{entry_names, fp, has_our_sidecar, is_subset, tree_equal};
 use super::fsops::{drop_aside, drop_backup, move_dir, restore_from_backup, set_aside_dir};
 use super::manage::Ctx;
 use super::paths::{canonical_path, claude_link_path, exists_no_follow, mask, skey, tilde};
 use super::record::{
-    backups_named_by, managed_record, restore_prior_row, validate_info, PendingInfo,
+    backups_named_by, managed_record, restore_prior_row, validate_info, PendingInfo, PriorMarker,
 };
 use super::{is_local_entry, Hooks, LocalOutcome, LocalResult, SIDECAR};
 use rusqlite::Connection;
@@ -242,8 +245,10 @@ pub(super) fn clean_leftover_asides(
         }
     }
     if kept.is_empty() {
-        let record =
-            serde_json::to_string(&managed_record(info.backups.clone(), Default::default())).ok();
+        let mut rec = managed_record(info.backups.clone(), Default::default());
+        rec.replaced = info.replaced.clone();
+        rec.kept = info.kept.clone();
+        let record = serde_json::to_string(&rec).ok();
         let mut cleared = LocalItem {
             prev_value: record,
             ..row.clone()
@@ -559,8 +564,19 @@ fn undo_canonical(
             )),
         }
     }
-    // The ownership row, only if it is the one this run wrote.
     let key = skey(canonical);
+    // A run that replaced a managed copy's content: the copy is back, so its
+    // own ownership row goes back exactly as it was before the run.
+    if let Some(prior) = &info.prior_marker {
+        if let Err(e) = put_prior_marker(conn, slug, &key, prior) {
+            rb.errs.push(format!(
+                "the ownership record: {}",
+                mask(home, &format!("{e:#}"))
+            ));
+        }
+        return;
+    }
+    // The ownership row, only if it is the one this run wrote.
     if marker_provenance(conn, &key).origin.as_deref() == Some(ORIGIN_LOCAL_MANAGED) {
         if let Err(e) = delete_marker_row(conn, &key) {
             rb.errs.push(format!(
@@ -569,6 +585,42 @@ fn undo_canonical(
             ));
         }
     }
+}
+
+/// Write the marker row `prior` back at `key` (replacing whatever row a run
+/// wrote there), in one transaction.
+fn put_prior_marker(
+    conn: &Connection,
+    slug: &str,
+    key: &str,
+    prior: &PriorMarker,
+) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    delete_marker_row(&tx, key)?;
+    insert_db_marker(
+        &tx,
+        &ManagedPathMarker {
+            path: key.to_string(),
+            kind: "skill".into(),
+            slug: slug.to_string(),
+            installation_id: prior.installation_id.clone(),
+            source_sha256: prior.source_sha256.clone(),
+            migrated_at: prior.migrated_at.clone(),
+        },
+    )?;
+    set_marker_provenance(
+        &tx,
+        key,
+        &Provenance {
+            origin: prior.origin.clone(),
+            tree_hash: prior.tree_hash.clone(),
+            hash_version: prior.hash_version,
+            skill_id: prior.skill_id.clone(),
+            skill_uuid: prior.skill_uuid.clone(),
+        },
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// A market install built this tree: it still hashes to what was installed

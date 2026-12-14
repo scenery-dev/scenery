@@ -1,0 +1,12 @@
+{
+  "against": [],
+  "command": "local_compare",
+  "here": null,
+  "id": "skill:shared:pdf-tools",
+  "message": "This copy is not waiting for a choice, so there is nothing to compare.",
+  "name": null,
+  "presence": "free_mode",
+  "result": "refused",
+  "schema": 1,
+  "truncated": false
+}

@@ -37,4 +37,23 @@ public struct Confirmation: Equatable {
         case .escape: return .cancel
         }
     }
+
+    /// The sheet's buttons in Mac order, leading to trailing: Cancel (the cancel role, Escape), then the
+    /// confirming button at the trailing edge. A destructive confirm is drawn destructive and is never the Return
+    /// default (Return then cancels, as Escape does); a routine confirm is the default.
+    public var buttons: [ConfirmationButton] {
+        [ConfirmationButton(label: cancelLabel, choice: .cancel, role: .cancel, isDefault: defaultChoice == .cancel),
+         ConfirmationButton(label: confirmLabel, choice: .confirm, role: isDestructive ? .destructive : .confirm,
+                            isDefault: defaultChoice == .confirm)]
+    }
+}
+
+/// One button of a confirmation sheet.
+public struct ConfirmationButton: Equatable {
+    public enum Role: Equatable { case cancel, confirm, destructive }
+    public let label: String
+    public let choice: ConfirmationChoice
+    public let role: Role
+    /// Return presses it.
+    public let isDefault: Bool
 }

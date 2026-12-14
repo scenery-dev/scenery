@@ -1,36 +1,34 @@
 import SceneryKit
 import SwiftUI
 
+/// The first screen, laid out like a detail page: the title with the one informed action, "Get started", at the
+/// trailing edge (the Return default), then what pressing it does, in plain words.
 struct WelcomeView: View {
-    let isBusy: Bool
-    let progress: String?
+    @ObservedObject var model: AppModel
     let onScan: () -> Void
 
     var body: some View {
-        ScnCardScreen {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(Copy.text(.welcomeTitle))
-                .font(Theme.Font.pageTitle)
-                .kerning(Theme.Metric.pageTitleTracking)
-                .foregroundColor(Theme.text)
-            Text(Copy.text(.welcomeBody))
-                .font(Theme.Font.body)
-                .foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
-                Button(Copy.text(.getStartedButton), action: onScan)
-                    .buttonStyle(ScnButtonStyle(.primary))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(isBusy)
-                if isBusy {
-                    ProgressView().controlSize(.small)
-                    Text(progress ?? Copy.text(.scanning))
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
+        PageScreen(column: PageMetric.formColumn) { width in
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                PageHeader(
+                    title: Copy.text(.welcomeTitle), width: width,
+                    busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil,
+                    actionsWidth: DetailActionsWidth.of([Copy.text(.getStartedButton)])) {
+                    Button(Copy.text(.getStartedButton), action: onScan)
+                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.isBusy)
                 }
+                PageBanners(model: model)
             }
-            .padding(.top, 8)
-        }
+            DetailSection(title: Copy.text(.welcomeWhatHappens)) {
+                Text(Copy.text(.welcomeBody))
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scnCard()
+            }
         }
     }
 }

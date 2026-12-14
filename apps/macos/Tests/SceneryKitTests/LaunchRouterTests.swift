@@ -57,8 +57,7 @@ struct LaunchRouterTests {
     }
 }
 
-/// Rows under a full runner: no skill management, plugins and skill
-/// Turn on still offered (the runner allows them).
+/// Rows under a full runner: no skill management; Turn on (a tool turned off earlier) still offered.
 struct FullRunnerRowTests {
     @Test func skill_management_hidden_plugin_toggle_kept() {
         let unmanaged = RowPresenter.make(makeItem(state: .unmanaged), managementAllowed: false)
@@ -68,7 +67,7 @@ struct FullRunnerRowTests {
         let off = RowPresenter.make(makeItem(state: .disabled), managementAllowed: false)
         #expect(off.actions == [.turnOn])
         let plugin = RowPresenter.make(makeItem(kind: .plugin, name: "p@m", enabled: true), managementAllowed: false)
-        #expect(plugin.actions == [.turnOff])
+        #expect(plugin.actions.isEmpty)  // Claude Code installed it: no Turn off, no Remove
         let pluginOff = RowPresenter.make(
             makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: false)
         #expect(pluginOff.actions == [.turnOn])
@@ -209,7 +208,7 @@ struct HandoverAppModelTests {
         let mcp = "mcp:claude-code:github"
         m.showDetail(mcp)
         #expect(m.detail?.actions.contains(.teamsFeature) == false)
-        #expect(m.detail?.stateText.isEmpty == true)
+        #expect(m.detail?.stateWords.isEmpty == true)
         await m.perform(.teamsFeature, on: [mcp])
         #expect(m.upgradePrompt == nil)
     }
@@ -256,7 +255,7 @@ struct HandoverAppModelTests {
     @Test func teams_attention_line_says_choose_a_copy() {
         #expect(Copy.text(.attentionNeedsChoiceTeams)
             == "Needs your choice (its copies differ, so open it and choose the one to keep):")
-        #expect(Copy.text(.attentionNeedsChoice).contains("pick one to manage"))
+        #expect(Copy.text(.attentionNeedsChoice).contains("pick one to add to Scenery"))
     }
 
     @Test func sync_unavailable_shows_a_notice() async throws {
@@ -287,12 +286,10 @@ struct HandoverAppModelTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let m = try await teamsModel(folder: folder)
-        m.selectSidebar(.settings)
-        #expect(m.settingsShowing)
+        m.selectSidebar(.category(.skills))
         m.showStatus()
         #expect(m.route == .status)
         m.closeStatus()
-        #expect(!m.settingsShowing)
         #expect(m.route == .results)
     }
 
@@ -304,15 +301,19 @@ struct HandoverAppModelTests {
         #expect(notice.text == "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing.")
         #expect(notice.opensSettings)
         m.closeStatus()
+        var opened = 0
+        m.onOpenSettings = { opened += 1 }
         m.openSignInNotice()
-        #expect(m.settingsShowing && m.route == .results)
+        #expect(opened == 1 && m.route == .results)
         for state in [SignInState.unreadable, .missing] {
             #expect(SignInNotice.make(state)?.text == Copy.text(.signInNoticeUnreadable))
             #expect(SignInNotice.make(state)?.opensSettings == true)
         }
-        // Already on Settings: the text stays, the button goes.
+        // The Settings window open: the text stays, the button goes.
+        #expect(m.signInNoticeButtonVisible)
+        m.settingsWindowChanged(open: true, key: true)
         #expect(m.signInNoticeButtonVisible == false)
-        m.selectSidebar(.category(.all))
+        m.settingsWindowChanged(open: false, key: false)
         #expect(m.signInNoticeButtonVisible)
     }
 
@@ -392,7 +393,7 @@ struct HandoverAppModelTests {
         let held = ResultsSections.copies(of: "skill:shared:notes", in: inv)
         let d = try #require(DetailPresenter.make(copies: held, managementAllowed: false, teamsMode: true,
                                                   syncUnavailable: true))
-        #expect(d.holdLines.isEmpty && d.stateText.isEmpty && !d.stateRowVisible)
+        #expect(d.holdLines.isEmpty && !d.stateRowVisible)
         let folder = tempFolder()
         defer { cleanUp(folder) }
         _ = try ScanStore(folder: folder).save(InventorySnapshot(inventory: inv, raw: data))
@@ -455,7 +456,7 @@ struct HandoverAppModelTests {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         try saveScan(folder)
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:claude-code:fetcher": "h"]))
+        try AppStateStore(folder: folder).save(AppState())
         let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
         let runner = try FakeRunnerClient()
         let m = model(runner, h, folder)

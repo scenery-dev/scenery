@@ -73,9 +73,6 @@ public enum Theme {
         public static let orangeText = ThemeToken(light: ThemeShade(0xB45309), dark: ThemeShade(0xF5A623))
         public static let orangeDim = ThemeToken(
             light: ThemeShade(0xD97706, alpha: 0.10), dark: ThemeShade(0xF5A623, alpha: 0.12))
-        /// A neutral (gray) pill's fill: visible without a border in both appearances.
-        public static let neutralDim = ThemeToken(
-            light: ThemeShade(0x475569, alpha: 0.10), dark: ThemeShade(0xFFFFFF, alpha: 0.10))
         public static let text = ThemeToken(light: ThemeShade(0x0F172A), dark: ThemeShade(0xFAFAFA))
         public static let textMuted = ThemeToken(light: ThemeShade(0x475569), dark: ThemeShade(0xAAAAAA))
         public static let textFaint = ThemeToken(light: ThemeShade(0x94A3B8), dark: ThemeShade(0x777777))
@@ -105,7 +102,6 @@ public enum Theme {
     public static let orange = Tokens.orange.color
     public static let orangeText = Tokens.orangeText.color
     public static let orangeDim = Tokens.orangeDim.color
-    public static let neutralDim = Tokens.neutralDim.color
 
     // Text
     public static let text = Tokens.text.color
@@ -143,12 +139,6 @@ public enum Theme {
 
     /// SF Symbols that carry a status's meaning in its pill (all on macOS 11+).
     public enum Symbol {
-        /// Teams: managed and available on the portal.
-        public static let portal = "cloud.fill"
-        /// Teams: only available on this Mac.
-        public static let local = "laptopcomputer"
-        /// Teams: a copy that is off (by the user or held by Scenery).
-        public static let disabled = "pause.circle.fill"
         public static let critical = "xmark.octagon.fill"
         public static let warning = "exclamationmark.triangle.fill"
         public static let installed = "checkmark"
@@ -166,6 +156,8 @@ public enum Theme {
         public static let pillRadius: CGFloat = 12
         public static let pillHorizontal: CGFloat = 10
         public static let pillSymbolSpacing: CGFloat = 4
+        /// The leading dot of a pill that has no symbol.
+        public static let pillDot: CGFloat = 6
 
         // Borders
         /// Cards, tables, inputs and sheets.
@@ -196,68 +188,121 @@ public enum Theme {
     }
 }
 
-/// The colour family of a chip or notice.
-public enum ChipTone: Equatable, CaseIterable {
-    case green, orange, red, blue, gray
+/// One chip tone's colours: a soft pastel fill and a deeper shade of the same hue for the leading mark
+/// (and the border under Increase Contrast). Chip text is not tone-coloured: it is `Theme.text`.
+public struct ChipShade: Equatable {
+    public let fill: ThemeToken
+    public let mark: ThemeToken
 
-    public var foreground: Color {
-        switch self {
-        case .green: return Theme.green
-        case .orange: return Theme.orangeText
-        case .red: return Theme.red
-        case .blue: return Theme.accent
-        case .gray: return Theme.textMuted
-        }
+    public init(fill: ThemeToken, mark: ThemeToken) {
+        self.fill = fill
+        self.mark = mark
     }
+}
 
-    /// The pill's border under Increase Contrast: the tone's own colour (orange keeps its lighter border).
-    public var stroke: Color { self == .orange ? Theme.orange : foreground }
-
-    public var fill: Color {
-        switch self {
-        case .green: return Theme.greenDim
-        case .orange: return Theme.orangeDim
-        case .red: return Theme.redDim
-        case .blue: return Theme.accentDim
-        case .gray: return Theme.borderSubtle
-        }
+extension Theme {
+    /// The chip palette, light and dark. One hue per state; text on the fill is at least 4.5:1 and the
+    /// mark at least 3:1 in both appearances (checked by `ThemeTests`).
+    public enum ChipTokens {
+        /// Sky: installed from a catalog.
+        public static let installed = ChipShade(fill: ThemeToken(light: ThemeShade(0xD9E6F4), dark: ThemeShade(0x273749)),
+            mark: ThemeToken(light: ThemeShade(0x215DA1), dark: ThemeShade(0x85B4EA)))
+        /// Orchid: an update is available.
+        public static let update = ChipShade(fill: ThemeToken(light: ThemeShade(0xF2DCE5), dark: ThemeShade(0x462A36)),
+            mark: ThemeToken(light: ThemeShade(0x972B58), dark: ThemeShade(0xE38CB0)))
+        /// Slate: a neutral label or an informational notice.
+        public static let info = ChipShade(fill: ThemeToken(light: ThemeShade(0xE1E6EC), dark: ThemeShade(0x31373F)),
+            mark: ThemeToken(light: ThemeShade(0x425D80), dark: ThemeShade(0x9DB4D2)))
+        /// Clay: cannot be installed here.
+        public static let unavailable = ChipShade(fill: ThemeToken(light: ThemeShade(0xEEE4E0), dark: ThemeShade(0x41352F)),
+            mark: ThemeToken(light: ThemeShade(0x86523C), dark: ThemeShade(0xD6AB99)))
+        /// Rose: the most urgent.
+        public static let critical = ChipShade(fill: ThemeToken(light: ThemeShade(0xF6D8DC), dark: ThemeShade(0x4B252A)),
+            mark: ThemeToken(light: ThemeShade(0xA71B2E), dark: ThemeShade(0xEF818F)))
+        /// Amber: needs a look.
+        public static let warning = ChipShade(fill: ThemeToken(light: ThemeShade(0xF8EBD5), dark: ThemeShade(0x4E3E22)),
+            mark: ThemeToken(light: ThemeShade(0xB07611), dark: ThemeShade(0xF6C879)))
     }
+}
 
-    /// A status pill's fill (it has no border): gray gets a fill strong enough to read alone.
-    public var pillFill: Color { self == .gray ? Theme.neutralDim : fill }
+extension Theme {
+    /// The list marks' colours, light and dark: muted, each at least 3:1 against the card (checked by `ThemeTests`).
+    /// The shape carries the meaning too, so colour is never the only signal.
+    public enum MarkTokens {
+        /// Online and the filled half of Syncing.
+        public static let online = ThemeToken(light: ThemeShade(0x2E8B5F), dark: ThemeShade(0x58C794))
+        /// Local only: a quiet grey ring.
+        public static let local = ThemeToken(light: ThemeShade(0x7A828E), dark: ThemeShade(0x7D8591))
+        public static let warning = ThemeToken(light: ThemeShade(0xB07611), dark: ThemeShade(0xE8B04A))
+        public static let critical = ThemeToken(light: ThemeShade(0xC23A43), dark: ThemeShade(0xEE7179))
+        /// The Teams lock.
+        public static let teamsFeature = ThemeToken(light: ThemeShade(0x6B7380), dark: ThemeShade(0x99A1AD))
 
-    /// Critical is red, a warning orange. "No findings" and "not checked" are
-    /// gray, never green: the app does not claim a tool is fine.
-    public init(for tone: CheckTone) {
-        switch tone {
-        case .critical: self = .red
-        case .warning: self = .orange
-        case .neutral, .muted: self = .gray
-        }
-    }
-
-    /// A failing check is red (critical) or orange (warning); no findings and "not
-    /// checked" are gray. Never green.
-    public init(for verdict: CheckVerdict) {
-        switch verdict {
-        case .fail(.critical): self = .red
-        case .fail(.warning): self = .orange
-        case .none, .notChecked: self = .gray
-        }
-    }
-
-    public init(for state: RowChipState) {
-        switch state {
-        case .managed, .teamsFeature: self = .blue
-        case .off: self = .gray
-        case .conflict: self = .orange
+        /// The colour token of one mark; nil for no mark.
+        public static func token(_ mark: RowMark) -> ThemeToken? {
+            switch mark {
+            case .online, .syncing: return online
+            case .local: return local
+            case .warning: return warning
+            case .critical: return critical
+            case .teamsFeature: return teamsFeature
+            case .none: return nil
+            }
         }
     }
 }
 
-/// The row states that get a chip of their own.
-public enum RowChipState: Equatable, CaseIterable {
-    case managed, off, conflict, teamsFeature
+/// What a chip (or notice) is for: one tone per distinct state, named for what it means. Each has its
+/// own hue, so no two states look the same; the label always stays, colour never carries state alone.
+public enum ChipTone: Equatable, CaseIterable {
+    /// Catalog: installed.
+    case installed
+    /// Catalog: an update is available.
+    case update
+    /// Neutral label (kind, "Skill") and informational notices.
+    case info
+    /// Catalog: cannot be installed here (not supported, name in use, contents only).
+    case unavailable
+    /// Check: critical, and error notices.
+    case critical
+    /// Check: warning, and caution notices.
+    case warning
+
+    public var shade: ChipShade {
+        switch self {
+        case .installed: return Theme.ChipTokens.installed
+        case .update: return Theme.ChipTokens.update
+        case .info: return Theme.ChipTokens.info
+        case .unavailable: return Theme.ChipTokens.unavailable
+        case .critical: return Theme.ChipTokens.critical
+        case .warning: return Theme.ChipTokens.warning
+        }
+    }
+
+    /// The soft pastel fill.
+    public var fill: Color { shade.fill.color }
+
+    /// The deeper shade of the hue: the leading mark, an icon, and the border under Increase Contrast.
+    public var mark: Color { shade.mark.color }
+
+    /// Critical is the warm rose, a warning amber. "No findings" and "not checked" are
+    /// neutral, never a colour that claims the tool is fine.
+    public init(for tone: CheckTone) {
+        switch tone {
+        case .critical: self = .critical
+        case .warning: self = .warning
+        case .neutral, .muted: self = .info
+        }
+    }
+
+    /// A failing check is critical or a warning; no findings and "not checked" are neutral.
+    public init(for verdict: CheckVerdict) {
+        switch verdict {
+        case .fail(.critical): self = .critical
+        case .fail(.warning): self = .warning
+        case .none, .notChecked: self = .info
+        }
+    }
 }
 
 extension Color {

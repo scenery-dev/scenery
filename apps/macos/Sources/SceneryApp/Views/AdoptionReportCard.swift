@@ -13,7 +13,7 @@ struct AdoptionReportCard: View {
                         .font(Theme.Font.small)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(Copy.text(.openSettings)) { model.selectSidebar(.settings) }
+                    Button(Copy.text(.openSettings)) { model.openSettings() }
                         .buttonStyle(.link)
                         .font(Theme.Font.small)
                     Spacer(minLength: 12)
@@ -21,11 +21,13 @@ struct AdoptionReportCard: View {
                         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 }
                 if let attention = model.adoptionAttention {
-                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool, teamsMode: model.isTeamsMode)
+                    SetupAttentionLines(attention: attention, onOpen: model.reviewTool,
+                                        onActionNeeded: { model.selectSidebar(.category(.needsYou)) },
+                                        teamsMode: model.isTeamsMode)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .blue)
+            .scnNotice(tone: .info)
         }
     }
 }

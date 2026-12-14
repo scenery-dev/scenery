@@ -56,21 +56,56 @@ struct ThemeTests {
         #expect(Theme.Metric.pagePadding == 32 && Theme.Metric.headerBottom == 24)
     }
 
-    @Test func check_tones_map_to_chip_tones_and_never_to_green() {
-        #expect(ChipTone(for: CheckTone.critical) == .red)
-        #expect(ChipTone(for: CheckTone.warning) == .orange)
-        #expect(ChipTone(for: CheckTone.neutral) == .gray)
-        #expect(ChipTone(for: CheckTone.muted) == .gray)
-        for tone in [CheckTone.neutral, .warning, .critical, .muted] {
-            #expect(ChipTone(for: tone) != .green)
+    @Test func check_tones_map_to_chip_tones() {
+        #expect(ChipTone(for: CheckTone.critical) == .critical)
+        #expect(ChipTone(for: CheckTone.warning) == .warning)
+        #expect(ChipTone(for: CheckTone.neutral) == .info)
+        #expect(ChipTone(for: CheckTone.muted) == .info)
+        #expect(ChipTone(for: CheckVerdict.fail(.critical)) == .critical)
+        #expect(ChipTone(for: CheckVerdict.fail(.warning)) == .warning)
+        #expect(ChipTone(for: CheckVerdict.none) == .info && ChipTone(for: CheckVerdict.notChecked) == .info)
+    }
+
+    /// Every chip tone the app still shows, each with its own colours.
+    @Test func every_chip_tone_is_its_own() {
+        let states: [(String, ChipTone)] = [
+            ("installed", .installed), ("update", .update), ("kind", .info), ("unavailable", .unavailable),
+            ("critical", ChipTone(for: CheckTone.critical)), ("warning", ChipTone(for: CheckTone.warning)),
+        ]
+        #expect(Set(states.map { "\($0.1)" }).count == states.count)
+        #expect(Set(states.map { "\($0.1)" }).count == ChipTone.allCases.count)
+    }
+
+    @Test func no_two_tones_share_a_fill_or_a_mark() {
+        for dark in [false, true] {
+            let fills = ChipTone.allCases.map { $0.shade.fill.shade(dark: dark).hex }
+            let marks = ChipTone.allCases.map { $0.shade.mark.shade(dark: dark).hex }
+            #expect(Set(fills).count == fills.count)
+            #expect(Set(marks).count == marks.count)
         }
     }
 
-    @Test func row_states_map_to_chip_tones_and_never_to_green() {
-        #expect(ChipTone(for: RowChipState.managed) == .blue)
-        #expect(ChipTone(for: RowChipState.off) == .gray)
-        #expect(ChipTone(for: RowChipState.conflict) == .orange)
-        #expect(ChipTone(for: RowChipState.teamsFeature) == .blue)
-        for state in RowChipState.allCases { #expect(ChipTone(for: state) != .green) }
+    @Test func chip_text_and_marks_are_readable_in_both_appearances() {
+        func lum(_ hex: UInt32) -> Double {
+            func c(_ v: UInt32) -> Double {
+                let x = Double(v & 0xFF) / 255
+                return x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * c(hex >> 16) + 0.7152 * c(hex >> 8) + 0.0722 * c(hex)
+        }
+        func ratio(_ a: UInt32, _ b: UInt32) -> Double {
+            let (hi, lo) = (max(lum(a), lum(b)), min(lum(a), lum(b)))
+            return (hi + 0.05) / (lo + 0.05)
+        }
+        for dark in [false, true] {
+            let text = Theme.Tokens.text.shade(dark: dark).hex
+            for tone in ChipTone.allCases {
+                let fill = tone.shade.fill.shade(dark: dark)
+                let mark = tone.shade.mark.shade(dark: dark)
+                #expect(fill.alpha == 1 && mark.alpha == 1)
+                #expect(ratio(text, fill.hex) >= 4.5, "\(tone) text \(dark)")
+                #expect(ratio(mark.hex, fill.hex) >= 3, "\(tone) mark \(dark)")
+            }
+        }
     }
 }

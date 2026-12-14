@@ -39,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
     private var launchedAsLoginItem = false
     private var windowClosing: NSObjectProtocol?
+    /// The Settings window: made on the first Settings… and reused after.
+    private var settings: SingleWindowSlot<SettingsWindow>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The launch Apple event is delivered after `applicationWillFinishLaunching`: read it here, first,
@@ -72,17 +74,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             machineName: { Host.current().localizedName }, handover: handover,
             bundleURL: bundleURL, home: home, enableRecords: EnableRecordStore(folder: folder),
             fallbackStatus: plistStatus,
-            presentations: PresentationCoordinator(isWindowVisible: { [weak window] in
-                // A sheet that never appeared is cleared only while the window could show it.
-                guard let window else { return false }
-                return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
-                    && !NSApp.isHidden && window.canBecomeKey
+            presentations: PresentationCoordinator(isWindowVisible: { [weak self, weak window] in
+                // A sheet that never appeared is cleared only while its window could show it.
+                let target = self?.model?.presentations.current?.window == .settings
+                    ? self?.settings?.window?.window : window
+                guard let target else { return false }
+                return target.isVisible && !target.isMiniaturized && target.occlusionState.contains(.visible)
+                    && !NSApp.isHidden && target.canBecomeKey
             }),
             market: market, marketStore: MarketStore(folder: folder),
             urlOpener: { ExternalLinks.openURL($0) },
             revealCopy: { ExternalLinks.revealInFinder($0) },
             loginItem: loginItem)
         self.model = model
+        settings = SingleWindowSlot(make: { SettingsWindow(model: model) },
+                                    show: { window, first in window.show(firstTime: first) })
+        model.onOpenSettings = { [weak self] in self?.settings?.open() }
+        model.onShowMainWindow = { [weak self] in self?.showWindow() }
         shell.install(model: model)
         window.center()
         self.shell = shell
@@ -197,6 +205,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Task { @MainActor in await model.refreshRepository(id) }
     }
 
+    @objc func removeRepository() {
+        guard let model, model.canRefreshRepository, let id = model.currentSource?.id else { return }
+        model.requestRemoveRepository(id)
+    }
+
+    @objc func openShare() {
+        guard let model, model.toolbarActions.contains(.shareWithTeam) else { return }
+        model.openPortal(.shareSkills)
+    }
+
+    @objc func openRequestMcp() {
+        guard let model, model.toolbarActions.contains(.requestMcp) else { return }
+        model.openPortal(.requestMcp)
+    }
+
     @objc func goBack() {
         guard let model, model.canGoBackFromMenu else { return }
         model.closeDetail()
@@ -204,9 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func toggleSidebar() { shell?.toggleSidebar() }
 
+    /// Settings… (Cmd-,): the Settings window, made once and brought to the front after.
     @objc func openSettings() {
-        guard let model, model.canOpenSettings else { return }
-        model.selectSidebar(.settings)
+        model?.openSettings()
     }
 
     @objc func showStatus() {
@@ -225,8 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return model?.canScanAgain ?? false
         case #selector(addRepository):
             return model?.canAddRepository ?? false
-        case #selector(refreshRepository):
+        case #selector(refreshRepository), #selector(removeRepository):
             return model?.canRefreshRepository ?? false
+        case #selector(openShare):
+            return model?.toolbarActions.contains(.shareWithTeam) ?? false
+        case #selector(openRequestMcp):
+            return model?.toolbarActions.contains(.requestMcp) ?? false
         case #selector(goBack):
             return model?.canGoBackFromMenu ?? false
         case #selector(openSettings):

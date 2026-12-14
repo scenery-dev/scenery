@@ -201,7 +201,9 @@ fn status_counts_catalog_items_once() {
     .unwrap();
     marker(&c, "/h/.claude.json#fs", "mcp", None);
     marker(&c, "/h/.claude.json#github", "mcp", None);
-    for (id, name) in [("1", "GitHub"), ("2", "slack")] {
+    // The pusher's entry for a catalog server is keyed by its aggregator key.
+    marker(&c, "/h/.claude.json#code-search", "mcp", None);
+    for (id, name) in [("1", "GitHub"), ("2", "slack"), ("3", "Code Search")] {
         c.execute(
             "INSERT INTO mcp_installations (mcp_server_id, installation_id, mcp_server_name, \
              package_source, auth_type) VALUES (?1, ?1, ?2, 'npm', 'none')",
@@ -216,9 +218,9 @@ fn status_counts_catalog_items_once() {
         Managed {
             skills: 3,
             plugins: 0,
-            mcp: 3
+            mcp: 4
         },
-        "report, notes, lint; fs, github, slack"
+        "report, notes, lint; fs, github, slack, code-search (once)"
     );
 }
 

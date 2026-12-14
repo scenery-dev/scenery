@@ -22,7 +22,6 @@ private struct ScnCard: ViewModifier {
 
 private struct ScnNotice: ViewModifier {
     let tone: ChipTone
-    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
@@ -30,7 +29,7 @@ private struct ScnNotice: ViewModifier {
             .padding(.vertical, Theme.Metric.gapMedium)
             .padding(.horizontal, Theme.Metric.gapLarge)
             .background(shape.fill(tone.fill))
-            .overlay(shape.stroke(tone == .gray ? (contrast == .increased ? Theme.textMuted : Theme.border) : tone.foreground, lineWidth: Theme.Metric.borderWidth))
+            .overlay(shape.stroke(tone.mark, lineWidth: Theme.Metric.borderWidth))
     }
 }
 
@@ -42,7 +41,7 @@ extension View {
         modifier(ScnCard(padding: padding))
     }
 
-    /// A tinted notice: tone-dim fill with a tone-coloured border.
+    /// A tinted notice: the tone's pastel fill with a border in its deeper shade.
     func scnNotice(tone: ChipTone) -> some View {
         modifier(ScnNotice(tone: tone))
     }

@@ -7,11 +7,49 @@ struct ConflictSheet: View {
     let inventory: Inventory?
     let onKeep: (String) -> Void
     let onCancel: () -> Void
+    /// Reads how the copies differ; the sheet works without it and Keep never waits for it.
+    let loadDiff: (() async -> CopyDiffState)?
     @State private var choice: String?
+    @State private var diff: CopyDiffState
+
+    init(group: ConflictGroup, inventory: Inventory?, onKeep: @escaping (String) -> Void,
+         onCancel: @escaping () -> Void, diff: CopyDiffState = .loading, loadDiff: (() async -> CopyDiffState)? = nil) {
+        self.group = group
+        self.inventory = inventory
+        self.onKeep = onKeep
+        self.onCancel = onCancel
+        self.loadDiff = loadDiff
+        _diff = State(initialValue: diff)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(Copy.format(.conflictTitle, ActionSummarizer.displayName(group.candidates.first ?? "")))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    copies
+                    CopyDiffSection(state: diff)
+                }
+                .padding(2)
+            }
+            HStack(spacing: Theme.Metric.gapSmall) {
+                Spacer()
+                Button(Copy.text(.cancel), role: .cancel, action: onCancel)
+                    .buttonStyle(ScnButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
+                Button(Copy.text(.conflictKeep)) { if let c = choice { onKeep(c) } }
+                    .buttonStyle(ScnButtonStyle(.primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(choice == nil)
+            }
+        }
+        .scnSheet()
+        .frame(minWidth: 560, idealWidth: 760, maxWidth: 1040, minHeight: 380, idealHeight: 760, maxHeight: 900)
+        .task { if let loadDiff { diff = await loadDiff() } }
+    }
+
+    @ViewBuilder private var copies: some View {
+        Group {
             ForEach(group.candidates, id: \.self) { id in
                 let item = inventory?.items.first { $0.id == id }
                 Button(action: { choice = id }) {
@@ -21,7 +59,7 @@ struct ConflictSheet: View {
                             .foregroundColor(choice == id ? Theme.accent : Theme.textFaint)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.map { ResultsSections.clientTitle($0.client) } ?? id)
+                            Text(item.map(ConflictGroup.copyTitle) ?? id)
                                 .font(Theme.Font.body).foregroundColor(Theme.text)
                             if let item = item {
                                 Text(item.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
@@ -42,16 +80,6 @@ struct ConflictSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(choice == id ? .isSelected : [])
             }
-            HStack(spacing: Theme.Metric.gapSmall) {
-                Spacer()
-                Button(Copy.text(.cancel), action: onCancel)
-                    .buttonStyle(ScnButtonStyle(.secondary))
-                Button(Copy.text(.conflictKeep)) { if let c = choice { onKeep(c) } }
-                    .buttonStyle(ScnButtonStyle(.primary))
-                    .disabled(choice == nil)
-            }
         }
-        .scnSheet()
-        .frame(minWidth: 480)
     }
 }

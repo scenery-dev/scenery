@@ -78,6 +78,7 @@ fn make_record(slug: &str, iid: Uuid, state: &str) -> PluginInstallationRecord {
             version: "1.0.0".to_string(),
         }],
         state: state.to_string(),
+        desired_at: None,
     }
 }
 

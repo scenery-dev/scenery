@@ -117,6 +117,16 @@ public struct CheckRow: Equatable {
         self.status = status
         self.detail = detail
     }
+
+    /// The check's mark, the app's own: no mark for a check that passed (nothing says a part is fine), the
+    /// triangle for a warning, the cross in a circle for a failure.
+    public var mark: RowMark {
+        switch status {
+        case .ok, .unknown: return .none
+        case .warn: return .warning
+        case .fail: return .critical
+        }
+    }
 }
 
 public enum DoctorPresentation {

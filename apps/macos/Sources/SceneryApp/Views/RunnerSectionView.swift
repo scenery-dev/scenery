@@ -9,22 +9,36 @@ struct RunnerSectionView: View {
     var body: some View {
         if let section = model.runnerSection {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(row.label).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                            .frame(width: 190, alignment: .leading)
-                        Text(row.value).font(row.isCode ? Theme.Font.mono : Theme.Font.small).foregroundColor(Theme.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                        Spacer(minLength: 0)
+                DetailForm {
+                    ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
+                        DetailFieldRow(label: row.label) {
+                            Text(row.value).font(row.isCode ? Theme.Font.mono : Theme.Font.small)
+                                .foregroundColor(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
                 }
                 if let unknown = section.detailsUnknown {
                     Text(unknown).font(Theme.Font.small).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .scnNotice(tone: .blue)
+                        .scnNotice(tone: .info)
+                }
+                buttons(section)
+                if let work = model.runnerWork {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(Copy.text(Self.workText(work))).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                    }
+                }
+                if model.supportCopied {
+                    Text(Copy.text(.runnerCopied)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                }
+                if let message = model.runnerMessage {
+                    Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
                 if let command = section.brewRestartCommand {
                     VStack(alignment: .leading, spacing: 4) {
@@ -37,20 +51,7 @@ struct RunnerSectionView: View {
                     Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let message = model.runnerMessage {
-                    Text(message).font(Theme.Font.small).foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                buttons(section)
-                if let work = model.runnerWork {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(Copy.text(Self.workText(work))).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                    }
-                }
                 if let check = model.runnerCheck {
-                    Divider()
                     checkRows(DoctorPresentation.rows(check))
                 }
             }
@@ -78,6 +79,9 @@ struct RunnerSectionView: View {
         }
     }
 
+    /// One row under the facts: the check and what to send support first (Run a check is the one prominent
+    /// button), then Restart runner… and Sign out… (destructive) at the trailing edge. Refresh and the portal sit
+    /// in the section's heading row.
     private func buttons(_ section: RunnerSectionPresentation) -> some View {
         let busy = model.isBusy
         return HStack(spacing: 8) {
@@ -97,36 +101,49 @@ struct RunnerSectionView: View {
                     .buttonStyle(ScnButtonStyle(section.signInAgainVisible ? .secondary : .primary, size: .sm))
                     .disabled(busy)
             }
+            Button(Copy.text(.runnerCopyForSupport)) { Pasteboard.copy(model.copySupportText()) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+            Spacer(minLength: 12)
             if section.restartVisible {
                 Button(Copy.text(.runnerRestart)) { model.requestRestart() }
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    .fixedSize()
                     .disabled(busy)
             }
-            Button(Copy.text(.runnerRefresh)) { Task { await model.refreshRunner() } }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .disabled(busy)
-            // Opening a page runs nothing, so it stays available while a command runs.
-            Button(Copy.text(.openPortal)) { model.openPortal(.home) }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .accessibilityLabel(Copy.text(.openPortal))
             if section.signOutVisible {
-                Spacer(minLength: 12)
                 Button(Copy.text(.runnerSignOut)) { model.requestSignOut() }
                     .buttonStyle(ScnButtonStyle(.danger, size: .sm))
                     .disabled(busy || section.signOutNote != nil)
             }
         }
         .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Refresh and the portal, in the Runner section's heading row (`SettingsView`).
+    @ViewBuilder static func headingActions(_ model: AppModel) -> some View {
+        if model.runnerSection != nil {
+            Button(Copy.text(.runnerRefresh)) { Task { await model.refreshRunner() } }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .fixedSize()
+                .disabled(model.isBusy)
+            // Opening a page runs nothing, so it stays available while a command runs.
+            Button(Copy.text(.openPortal)) { model.openPortal(.home) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .fixedSize()
+                .accessibilityLabel(Copy.text(.openPortal))
+                .accessibilityHint(Copy.text(.opensInBrowser))
+        }
+    }
+
+    /// The check's results in one card: a failure or a warning shows the app's own mark (shape and colour); a
+    /// check that passed shows none, since nothing says a part is fine.
     private func checkRows(_ rows: [CheckRow]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: Self.icon(row.status))
-                        .foregroundColor(Self.color(row.status))
-                        .frame(width: 18)
-                        .accessibilityLabel(Self.word(row.status))
+                HStack(alignment: .top, spacing: 10) {
+                    RowMarkView(mark: row.mark, help: Self.word(row.status), size: 14)
+                        .padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.label).font(Theme.Font.small).foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -139,35 +156,12 @@ struct RunnerSectionView: View {
                     Spacer(minLength: 0)
                 }
                 .accessibilityElement(children: .combine)
-            }
-            HStack(spacing: 10) {
-                Button(Copy.text(.runnerCopyForSupport)) {
-                    Pasteboard.copy(model.copySupportText())
-                }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                if model.supportCopied {
-                    Text(Copy.text(.runnerCopied)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                }
+                .accessibilityLabel([Self.word(row.status), row.label, row.detail ?? ""]
+                    .filter { !$0.isEmpty }.joined(separator: ". "))
             }
         }
-    }
-
-    static func icon(_ status: DoctorStatus) -> String {
-        switch status {
-        case .ok: return "checkmark.circle.fill"
-        case .warn: return "exclamationmark.triangle.fill"
-        case .fail: return "xmark.octagon.fill"
-        case .unknown: return "questionmark.circle"
-        }
-    }
-
-    static func color(_ status: DoctorStatus) -> Color {
-        switch status {
-        case .ok: return Theme.green
-        case .warn: return Theme.orange
-        case .fail: return Theme.red
-        case .unknown: return Theme.textMuted
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scnCard(padding: EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
     }
 
     static func word(_ status: DoctorStatus) -> String {

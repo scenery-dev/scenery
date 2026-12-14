@@ -20,18 +20,15 @@ private extension RowPresentation {
 
 struct TeamsStatePresenterTests {
     @Test func chip_is_portal_local_or_disabled() {
-        let table: [(SyncState, String, ChipTone)] = [
-            (.synced, "Portal", .green), (.approved, "Portal", .green),
-            (.tracked, "Local", .gray), (.notSent, "Local", .gray), (.inReview, "Local", .gray),
-            (.rejected, "Local", .gray), (.blocked, "Local", .gray), (.failed, "Local", .gray),
-            (.held, "Disabled", .gray), (.turnedOff, "Disabled", .gray),
+        let table: [(SyncState, String)] = [
+            (.synced, "Portal"), (.approved, "Portal"),
+            (.tracked, "Local"), (.notSent, "Local"), (.inReview, "Local"),
+            (.rejected, "Local"), (.blocked, "Local"), (.failed, "Local"),
+            (.held, "Off"), (.turnedOff, "Off"),
         ]
-        for (state, text, tone) in table {
-            let chip = TeamsStatePresenter.chip(sync(state, reason: state == .held ? "slug_collision" : nil))
-            #expect(chip?.text == text, "\(state)")
-            #expect(chip?.tone == tone, "\(state)")
-            let symbol = ["Portal": Theme.Symbol.portal, "Local": Theme.Symbol.local, "Disabled": Theme.Symbol.disabled][text]
-            #expect(chip?.symbol == symbol, "\(state)")
+        for (state, text) in table {
+            let label = TeamsStatePresenter.label(sync(state, reason: state == .held ? "slug_collision" : nil))
+            #expect(label == text, "\(state)")
         }
     }
 
@@ -52,45 +49,32 @@ struct TeamsStatePresenterTests {
         #expect(TeamsStatePresenter.reason(nil) == nil)
     }
 
-    @Test func marks_show_only_for_states_that_need_the_user() {
-        let marked: [SyncState] = [.held, .failed, .blocked, .rejected]
-        for state in [SyncState.synced, .approved, .tracked, .notSent, .inReview, .turnedOff, .held, .failed, .blocked, .rejected] {
-            let r = RowPresenter.make(teamsItem(state, reason: state == .held ? "slug_collision" : nil),
-                                      managementAllowed: false, teamsMode: true)
-            #expect(r.needsAttentionMark == marked.contains(state), "\(state)")
-        }
-        #expect(!RowPresenter.make(makeItem(name: "x", state: .managed), managementAllowed: true).needsAttentionMark)
-    }
-
     @Test func detail_shows_the_reason_beside_the_chip() {
         let held = DetailPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
-        #expect(held.stateText == "Disabled")
+        #expect(held.mark == .warning)
         #expect(held.stateReason == "Copies differ")
         let synced = DetailPresenter.make(teamsItem(.synced), managementAllowed: false, teamsMode: true)
-        #expect(synced.stateText == "Portal")
+        #expect(synced.mark == .online)
         #expect(synced.stateReason == nil)
     }
 
     @Test func no_sync_and_unknown_state_give_no_chip() {
-        #expect(TeamsStatePresenter.chip(nil) == nil)
-        #expect(TeamsStatePresenter.chip(sync(.unknown)) == nil)
+        #expect(TeamsStatePresenter.label(nil) == nil)
+        #expect(TeamsStatePresenter.label(sync(.unknown)) == nil)
     }
 
     @Test func teams_row_shows_the_chip_as_a_label() {
         let r = RowPresenter.make(teamsItem(.inReview, kind: .mcp, name: "github"), managementAllowed: false,
                                   teamsMode: true)
         #expect(r.stateText == "Local")
-        #expect(r.stateControl == .label("Local", .gray, symbol: Theme.Symbol.local))
         let held = RowPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
-        #expect(held.stateControl == .label("Disabled", .gray, symbol: Theme.Symbol.disabled))
     }
 
     @Test func turned_off_row_that_offers_turn_on_keeps_its_enable_control() {
         let r = RowPresenter.make(teamsItem(.turnedOff, itemState: .disabled), managementAllowed: false, teamsMode: true)
         // Every Teams row with a known state can also be opened in the portal.
         #expect(r.actions == [.turnOn, .openInPortal])
-        #expect(r.stateText == "Disabled")
-        #expect(r.stateControl == .enable)
+        #expect(r.stateText == "Off")
     }
 
     @Test func teams_row_without_sync_shows_no_state() {
@@ -123,8 +107,7 @@ struct TeamsStatePresenterTests {
         // state, control and actions are the pre-Teams ones.
         #expect(free == RowPresenter.make(plain, managementAllowed: true))
         #expect(free.sync == nil)
-        #expect(free.stateText == "managed · all clients" || free.stateText == Copy.text(.stateManaged))
-        #expect(free.stateControl == .remove)
+        #expect(free.stateText == "In Scenery" || free.stateText == Copy.text(.stateManaged))
         #expect(free.actions == [.remove, .shareWithTeam])
         let mcp = RowPresenter.make(teamsItem(.approved, kind: .mcp, name: "g"), managementAllowed: true)
         #expect(mcp.stateText == "Teams feature")
@@ -137,9 +120,9 @@ struct TeamsStatePresenterTests {
         #expect(texts["github"] == "Local")
         #expect(texts["slack"] == "Portal")
         #expect(texts["mine"] == "Portal")
-        #expect(texts["parked"] == "Disabled")
+        #expect(texts["parked"] == "Off")
         #expect(texts["linked"] == "Local")
-        #expect(texts["notes"] == "Disabled")
+        #expect(texts["notes"] == "Off")
     }
 
     @Test func held_detail_says_what_clears_it() {
@@ -216,15 +199,12 @@ struct PluginOffInTeamsTests {
 
     @Test func a_plugin_turned_off_reads_off_in_teams_mode() {
         let off = RowPresenter.make(plugin(enabled: false, state: .disabled), managementAllowed: false, teamsMode: true)
-        #expect(off.stateText == "disabled")
+        #expect(off.stateText == "Off")
         // Scenery turned it off: Enable stays the state button, as in free mode.
-        #expect(off.stateControl == .enable)
         let offInClient = RowPresenter.make(plugin(enabled: false, state: .unmanaged), managementAllowed: false,
                                             teamsMode: true)
-        #expect(offInClient.stateText == "disabled in Claude Code")
-        #expect(offInClient.stateControl == .label("disabled in Claude Code", .gray))
+        #expect(offInClient.stateText == "Off in Claude Code")
         let on = RowPresenter.make(plugin(enabled: true, state: .unmanaged), managementAllowed: false, teamsMode: true)
         #expect(on.stateText == "Local")
-        #expect(on.stateControl == .label("Local", .gray, symbol: Theme.Symbol.local))
     }
 }

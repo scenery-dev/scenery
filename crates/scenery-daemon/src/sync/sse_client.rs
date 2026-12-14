@@ -949,6 +949,9 @@ pub enum SyncEvent {
         gateway_url: Option<String>,
         /// Signed `mcp_server.v1` statement. Required to install.
         signed: Option<Envelope>,
+        /// The backend's `source` of the installation (`plugin:<slug>` for a
+        /// plugin's MCP server). `None` from a backend that does not send it.
+        source: Option<String>,
     },
     /// Deactivate (remove) a managed MCP server.
     DeactivateMcp {
@@ -1009,6 +1012,12 @@ pub struct InstallationRecord {
     pub branch_state: Option<String>,
     #[serde(default)]
     pub base_version: Option<String>,
+    /// The backend row's `desired_at` (RFC 3339): bumped whenever the portal
+    /// (re)installs or updates this device's installation. Tells a portal
+    /// reinstall from the installation the user removed here
+    /// (`device_uninstall_outbox`). `None` from an older backend.
+    #[serde(default)]
+    pub desired_at: Option<String>,
 }
 
 /// One entry in a [`SyncEvent::Snapshot`] plugin installations list.
@@ -1032,6 +1041,12 @@ pub struct PluginInstallationRecord {
     pub skills: Vec<PluginSkillRef>,
     /// `"desired"` | `"installing"` | `"installed"` | `"deactivated"` | `"removed"`
     pub state: String,
+    /// The backend row's `desired_at` (RFC 3339): bumped whenever the portal
+    /// (re)installs or updates this device's installation. Tells a portal
+    /// reinstall from the installation the user removed here
+    /// (`device_uninstall_outbox`). `None` from an older backend.
+    #[serde(default)]
+    pub desired_at: Option<String>,
 }
 
 /// One entry in a [`SyncEvent::Snapshot`] MCP installations list.
@@ -1057,6 +1072,16 @@ pub struct McpInstallationRecord {
     pub signed: Option<Envelope>,
     /// `"desired"` | `"installing"` | `"installed"` | `"deactivated"` | `"removed"`
     pub state: String,
+    /// The backend's `source` of the installation (`plugin:<slug>` for a
+    /// plugin's MCP server). `None` from a backend that does not send it.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The backend row's `desired_at` (RFC 3339): bumped whenever the portal
+    /// (re)installs or updates this device's installation. Tells a portal
+    /// reinstall from the installation the user removed here
+    /// (`device_uninstall_outbox`). `None` from an older backend.
+    #[serde(default)]
+    pub desired_at: Option<String>,
 }
 
 /// One entry in a [`SyncEvent::Snapshot`] / live `revoke` revocation list.
@@ -1196,6 +1221,8 @@ pub struct WireInstallMcp {
     pub gateway_url: Option<String>,
     #[serde(default)]
     pub signed: Option<Envelope>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1369,6 +1396,7 @@ pub(crate) fn parse_sync_event(event_type: &str, data: &str) -> Result<SyncEvent
                 gateway_server_id: wire.gateway_server_id,
                 gateway_url: wire.gateway_url,
                 signed: wire.signed,
+                source: wire.source,
             })
         }
         "deactivate_mcp" => {

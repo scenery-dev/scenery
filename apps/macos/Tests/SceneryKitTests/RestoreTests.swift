@@ -47,7 +47,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore-nothing.json")
         let m = await scanned(f, folder)
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
+        try AppStateStore(folder: folder).save(AppState())
         await m.restore()
         #expect(m.restoreReport == nil)
         #expect(m.route == .results)
@@ -81,7 +81,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = await scanned(f, folder)
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
+        try AppStateStore(folder: folder).save(AppState())
         let lead = folder.url.appendingPathComponent("pending-leads.json")
         try Data("{}".utf8).write(to: lead)
         let fm = FileManager.default
@@ -112,7 +112,7 @@ struct RestoreTests {
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore.json")
         let m = await scanned(f, folder)
-        try AppStateStore(folder: folder).save(AppState(acceptedFailing: ["skill:shared:fetcher": "h"]))
+        try AppStateStore(folder: folder).save(AppState())
         f.localResult = .success(try failedResult())
         await m.restore()
         #expect(m.route == .restoreReport)
@@ -282,7 +282,7 @@ struct RestoreTests {
     }
 
     @Test func confirm_and_report_strings() {
-        #expect(Copy.text(.restoreButton) == "Restore original setup")
+        #expect(Copy.text(.restoreButton) == "Restore original setup…")
         #expect(Copy.text(.restoreConfirmTitle) == "Restore original setup?")
         // The confirm does not promise the data folder goes: the report says what happened.
         #expect(Copy.text(.restoreConfirmBody)
@@ -290,7 +290,7 @@ struct RestoreTests {
         #expect(!Copy.text(.restoreConfirmBody).contains("files on this Mac are removed"))
         #expect(Copy.text(.restoreConfirmButton) == "Restore")
         #expect(Copy.text(.restoreRefused)
-            == "Scenery is managing this Mac through sync. Use Restore on the Status screen.")
+            == "Scenery looks after this Mac through sync. Use Restore original setup in Settings.")
         #expect(Copy.text(.restoreNothing) == "There was nothing to restore.")
         #expect(Copy.text(.restoreSetAsideIntro)
             == "Some original locations now hold something else, so Scenery's copy was put in ~/Scenery-restored instead:")

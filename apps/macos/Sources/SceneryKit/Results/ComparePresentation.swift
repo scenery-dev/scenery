@@ -151,11 +151,33 @@ public struct UseCopyRequest: Equatable {
 
 /// After "Use this copy instead": the runner's own words, the backups it took, and for a catalog skill the
 /// portal page where the branch is submitted for review.
-/// What a clean Remove did, under the title of the list. `portal`: Teams mode, where the skill can be added
-/// again from the portal (the notice links to the user's skills there).
+/// What a clean Remove did, under the title of the list, and the one button that leads back to it.
 public struct RemoveNotice: Equatable {
+    public enum Link: Equatable {
+        /// Teams mode: the tool can be added again from the portal (the user's skills there).
+        case portal
+        /// Free mode: the tool is in the Archive, where it can be added back.
+        case archive
+    }
+
     public let text: String
-    public let portal: Bool
+    /// Nil: no button (a Marketplace tool is installed again from the Marketplace).
+    public let link: Link?
+    /// The portal page the `.portal` button opens.
+    public let page: PortalPage
+
+    public init(text: String, link: Link?, page: PortalPage = .mySkills) {
+        self.text = text
+        self.link = link
+        self.page = page
+    }
+
+    /// Where a tool removed from this Mac can be added again: the user's own skills page when everything removed
+    /// was their own skill, else the catalog; the portal home when nothing is known.
+    public static func portalPage(for items: [InventoryItem]) -> PortalPage {
+        guard !items.isEmpty else { return .home }
+        return items.allSatisfy { $0.kind == .skill && $0.sync?.own == true } ? .mySkills : .catalog
+    }
 }
 
 public struct UseCopyNotice: Equatable {
