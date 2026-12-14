@@ -135,6 +135,8 @@ pub struct DriftScanner {
     state: Arc<AppState>,
     registry_url: String,
     http_client: reqwest::Client,
+    /// `sync/kick` (Sync now): one cycle now, so a local edit uploads without waiting for the interval.
+    forced_kick: Arc<tokio::sync::Notify>,
 }
 
 impl DriftScanner {
@@ -147,7 +149,14 @@ impl DriftScanner {
             state,
             registry_url,
             http_client,
+            forced_kick: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    /// Share the `sync/kick` signal with this scanner.
+    pub fn with_forced_kick(mut self, kick: Arc<tokio::sync::Notify>) -> Self {
+        self.forced_kick = kick;
+        self
     }
 
     /// Spawn the drift loop on the current tokio runtime.  Returns the task
@@ -167,8 +176,15 @@ impl DriftScanner {
             // daemon's pairing flow has completed.
             ticker.tick().await;
             info!(interval_secs = secs, "drift: scanner started");
+            let mut forced_gate =
+                crate::socket_dispatch::ForcedGate::new(crate::socket_dispatch::FORCED_TICK_FLOOR);
             loop {
-                ticker.tick().await;
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = self.forced_kick.notified() => {
+                        forced_gate.settle(&self.forced_kick).await;
+                    }
+                }
                 let started = std::time::Instant::now();
                 match tokio::time::timeout(Duration::from_secs(SCAN_BUDGET_SECS), self.run_cycle())
                     .await

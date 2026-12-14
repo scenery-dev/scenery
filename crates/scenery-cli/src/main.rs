@@ -749,7 +749,7 @@ pub enum SyncCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Ask the running runner to sync now: one discoveries tick and one sync
+    /// Ask the running runner to sync now: one discoveries tick, one edit scan and one sync
     /// tick. Exit 0 started, 1 the runner is not running.
     Now {
         /// Print one JSON object (`"command": "sync_now"`) instead of text.

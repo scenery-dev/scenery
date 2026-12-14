@@ -133,7 +133,7 @@ struct DuplicatePresentationTests {
         #expect(row.stateControl == .removeDuplicate)
         #expect(row.actions.contains(.removeDuplicate) && row.actions.contains(.compareCopy) && row.actions.contains(.useCopy))
         #expect(!row.actions.contains(.chooseCopy))
-        #expect(row.menuActions == [.details, .turnOff, .compareCopy, .useCopy, .openInPortal])
+        #expect(row.menuActions == [.details, .compareCopy, .useCopy, .openInPortal])
         #expect(row.needsAttentionMark)
     }
 

@@ -467,6 +467,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // and reports any divergence to the backend. Policy-aware: quarantines
     // when mode=quarantine, holds for approval when mode=approve_required.
     // Killswitch: same SCENERY_DISABLE_FILESYSTEM_RECONCILER env var.
+    let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let state_arc_f3 = Arc::new(state.clone());
         // Persist registry_url so the SSE drift-resolution handler can find it.
@@ -475,7 +476,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         }
         match managed_paths::DriftScanner::new(state_arc_f3, registry_url.clone()) {
             Ok(scanner) => {
-                Arc::new(scanner).spawn_loop();
+                Arc::new(scanner.with_forced_kick(Arc::clone(&tick_kicks.drift))).spawn_loop();
                 info!("drift: scanner spawned");
             }
             Err(e) => {
@@ -498,7 +499,6 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // successful MCP `initialize` handshake triggers an immediate scan instead
     // of waiting for the next periodic tick. Debounced to 10 s inside the loop.
     let discoveries_kick = Arc::new(Notify::new());
-    let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         let discoveries_state = Arc::new(state.clone());
         Arc::new(

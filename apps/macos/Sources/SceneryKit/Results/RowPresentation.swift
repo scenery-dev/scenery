@@ -193,6 +193,8 @@ public enum RowPresenter {
                 if dup.canRemove { acts.append(.removeDuplicate) } else if dup.publishedID == nil { acts.append(.chooseCopy) }
                 acts.append(.compareCopy)
                 if dup.canUse { acts.append(.useCopy) }
+                // The row reads Disabled for the duplicate: a Disable button beside it (for the published copy) misleads.
+                acts.removeAll { $0 == .turnOff }
             }
             acts.append(.openInPortal)
         }

@@ -84,14 +84,17 @@ pub struct TickKicks {
     pub discoveries: Arc<Notify>,
     /// The registry sync loop (`run_sync_tick`).
     pub sync: Arc<Notify>,
+    /// The drift scanner (`DriftScanner::spawn_loop`), which uploads local edits.
+    pub drift: Arc<Notify>,
 }
 
 impl TickKicks {
     /// Ask each loop for one tick. A kick sent while a tick runs is kept for
     /// the next one (it is one stored permit, not a queue).
-    pub fn kick_both(&self) {
+    pub fn kick_all(&self) {
         self.discoveries.notify_one();
         self.sync.notify_one();
+        self.drift.notify_one();
     }
 }
 
@@ -150,7 +153,7 @@ pub struct DaemonContext {
     /// first connect rather than waiting for the next 5-minute tick.
     /// Debounced inside `DiscoveriesScanner::spawn_loop` (10 s window).
     pub discoveries_kick: Arc<Notify>,
-    /// `sync/kick`: one discoveries tick and one sync tick, now.
+    /// `sync/kick`: one discoveries tick, one sync tick and one edit scan, now.
     pub tick_kicks: Arc<TickKicks>,
     /// Controller for the SSE sync subsystem. Lets `auth/reload` (re)start sync
     /// after the user authenticates against an already-running daemon, without
@@ -373,8 +376,8 @@ pub(crate) async fn dispatch(ctx: &DaemonContext, request: JsonRpcRequest) -> Js
         }
 
         "sync/kick" => {
-            info!("sync/kick: running one discoveries tick and one sync tick");
-            ctx.tick_kicks.kick_both();
+            info!("sync/kick: running one discoveries tick, one sync tick and one edit scan");
+            ctx.tick_kicks.kick_all();
             JsonRpcResponse::success(
                 id,
                 serde_json::json!({ "started": true, "message": "Sync started." }),

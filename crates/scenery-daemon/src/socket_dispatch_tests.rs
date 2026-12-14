@@ -315,6 +315,15 @@ async fn kick_runs_one_tick() {
             ticks.fetch_add(1, Ordering::SeqCst);
         }
     });
+    let drift_ticks = Arc::new(AtomicUsize::new(0));
+    let kicks = ctx.tick_kicks.clone();
+    let ticks = drift_ticks.clone();
+    tokio::spawn(async move {
+        loop {
+            kicks.drift.notified().await;
+            ticks.fetch_add(1, Ordering::SeqCst);
+        }
+    });
     let resp = dispatch(&ctx, make_request("sync/kick", serde_json::json!({}))).await;
     assert!(resp.error.is_none(), "{:?}", resp.error);
     let result = resp.result.unwrap();
@@ -323,6 +332,8 @@ async fn kick_runs_one_tick() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(discoveries_ticks.load(Ordering::SeqCst), 1);
     assert_eq!(sync_ticks.load(Ordering::SeqCst), 1);
+    // The edit scan too: a local edit uploads on Sync now, not five minutes later.
+    assert_eq!(drift_ticks.load(Ordering::SeqCst), 1);
 }
 
 /// A forced tick that follows another within the floor waits for the floor to
