@@ -3,15 +3,16 @@ import SwiftUI
 
 /// Scenery through sync on this Mac: account, counts and backups, "Open
 /// Settings" for the runner, and "Restore original setup" (`scenery uninstall --yes`,
-/// hidden when MDM manages Scenery) with the runner's plain output.
+/// hidden when MDM manages Scenery) with what it did in plain words; the runner's raw output is behind "Show details".
 struct StatusView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: AppModel
+    @State private var detailsOpen = false
 
     var body: some View {
         ScnCardScreen {
         VStack(alignment: .leading, spacing: 16) {
-            Text(Copy.text(.statusTitle))
+            Text(model.uninstallOutcome.map { UninstallSummary.make($0).title } ?? Copy.text(.statusTitle))
                 .font(Theme.Font.pageTitle)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
@@ -93,8 +94,57 @@ struct StatusView: View {
     }
 
     private func uninstallBlock(_ outcome: UninstallOutcome) -> some View {
+        let summary = UninstallSummary.make(outcome)
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(summary.lines, id: \.self) { line in
+                    Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !summary.problems.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(summary.problems, id: \.self) { line in
+                        Text(line).font(Theme.Font.small).foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .orange)
+            }
+            if !summary.setAside.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(Copy.text(.uninstallSetAsideIntro)).font(Theme.Font.small).foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(summary.setAside, id: \.self) { path in
+                        Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                            .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .blue)
+            }
+            HStack(spacing: 8) {
+                Button(Copy.text(detailsOpen ? .uninstallHideDetails : .uninstallShowDetails)) { detailsOpen.toggle() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                if let url = reportURL(summary.reportPath) {
+                    Button(Copy.text(.uninstallOpenReport)) { ExternalLinks.revealInFinder(url) }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                }
+            }
+            if detailsOpen || !summary.succeeded { rawOutput(outcome) }
+        }
+    }
+
+    /// The runner's report file, when it is still on disk.
+    private func reportURL(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private func rawOutput(_ outcome: UninstallOutcome) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScnDialogTitle(Copy.text(.statusUninstallTitle))
             Text(Copy.format(.statusExitCode, Int(outcome.exitCode)))
                 .font(Theme.Font.mono)
                 .foregroundColor(outcome.exitCode == 0 ? Theme.textMuted : Theme.red)
@@ -106,7 +156,7 @@ struct StatusView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 280)
+            .frame(maxHeight: 220)
             .padding(12)
             .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.theadBackground))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)

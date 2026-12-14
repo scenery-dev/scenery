@@ -384,9 +384,10 @@ struct StatusRestoreFailureTests {
         await m.runStatusRestore()
         #expect(h.calls.filter { $0 == .status }.count == 2)
         #expect(runner.calls == [.inventory])
-        let message = try #require(m.actionMessage)
-        #expect(message.contains("failed to stop the daemon"))
-        #expect(message.contains("1"))
+        #expect(m.actionMessage == "Restore original setup did not finish. The list is updated.")
+        // The runner's own words and exit code stay on screen (the details are open on a failure).
+        let outcome = try #require(m.uninstallOutcome)
+        #expect(outcome.text.contains("failed to stop the daemon") && outcome.exitCode == 1)
     }
 }
 

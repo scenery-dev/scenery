@@ -1070,7 +1070,7 @@ enum SnapshotRenderer {
             Scenario(name: "status-uninstall-output") {
                 let m = try await c.model(status: "status-user-agent-signed-in.json") {
                     var h = $0
-                    h.uninstallOutput = "Restoring skills...\n  restored 3 skills\nRemoved the launch agent.\nDone."
+                    h.uninstallOutput = "Scenery uninstall plan:\n  • 2 of your own tool(s) will be kept in place, just unregistered.\n  • The scenery entry will be stripped from 2 AI client config(s).\n  • The background service will be stopped and removed.\n  restored  skill:shared:notes  put back\n  restored  skill:shared:pdf-tools  put back\n  restored  ledger:claude-code  put back\n\nDone. Scenery removed.\n\nRestart your AI client(s) to apply the change."
                     return h
                 }
                 m.showStatus()

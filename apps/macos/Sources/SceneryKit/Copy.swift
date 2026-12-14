@@ -102,9 +102,13 @@ public enum CopyKey: String, CaseIterable {
     case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
     case statusManaging, statusRunnerOutdated, statusRunnerVersionUnknown
     case statusBackups, statusInstalled, statusInstalledBrew, statusInstalledPkg
-    case statusRestoreConfirmBody, statusUninstallTitle, statusExitCode
+    case statusRestoreConfirmBody, statusExitCode
     case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, signedOutElsewhereRemoved, signedOutElsewhereNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
+    case uninstallTitleDone, uninstallNotFinished, uninstallRestored, uninstallRestoredOne, uninstallClients, uninstallClientsOne
+    case uninstallServiceRemoved, uninstallOwnKept, uninstallOwnKeptOne, uninstallRestartApps, uninstallItemFailed, uninstallItemFailedWhy
+    case uninstallKeptBoth, uninstallKeptYours, uninstallBackupsKept, uninstallWarnings, uninstallWarningOne
+    case uninstallShowDetails, uninstallHideDetails, uninstallSetAsideIntro, uninstallOpenReport
 
     // Marketplace
     case sidebarMarketplace, addRepository, addRepositoryTitle, addRepositoryHint, addRepositoryPlaceholder
@@ -577,7 +581,6 @@ public enum Copy {
         case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."
         case .statusRestoreConfirmBody:
             return "Scenery stops and puts back the original setup of the AI tools it manages. Its data folder may stay on this Mac. What the runner reports is shown when it finishes."
-        case .statusUninstallTitle: return "What the runner reported"
         case .statusExitCode: return "Exit code %d"
         case .enableRecordFailed:
             return "Scenery could not save its progress in its own folder, so nothing was changed. Try again."
@@ -597,7 +600,28 @@ public enum Copy {
         case .statusManagedByIT: return "IT manages Scenery on this Mac. To remove it, ask IT."
         case .registryNotice: return "Uses %@"
         case .statusRestoreFailed:
-            return "Restore original setup did not finish (exit code %d). The list is updated. The runner said: %@"
+            return "Restore original setup did not finish. The list is updated."
+        case .uninstallTitleDone: return "Scenery was removed from this Mac"
+        case .uninstallNotFinished: return "Some of your setup may not be back yet. You can try again from Scenery on this Mac."
+        case .uninstallRestored: return "%d items were put back the way they were before Scenery."
+        case .uninstallRestoredOne: return "1 item was put back the way it was before Scenery."
+        case .uninstallClients: return "Scenery was taken out of %d AI apps."
+        case .uninstallClientsOne: return "Scenery was taken out of 1 AI app."
+        case .uninstallServiceRemoved: return "Scenery's background service was stopped and removed."
+        case .uninstallOwnKept: return "%d of your own tools stayed where they are."
+        case .uninstallOwnKeptOne: return "1 of your own tools stayed where it is."
+        case .uninstallRestartApps: return "Restart your AI apps to see the change."
+        case .uninstallItemFailed: return "%@ could not be put back."
+        case .uninstallItemFailedWhy: return "%@ could not be put back: %@"
+        case .uninstallKeptBoth: return "Both versions of %@ were kept: the original at %@ and your edited copy at %@."
+        case .uninstallKeptYours: return "Your current version of %@ was kept at %@. The original is saved at %@."
+        case .uninstallBackupsKept: return "Your backups were kept at %@."
+        case .uninstallWarnings: return "%d things need a check by hand. Open the report to see them."
+        case .uninstallWarningOne: return "1 thing needs a check by hand. Open the report to see it."
+        case .uninstallShowDetails: return "Show details"
+        case .uninstallHideDetails: return "Hide details"
+        case .uninstallSetAsideIntro: return "Scenery kept its own copy of these, because the original place now holds something else:"
+        case .uninstallOpenReport: return "Show report in Finder"
 
         case .sidebarMarketplace: return "Marketplace"
         case .addRepository: return "Add Repository…"

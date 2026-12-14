@@ -1846,7 +1846,7 @@ public final class AppModel: ObservableObject {
             uninstallOutcome = UninstallOutcome(exitCode: code, text: parts.joined(separator: "\n\n"))
             if code != 0 {
                 // It may have restored part of the setup: show fresh rows and say so.
-                actionMessage = Copy.format(.statusRestoreFailed, Int(code), parts.joined(separator: " "))
+                actionMessage = Copy.text(.statusRestoreFailed)
                 if saved != nil, let fresh = try? await runner.inventory() { adopt(fresh) }
             }
             if code == 0 {
