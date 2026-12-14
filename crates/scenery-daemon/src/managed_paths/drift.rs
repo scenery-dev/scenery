@@ -295,11 +295,14 @@ impl DriftScanner {
                     stats.drifted += 1;
                     let current_hash = outcome.current_hash.clone().unwrap_or_default();
                     let marker = marker_of(&outcome);
+                    // Content the user just chose (`sync choose --use`) is not
+                    // "still being typed": it goes up on this scan.
+                    let now = super::local_edits::take_upload_now(&self.state, &marker.path);
                     let edit = super::local_edits::upload_edit(
                         &self.state,
                         &self.registry_url,
                         &marker,
-                        false,
+                        now,
                     )
                     .await;
                     if let Some(item) =

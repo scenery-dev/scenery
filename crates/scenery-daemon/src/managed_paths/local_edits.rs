@@ -243,6 +243,22 @@ pub fn clear_first_upload_failure(state: &AppState, path: &str) {
     let _ = state.delete_sync_state(&warned_key(path));
 }
 
+/// Set by `sync choose --use`: the content at `path` was chosen by the user,
+/// so its upload skips the settle window once.
+pub fn upload_now_key(path: &str) -> String {
+    format!("edit_upload_now:{path}")
+}
+
+/// True once after `sync choose --use` put new content at `path`.
+pub fn take_upload_now(state: &AppState, path: &str) -> bool {
+    let key = upload_now_key(path);
+    let asked = state.get_sync_state(&key).ok().flatten().is_some();
+    if asked {
+        let _ = state.delete_sync_state(&key);
+    }
+    asked
+}
+
 fn warned_key(path: &str) -> String {
     format!("strict_not_uploaded_warned:{path}")
 }

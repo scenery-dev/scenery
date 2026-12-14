@@ -519,6 +519,7 @@ fn finish_forward(root: &Path, intent: &Intent, hooks: &UseHooks) -> Step6 {
     if stray_removed {
         forget_hold(root, &intent.slug, &intent.stray);
     }
+    ask_upload_now(root, &intent.canonical);
     let old = wd.join("old");
     if is_real_dir(&old) {
         keep_old(root, intent, &old)?;
@@ -577,6 +578,28 @@ fn forget_hold(root: &Path, slug: &str, stray: &Path) {
         rusqlite::params![slug, stray.to_string_lossy()],
     ) {
         warn!(error = %e, "sync use: could not clear the used copy's hold row");
+    }
+}
+
+/// The user chose this content: the next edit scan uploads it without the
+/// "still being typed" wait. Best effort: without it the upload comes one
+/// settle window later.
+fn ask_upload_now(root: &Path, canonical: &Path) {
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        db_path(root),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    ) else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    if let Err(e) = conn.execute(
+        "INSERT INTO sync_state (key, value) VALUES (?1, '1') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [super::local_edits::upload_now_key(
+            &canonical.to_string_lossy(),
+        )],
+    ) {
+        warn!(error = %e, "sync use: could not ask for an immediate upload");
     }
 }
 

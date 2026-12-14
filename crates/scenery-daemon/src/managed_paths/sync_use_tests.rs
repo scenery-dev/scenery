@@ -380,6 +380,58 @@ async fn the_next_drift_cycle_uploads_the_used_copy_exactly_once() {
     assert_eq!(prov.tree_hash.as_deref(), Some(stray_hash.as_str()));
 }
 
+/// The user chose this content; it is not an edit still being typed.
+#[tokio::test]
+async fn a_used_copy_uploads_on_the_next_scan_without_the_typing_wait() {
+    let mut f = Fx::new().await;
+    let (c, s) = f.pair();
+    f.conn()
+        .execute(
+            "INSERT INTO installed_skills (skill_id, active_version, installed_at, install_path) \
+             VALUES ('adam~mine', '0.1.0', 'now', 'p')",
+            [],
+        )
+        .ok();
+    let stray_hash = scenery_core::skill_tree::survey(&s).unwrap().tree_hash;
+    let root = f.root();
+    use_stray(&f.req(&c, &s, &root), &UseHooks::default()).unwrap();
+    // Freshly written files would otherwise wait out the settle window.
+    std::env::set_var("SCENERY_LOCAL_EDIT_SETTLE_SECS", "3600");
+
+    f.server
+        .mock("POST", "/portal/managed-paths/drift")
+        .with_status(200)
+        .with_body("{}")
+        .expect_at_least(0)
+        .create_async()
+        .await;
+    f.server
+        .mock(
+            "PATCH",
+            mockito::Matcher::Regex("^/api/installations/".into()),
+        )
+        .with_status(200)
+        .with_body("{}")
+        .expect_at_least(0)
+        .create_async()
+        .await;
+    let up = f
+        .server
+        .mock("POST", "/runner/skills/adam~mine/versions/local")
+        .match_body(mockito::Matcher::Regex(stray_hash.clone()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(STORED_OWN)
+        .expect(1)
+        .create_async()
+        .await;
+    let scanner = DriftScanner::new(Arc::clone(&f.state), f.server.url()).unwrap();
+    scanner.run_cycle().await.unwrap();
+    up.assert_async().await;
+    let prov = super::super::marker::marker_provenance(&f.conn(), &c.to_string_lossy());
+    assert_eq!(prov.tree_hash.as_deref(), Some(stray_hash.as_str()));
+}
+
 fn crash(step: Step) -> UseHooks {
     UseHooks {
         crash_at: Some(step),
