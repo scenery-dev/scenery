@@ -1,6 +1,7 @@
 import Foundation
 
-/// `turnOff` / `turnOn` are the user-facing Disable / Enable (identifiers kept).
+/// `turnOff` / `turnOn` are the user-facing Disable / Enable (identifiers kept). Disable is offered only for a
+/// plugin Claude Code installed itself (the runner cannot remove it); everything Scenery can remove offers Remove.
 /// `details` is never in `RowPresentation.actions`; it only heads `moreActions`.
 /// `update` and `finishInstall` are for an installed market plugin: its catalog item has a newer
 /// version, or an AI client on this Mac could still get it.
@@ -54,8 +55,11 @@ public enum CheckVerdict: Equatable {
 /// The per-row state control: a button for what can be done, or a label.
 public enum StateControl: Equatable {
     case manage
+    /// Only a plugin Claude Code installed itself (Scenery can turn it off, not remove it).
     case disable
     case enable
+    /// Free mode: a managed skill or a whole plugin Scenery installed. The tool leaves this Mac (after a confirmation).
+    case remove
     /// No toggle. The text may be empty (nothing to say); the tone is for the pill, and `symbol`
     /// (an SF Symbol name) leads it when the status has one.
     /// An MCP row's "Teams feature" label stays a clickable upgrade control (`RowAction.teamsFeature`).
@@ -83,7 +87,7 @@ public struct RowPresentation: Equatable, Identifiable {
     public let verdict: CheckVerdict
     public let stateControl: StateControl
     /// For the "..." menu: always `.details` first, then (Teams mode) Turn off, Choose a copy and Open in portal,
-    /// then `.shareWithTeam` (when offered), then `.remove` last (when offered).
+    /// then `.shareWithTeam` (when offered), then `.remove` last (when offered and not already the state button).
     public let moreActions: [RowAction]
     /// Teams mode: the sync state of the copy the row shows (the worst copy's, for a merged row).
     public var sync: ItemSync? = nil
@@ -120,11 +124,12 @@ public enum RowPresenter {
                                             teamsMode: teamsMode, sync: sync) : []
         if unmanageable { acts.removeAll { $0 == .manage } }
         let text = stateText(item, teamsMode: teamsMode, sync: sync)
+        let control = stateControl(text: text, actions: acts, sync: knownSync(sync))
         return RowPresentation(
             id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
-            verdict: CheckVerdict(tone), stateControl: stateControl(text: text, actions: acts, sync: knownSync(sync)),
-            moreActions: more(acts), sync: knownSync(sync))
+            verdict: CheckVerdict(tone), stateControl: control,
+            moreActions: more(acts, control: control), sync: knownSync(sync))
     }
 
     /// The item's sync state in Teams mode, when it has a known one.
@@ -161,17 +166,20 @@ public enum RowPresenter {
     }
 
     /// Teams mode is told by `.openInPortal`: every Teams row with a known sync state offers it. There the state
-    /// shows as a label, so Turn off lives in this menu (Turn on is the state button, as in free mode).
-    private static func more(_ acts: [RowAction]) -> [RowAction] {
+    /// shows as a label, so Turn off and Remove live in this menu (Turn on is the state button, as in free mode).
+    /// Remove is left out when it is already the state button.
+    private static func more(_ acts: [RowAction], control: StateControl) -> [RowAction] {
         let teams = acts.contains(.openInPortal)
         let teamsMenu: Set<RowAction> = [.turnOff, .chooseCopy, .compareCopy, .useCopy, .openInPortal]
         return [.details] + (teams ? acts.filter { teamsMenu.contains($0) } : [])
-            + acts.filter { $0 == .shareWithTeam } + acts.filter { $0 == .remove }
+            + acts.filter { $0 == .shareWithTeam }
+            + (control == .remove ? [] : acts.filter { $0 == .remove })
     }
 
     /// One row for the copies of one tool (same kind and name, in any clients).
     /// State: Manage when any copy the runner can manage is unmanaged, else Enable when Scenery turned
-    /// a copy off, else Disable. Remove and Share are offered when any copy offers them.
+    /// a copy off, else Disable (a plugin Claude Code installed), else Remove. Remove and Share are offered when any
+    /// copy offers them.
     /// The check shown is the worst of the copies. `rows` must not be empty.
     public static func merge(_ rows: [RowPresentation]) -> RowPresentation {
         let rows = rows.sorted { $0.id < $1.id }
@@ -179,6 +187,7 @@ public enum RowPresenter {
         let all = rows.flatMap(\.actions)
         let primary: RowAction? = [RowAction.manage, .turnOn, .turnOff, .teamsFeature].first { all.contains($0) }
         var acts: [RowAction] = []
+        var isDuplicate = false
         if let primary { acts.append(primary) }
         // Enable must stay reachable for a tool Scenery turned off, even beside a copy that offers Manage.
         if primary == .manage, all.contains(.turnOn) { acts.append(.turnOn) }
@@ -193,12 +202,14 @@ public enum RowPresenter {
                 if dup.canRemove { acts.append(.removeDuplicate) } else if dup.publishedID == nil { acts.append(.chooseCopy) }
                 acts.append(.compareCopy)
                 if dup.canUse { acts.append(.useCopy) }
-                // The row reads Disabled for the duplicate: a Disable button beside it (for the published copy) misleads.
+                // The row reads Disabled for the duplicate: a Disable or Remove beside it (for the published copy)
+                // misleads; Remove duplicate is the choice there.
                 acts.removeAll { $0 == .turnOff }
+                isDuplicate = true
             }
             acts.append(.openInPortal)
         }
-        if all.contains(.remove) { acts.append(.remove) }
+        if all.contains(.remove), !isDuplicate { acts.append(.remove) }
         if all.contains(.shareWithTeam) { acts.append(.shareWithTeam) }
         // The state text of a copy that offers the primary action, else the first copy's.
         var source = primary.flatMap { p in rows.first { $0.actions.contains(p) } } ?? first
@@ -216,11 +227,12 @@ public enum RowPresenter {
             }
         }
         let worst = rows.reduce(first) { rank($1.verdict) > rank($0.verdict) ? $1 : $0 }
+        let control = stateControl(text: source.stateText, actions: acts, sync: source.sync)
         return RowPresentation(
             id: first.id, ids: rows.map(\.id), name: first.name, kindLabel: first.kindLabel, path: first.path,
             checkText: worst.checkText, checkTone: worst.checkTone, stateText: source.stateText, actions: acts,
-            verdict: worst.verdict, stateControl: stateControl(text: source.stateText, actions: acts, sync: source.sync),
-            moreActions: more(acts), sync: source.sync)
+            verdict: worst.verdict, stateControl: control,
+            moreActions: more(acts, control: control), sync: source.sync)
     }
 
     private static func stateControl(text: String, actions: [RowAction], sync: ItemSync? = nil) -> StateControl {
@@ -232,6 +244,7 @@ public enum RowPresenter {
         if sync != nil, [Copy.text(.stateOff), Copy.text(.stateOffInClient)].contains(text) { return .label(text, .gray) }
         if let chip = TeamsStatePresenter.chip(sync) { return .label(chip.text, chip.tone, symbol: chip.symbol) }
         if actions.contains(.turnOff) { return .disable }
+        if actions.contains(.remove) { return .remove }
         if actions.contains(.teamsFeature) { return .label(text, ChipTone(for: RowChipState.teamsFeature)) }
         let managed = [Copy.text(.stateManaged), Copy.text(.stateSynced)]
         return .label(text, ChipTone(for: managed.contains(text) ? RowChipState.managed : RowChipState.off))
@@ -336,12 +349,12 @@ public enum RowPresenter {
         // `sync` is nil when the runner could not read its state: nothing that depends on it is offered then.
         guard teamsMode, !item.protected, let sync, TeamsStatePresenter.chip(sync) != nil else { return base }
         var acts = base
-        // The runner's rule, read from the item's own sync state: an own, synced skill can be turned off;
-        // a turned-off one (own is false meanwhile) can be turned on.
+        // The runner's rule, read from the item's own sync state: an own, synced skill can be removed from this
+        // Mac (it can be added again from the portal); a turned-off one (own is false meanwhile) can be turned on.
         if item.kind == .skill {
-            acts.removeAll { $0 == .turnOn || $0 == .turnOff }
+            acts.removeAll { $0 == .turnOn || $0 == .turnOff || $0 == .remove }
             if sync.state == .turnedOff { acts.append(.turnOn) }
-            if sync.state == .synced && sync.own { acts.append(.turnOff) }
+            if sync.state == .synced && sync.own { acts.append(.remove) }
             if sync.state == .held && sync.reason == "slug_collision" { acts.append(.chooseCopy) }
         }
         // Nothing to open for an item the server has never heard of.
@@ -356,11 +369,11 @@ public enum RowPresenter {
         switch item.kind {
         case .skill:
             // Under a full runner only Enable (the runner's `enable`) is
-            // left: Manage, Turn off, Remove and Share belong to sync.
+            // left here: Manage, Remove and Share belong to sync (Teams mode adds Remove for an own skill).
             guard managementAllowed else { return item.state == .disabled ? [.turnOn] : [] }
             switch item.state {
             case .unmanaged: return [.manage]
-            case .managed: return [.turnOff, .remove, .shareWithTeam]
+            case .managed: return [.remove, .shareWithTeam]
             case .disabled: return [.turnOn, .remove]
             case .synced, .unknown: return []
             }
@@ -371,7 +384,7 @@ public enum RowPresenter {
                 // Acts on the whole plugin, in every client. Bundled MCP servers and hooks are never separate.
                 var acts: [RowAction]
                 switch item.state {
-                case .managed: acts = [.turnOff, .remove]
+                case .managed: acts = [.remove]
                 case .disabled: acts = [.turnOn, .remove]
                 case .unmanaged, .synced, .unknown: return []
                 }

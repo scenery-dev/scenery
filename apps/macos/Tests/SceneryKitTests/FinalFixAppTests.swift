@@ -32,7 +32,7 @@ struct FinalFixAppTests {
         let partly = RowPresenter.make(try pluginItem(clientsEnabled: [true, false]), managementAllowed: true, market: both)
         #expect(!partly.actions.contains(.update) && !partly.actions.contains(.finishInstall))
         let on = RowPresenter.make(try pluginItem(), managementAllowed: true, market: both)
-        #expect(on.actions == [.turnOff, .remove, .update, .finishInstall])
+        #expect(on.actions == [.remove, .update, .finishInstall])
     }
 
     @Test func detail_of_a_turned_off_plugin_says_to_turn_it_on() throws {

@@ -686,8 +686,9 @@ struct PluginModelTests {
         await m.perform(.remove, on: [writingRow])
         #expect(market.calls == [.uninstall([planID])])
         #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
+        // A plugin Scenery installed offers Remove, not Disable.
         await m.perform(.turnOff, on: [writingRow])
-        #expect(runner.calls.contains(.disable([writingRow])))
+        #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
     private func rows(_ m: AppModel) throws -> [RowPresentation] {
@@ -700,12 +701,12 @@ struct PluginModelTests {
         let runner = ScriptedRunner([try Fixtures.inventory("inventory-market-plugin.json")])
         let update = try await model(runner, try FakeMarketClient(), folder, inventory: "inventory-market-plugin.json",
                                      cache: "market-list-plugin-update.json")
-        #expect(try rows(update).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .update, .finishInstall])
+        #expect(try rows(update).first { $0.id == writingRow }?.actions == [.remove, .update, .finishInstall])
         let folder2 = tempFolder(); defer { cleanUp(folder2) }
         let market = try FakeMarketClient(install: ["market-install-plugin-finish.json"])
         let finish = try await model(runner, market, folder2, inventory: "inventory-market-plugin.json",
                                      cache: "market-list-missing-clients.json")
-        #expect(try rows(finish).first { $0.id == writingRow }?.actions == [.turnOff, .remove, .finishInstall])
+        #expect(try rows(finish).first { $0.id == writingRow }?.actions == [.remove, .finishInstall])
         // The recorded plan carries the hash of its own recording; the card shows only one that matches the catalog.
         market.planResult = .success(try Fixtures.plan("market-plan.json", alignedTo: "market-list-missing-clients.json"))
         // Finish install opens the card with a fresh plan and runs nothing until the card's button is used.

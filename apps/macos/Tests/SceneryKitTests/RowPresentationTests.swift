@@ -56,7 +56,7 @@ struct RowPresentationTests {
 
     @Test func managed_skill_actions() throws {
         let r = try row("inventory-managed.json", "skill:shared:notes")
-        #expect(r.actions == [.turnOff, .remove, .shareWithTeam])
+        #expect(r.actions == [.remove, .shareWithTeam])
         #expect(r.stateText == "managed · all clients")
     }
 

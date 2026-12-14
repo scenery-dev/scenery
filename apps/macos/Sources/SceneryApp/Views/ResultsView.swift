@@ -52,6 +52,7 @@ struct ResultsView: View {
                                                  onDismiss: model.dismissSummary)
                             }
                             useCopyNotice
+                            removeNotice
                         }
                     } else {
                         titleRow(inventory)
@@ -63,6 +64,7 @@ struct ResultsView: View {
                                              onDismiss: model.dismissSummary)
                         }
                         useCopyNotice
+                        removeNotice
                         if model.syncUnavailableNoticeVisible {
                             Text(Copy.text(.syncStateUnavailable))
                                 .font(Theme.Font.small)
@@ -103,6 +105,13 @@ struct ResultsView: View {
         if let notice = model.useCopyNotice {
             UseCopyNoticeView(notice: notice, onShow: { model.showBackupInFinder($0) },
                               onPortal: { model.openUseCopyPortal() }, onDismiss: model.dismissSummary)
+        }
+    }
+
+    /// What a clean Remove did, under the title of the list (the tool's page is gone by then).
+    @ViewBuilder private var removeNotice: some View {
+        if let notice = model.removeNotice {
+            RemoveNoticeView(notice: notice, onPortal: { model.openRemovedInPortal() }, onDismiss: model.dismissSummary)
         }
     }
 

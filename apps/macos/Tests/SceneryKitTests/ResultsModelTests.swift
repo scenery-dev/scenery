@@ -255,10 +255,10 @@ struct SharedPluginRowTests {
 
     private let itemID = "market:scenery-fixtures/market-demo:plugin:writing"
 
-    @Test func shared_plugin_row_offers_turn_off_and_remove() throws {
+    @Test func shared_plugin_row_offers_remove_not_disable() throws {
         let row = RowPresenter.make(try pluginItem(), managementAllowed: true)
-        #expect(row.actions == [.turnOff, .remove])
-        #expect(row.stateControl == .disable)
+        #expect(row.actions == [.remove])
+        #expect(row.stateControl == .remove)
         // The state text no longer says "listed only".
         #expect(!row.stateText.contains(Copy.text(.stateListedOnly)))
         let off = RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true)
@@ -269,24 +269,28 @@ struct SharedPluginRowTests {
     @Test func shared_plugin_row_offers_update_when_catalog_says_so() throws {
         let market = [itemID: PluginMarketState(updateAvailable: true, missingClients: [])]
         let row = RowPresenter.make(try pluginItem(), managementAllowed: true, market: market)
-        #expect(row.actions == [.turnOff, .remove, .update])
+        #expect(row.actions == [.remove, .update])
         let finish = [itemID: PluginMarketState(updateAvailable: false, missingClients: [.codex])]
         #expect(RowPresenter.make(try pluginItem(), managementAllowed: true, market: finish).actions
-                == [.turnOff, .remove, .finishInstall])
+                == [.remove, .finishInstall])
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         #expect(RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both).actions
                 == [.turnOn, .remove], "the runner refuses Update and Finish install while off")
         #expect(RowPresenter.make(try pluginItem(), managementAllowed: true,
                                   market: [itemID: PluginMarketState(updateAvailable: false, missingClients: [])]).actions
-                == [.turnOff, .remove])
+                == [.remove])
     }
 
     @Test func the_menu_lists_update_and_finish_install_after_details_and_before_remove() throws {
         let both = [itemID: PluginMarketState(updateAvailable: true, missingClients: [.codex])]
         let row = RowPresenter.make(try pluginItem(), managementAllowed: true, market: both)
-        #expect(row.menuActions == [.details, .update, .finishInstall, .remove])
-        #expect(row.moreActions == [.details, .remove])
-        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true).menuActions == [.details, .remove])
+        // Remove is the state button of a plugin that is on, so the menu does not repeat it.
+        #expect(row.menuActions == [.details, .update, .finishInstall])
+        #expect(row.moreActions == [.details])
+        #expect(RowPresenter.make(try pluginItem(), managementAllowed: true).menuActions == [.details])
+        // Turned off: Enable is the button and Remove stays in the menu.
+        let off = RowPresenter.make(try pluginItem(state: .disabled, enabled: false), managementAllowed: true, market: both)
+        #expect(off.menuActions == [.details, .remove])
     }
 
     @Test func with_a_full_runner_the_shared_plugin_row_is_read_only() throws {

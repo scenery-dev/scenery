@@ -133,6 +133,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var lastSummary: ActionSummary?
     /// Teams mode: what "Use this copy instead" did (the runner's words, the backups, the portal for a catalog skill).
     @Published public internal(set) var useCopyNotice: UseCopyNotice?
+    /// What the last clean Remove did (the row is gone by then).
+    @Published public internal(set) var removeNotice: RemoveNotice?
     // MARK: Marketplace state (logic in AppModel+Market.swift)
 
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
@@ -1152,7 +1154,10 @@ public final class AppModel: ObservableObject {
             case .skill:
                 if item.state == .managed { ids.append(item.id) }
             case .plugin:
-                if row.actions.contains(.turnOff) { ids.append(item.id) }
+                // A whole plugin Scenery installed offers Remove, not Disable, but the check still turns it off.
+                if row.actions.contains(.turnOff) || (RowPresenter.isSharedPlugin(item) && item.state == .managed) {
+                    ids.append(item.id)
+                }
             case .mcp, .unknown:
                 break
             }
@@ -1312,12 +1317,24 @@ public final class AppModel: ObservableObject {
                     return true
                 }
             }
-            return await run(needsFile: false) { runner, _ in
-                switch action {
-                case .turnOff: return try await runner.disable(eligible)
-                default: return try await runner.remove(eligible)
-                }
+            if action == .turnOff {
+                return await run(needsFile: false) { runner, _ in try await runner.disable(eligible) }
             }
+            let notice = removedNotice(eligible)
+            var result: LocalCommandResult?
+            let ran = await run(needsFile: false) { runner, _ in
+                let r = try await runner.remove(eligible)
+                result = r
+                return r
+            }
+            // Only a clean report (every copy removed) becomes the short notice; anything else stays in the
+            // summary as the runner worded it.
+            if let r = result, r.exitCode == 0, !r.report.results.isEmpty,
+               r.report.results.allSatisfy({ $0.result == .removed }) {
+                lastSummary = nil
+                removeNotice = notice
+            }
+            return ran
         case .update, .finishInstall:
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
             let catalogIDs = Array(Set(marketPluginItemIDs(for: eligible).values)).sorted()
@@ -1438,6 +1455,7 @@ public final class AppModel: ObservableObject {
         actionMessage = nil
         lastSummary = nil
         useCopyNotice = nil
+        removeNotice = nil
         defer { isBusy = false }
         do {
             let r = try await runner.compareCopy(id: id)
@@ -1541,17 +1559,34 @@ public final class AppModel: ObservableObject {
         openLeadForm(demo: true)
     }
 
-    /// The text of the confirmation shown before a Remove.
+    /// The text of the confirmation shown before a Remove. In Teams mode the skill can be added again from the
+    /// portal; in free mode a backup is kept.
     public func confirmRemove(_ ids: [String]) -> String {
-        // Copies of one tool are one tool to the user.
-        let tools = saved.map { ResultsSections.toolCount(ids, in: $0.snapshot.inventory) } ?? ids.count
-        if tools == 1, let first = ids.first {
-            let name = saved?.snapshot.inventory.items.first { $0.id == first }?.name
-                ?? ActionSummarizer.displayName(first)
-            return Copy.format(.removeConfirmOne, name)
-        }
-        return Copy.format(.removeConfirmMany, tools)
+        let (tools, name) = removedTools(ids)
+        let teams = isTeamsMode
+        if tools == 1, let name { return Copy.format(teams ? .removeConfirmOneTeams : .removeConfirmOne, name) }
+        return Copy.format(teams ? .removeConfirmManyTeams : .removeConfirmMany, tools)
     }
+
+    /// How many tools these copies are (copies of one tool are one tool to the user), and the name when it is one.
+    private func removedTools(_ ids: [String]) -> (count: Int, name: String?) {
+        let tools = saved.map { ResultsSections.toolCount(ids, in: $0.snapshot.inventory) } ?? ids.count
+        guard tools == 1, let first = ids.first else { return (tools, nil) }
+        return (1, saved?.snapshot.inventory.items.first { $0.id == first }?.name ?? ActionSummarizer.displayName(first))
+    }
+
+    /// The notice a clean Remove of these copies shows, worked out before the run (the rows are gone after it).
+    private func removedNotice(_ ids: [String]) -> RemoveNotice {
+        let (tools, name) = removedTools(ids)
+        let teams = isTeamsMode
+        let text = tools == 1 && name != nil
+            ? Copy.format(teams ? .removedTeamsOne : .removedOne, name ?? "")
+            : Copy.format(teams ? .removedTeamsMany : .removedMany, tools)
+        return RemoveNotice(text: text, portal: teams)
+    }
+
+    /// The Remove notice's portal button: the user's own skills, where a removed skill can be added again.
+    public func openRemovedInPortal() { openPortal(.mySkills) }
 
     /// Remove always asks first: this only records what is waiting.
     public func requestRemove(_ ids: [String]) {
@@ -1892,6 +1927,7 @@ public final class AppModel: ObservableObject {
         lastSummary = nil
         actionMessage = nil
         useCopyNotice = nil
+        removeNotice = nil
     }
 
     /// One runner command at a time. Runs it, shows what happened, rescans
@@ -1907,6 +1943,7 @@ public final class AppModel: ObservableObject {
         restoreInterrupted = false
         actionMessage = nil
         useCopyNotice = nil
+        removeNotice = nil
         defer { isBusy = false }
         var file: URL?
         if needsFile {

@@ -404,6 +404,18 @@ enum SnapshotRenderer {
             return file.path
         }
 
+        /// `file` without the items `ids` (what the runner lists after a Remove): written to the scratch folder.
+        func inventoryWithout(_ file: String, _ ids: Set<String>) throws -> String {
+            guard var object = try JSONSerialization.jsonObject(with: fixtureData(file)) as? [String: Any],
+                  let items = object["items"] as? [[String: Any]]
+            else { throw CocoaError(.fileReadCorruptFile) }
+            object["items"] = items.filter { !ids.contains($0["id"] as? String ?? "") }
+            let out = scratch.appendingPathComponent("removed-\(ids.sorted().joined(separator: "+"))-\(file)")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: out)
+            return out.path
+        }
+
         /// A model over fixtures with its own scratch folder. `inventory` nil: no saved scan.
         /// `appAgent`: the enable record says this app installed the runner (its scratch folder only).
         func model(inventory: String? = "inventory-unmanaged.json", local: String = "local-manage-keep.json",
@@ -817,6 +829,16 @@ enum SnapshotRenderer {
                 return root(m)
             },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
+            Scenario(name: "results-removed") {
+                // Free mode, after Remove of a managed skill: the row is gone and the notice says how to get it back.
+                let after = try c.inventoryWithout("inventory-managed.json", ["skill:shared:fetcher"])
+                let m = try await c.model(inventory: "inventory-managed.json", local: "local-remove.json",
+                                          later: [after])
+                await m.scan()
+                m.requestRemove(["skill:shared:fetcher"])
+                await m.confirmPendingRemove()
+                return root(m)
+            },
             Scenario(name: "results-selected") {
                 let m = try await c.model()
                 m.toggleSelection("skill:claude-code:fetcher")
@@ -989,6 +1011,32 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 await m.confirmUseCopy(request)
                 m.showDetail("skill:shared:notes")
+                return root(m)
+            },
+            Scenario(name: "detail-teams-own") {
+                // The user's own synced skill: Remove (no Disable) beside Open in portal.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.showDetail("skill:shared:mine")
+                return root(m)
+            },
+            Scenario(name: "sheet-confirm-remove-teams", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                guard let confirmation = m.confirmation(for: .removeConfirm(["skill:shared:mine"]))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "results-teams-removed") {
+                // After Remove of the user's own skill: the row is gone, the notice links to the portal.
+                let after = try c.inventoryWithout("inventory-teams.json", ["skill:shared:mine"])
+                let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams.json",
+                                          status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
+                m.closeStatus()
+                await m.scan()
+                m.requestRemove(["skill:shared:mine"])
+                await m.confirmPendingRemove()
                 return root(m)
             },
             Scenario(name: "settings-teams-sign-in-again", full: true) {

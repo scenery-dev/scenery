@@ -99,16 +99,17 @@ struct SelectionTests {
         // pdf-tools and acme are disabled by Scenery; notes is managed.
         let pdfShared = "skill:shared:pdf-tools", notesShared = "skill:shared:notes"
         m.toggleSelection(pdfShared); m.toggleSelection(acme); m.toggleSelection(notesShared); m.toggleSelection(userOff)
-        #expect(m.bulkActions.map(\.kind) == [.disable, .enable, .remove])
-        #expect(m.bulkActions.map(\.count) == [1, 2, 2])
+        // The managed skill offers Remove, not Disable, so no Disable is offered for these rows.
+        #expect(m.bulkActions.map(\.kind) == [.enable, .remove])
+        #expect(m.bulkActions.map(\.count) == [2, 2])
         await m.performBulk(.enable)
         #expect(Set(try #require(enabled(fake))) == [pdfShared, acme])
         #expect(m.selection.isEmpty)
+        // Ticking only the managed skill offers no Disable either; Disable is for a plugin Claude Code installed.
         m.toggleSelection(notesShared)
+        #expect(m.bulkActions.map(\.kind) == [.remove])
         await m.performBulk(.disable)
-        #expect(fake.calls.contains(.disable([notesShared])))
-        #expect(m.lastSummary != nil)
-        #expect(m.selection.isEmpty)
+        #expect(!fake.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
     private func enabled(_ f: FakeRunnerClient) -> [String]? {
@@ -229,8 +230,8 @@ struct DetailAndHiddenTests {
         #expect(d.verdict == .none && d.findings.isEmpty && d.notFullyCheckedNote == nil)
         #expect(!d.failing && d.nextSteps.isEmpty)
         #expect(d.stateText == "managed · all clients")
-        #expect(d.stateControl == .disable)
-        #expect(d.moreActions == [.details, .shareWithTeam, .remove])
+        #expect(d.stateControl == .remove)
+        #expect(d.moreActions == [.details, .shareWithTeam])
     }
 
     @Test func detail_of_not_checked_and_incomplete_items() throws {
@@ -325,7 +326,7 @@ struct StateControlTests {
         #expect(try row(u, notes).stateControl == .manage)
         #expect(try row(u, notes).moreActions == [.details])
         let managed = try row("inventory-managed.json", "skill:shared:notes")
-        #expect(managed.stateControl == .disable && managed.moreActions == [.details, .shareWithTeam, .remove])
+        #expect(managed.stateControl == .remove && managed.moreActions == [.details, .shareWithTeam])
         let off = try row("inventory-disabled.json", "skill:shared:pdf-tools")
         #expect(off.stateControl == .enable && off.moreActions == [.details, .remove])
         #expect(try row(u, acme).stateControl == .disable && row(u, acme).moreActions == [.details])

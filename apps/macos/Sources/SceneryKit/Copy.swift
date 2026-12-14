@@ -79,6 +79,8 @@ public enum CopyKey: String, CaseIterable {
     // Manage, disable, enable, remove, details, teams prompts
     case manage, disable, enable, remove, details, shareWithTeam
     case removeConfirmOne, removeConfirmMany, removeConfirmButton
+    case removeConfirmOneTeams, removeConfirmManyTeams
+    case removedOne, removedMany, removedTeamsOne, removedTeamsMany
     case upgradeMcp, upgradeShare, requestDemo, enableSync, close
 
     // Restore original setup
@@ -480,6 +482,14 @@ public enum Copy {
         case .removeConfirmMany:
             return "Remove %d items? They disappear from every AI client. A backup is kept, and Restore original setup brings them back."
         case .removeConfirmButton: return "Remove"
+        case .removeConfirmOneTeams:
+            return "Remove %@ from this Mac? It disappears from every AI client here. You can add it again from the Scenery portal."
+        case .removeConfirmManyTeams:
+            return "Remove %d skills from this Mac? They disappear from every AI client here. You can add them again from the Scenery portal."
+        case .removedOne: return "Removed %@. A backup is kept, and Restore original setup brings it back."
+        case .removedMany: return "Removed %d tools. A backup is kept, and Restore original setup brings them back."
+        case .removedTeamsOne: return "Removed %@. You can add it again from the Scenery portal."
+        case .removedTeamsMany: return "Removed %d skills. You can add them again from the Scenery portal."
         case .upgradeMcp: return "Managing MCP servers is part of Scenery for teams."
         case .upgradeShare: return "Sharing skills with your team is part of Scenery for teams."
         case .requestDemo: return "Request a demo"

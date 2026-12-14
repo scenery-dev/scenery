@@ -246,7 +246,7 @@ struct ItemDetailView<Banners: View>: View {
 }
 
 
-/// Teams mode: the state is a label, so Turn off (own skills) is a button here; a duplicate's recommended
+/// Teams mode: the state is a label, so Disable (a plugin Claude Code installed) is a button here; a duplicate's recommended
 /// action (Remove duplicate, or Choose a copy for a plain pair) with a menu of the other choices right beside
 /// it, and the portal page.
 struct TeamsActionButtons: View {

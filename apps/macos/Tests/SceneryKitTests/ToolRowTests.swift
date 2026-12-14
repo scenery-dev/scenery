@@ -28,11 +28,11 @@ struct ToolRowTests {
         #expect(r.stateControl == .manage && r.actions.first == .manage)
     }
 
-    @Test func merged_state_disable_when_every_copy_is_managed() {
+    @Test func merged_state_remove_when_every_copy_is_managed() {
         let r = row([makeItem(client: "claude-code", name: "n", state: .managed),
                      makeItem(client: "shared", name: "n", state: .managed)])
-        #expect(r.stateControl == .disable)
-        #expect(r.moreActions == [.details, .shareWithTeam, .remove])
+        #expect(r.stateControl == .remove)
+        #expect(r.moreActions == [.details, .shareWithTeam])
     }
 
     @Test func merged_state_enable_when_scenery_turned_it_off() {
@@ -95,9 +95,9 @@ struct ToolRowTests {
         let rows = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: true)
         let merged = try #require(rows.first { $0.name == "n" })
         #expect(merged.ids == [a.id, c.id, b.id].sorted())
-        // Disable applies to the two managed copies only.
+        // Disable is not offered for managed skills: nothing reaches the runner.
         await m.perform(.turnOff, on: merged.ids)
-        #expect(fake.calls.contains(.disable([a.id, b.id].sorted())))
+        #expect(!fake.calls.contains { if case .disable = $0 { return true } else { return false } })
         // Selection and the bulk bar work on the merged row.
         m.toggleSelection(merged.id)
         #expect(m.selection == [merged.id])

@@ -72,7 +72,7 @@ struct ReviewFixTests {
     }
 
     // 2
-    @Test func copies_the_runner_cannot_manage_are_sent_once_and_do_not_hide_disable() async throws {
+    @Test func copies_the_runner_cannot_manage_are_sent_once_and_do_not_hide_remove() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let clean = twoCopies(codexFails: false)
         let cleanShared = inv([makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed, hash: "h1"),
@@ -89,8 +89,8 @@ struct ReviewFixTests {
         #expect(runner.calls.filter(isManage).count == 1)
         #expect(m.lastSummary == nil)  // no repeated "can't change this item" notice
         let detail = try #require(m.detail)
-        #expect(detail.stateControl == .disable)
-        #expect(detail.actions.contains(.turnOff) && !detail.actions.contains(.manage))
+        #expect(detail.stateControl == .remove)
+        #expect(detail.actions.contains(.remove) && !detail.actions.contains(.manage))
         let codex = try #require(detail.installedIn.first { $0.id == "skill:codex:a" })
         #expect(codex.note == Copy.text(.detailNotManagedClient))
         #expect(detail.installedIn.first { $0.id == "skill:shared:a" }?.note == nil)

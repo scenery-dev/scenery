@@ -90,6 +90,7 @@ struct StateControlView: View {
         case .manage: stateButton(.manage, color: Theme.accent)
         case .disable: stateButton(.turnOff, color: Theme.red)
         case .enable: stateButton(.turnOn, color: Theme.accent)
+        case .remove: stateButton(.remove, color: Theme.red)
         case .removeDuplicate: stateButton(.removeDuplicate, color: Theme.accent)
         case .label(let text, let tone, let symbol):
             if isTeamsFeature {

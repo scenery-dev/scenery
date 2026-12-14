@@ -151,6 +151,13 @@ public struct UseCopyRequest: Equatable {
 
 /// After "Use this copy instead": the runner's own words, the backups it took, and for a catalog skill the
 /// portal page where the branch is submitted for review.
+/// What a clean Remove did, under the title of the list. `portal`: Teams mode, where the skill can be added
+/// again from the portal (the notice links to the user's skills there).
+public struct RemoveNotice: Equatable {
+    public let text: String
+    public let portal: Bool
+}
+
 public struct UseCopyNotice: Equatable {
     public let lines: [String]
     /// `~`-masked.

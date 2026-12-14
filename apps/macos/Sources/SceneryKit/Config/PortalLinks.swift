@@ -4,6 +4,8 @@ import Foundation
 /// links under the list in Teams mode).
 public enum PortalPage: Equatable {
     case home, catalog, requestMcp, shareSkills
+    /// The user's own skills (where a skill removed from this Mac can be added again).
+    case mySkills
 }
 
 /// Where the portal pages are. The app never shows portal state; it only links to it.
@@ -19,6 +21,7 @@ public enum PortalLinks {
         case .catalog: return catalog(registry: registry)
         case .requestMcp: return requestMcp(registry: registry)
         case .shareSkills: return shareSkills(registry: registry)
+        case .mySkills: return mySkills(registry: registry)
         }
     }
 
@@ -26,6 +29,7 @@ public enum PortalLinks {
     public static func catalog(registry: URL) -> URL { build(registry, ["portal", "skills"]) }
     public static func requestMcp(registry: URL) -> URL { build(registry, ["portal", "mcp", "submit"]) }
     public static func shareSkills(registry: URL) -> URL { importedSkills(registry) }
+    public static func mySkills(registry: URL) -> URL { build(registry, ["portal", "skills", "mine"]) }
 
     /// A skill with a server id: its page. Any other skill: the page of the user's own skills. An MCP server:
     /// the imported servers. A plugin: the imported plugins.
