@@ -104,7 +104,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 item.isEnabled = false
                 menu.addItem(item)
             case .item, .needsYou:
-                // "Nothing needs you" has no item behind it: a plain disabled line. No key equivalents anywhere.
+                // "No action needed" has no item behind it: a plain disabled line. No key equivalents anywhere.
                 if entry.item == nil {
                     let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
                     line.isEnabled = false

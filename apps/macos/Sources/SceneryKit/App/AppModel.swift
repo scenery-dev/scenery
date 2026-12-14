@@ -114,7 +114,7 @@ public final class AppModel: ObservableObject {
     public func setSyncAttention(_ items: [SyncAttentionItem]) {
         if items != syncAttention { syncAttention = items }
     }
-    /// "Needs you" selected and nothing needs the user any more: back to All.
+    /// "Action needed" selected and nothing needs the user any more: back to All.
     private func leaveEmptyNeedsYou() {
         if sidebarSelection == .needsYou, needsYouCount == 0 { sidebarSelection = .all }
     }
@@ -734,7 +734,7 @@ public final class AppModel: ObservableObject {
         guard resultsShowing else { return }
         switch target {
         case .category(var category):
-            // "Needs you" with nothing to show is All.
+            // "Action needed" with nothing to show is All.
             if category == .needsYou, needsYouCount == 0 { category = .all }
             // The setter resets the detail, repository and Settings state, also for the same category.
             sidebarSelection = category

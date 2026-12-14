@@ -131,7 +131,7 @@ struct MenuBarModelTests {
         r.attention([held()])
         await r.menu.reload()
         #expect(r.menu.needsAttention)
-        #expect(r.menu.items.map(\.title) == ["Needs you (1)"])
+        #expect(r.menu.items.map(\.title) == ["Action needed (1)"])
     }
 
     @Test func dot_when_sign_in_is_unreadable() async throws {
@@ -380,7 +380,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention((1...11).map { held("skill:shared:s\($0)", "s\($0)") })
         await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == ["Needs you (11)"])
+        #expect(r.menu.items.map(\.title) == ["Action needed (11)"])
     }
 
     @Test func the_two_copies_of_one_tool_count_once() async throws {
@@ -389,7 +389,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention([held("skill:claude-code:notes"), held("skill:shared:notes")])
         await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == ["Needs you (1)"])
+        #expect(r.menu.items.map(\.title) == ["Action needed (1)"])
     }
 
     @Test func menu_layout_is_in_the_documented_order() async throws {
@@ -402,14 +402,14 @@ struct MenuBarModelTests {
         #expect(kinds == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery, .openPortal,
                           .separator, .quit])
         let line = try #require(r.menu.entries.first { $0.kind == .needsYou })
-        #expect(line.title == "Needs you (1)" && line.enabled && line.item?.action == .needsYou)
+        #expect(line.title == "Action needed (1)" && line.enabled && line.item?.action == .needsYou)
         #expect(r.menu.entries.first { $0.kind == .quit }?.title == "Quit Scenery")
         r.attention([])
         await r.menu.reload()
         #expect(r.menu.entries.map(\.kind) == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery,
                                                 .openPortal, .separator, .quit])
         let none = try #require(r.menu.entries.first { $0.kind == .needsYou })
-        #expect(none.title == "Nothing needs you" && !none.enabled && none.item == nil)
+        #expect(none.title == "No action needed" && !none.enabled && none.item == nil)
         #expect(r.menu.items.isEmpty)
     }
 
@@ -421,7 +421,7 @@ struct MenuBarModelTests {
         await r.menu.reload()
         #expect(r.menu.entries.map(\.kind) == [.status, .separator, .item, .needsYou, .separator, .syncNow,
                                                 .openScenery, .openPortal, .separator, .quit])
-        #expect(r.menu.items.map(\.title) == ["Sign in again…", "Needs you (1)"])
+        #expect(r.menu.items.map(\.title) == ["Sign in again…", "Action needed (1)"])
     }
 
     /// The menu's N and the sidebar row's count are one number, from the same fixtures the runner contract records.
@@ -439,20 +439,20 @@ struct MenuBarModelTests {
         await menu.reload()
         // Two held copies of "notes" are one tool; "parked" (turned off by the check) is another.
         #expect(app.needsYouCount == 2)
-        #expect(menu.items.map(\.title) == ["Needs you (2)"])
+        #expect(menu.items.map(\.title) == ["Action needed (2)"])
         let inventory = try #require(app.saved?.snapshot.inventory)
         let rows = ResultsSections.rows(inventory, category: .needsYou, managementAllowed: false,
                                         teamsMode: true, attention: app.syncAttention)
         #expect(rows.map(\.name) == ["notes", "parked"])
         #expect(rows.first?.ids == ["skill:claude-code:notes", "skill:shared:notes"], "every copy stays in the row")
-        // Nothing needs the user any more: the row goes and a selected "Needs you" falls back to All.
+        // Nothing needs the user any more: the row goes and a selected "Action needed" falls back to All.
         app.selectSidebar(.category(.needsYou))
         #expect(app.sidebarSelection == .needsYou)
         r.runner.syncAttentionResult = .success(SyncAttentionReport(signIn: .ok, lastSync: nil, items: []))
         await menu.reload()
         #expect(app.needsYouCount == 0)
         #expect(app.sidebarSelection == .all)
-        #expect(menu.entries.first { $0.kind == .needsYou }?.title == "Nothing needs you")
+        #expect(menu.entries.first { $0.kind == .needsYou }?.title == "No action needed")
     }
 
     @Test func accessibility_label_carries_the_dot_in_words() async throws {
@@ -497,7 +497,7 @@ struct MenuBarModelTests {
         _ = id
     }
 
-    /// The menu's two clickable lines: "Needs you (N)" and the sign-in line (two different pages).
+    /// The menu's two clickable lines: "Action needed (N)" and the sign-in line (two different pages).
     private func twoClicks(_ r: Rig) async throws -> (MenuItem, MenuItem) {
         let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
         r.attention([held(id, "alpha")], signIn: .unreadable)

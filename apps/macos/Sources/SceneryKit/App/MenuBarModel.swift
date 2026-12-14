@@ -6,7 +6,7 @@ public struct MenuItem: Equatable, Identifiable {
     public enum Action: Equatable {
         /// The runner's sign-in: Settings (Runner section).
         case settings
-        /// "Needs you (N)": the results list filtered to the tools that need the user.
+        /// "Action needed (N)": the results list filtered to the tools that need the user.
         case needsYou
     }
 
@@ -116,13 +116,13 @@ public final class MenuBarModel: ObservableObject {
         }
     }
 
-    /// "Needs you (N)", only while N > 0.
+    /// "Action needed (N)", only while N > 0.
     private var needsYouItem: MenuItem? {
         let n = needsYouCount
         return n > 0 ? MenuItem(id: "needs-you", title: Copy.format(.menuBarNeedsYouCount, n), action: .needsYou) : nil
     }
 
-    /// The clickable lines above Sync now: the sign-in line, then "Needs you (N)".
+    /// The clickable lines above Sync now: the sign-in line, then "Action needed (N)".
     public var items: [MenuItem] { [signInItem, needsYouItem].compactMap { $0 } }
 
     public var syncNowEnabled: Bool { visible && !syncing }

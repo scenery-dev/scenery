@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which tools need the user. ONE definition, used by the menu bar's "Needs you (N)", the sidebar row's count and
+/// Which tools need the user. ONE definition, used by the menu bar's "Action needed (N)", the sidebar row's count and
 /// the filter behind that row.
 ///
 /// Source of truth: the ids in `scenery sync attention`. The inventory alone cannot decide it: a skill that is
