@@ -688,6 +688,26 @@
   },
   {
     "argv": [
+      "local",
+      "remove",
+      "skill:shared:linked",
+      "--json"
+    ],
+    "exit": 2,
+    "file": "local-remove-teams-refused.json"
+  },
+  {
+    "argv": [
+      "local",
+      "remove",
+      "skill:shared:mine",
+      "--json"
+    ],
+    "exit": 0,
+    "file": "local-remove-teams.json"
+  },
+  {
+    "argv": [
       "sync",
       "compare",
       "skill:claude-code:notes",

@@ -874,3 +874,94 @@ fn turn_on_reports_a_read_error_as_its_own_message() {
     assert_eq!(row_state(&fx).as_deref(), Some("disabled"));
     assert_nothing_client_readable(&fx);
 }
+
+// ── `scenery local remove` of an own skill under the runner ───────────────────
+
+/// The uninstall outbox row for the skill: (installation id, local edits).
+fn outbox_row(fx: &Fx) -> Option<(Option<String>, bool, String)> {
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT installation_id, local_edits, local_slug FROM own_uninstall_outbox WHERE skill_id = ?1",
+            [REGISTRY_ID],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
+        )
+        .ok()
+}
+
+fn install_rows(fx: &Fx) -> i64 {
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM installed_skills", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The Mac app's Remove in Teams mode: `local remove` of a live own skill is
+/// the user uninstall. Gone from every client, the unuploaded edit backed up,
+/// the registry install rows dropped and the portal archive queued (no
+/// network call).
+#[test]
+fn local_remove_of_an_own_skill_is_the_user_uninstall() {
+    for synced in [false, true] {
+        for turned_off in [false, true] {
+            let fx = if turned_off {
+                turned_off_own(synced)
+            } else {
+                live_own(synced)
+            };
+
+            let r = crate::managed_paths::local::remove_own_skill(&fx.state, &fx.home, ID);
+
+            assert_eq!(r.result, LocalOutcome::Removed, "{}", r.message);
+            assert!(r.message.contains("Scenery portal"), "{}", r.message);
+            assert_nothing_client_readable(&fx);
+            assert_not_live(&fx);
+            assert_edit_recoverable(&fx);
+            assert_eq!(install_rows(&fx), 0, "the registry install is dropped");
+            assert_eq!(
+                outbox_row(&fx),
+                Some((Some("inst-1".into()), true, SLUG.into())),
+                "the portal archive is queued"
+            );
+            // Nothing comes back with turn on.
+            assert_turn_on_does_nothing(&fx);
+        }
+    }
+}
+
+/// A skill that is not the user's own (a catalog install) is refused: nothing
+/// changes, nothing is queued.
+#[test]
+fn local_remove_refuses_a_skill_that_is_not_the_users_own() {
+    let fx = live_own(false);
+    Connection::open(&fx.state.db_path)
+        .unwrap()
+        .execute("UPDATE managed_path_markers SET origin = NULL", [])
+        .unwrap();
+    let before = tree(&fx.home);
+
+    let r = crate::managed_paths::local::remove_own_skill(&fx.state, &fx.home, ID);
+
+    assert_eq!(r.result, LocalOutcome::Refused, "{}", r.message);
+    assert_eq!(r.message, "Scenery is already managing this Mac");
+    assert_eq!(tree(&fx.home), before);
+    assert!(fx.home.join(".agents/skills").join(SLUG).is_dir());
+    assert_eq!(install_rows(&fx), 1);
+    assert_eq!(outbox_row(&fx), None);
+}
+
+/// The removal resolves client folders from `HOME`; a caller whose home is
+/// another folder changes nothing.
+#[test]
+fn local_remove_with_another_home_changes_nothing() {
+    let fx = live_own(false);
+    let other = fx.home.parent().unwrap().join("other-home");
+    std::fs::create_dir_all(&other).unwrap();
+    let before = tree(&fx.home);
+
+    let r = crate::managed_paths::local::remove_own_skill(&fx.state, &other, ID);
+
+    assert_ne!(r.result, LocalOutcome::Removed, "{}", r.message);
+    assert_eq!(tree(&fx.home), before);
+    assert_eq!(outbox_row(&fx), None);
+}

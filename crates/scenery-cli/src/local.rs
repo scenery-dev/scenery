@@ -16,9 +16,9 @@ use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
     disable_own_skill, disable_skill, enable_skill, enable_skill_under_runner, manage_skill,
-    market_plugin_row_ids, plugin_preflight, remove_skill, set_market_plugin_enabled,
-    set_plugin_enabled, set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome,
-    LocalResult, SkillSource,
+    market_plugin_row_ids, plugin_preflight, remove_own_skill, remove_skill,
+    set_market_plugin_enabled, set_plugin_enabled, set_plugin_enabled_under_runner,
+    uninstall_market_plugin, LocalOutcome, LocalResult, SkillSource,
 };
 use scenery_daemon::market::MarketOutcome;
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ pub async fn run(args: LocalArgs) -> Result<i32> {
     };
     let (code, kick) = run_to_kick(args, &env, &mut std::io::stdout())?;
     if kick {
-        // A skill turned off or on under a runner: ask it to sync now. A
+        // A skill turned off, on or removed under a runner: ask it to sync now. A
         // runner that is not running is not a failure of the command.
         let socket = scenery_core::state::socket_path_in(&env.root).into_std_path_buf();
         let _ = crate::sync_attention::now_report(&socket).await;
@@ -195,7 +195,8 @@ struct Done {
     notes: Vec<String>,
     /// Exit 2: the command did not run (a refusal).
     refused: bool,
-    /// A skill was turned off or on under a full runner: ask it to sync.
+    /// A skill was turned off, on or removed under a full runner: ask it to
+    /// sync.
     kick: bool,
 }
 
@@ -271,7 +272,7 @@ pub(crate) fn run_to(args: LocalArgs, env: &LocalEnv, out: &mut dyn std::io::Wri
 }
 
 /// [`run_to`], and whether the runner should be asked to sync now (a skill
-/// was turned off or on while a full runner manages this Mac).
+/// was turned off, on or removed while a full runner manages this Mac).
 pub(crate) fn run_to_kick(
     args: LocalArgs,
     env: &LocalEnv,
@@ -583,7 +584,8 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 "Plugins can be turned off, not removed, in free mode; nothing was changed.",
             ),
             IdKind::Skill if !id.starts_with("skill:shared:") => not_managed(id),
-            IdKind::Skill if env.presence == RunnerPresence::FullRunner => {
+            // A full runner with no `state.db` manages no skill of the user's.
+            IdKind::Skill if env.presence == RunnerPresence::FullRunner && !db_exists(env) => {
                 refused_any = true;
                 refused(id)
             }
@@ -593,6 +595,17 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 LocalResult::new(id, LocalOutcome::NotFound, "Scenery manages nothing here.")
             }
             IdKind::Skill => match state.get() {
+                // Under a runner only the user's OWN skills can be removed,
+                // through the user uninstall (anything else answers
+                // `refused`, nothing changed).
+                Ok(s) if env.presence == RunnerPresence::FullRunner => {
+                    let mut r = remove_own_skill(s, &env.home, id);
+                    if r.result == LocalOutcome::Refused {
+                        refused_any = true;
+                    }
+                    r.message = mask_text(env, &r.message);
+                    r
+                }
                 Ok(s) => remove_skill(s, &env.home, id),
                 Err(e) => state_failed(id, &e),
             },
@@ -601,6 +614,11 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
     }
     let mut d = Done::new("remove", results);
     d.refused = refused_any;
+    d.kick = env.presence == RunnerPresence::FullRunner
+        && ids
+            .iter()
+            .zip(&d.results)
+            .any(|(id, r)| id_kind(id) == IdKind::Skill && r.result == LocalOutcome::Removed);
     d
 }
 

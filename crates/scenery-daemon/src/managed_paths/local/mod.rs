@@ -76,6 +76,7 @@ mod manage;
 mod market_install;
 mod market_plugin;
 mod ops;
+mod own_remove;
 mod own_toggle;
 pub use own_toggle::{
     complete_removals_of_turned_off, finish_removal, parked_dir, still_installed, turned_off_own,
@@ -318,6 +319,27 @@ pub fn disable_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
 /// `own_toggle.rs`.
 pub fn disable_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
     ops::run_command_own(state, home, id, &ops::OpHooks::real(), own_toggle::disable)
+}
+
+/// Remove one of the user's OWN skills (the same rule as
+/// [`disable_own_skill`], plus an own skill the user turned off here) while a
+/// full runner manages this Mac: the user uninstall of `scenery skill
+/// uninstall` (gone from every AI client on this Mac, a backup of edits never
+/// uploaded, the backend archive queued in the uninstall outbox). Anything
+/// else is `Refused` and nothing changes. See `own_remove.rs`.
+pub fn remove_own_skill(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    let r = ops::run_command_own(
+        state,
+        home,
+        id,
+        &ops::OpHooks::real(),
+        own_toggle::may_remove,
+    );
+    if r.result != LocalOutcome::Removed || r.message != own_toggle::MAY_REMOVE {
+        return r;
+    }
+    let slug = id.strip_prefix("skill:shared:").unwrap_or_default();
+    own_remove::remove(state, home, id, slug)
 }
 
 /// Turn a turned-off skill (state `disabled`) back on: the copy moves back

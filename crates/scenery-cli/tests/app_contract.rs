@@ -737,6 +737,7 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
            VALUES ('{h}/.agents/skills/mine', 'skill', 'mine', 'x', 'now', 'auto_managed', 'sk-mine');
          INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status)
            VALUES ('sk-mine', '1.0.0', '/nowhere', 'stable', 'active');
+         INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('sk-mine', 'mine');
          INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
            VALUES ('notes', '{h}/.claude/skills/notes', 'h', 'held', 'slug_collision', 0, 't', 0);
          INSERT INTO auto_manage_attempts (slug, source_path, last_hash, status, reason, fail_count, last_try, next_try_at)
@@ -927,6 +928,58 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(result_of(&on, "skill:shared:mine"), "enabled");
     assert_eq!(fs::read(mine.join("SKILL.md")).unwrap(), mine_before);
     assert!(!data_dir(&home).join("disabled/mine").exists());
+
+    // Remove under the runner: only the user's own skill. A skill from a
+    // linked repo is refused and stays.
+    let refused = rec.capture(
+        &home,
+        "local-remove-teams-refused.json",
+        &["local", "remove", "skill:shared:linked", "--json"],
+        2,
+    );
+    assert_eq!(result_of(&refused, "skill:shared:linked"), "refused");
+    assert_eq!(
+        fs::read(home.join(".agents/skills/linked/SKILL.md")).unwrap(),
+        linked_before
+    );
+    // The own skill goes through the user uninstall: gone from this Mac, its
+    // registry install dropped, the portal archive queued for the daemon.
+    let rm = rec.capture(
+        &home,
+        "local-remove-teams.json",
+        &["local", "remove", "skill:shared:mine", "--json"],
+        0,
+    );
+    assert_eq!(rm["presence"], "full_runner");
+    assert_eq!(result_of(&rm, "skill:shared:mine"), "removed");
+    assert!(!mine.exists());
+    let c = rusqlite::Connection::open(data_dir(&home).join("state.db")).unwrap();
+    let queued: String = c
+        .query_row(
+            "SELECT local_slug FROM own_uninstall_outbox WHERE skill_id = 'sk-mine'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, "mine");
+    let installs: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM installed_skills WHERE skill_id = 'sk-mine'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(installs, 0);
+    let (_, inv_out, _) = rec.run(&home, &["inventory", "--json"]);
+    let inv_gone: Value = serde_json::from_slice(&inv_out).unwrap();
+    assert!(
+        inv_gone["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["id"] != "skill:shared:mine"),
+        "{inv_gone}"
+    );
 }
 
 /// The system-wide Scenery files `status` reads at fixed paths (the pkg

@@ -517,6 +517,40 @@ fn refused(ctx: &OpCtx) -> LocalResult {
     )
 }
 
+/// The message [`may_remove`] answers with when the skill may be removed.
+pub(super) const MAY_REMOVE: &str = "This is your own skill; it may be removed.";
+
+/// May `scenery local remove` take this skill off the Mac under a full
+/// runner? The same ownership rule as turn off: a live skill whose sync view
+/// says `own` (auto-managed, or handed over and `synced`), or an own skill the
+/// user turned off here (its `disabled` row carries the own record). Changes
+/// nothing: `Removed` with [`MAY_REMOVE`] means yes (the caller then runs the
+/// user uninstall, see `own_remove.rs`); anything else is the final answer
+/// (`Refused` for every other skill, `Failed` when the record cannot be read).
+pub(super) fn may_remove(ctx: &OpCtx, _carried: Option<String>) -> LocalResult {
+    let unreadable = |e: String| {
+        ctx.result(
+            LocalOutcome::Failed,
+            format!("Could not read this skill's record: {e}. Nothing was changed."),
+        )
+    };
+    match ctx.row.state.as_str() {
+        "own" | STATE_SYNCED => {
+            match sync_view::for_item(ctx.conn, "skill", &ctx.slug, &ctx.canonical) {
+                Ok(v) if v.own => ctx.result(LocalOutcome::Removed, MAY_REMOVE),
+                Ok(_) => refused(ctx),
+                Err(e) => unreadable(ctx.m(e)),
+            }
+        }
+        "disabled" => match turned_off_own(ctx.conn, &ctx.slug) {
+            Ok(Some(_)) => ctx.result(LocalOutcome::Removed, MAY_REMOVE),
+            Ok(None) => refused(ctx),
+            Err(e) => unreadable(ctx.m(e)),
+        },
+        _ => refused(ctx),
+    }
+}
+
 /// Turn off an own skill. See the module docs.
 pub(super) fn disable(ctx: &OpCtx, manage_record: Option<String>) -> LocalResult {
     let from = match ctx.row.state.as_str() {
