@@ -64,7 +64,6 @@ struct CopyDiffPresentationTests {
         #expect(p.hereLabel == "Claude Code" && p.herePath == "~/.claude/skills/notes")
         let other = try #require(p.others.first)
         #expect(other.label == "Shared" && other.path == "~/.agents/skills/notes")
-        #expect(p.legend(for: other) == "Lines marked + are only in Claude Code. Lines marked - are only in Shared.")
         let skill = try #require(other.files.first)
         #expect(skill.path == "SKILL.md" && skill.statusText == "Changed")
         guard case .diff(let hunks) = skill.content else { Issue.record("no diff"); return }
@@ -87,6 +86,105 @@ struct CopyDiffPresentationTests {
         let p = try #require(CopyDiffPresentation.make(try report("local-compare.json"), label: { _ in nil }))
         #expect(p.hereLabel == claude)
         #expect(CopyDiffPresentation.make(try report("local-compare-refused.json"), label: label) == nil)
+    }
+}
+
+// MARK: Side by side
+
+private let cursor = "skill:cursor:notes"
+
+/// Three copies: the runner compared `claude` with `shared` and with `cursor`.
+private func threeCopies() throws -> SyncCompareReport {
+    func side(_ text: String?) -> String {
+        guard let text else { return "null" }
+        return #"{"kind":"file","size":\#(text.utf8.count),"sha256":"\#(text)","exec":false,"text":"\#(text)"}"#
+    }
+    func file(_ path: String, _ status: String, _ here: String?, _ other: String?) -> String {
+        #"{"path":"\#(path)","status":"\#(status)","binary_or_large":false,"truncated":false,"here":\#(side(here)),"other":\#(side(other))}"#
+    }
+    let json = #"""
+    {"schema":1,"command":"local_compare","presence":"free_mode","id":"\#(claude)","result":"compared","message":"",
+     "name":"notes","truncated":false,"here":{"id":"\#(claude)","path":"~/.claude/skills/notes"},
+     "against":[
+      {"id":"\#(shared)","path":"~/.agents/skills/notes","published":false,
+       "files":[\#(file("SKILL.md", "changed", "from claude\\n", "from shared\\n"))]},
+      {"id":"\#(cursor)","path":"~/.cursor/skills/notes","published":false,
+       "files":[\#(file("SKILL.md", "changed", "from claude\\n", "from cursor\\n")),
+                \#(file("extra.md", "only_here", "extra\\n", nil))]}]}
+    """#
+    return try RunnerJSON.decoder().decode(SyncCompareReport.self, from: Data(json.utf8))
+}
+
+private func texts(_ pair: CopyPair, _ path: String) -> (left: [String], right: [String])? {
+    guard let f = pair.files.first(where: { $0.path == path }), case .split(let rows) = f.body else { return nil }
+    return (rows.compactMap { $0.left?.text }, rows.compactMap { $0.right?.text })
+}
+
+struct CopyPairAttributionTests {
+    @Test func the_left_column_holds_the_left_copys_text_whichever_copy_the_runner_compared() throws {
+        // local-compare: here = Claude Code ("The Claude Code copy"), other = Shared ("The shared copy").
+        let p = try #require(CopyDiffPresentation.make(try report("local-compare.json"), label: label))
+        let a = try #require(p.pair(left: claude, leftName: "Claude Code", right: shared, rightName: "Shared"))
+        let ta = try #require(texts(a, "SKILL.md"))
+        #expect(ta.left.contains { $0.contains("Claude Code copy") } && !ta.left.contains { $0.contains("shared copy") })
+        #expect(ta.right.contains { $0.contains("shared copy") } && !ta.right.contains { $0.contains("Claude Code copy") })
+        let b = try #require(p.pair(left: shared, leftName: "Shared", right: claude, rightName: "Claude Code"))
+        let tb = try #require(texts(b, "SKILL.md"))
+        #expect(tb.left.contains { $0.contains("shared copy") } && tb.right.contains { $0.contains("Claude Code copy") })
+        #expect(!tb.left.contains { $0.contains("Claude Code copy") })
+    }
+
+    @Test func the_teams_sync_compare_report_reads_the_same_way() throws {
+        // sync-compare: here = the held Claude Code copy ("My copy."), other = the synced copy ("Synced copy.").
+        let p = try #require(CopyDiffPresentation.make(try report("sync-compare.json"), label: label))
+        let pair = try #require(p.pair(left: shared, leftName: "Shared", right: claude, rightName: "Claude Code"))
+        let t = try #require(texts(pair, "SKILL.md"))
+        #expect(t.left.contains("Synced copy.") && t.right.contains("My copy."))
+        #expect(!t.left.contains("My copy.") && !t.right.contains("Synced copy."))
+    }
+
+    @Test func removed_lines_are_on_the_left_and_added_on_the_right() throws {
+        let p = try #require(CopyDiffPresentation.make(try report("local-compare.json"), label: label))
+        for (l, r) in [(claude, shared), (shared, claude)] {
+            let pair = try #require(p.pair(left: l, leftName: "L", right: r, rightName: "R"))
+            guard case .split(let rows) = pair.files[0].body else { Issue.record("no rows"); return }
+            #expect(rows.compactMap(\.left).allSatisfy { $0.kind != .added })
+            #expect(rows.compactMap(\.right).allSatisfy { $0.kind != .removed })
+            #expect(rows.contains { $0.left?.kind == .removed && $0.right?.kind == .added })
+        }
+    }
+
+    @Test func a_file_in_one_copy_says_which_copy_and_leaves_the_other_column_empty() throws {
+        let p = try #require(CopyDiffPresentation.make(try report("sync-compare.json"), label: label))
+        let a = try #require(p.pair(left: claude, leftName: "Claude Code", right: shared, rightName: "Shared"))
+        let fa = try #require(a.files.first { $0.path == "checklist.md" })
+        #expect(fa.statusText == "Only in Claude Code" && fa.missing == .right)
+        let ta = try #require(texts(a, "checklist.md"))
+        #expect(ta.left == ["- only in my copy"] && ta.right.isEmpty)
+        let b = try #require(p.pair(left: shared, leftName: "Shared", right: claude, rightName: "Claude Code"))
+        let fb = try #require(b.files.first { $0.path == "checklist.md" })
+        #expect(fb.statusText == "Only in Claude Code" && fb.missing == .left)
+        let tb = try #require(texts(b, "checklist.md"))
+        #expect(tb.right == ["- only in my copy"] && tb.left.isEmpty)
+        #expect(a.unchangedCount == 1 && fa.symbol != fb.symbol)
+    }
+
+    @Test func two_copies_the_runner_did_not_compare_are_compared_from_their_text() throws {
+        let p = try #require(CopyDiffPresentation.make(try threeCopies(), label: label))
+        #expect(p.copyIDs == [claude, shared, cursor])
+        let pair = try #require(p.pair(left: cursor, leftName: "Cursor", right: shared, rightName: "Shared"))
+        let t = try #require(texts(pair, "SKILL.md"))
+        #expect(t.left == ["from cursor"] && t.right == ["from shared"])
+        // extra.md is in neither of these two, so it is not listed.
+        #expect(pair.files.map(\.path) == ["SKILL.md"])
+        let withClaude = try #require(p.pair(left: shared, leftName: "Shared", right: cursor, rightName: "Cursor"))
+        #expect(texts(withClaude, "SKILL.md")?.left == ["from shared"])
+    }
+
+    @Test func an_unknown_id_or_the_same_copy_twice_makes_no_pair() throws {
+        let p = try #require(CopyDiffPresentation.make(try report("local-compare.json"), label: label))
+        #expect(p.pair(left: claude, leftName: "a", right: "skill:nope", rightName: "b") == nil)
+        #expect(p.pair(left: claude, leftName: "a", right: claude, rightName: "a") == nil)
     }
 }
 

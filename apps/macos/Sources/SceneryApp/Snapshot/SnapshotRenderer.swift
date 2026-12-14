@@ -626,7 +626,7 @@ enum SnapshotRenderer {
     private static func inventory(_ file: String) throws -> Inventory { try decode(Inventory.self, file) }
 
     /// A `sync compare` report with a longer SKILL.md, built from the fixture's shape.
-    private static func longCompare(extraCopy: Bool = false) throws -> SyncCompareReport {
+    private static func longCompare(extraCopy: Bool = false, onlyInOne: Bool = false) throws -> SyncCompareReport {
         let published = (1...40).map { "Line \($0) of the published copy.\n" }.joined()
         var mine = published.replacingOccurrences(of: "Line 4 of", with: "Line four of")
             .replacingOccurrences(of: "Line 30 of the published copy.\n", with: "A new line 30.\r\nAnd one more.\n")
@@ -649,6 +649,13 @@ enum SnapshotRenderer {
                             file("a.md", "same", here: side("a"), other: side("a")),
                             file("b.md", "same", here: side("b"), other: side("b")),
                          ]]]
+        if onlyInOne {
+            against[0]["files"] = [
+                file("extra.md", "only_here", here: side("Extra notes.\nA second line.\n"), other: nil),
+                file("notes/old.md", "only_other", here: nil, other: side("Old notes.\n")),
+                file("SKILL.md", "changed", here: side(mine), other: side(published)),
+            ]
+        }
         if extraCopy {
             against.append(["id": "skill:cursor:notes", "path": "~/.cursor/skills/notes", "published": false, "own": NSNull(),
                             "files": [file("SKILL.md", "changed", here: side(mine), other: side("A third copy.\n"))]])
@@ -1550,6 +1557,25 @@ enum SnapshotRenderer {
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 guard let diff = CopyDiffPresentation.make(try decode(SyncCompareReport.self, "local-compare.json"),
                                                            label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
+                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-conflict-diff-onlyone", fit: true) {
+                // Free mode: a file that is in one copy only, the other column says so.
+                let report = try decode(LocalReport.self, "local-manage-conflict.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                guard let diff = CopyDiffPresentation.make(try longCompare(onlyInOne: true), label: { Self.clientLabel($0) })
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConflictSheet(
+                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
+                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+            },
+            Scenario(name: "sheet-conflict-diff-min", size: CGSize(width: 760, height: 640)) {
+                let report = try decode(LocalReport.self, "local-manage-conflict.json")
+                let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
+                guard let diff = CopyDiffPresentation.make(try longCompare(), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConflictSheet(
                     group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),

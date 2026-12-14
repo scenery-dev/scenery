@@ -25,13 +25,10 @@ struct ChooseCopySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(Copy.format(.chooseCopyTitle, presentation.name))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    copies
-                    CopyDiffSection(state: diff)
-                }
-                .padding(2)
-            }
+            Text(Copy.text(presentation.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody))
+                .font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            SplitCompareView(columns: columns, state: diff)
             HStack {
                 Spacer()
                 Button(Copy.text(.cancel), role: .cancel, action: onCancel)
@@ -40,51 +37,28 @@ struct ChooseCopySheet: View {
             }
         }
         .scnSheet()
-        .frame(minWidth: 560, idealWidth: 760, maxWidth: 1040, minHeight: 380, idealHeight: 760, maxHeight: 900)
+        .frame(minWidth: 760, idealWidth: 920, maxWidth: 1200, minHeight: 420, idealHeight: 760, maxHeight: 900)
         .task { if let loadDiff { diff = await loadDiff() } }
     }
 
-    @ViewBuilder private var copies: some View {
-        Group {
-            Text(Copy.text(presentation.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody))
-                .font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(presentation.copies, id: \.id) { copy in
-                VStack(alignment: .leading, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(copy.client).font(Theme.Font.body).foregroundColor(Theme.text)
-                        Text(copy.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
-                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                        if let modified = copy.modified {
-                            Text(Copy.format(.chooseCopyModified,
-                                             modified.formatted(date: .abbreviated, time: .shortened)))
-                                .font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                        }
-                        if copy.synced {
-                            Text(Copy.text(.chooseCopySynced))
-                                .font(Theme.Font.small).foregroundColor(Theme.text)
-                        } else if presentation.isMixed {
-                            Text(Copy.text(.chooseCopyUseSynced))
-                                .font(Theme.Font.small).foregroundColor(Theme.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+    /// One column per copy; neither Keep this one is the default button.
+    private var columns: [CopyColumn] {
+        presentation.copies.map { copy in
+            CopyColumn(
+                id: copy.id, title: copy.client, path: copy.path,
+                details: AnyView(VStack(alignment: .leading, spacing: 2) {
+                    if let modified = copy.modified {
+                        Text(Copy.format(.chooseCopyModified, modified.formatted(date: .abbreviated, time: .shortened)))
+                            .font(Theme.Font.small).foregroundColor(Theme.textMuted)
                     }
-                    .accessibilityElement(children: .combine)
-                    HStack(spacing: Theme.Metric.gapSmall) {
-                        Spacer()
-                        Button(Copy.text(.showInFinder)) { onShow(copy.id) }
-                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                            .accessibilityLabel(Copy.format(.chooseCopyRevealLabel, copy.client))
-                        if presentation.canKeep(copy) {
-                            Button(Copy.text(.chooseCopyKeep)) { onKeep(copy.id) }
-                                .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                                .accessibilityLabel(Copy.format(.chooseCopyKeepLabel, copy.client))
-                        }
+                    if copy.synced {
+                        Text(Copy.text(.chooseCopySynced)).font(Theme.Font.small).foregroundColor(Theme.text)
+                    } else if presentation.isMixed {
+                        Text(Copy.text(.chooseCopyUseSynced)).font(Theme.Font.small).foregroundColor(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnCard(padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
-            }
+                }),
+                canKeep: presentation.canKeep(copy), onKeep: { onKeep(copy.id) }, onShow: { onShow(copy.id) })
         }
     }
 }

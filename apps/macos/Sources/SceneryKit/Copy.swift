@@ -62,8 +62,8 @@ public enum CopyKey: String, CaseIterable {
     case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
     case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
     // The diff inside the choose-a-copy sheets
-    case copyDiffHeading, copyDiffLoading, copyDiffUnavailable, copyDiffComparing, copyDiffWith
-    case copyDiffLegend, copyDiffOnlyIn, copyDiffShowFile, copyDiffHideFile
+    case copyDiffHeading, copyDiffLoading, copyDiffUnavailable
+    case copyDiffOnlyIn, copyDiffShowFile, copyDiffHideFile, copyDiffNotInCopy, copyDiffPickCopy, copyDiffColumnLabel, copyDiffOnlyLine
     case syncReasonTurnedOff, syncReasonBlocked, syncReasonFailed, syncReasonRejected, syncReasonInReview
     case holdWhyCopiesDiffer, holdWhySecret, holdWhyLink, holdWhySuspicious, holdWhyDuplicate, holdWhyUnreadable, holdWhyOther
     case syncRefusedByCheck
@@ -434,12 +434,13 @@ public enum Copy {
         case .copyDiffHeading: return "What differs"
         case .copyDiffLoading: return "Comparing the copies"
         case .copyDiffUnavailable: return "The differences could not be shown. You can still choose a copy."
-        case .copyDiffComparing: return "Comparing %@ with %@"
-        case .copyDiffWith: return "Compare %@ with"
-        case .copyDiffLegend: return "Lines marked + are only in %@. Lines marked - are only in %@."
         case .copyDiffOnlyIn: return "Only in %@"
         case .copyDiffShowFile: return "Show what changed in %@"
         case .copyDiffHideFile: return "Hide what changed in %@"
+        case .copyDiffNotInCopy: return "Not in this copy."
+        case .copyDiffPickCopy: return "Copy shown in this column"
+        case .copyDiffColumnLabel: return "%@ copy"
+        case .copyDiffOnlyLine: return "Only in %@, line %d: %@"
         case .syncReasonTurnedOff: return "Turned off"
         case .syncReasonBlocked: return "Blocked by IT"
         case .syncReasonFailed: return "Couldn't sync"
