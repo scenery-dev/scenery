@@ -818,6 +818,15 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
             "then run `scenery auth pair`",
         );
     }
+    // The server ended the session (no deliberate sign-out): the same rule
+    // as `status`'s `ended`.
+    if scenery_core::auth::session_ended(db.conn()).unwrap_or(false) {
+        return check(
+            "signed_in",
+            CheckStatus::Warn,
+            "the server ended this Mac's sign-in; sign in again",
+        );
+    }
     match registry {
         Some(r) => match crate::status::SignIn::from_access(sign_in_access(root, &r)) {
             SignIn::Unreadable => check(
@@ -835,7 +844,8 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
                 CheckStatus::Warn,
                 "the sign-in is missing on this Mac; sign in again",
             ),
-            SignIn::Ok | SignIn::None => {
+            // `from_access` never gives `ended` (checked above) or `none`.
+            SignIn::Ok | SignIn::None | SignIn::Ended => {
                 check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
             }
         },

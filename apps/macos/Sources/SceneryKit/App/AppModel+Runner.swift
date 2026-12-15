@@ -118,7 +118,9 @@ extension AppModel {
 
     // MARK: Sign in again
 
-    /// The runner cannot read its sign-in: signs in once more to the runner's own server. The agent is not
+    /// The runner cannot read its sign-in, the server ended the session, or a pkg or Homebrew runner is not
+    /// signed in (`RunnerSectionPresentation.signInAgainVisible`): signs in once more to the runner's own
+    /// server, for every install kind. The agent is not
     /// installed, removed or touched; on failure nothing changes and the Enable screen's kind of message shows.
     public func signInAgain() async {
         // The runner's own server, never a fallback: signing in to the wrong one is worse than not offering it.

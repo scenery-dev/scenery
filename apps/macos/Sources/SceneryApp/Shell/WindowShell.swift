@@ -181,7 +181,11 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             item.menu = repositoryMenu()
             return item
         case Item.addRepository:
-            return titledItem(id, Copy.text(.addRepository), #selector(addRepository))
+            // The page's main action: a plus and the accent fill, so it reads as a button and not as a title.
+            let item = titledItem(id, Copy.text(.addRepository), #selector(addRepository))
+            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            if #available(macOS 26.0, *) { item.style = .prominent }
+            return item
         case Item.status:
             return titledItem(id, Copy.text(.statusButton), #selector(showStatus))
         default:

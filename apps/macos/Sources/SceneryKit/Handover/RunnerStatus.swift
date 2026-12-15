@@ -46,6 +46,9 @@ public struct RunnerStatus: Codable, Equatable {
     /// The runner could not read its sign-in (locked keychain, unreadable or missing token). The user is
     /// still on Teams: this is not "signed out".
     public var signInUnreadable: Bool { [.unreadable, .missing, .locked].contains(signIn) }
+    /// The server ended the session (nobody signed out on purpose). The user is still on Teams and is asked
+    /// to sign in again: this is not "signed out" either.
+    public var signInEnded: Bool { signIn == .ended }
     /// False when the status was guessed from files (the fallback): only
     /// `presence` and `installKind` are then known. Never in the JSON.
     public var detailsKnown = true

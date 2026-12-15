@@ -13,7 +13,7 @@
 //!
 //! ```json
 //! {"schema": 1, "command": "status", "presence": "none|free_mode|full_runner",
-//!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing",
+//!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing|ended",
 //!  "user": null, "org": null, "registry": null,
 //!  "daemon_running": false, "install_kind": "pkg|brew|user_agent" | null,
 //!  "mdm_managed": false, "managed": {"skills": 0, "plugins": 0, "mcp": 0},
@@ -67,7 +67,7 @@ pub(crate) struct StatusReport {
     command: &'static str,
     pub presence: &'static str,
     pub signed_in: bool,
-    /// `ok`, `none`, `unreadable`, `locked` or `missing`; the same
+    /// `ok`, `none`, `unreadable`, `locked`, `missing` or `ended`; the same
     /// classification as `scenery doctor`'s `signed_in` check.
     pub sign_in: SignIn,
     pub user: Option<String>,
@@ -147,6 +147,12 @@ pub(crate) enum SignIn {
     Unreadable,
     Locked,
     Missing,
+    /// The sign-in ended without a deliberate sign-out: the server rejected
+    /// the refresh token, revoked the user, or the session was cleared for
+    /// another reason (`scenery_core::auth::session_ended`). `none` stays
+    /// the answer for a Mac that was never signed in or signed out on
+    /// purpose.
+    Ended,
 }
 
 impl SignIn {
@@ -167,6 +173,7 @@ impl SignIn {
             Self::Unreadable => "unreadable",
             Self::Locked => "locked",
             Self::Missing => "missing",
+            Self::Ended => "ended",
         }
     }
 
@@ -181,23 +188,35 @@ impl SignIn {
 /// whose registry could not be read is not probed and reads `ok`: it is
 /// signed in as far as anything can tell, and a failed read must never claim
 /// a problem (or a sign-out) it has not seen. `probe` is only called with a
-/// registry.
+/// registry. `ended` is `scenery_core::auth::session_ended` (false when it
+/// could not be read): with no row it turns `none` into `ended`; with a row
+/// (the server rejected its refresh token) it wins over the keychain probe,
+/// since a fresh sign-in fixes both.
 fn classify_sign_in(
     has_row: bool,
     registry: Option<&str>,
+    ended: bool,
     probe: impl FnOnce(&str) -> scenery_core::auth::KeychainAccess,
 ) -> SignIn {
     match (has_row, registry) {
+        (false, _) if ended => SignIn::Ended,
         (false, _) => SignIn::None,
+        (true, Some(_)) if ended => SignIn::Ended,
         (true, Some(r)) => SignIn::from_access(probe(r)),
         (true, None) => SignIn::Ok,
     }
 }
 
-/// The sign-in as `status`, `doctor` and `sync attention` all report it: the
-/// row check plus the no-UI keychain probe for the row's registry.
-pub(crate) fn sign_in_of(has_row: bool, registry: Option<&str>, root: &camino::Utf8Path) -> SignIn {
-    classify_sign_in(has_row, registry, |r| {
+/// The sign-in as `status` and `sync attention` both report it: the row
+/// check, whether the session ended, plus the no-UI keychain probe for the
+/// row's registry.
+pub(crate) fn sign_in_of(
+    has_row: bool,
+    registry: Option<&str>,
+    ended: bool,
+    root: &camino::Utf8Path,
+) -> SignIn {
+    classify_sign_in(has_row, registry, ended, |r| {
         crate::doctor::sign_in_access(Some(root), r)
     })
 }
@@ -239,12 +258,21 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
     };
     let auth_registry =
         db.text("SELECT registry_url FROM auth_tokens ORDER BY saved_at DESC LIMIT 1");
+    // After the server ended the session the row is gone: the server whose
+    // sign-in ended is still the one to sign in to again.
     let registry = auth_registry
         .clone()
+        .or_else(|| {
+            db.text(&format!(
+                "SELECT value FROM sync_state WHERE key = '{}'",
+                scenery_core::auth::SESSION_ENDED_KEY
+            ))
+        })
         .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
+    let ended = db.read(scenery_core::auth::session_ended).unwrap_or(false);
     // The sign-in needs its `auth_tokens` row and a readable keychain item.
     // Same probe and labels as doctor, so the two cannot disagree.
-    let sign_in = sign_in_of(has_row, auth_registry.as_deref(), &env.root);
+    let sign_in = sign_in_of(has_row, auth_registry.as_deref(), ended, &env.root);
     let signed_in = sign_in.signed_in();
     let (mut user, mut org) = (None, None);
     if signed_in {

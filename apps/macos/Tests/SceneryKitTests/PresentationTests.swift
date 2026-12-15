@@ -55,6 +55,20 @@ struct PresentationCoordinatorTests {
         #expect(c.current?.presentation == .statusRestoreConfirm)
     }
 
+    /// The toolbar re-enables its buttons on a published change only: the end of the settle pause is one.
+    @Test func the_end_of_the_settle_pause_is_published() async throws {
+        let c = PresentationCoordinator(showTimeout: 600, dismissTimeout: 600, settle: 0.05)
+        c.present(.addRepository)
+        c.dismiss(.addRepository)
+        viewReportsDismissed(c)
+        #expect(!c.isIdle)
+        var changes = 0
+        c.onChange = { changes += 1 }
+        try await waitUntil { c.isIdle }
+        #expect(c.isIdle)
+        #expect(changes > 0)
+    }
+
     @Test func lost_dismissal_callback_does_not_strand_the_queue() async throws {
         let c = PresentationCoordinator(showTimeout: 600, dismissTimeout: 0.05, settle: 0)
         c.present(.restoreConfirm)

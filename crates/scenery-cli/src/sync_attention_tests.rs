@@ -301,6 +301,20 @@ fn attention_reports_sign_in_and_last_sync_like_status() {
     assert_eq!(v["last_sync"], "2023-11-14T22:13:20+00:00");
 }
 
+/// The menu bar sees a session the server ended the way `status` does.
+#[test]
+fn attention_reports_an_ended_session() {
+    let f = fx();
+    let c = db(&f);
+    c.execute(
+        "INSERT INTO sync_state (key, value) VALUES ('session_ended_registry', 'https://r.example')",
+        [],
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&c, &f.home, &f.root).unwrap()).unwrap();
+    assert_eq!(v["sign_in"], "ended");
+}
+
 #[test]
 fn attention_with_missing_db_exits_1() {
     let f = fx();

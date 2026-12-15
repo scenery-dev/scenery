@@ -428,6 +428,31 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     }
     rec.sign_in_access = None;
 
+    // The server ended the session (refresh token rejected, user revoked):
+    // the row is gone and the ended-session marker names the server, which
+    // `status` still reports for "Sign in again".
+    let ended = new_home(tmp_path, "ended");
+    write(
+        &ended.join("Library/LaunchAgents/dev.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    runner_state(&ended)
+        .set_sync_state(
+            scenery_core::auth::SESSION_ENDED_KEY,
+            "https://dev.scenery.dev",
+        )
+        .unwrap();
+    let v = rec.capture(
+        &ended,
+        "status-user-agent-sign-in-ended.json",
+        &["status", "--json"],
+        0,
+    );
+    assert_eq!(v["sign_in"], "ended");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["registry"], "https://dev.scenery.dev");
+
     // A brew agent from before `daemon_version`, signed in before the
     // identity was cached: user, org and daemon_version are null. The app
     // does not remove an agent it does not own.

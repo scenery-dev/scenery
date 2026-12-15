@@ -10,7 +10,7 @@
 //! `sync status` does: read-only, one read transaction, nothing created.
 //!
 //! ```json
-//! {"schema": 1, "command": "sync_attention", "sign_in": "ok|none|unreadable|locked|missing",
+//! {"schema": 1, "command": "sync_attention", "sign_in": "ok|none|unreadable|locked|missing|ended",
 //!  "last_sync": "<RFC 3339>" | null,
 //!  "items": [{"id": "skill:claude-code:x", "kind": "skill|mcp|plugin", "name": "x",
 //!             "state": "held|failed|blocked|rejected|turned_off", "reason": "..."}],
@@ -230,7 +230,8 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
     )?
     .into_iter()
     .next();
-    let sign_in = sign_in_of(has_row, registry.as_deref(), root);
+    let ended = scenery_core::auth::session_ended(conn)?;
+    let sign_in = sign_in_of(has_row, registry.as_deref(), ended, root);
     let last_sync = rows(
         conn,
         "SELECT value FROM meta WHERE key = 'last_sync_at'",

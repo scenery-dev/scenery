@@ -61,6 +61,62 @@ impl RefreshError {
 /// revoked. Cleared by [`save_tokens`] (any fresh login/pair).
 pub const USER_REVOKED_KEY: &str = "user_revoked_at";
 
+/// `sync_state` key set when the sign-in is cleared by anything other than a
+/// deliberate sign-out (the server rejected the refresh token, revoked the
+/// user, or any other failure that ends the session): see
+/// [`clear_tokens_best_effort`]. Its value is the registry URL whose
+/// sign-in ended. Cleared by every sign-in ([`save_tokens`]) and by a
+/// deliberate sign-out ([`clear_tokens`], `scenery auth logout`). `scenery
+/// status` reports it as `sign_in: "ended"` so the Mac app asks the user to
+/// sign in again instead of treating the Mac as signed out on purpose.
+pub const SESSION_ENDED_KEY: &str = "session_ended_registry";
+
+/// A refresh token the server rejected (401/403, not `user_revoked`) this
+/// many times in a row is a session that ended, though the daemon keeps the
+/// row and backs off. One rejection may be a token-rotation race; the
+/// daemon's second try comes 60 s later.
+pub const REFRESH_REJECTIONS_ENDING_SESSION: i64 = 2;
+
+/// Whether this Mac's sign-in ended without a deliberate sign-out: with an
+/// `auth_tokens` row, the newest row's refresh token was rejected
+/// [`REFRESH_REJECTIONS_ENDING_SESSION`] times in a row; with no row, the
+/// [`SESSION_ENDED_KEY`] marker is set. Read-only; a table or column an
+/// older database lacks reads as "not ended".
+pub fn session_ended(conn: &Connection) -> rusqlite::Result<bool> {
+    let missing = |e: &rusqlite::Error| {
+        let t = e.to_string();
+        t.contains("no such table") || t.contains("no such column")
+    };
+    let newest = conn
+        .query_row(
+            "SELECT COALESCE(refresh_failures, 0), COALESCE(last_refresh_status, '') \
+             FROM auth_tokens ORDER BY saved_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional();
+    match newest {
+        Ok(Some((failures, status))) => {
+            return Ok(status == "auth_failed" && failures >= REFRESH_REJECTIONS_ENDING_SESSION)
+        }
+        Ok(None) => {}
+        Err(e) if missing(&e) => {}
+        Err(e) => return Err(e),
+    }
+    match conn
+        .query_row(
+            "SELECT 1 FROM sync_state WHERE key = ?1",
+            [SESSION_ENDED_KEY],
+            |_| Ok(()),
+        )
+        .optional()
+    {
+        Ok(v) => Ok(v.is_some()),
+        Err(e) if missing(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Does a 403 body carry the `user_revoked` code? Tolerant of both shapes:
 /// `{"detail":{"code":"user_revoked",...}}` (what the backend sends) and a
 /// top-level `{"code":"user_revoked"}`.
@@ -1336,8 +1392,10 @@ pub fn save_tokens(
         forget_secrets(state, registry_url);
         Ok::<_, anyhow::Error>(())
     })?;
-    // A fresh session supersedes any earlier "account revoked" marker.
+    // A fresh session supersedes any earlier "account revoked" or "session
+    // ended" marker.
     state.delete_sync_state(USER_REVOKED_KEY)?;
+    state.delete_sync_state(SESSION_ENDED_KEY)?;
 
     let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
     conn.execute(
@@ -1646,7 +1704,8 @@ pub fn load_all_tokens(state: &AppState) -> Result<Vec<StoredTokens>> {
 /// Clear tokens for a single registry: the keychain entry, the secrets file
 /// and the SQLite row. Strict (for sign-out): the keychain delete is
 /// verified first and nothing is cleared when it did not work: a locked
-/// keychain is [`KeychainLocked`], an item still readable is an error.
+/// keychain is [`KeychainLocked`], an item still readable is an error. A
+/// deliberate sign-out, so it also clears [`SESSION_ENDED_KEY`].
 pub fn clear_tokens(state: &AppState, registry_url: &str) -> Result<()> {
     with_key_lock(state, registry_url, || {
         delete_keychain_item(registry_url)?;
@@ -1657,15 +1716,28 @@ pub fn clear_tokens(state: &AppState, registry_url: &str) -> Result<()> {
         )
         .context("failed to delete auth tokens from the secrets store")
     })?;
+    forget_session_ended(state)?;
     delete_sign_in_row(state, registry_url)
+}
+
+/// Drop the [`SESSION_ENDED_KEY`] marker: the user signed out on purpose.
+pub fn forget_session_ended(state: &AppState) -> Result<()> {
+    state.delete_sync_state(SESSION_ENDED_KEY)
 }
 
 /// [`clear_tokens`] that always deletes the `auth_tokens` row (which is the
 /// sign-in: nothing loads without it). The keychain and file deletes are
 /// best effort; their failure is logged and ignored. For revocation and for
-/// cleaning up after a sign-in that stopped working. `Err` only when the
-/// row itself could not be deleted.
+/// cleaning up after a sign-in that stopped working, never for a deliberate
+/// sign-out: it sets [`SESSION_ENDED_KEY`] first (best effort), so the Mac
+/// app asks the user to sign in again. `Err` only when the row itself could
+/// not be deleted.
 pub fn clear_tokens_best_effort(state: &AppState, registry_url: &str) -> Result<()> {
+    // Before the row goes, so nothing ever reads "no row, no marker" (a
+    // deliberate sign-out) in between.
+    if let Err(e) = state.set_sync_state(SESSION_ENDED_KEY, registry_url) {
+        warn!(registry_url, error = %e, "could not record that the sign-in ended");
+    }
     with_key_lock(state, registry_url, || {
         if let Err(e) = delete_keychain_item(registry_url) {
             warn!(registry_url, error = %e, "could not delete the saved sign-in from the keychain");
@@ -2268,6 +2340,77 @@ mod tests {
         clear_tokens(&state, "http://localhost:8000").expect("clear tokens");
         let loaded = load_tokens(&state, "http://localhost:8000").expect("load tokens");
         assert!(loaded.is_none(), "tokens should be cleared");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn ended(state: &AppState) -> bool {
+        session_ended(&Connection::open(&state.db_path).unwrap()).unwrap()
+    }
+
+    /// A sign-in cleared by anything but a deliberate sign-out leaves the
+    /// ended-session marker (naming the server); the next sign-in and a
+    /// deliberate sign-out drop it. A user revoke ends the session too.
+    #[test]
+    fn a_session_cleared_without_sign_out_is_marked_ended() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("session-ended");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let url = "https://ended.example";
+        assert!(!ended(&state), "never signed in is not ended");
+
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        assert!(!ended(&state));
+        clear_tokens_best_effort(&state, url).unwrap();
+        assert_eq!(
+            state.get_sync_state(SESSION_ENDED_KEY).unwrap().as_deref(),
+            Some(url)
+        );
+        assert!(ended(&state));
+
+        // Signing in again clears it.
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        assert_eq!(state.get_sync_state(SESSION_ENDED_KEY).unwrap(), None);
+        assert!(!ended(&state));
+
+        // A user revoke ends the session.
+        handle_user_revoked(&state, url).unwrap();
+        assert!(ended(&state));
+
+        // A deliberate sign-out with no session left drops the marker.
+        forget_session_ended(&state).unwrap();
+        assert!(!ended(&state));
+
+        // A deliberate sign-out of a live session never marks it.
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        state.set_sync_state(SESSION_ENDED_KEY, url).unwrap();
+        clear_tokens(&state, url).unwrap();
+        assert_eq!(state.get_sync_state(SESSION_ENDED_KEY).unwrap(), None);
+        assert!(!ended(&state));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A refresh token the server rejected twice in a row ends the session
+    /// while the row stays; one rejection, or another failure, does not. A
+    /// fresh sign-in resets it.
+    #[test]
+    fn a_refresh_token_rejected_twice_is_an_ended_session() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("session-rejected");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let url = "https://rejected.example";
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        record_refresh_failure(&state, url, "server_error", None).unwrap();
+        record_refresh_failure(&state, url, "transport_error", None).unwrap();
+        assert!(!ended(&state), "not an auth failure");
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        record_refresh_failure(&state, url, "auth_failed", Some(1)).unwrap();
+        assert!(!ended(&state), "one rejection");
+        record_refresh_failure(&state, url, "auth_failed", Some(1)).unwrap();
+        assert!(ended(&state));
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        assert!(!ended(&state));
 
         let _ = std::fs::remove_dir_all(&root);
     }

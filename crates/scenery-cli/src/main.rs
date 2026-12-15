@@ -4768,7 +4768,11 @@ async fn run_auth_logout(
     };
     if !has_row && !has_tokens {
         // Leftover device state is dropped unless another registry is
-        // still signed in on this Mac.
+        // still signed in on this Mac. Signing out on purpose after the
+        // server ended the session is a deliberate sign-out too.
+        if let Err(e) = scenery_core::auth::forget_session_ended(&state) {
+            eprintln!("warning: failed to clear the ended-session marker: {e:#}");
+        }
         clear_device(&state);
         return Ok((0, Some(report)));
     }

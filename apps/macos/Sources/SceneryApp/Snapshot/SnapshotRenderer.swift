@@ -1271,6 +1271,13 @@ enum SnapshotRenderer {
                 m.closeStatus()
                 return root(m)
             },
+            Scenario(name: "results-teams-sign-in-ended") {
+                // The server ended the session: the notice asks to sign in again.
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-ended.json", appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
             Scenario(name: "results-teams-sync-unavailable") {
                 let m = try await c.model(inventory: try c.syncUnavailableInventory(),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
@@ -1393,6 +1400,14 @@ enum SnapshotRenderer {
                 // Teams mode, the runner cannot read its sign-in: "Sign in again" leads the Runner buttons.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
+                m.closeStatus()
+                await m.settingsDidOpen()
+                return settingsWindow(m)
+            },
+            Scenario(name: "settings-teams-sign-in-ended", size: settingsSize) {
+                // The server ended the session: "Sign in again" leads, Sign out stays for the app's own agent.
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-ended.json", appAgent: true)
                 m.closeStatus()
                 await m.settingsDidOpen()
                 return settingsWindow(m)

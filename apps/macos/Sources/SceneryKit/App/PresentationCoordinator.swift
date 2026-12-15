@@ -91,7 +91,8 @@ public final class PresentationCoordinator {
     private var shownID: Int?
     private var nextID = 1
     private var idleActions: [() -> Void] = []
-    private var settling = false
+    /// Published like the others: `isIdle` reads it, and the toolbar re-enables its buttons only on a change.
+    private var settling = false { willSet { onChange?() } }
 
     /// `settle`: a short pause after the view reports a presentation gone,
     /// so its sheet has finished closing before the next one opens.

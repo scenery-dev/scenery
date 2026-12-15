@@ -532,11 +532,74 @@ fn status_reports_ok_and_none_sign_in() {
 fn a_row_with_no_readable_registry_reads_ok_without_a_probe() {
     use scenery_core::auth::KeychainAccess;
     let never = |_: &str| -> KeychainAccess { panic!("probed") };
-    assert_eq!(classify_sign_in(true, None, never), SignIn::Ok);
-    assert_eq!(classify_sign_in(false, None, never), SignIn::None);
+    assert_eq!(classify_sign_in(true, None, false, never), SignIn::Ok);
+    assert_eq!(classify_sign_in(false, None, false, never), SignIn::None);
     assert_eq!(
-        classify_sign_in(true, Some("r"), |_| KeychainAccess::Refused),
+        classify_sign_in(true, Some("r"), false, |_| KeychainAccess::Refused),
         SignIn::Unreadable
     );
     assert_eq!(SignIn::Locked.as_str(), "locked");
+    // An ended session: `none` becomes `ended`; with a row it wins over the probe.
+    assert_eq!(classify_sign_in(false, None, true, never), SignIn::Ended);
+    assert_eq!(
+        classify_sign_in(true, Some("r"), true, never),
+        SignIn::Ended
+    );
+    assert_eq!(classify_sign_in(true, None, true, never), SignIn::Ok);
+    assert_eq!(SignIn::Ended.as_str(), "ended");
+    assert!(!SignIn::Ended.signed_in());
+}
+
+/// The server ended the session (the row is gone, the marker names its
+/// server): `sign_in` is `ended`, not signed in, and `registry` is still the
+/// server to sign in to again. A deliberate sign-out (no marker) stays `none`.
+#[test]
+fn a_session_the_server_ended_reads_ended_with_its_server() {
+    let f = fx();
+    fs::write(agent_dir(&f).join(USER_AGENT), "x").unwrap();
+    let c = db(&f);
+    c.execute_batch(
+        "INSERT INTO sync_state (key, value) VALUES ('registry_url', 'https://daemon-default.example');
+         INSERT INTO sync_state (key, value) VALUES ('session_ended_registry', 'https://dev.scenery.dev');",
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["sign_in"], "ended");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["registry"], "https://dev.scenery.dev");
+
+    c.execute(
+        "DELETE FROM sync_state WHERE key = 'session_ended_registry'",
+        [],
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["sign_in"], "none");
+    assert_eq!(v["registry"], "https://daemon-default.example");
+}
+
+/// A row whose refresh token the server rejected twice: `ended`, while the
+/// row (and its server) stay.
+#[test]
+fn a_rejected_refresh_token_reads_ended() {
+    let f = fx();
+    let c = db(&f);
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token, refresh_failures, last_refresh_status) \
+         VALUES ('https://r.example', '', '', 2, 'auth_failed')",
+        [],
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["sign_in"], "ended");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["registry"], "https://r.example");
+    c.execute("UPDATE auth_tokens SET refresh_failures = 1", [])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(collect(&f.env)).unwrap()["sign_in"],
+        "ok"
+    );
 }

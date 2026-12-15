@@ -138,6 +138,55 @@ fn a_changed_sign_in_outcome_posts_once() {
     assert_eq!(posts.load(Ordering::SeqCst), 2);
 }
 
+/// The session ending without a sign-out is part of what the app shows: the
+/// server rejecting the refresh token a second time posts once (the first
+/// rejection and the counter moving on do not), and so does the ended-session
+/// marker once the row is gone.
+#[test]
+fn a_session_that_ended_posts_once() {
+    let c = db();
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r', '', '')",
+        [],
+    )
+    .unwrap();
+    let (nf, posts) = notifier();
+    nf.observe(&c);
+    posts.store(0, Ordering::SeqCst);
+    let reject = || {
+        c.execute(
+            "UPDATE auth_tokens SET refresh_failures = refresh_failures + 1, \
+             last_refresh_status = 'auth_failed'",
+            [],
+        )
+        .unwrap();
+    };
+    reject();
+    assert!(!nf.observe(&c), "one rejection is not an ended session");
+    reject();
+    assert!(nf.observe(&c));
+    reject();
+    assert!(!nf.observe(&c));
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+
+    // The row cleared with the marker set (e.g. a user revoke) stays ended:
+    // the row going posts (the sign-in rows changed), the marker alone not again.
+    c.execute_batch(
+        "INSERT INTO sync_state (key, value) VALUES ('session_ended_registry', 'https://r'); \
+         DELETE FROM auth_tokens;",
+    )
+    .unwrap();
+    assert!(nf.observe(&c));
+    assert!(!nf.observe(&c));
+    // A deliberate sign-out drops the marker: posts.
+    c.execute(
+        "DELETE FROM sync_state WHERE key = 'session_ended_registry'",
+        [],
+    )
+    .unwrap();
+    assert!(nf.observe(&c));
+}
+
 /// Nothing posts for real unless the shipped binary installed the system
 /// poster: the library default is a no-op.
 #[test]

@@ -422,9 +422,10 @@ public final class AppModel: ObservableObject {
         }
         guard let known = status, known.detailsKnown else { return }
         // Signed in: the record stays (Sign out reads it) and nothing is written.
-        // The runner could not read its sign-in (keychain locked or unreadable, token missing): the user is
-        // still on Teams and needs a fresh sign-in, not the agent removed.
-        if known.signedIn || known.signInUnreadable { return }
+        // The runner could not read its sign-in (keychain locked or unreadable, token missing), or the server
+        // ended the session (nobody signed out on purpose): the user is still on Teams and needs a fresh
+        // sign-in, not the agent removed.
+        if known.signedIn || known.signInUnreadable || known.signInEnded { return }
         // A finished Enable that was signed out elsewhere (the command line) is not an unfinished sign-in.
         let done = record.completed
         switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
@@ -474,6 +475,14 @@ public final class AppModel: ObservableObject {
 
     func refreshStatus() async {
         status = await readStatus()
+    }
+
+    /// The menu bar item read a sign-in state (on the runner's change notification or the menu opening) that
+    /// differs from the last status: read the status again, so the notice and Settings follow a session the
+    /// server ended while the app is open. No timer of its own.
+    func runnerSignInChanged(_ signIn: SignInState) async {
+        guard handover != nil, let known = status, known.detailsKnown, known.signIn != signIn else { return }
+        await refreshStatus()
     }
 
     // MARK: Existing installs

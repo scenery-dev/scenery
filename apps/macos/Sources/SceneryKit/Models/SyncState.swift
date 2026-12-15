@@ -40,8 +40,14 @@ public struct ItemSync: Codable, Equatable {
 
 /// `sign_in` in `scenery status --json`: whether the runner can read its
 /// sign-in. A missing key (older runner) is nil on `RunnerStatus`, not a case.
+/// `ended`: the sign-in is gone and nobody signed out on purpose (the server ended the session: a refresh
+/// token it rejected, a revoked user, any other failure). `none`: never signed in, or signed out on purpose.
 public enum SignInState: String, Codable, Equatable {
-    case ok, none, unreadable, locked, missing, unknown
+    case ok, none, unreadable, locked, missing, ended, unknown
 
     public init(from decoder: Decoder) throws { self = try decodeOrUnknown(decoder, Self.unknown) }
+
+    /// A fresh sign-in fixes it, and the app pushes "Sign in again": the runner cannot read its sign-in
+    /// (unreadable, missing) or the server ended the session. Not a locked keychain (unlocking fixes that).
+    public var needsSignInAgain: Bool { [.unreadable, .missing, .ended].contains(self) }
 }

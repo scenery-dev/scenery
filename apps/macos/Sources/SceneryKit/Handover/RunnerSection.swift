@@ -30,10 +30,11 @@ public struct RunnerSectionPresentation: Equatable {
     public let signOutVisible: Bool
     /// Run a check needs the runner's own server, so it needs a status.
     public let checkVisible: Bool
-    /// The runner cannot read its sign-in (unreadable or missing): "Sign in again" signs in once more,
-    /// with the agent left as it is. Not for a locked keychain (unlocking the Mac fixes that).
+    /// The runner cannot read its sign-in (unreadable or missing), the server ended the session (`ended`), or
+    /// a pkg or Homebrew runner is not signed in (`none`): "Sign in again" signs in once more, with the agent
+    /// left as it is. Not for a locked keychain (unlocking the Mac fixes that).
     public let signInAgainVisible: Bool
-    /// The sign-in cannot be read and the runner's server is not known (or not a Scenery one): one line saying
+    /// "Sign in again" applies but the runner's server is not known (or not a Scenery one): one line saying
     /// why there is no "Sign in again". Nil otherwise.
     public let signInAgainNote: String?
     /// Sign out is offered but the runner's server is not known (or not a Scenery one), so it cannot run:
@@ -70,9 +71,12 @@ public struct RunnerSectionPresentation: Equatable {
         if s.detailsKnown, let n = toolErrors, n > 0 {
             rows.append(RunnerRow(label: Copy.text(.runnerRowToolErrors), value: String(n)))
         }
-        let signOutVisible = s.detailsKnown && (s.signedIn || s.signInUnreadable) && appInstalledAgent
+        // Still on Teams after the server ended the session: Sign out stays the way back to free mode.
+        let signOutVisible = s.detailsKnown && (s.signedIn || s.signInUnreadable || s.signInEnded) && appInstalledAgent
             && s.installKind == .userAgent
-        let cannotRead = s.detailsKnown && (s.signIn == .unreadable || s.signIn == .missing)
+        // A pkg or Homebrew runner that is not signed in has no other way to sign in from the app.
+        let pkgOrBrewSignedOut = s.signIn == SignInState.none && (s.installKind == .pkg || s.installKind == .brew)
+        let offersSignIn = s.detailsKnown && (s.signIn?.needsSignInAgain == true || pkgOrBrewSignedOut)
         return RunnerSectionPresentation(
             rows: rows,
             detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
@@ -81,8 +85,8 @@ public struct RunnerSectionPresentation: Equatable {
             // Still on Teams while its sign-in cannot be read: `auth logout` completes over an unreadable one.
             signOutVisible: signOutVisible,
             checkVisible: true,
-            signInAgainVisible: cannotRead && AppConfig.validRegistry(s.registry) != nil,
-            signInAgainNote: cannotRead && AppConfig.validRegistry(s.registry) == nil
+            signInAgainVisible: offersSignIn && AppConfig.validRegistry(s.registry) != nil,
+            signInAgainNote: offersSignIn && AppConfig.validRegistry(s.registry) == nil
                 ? Copy.text(.runnerSignInAgainNoServer) : nil,
             // The same rule as `AppModel.canSignOut`; the view shows "Sign in again"'s note first when both apply.
             signOutNote: signOutVisible && AppConfig.validRegistry(s.registry) == nil

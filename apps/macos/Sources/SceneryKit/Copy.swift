@@ -76,7 +76,8 @@ public enum CopyKey: String, CaseIterable {
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYouCount, menuBarNothingNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
     case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarSyncNow, menuBarOpenScenery
-    case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, statusSignInUnavailable, statusKeychainLocked
+    case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, signInNoticeEnded
+    case statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
     case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
@@ -506,6 +507,7 @@ public enum Copy {
         case .syncStateUnavailable: return "Scenery couldn't read the runner's state. Refresh to try again."
         case .signInNoticeUnreadable: return "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing."
         case .signInNoticeLocked: return "The Mac's keychain is locked. Sync resumes when it is unlocked."
+        case .signInNoticeEnded: return "Scenery was signed out on this Mac. Sign in again to keep syncing."
         case .statusSignInUnavailable: return "Sign-in can't be read"
         case .statusKeychainLocked: return "The Mac's keychain is locked"
         case .attentionMore: return "and %d more on the Skills page"

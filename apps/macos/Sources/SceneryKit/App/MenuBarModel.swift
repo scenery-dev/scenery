@@ -76,14 +76,9 @@ public final class MenuBarModel: ObservableObject {
     /// The status item exists exactly while this Mac is on Scenery Teams.
     public var visible: Bool { app.isTeamsMode }
 
-    private var signInProblem: Bool {
-        switch signIn {
-        case .unreadable, .missing, .locked: return true
-        default: return false
-        }
-    }
+    private var signInProblem: Bool { signIn == .locked || signIn?.needsSignInAgain == true }
 
-    /// The dot: something needs the user, the sign-in cannot be read, or the runner cannot be read at all.
+    /// The dot: something needs the user, the sign-in cannot be read or ended, or the runner cannot be read at all.
     public var needsAttention: Bool { visible && (!attention.isEmpty || signInProblem || readFailed) }
 
     public var accessibilityLabel: String {
@@ -93,11 +88,8 @@ public final class MenuBarModel: ObservableObject {
     public var statusLine: String {
         if let transient { return transient }
         if readFailed { return Copy.text(.menuBarRunnerNotRunning) }
-        switch signIn {
-        case .unreadable, .missing: return Copy.text(.menuBarSignInAgain)
-        case .locked: return Copy.text(.statusKeychainLocked)
-        default: break
-        }
+        if signIn?.needsSignInAgain == true { return Copy.text(.menuBarSignInAgain) }
+        if signIn == .locked { return Copy.text(.statusKeychainLocked) }
         // Computed from the last read and the clock each time the menu is built: fresh at every open, no ticking.
         if let lastSync { return relative(lastSync) }
         return Copy.text(.menuBarNotSyncedYet)
@@ -109,11 +101,8 @@ public final class MenuBarModel: ObservableObject {
     /// The sign-in line, when the runner's sign-in can be fixed from here. The status line says what is wrong;
     /// this one is the action. A locked keychain has nothing to click, so the status line alone carries it.
     private var signInItem: MenuItem? {
-        guard visible else { return nil }
-        switch signIn {
-        case .unreadable, .missing: return MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings)
-        default: return nil
-        }
+        guard visible, signIn?.needsSignInAgain == true else { return nil }
+        return MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings)
     }
 
     /// "Action needed (N)", only while N > 0.
@@ -212,6 +201,9 @@ public final class MenuBarModel: ObservableObject {
             signIn = report.signIn
             lastSync = report.lastSync.flatMap(Self.parse)
             readFailed = false
+            // The sign-in changed while the app is open (the server ended the session, or a sign-in came
+            // back): the window's notice and Settings read the runner's status again.
+            await app.runnerSignInChanged(report.signIn)
         } catch {
             // The runner's data cannot be read (not running, or locked): say so, list nothing.
             attention = []

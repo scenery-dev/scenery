@@ -107,6 +107,7 @@ public struct SignInNotice: Equatable {
         guard let state else { return nil }
         switch state {
         case .unreadable, .missing: return SignInNotice(text: Copy.text(.signInNoticeUnreadable), opensSettings: true)
+        case .ended: return SignInNotice(text: Copy.text(.signInNoticeEnded), opensSettings: true)
         case .locked: return SignInNotice(text: Copy.text(.signInNoticeLocked), opensSettings: false)
         case .ok, .none, .unknown: return nil
         }
