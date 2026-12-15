@@ -3,7 +3,7 @@ import Foundation
 
 /// A `HandoverClient` with canned answers that records each call.
 final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
-    enum Call: Equatable { case status, installAgent, signIn, removeAgent, fullUninstall }
+    enum Call: Equatable { case status, installAgent, signIn, pair, removeAgent, fullUninstall }
 
     private let lock = NSLock()
     private var recorded: [Call] = []
@@ -23,6 +23,18 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
     private var registries: [URL] = []
     /// Hands `signIn` a handle of the test's own (one that blocks until cancelled, say).
     var signInHandle: (@Sendable () -> SignInHandle)?
+    /// What `pair` reports; exit 0 makes `status()` answer `statusAfterSignIn`.
+    var pairResult = PairResult(exitCode: 0, message: "")
+    /// Hands `pair` a handle of the test's own.
+    var pairHandle: (@Sendable () -> PairHandle)?
+    private var pairs: [(URL, String)] = []
+
+    /// The server and code each `pair(registry:code:)` was asked for.
+    var pairRequests: [(URL, String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return pairs
+    }
 
     /// The server each `signIn(registry:)` was asked for.
     var signInRegistries: [URL] {
@@ -73,6 +85,16 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
         registries.append(registry)
         lock.unlock()
         return try signIn()
+    }
+
+    func pair(registry: URL, code: String) throws -> PairHandle {
+        record(.pair)
+        lock.lock()
+        pairs.append((registry, code))
+        lock.unlock()
+        if let make = pairHandle { return make() }
+        if pairResult.exitCode == 0 { signedIn = true }
+        return FixedPair(result: pairResult)
     }
 
     func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
@@ -137,4 +159,37 @@ func makeStatus(presence: Presence = .none, installKind: InstallKind? = nil, mdm
 func pkgMdmStatus() throws -> RunnerStatus {
     let json = #"{"schema":1,"command":"status","presence":"full_runner","signed_in":true,"user":null,"org":null,"registry":"https://app.scenery.dev","daemon_running":true,"install_kind":"pkg","mdm_managed":true,"managed":{"skills":4,"plugins":0,"mcp":2},"last_sync":null,"backup_location":null,"daemon_version":"2.9.0"}"#
     return try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(json.utf8))
+}
+
+struct FixedPair: PairHandle {
+    let result: PairResult
+    func wait() async -> PairResult { result }
+    func cancel() {}
+}
+
+/// A pairing that waits until it is cancelled, then reports SIGTERM.
+final class BlockingPair: PairHandle, @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var cancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled ? 1 : 0
+    }
+
+    func wait() async -> PairResult {
+        while true {
+            lock.lock()
+            let done = cancelled
+            lock.unlock()
+            if done { return PairResult(exitCode: 143, message: "") }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
 }

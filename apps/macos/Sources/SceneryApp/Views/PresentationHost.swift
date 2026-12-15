@@ -74,6 +74,12 @@ struct PresentationHost: ViewModifier {
                 progress: model.addRepositoryProgress, error: model.addRepositoryError,
                 onAdd: { text in Task { await model.addRepository(text) } },
                 onCancel: { model.cancelAddRepository() })
+        case .pairAgain:
+            PairAgainSheet(
+                progress: model.pairRunning, error: model.pairError,
+                onOpenPortal: model.pairingPageURL == nil ? nil : { model.openPairingPage() },
+                onPair: { code in Task { await model.pairAgain(code: code) } },
+                onCancel: { model.cancelPairAgain() })
         case .installFindings(let items):
             InstallFindingsSheet(
                 items: items,

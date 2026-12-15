@@ -100,7 +100,7 @@ public enum TeamsStatePresenter {
 /// The notice about the runner's sign-in (Teams mode); nil when nothing needs saying.
 public struct SignInNotice: Equatable {
     public let text: String
-    /// A button opens Settings (where the runner section signs in again).
+    /// A button opens Settings (where the runner section signs in or pairs again).
     public let opensSettings: Bool
 
     public static func make(_ state: SignInState?) -> SignInNotice? {
@@ -108,6 +108,8 @@ public struct SignInNotice: Equatable {
         switch state {
         case .unreadable, .missing: return SignInNotice(text: Copy.text(.signInNoticeUnreadable), opensSettings: true)
         case .ended: return SignInNotice(text: Copy.text(.signInNoticeEnded), opensSettings: true)
+        // Settings → Runner offers "Pair this Mac again…".
+        case .revoked: return SignInNotice(text: Copy.text(.signInNoticeRevoked), opensSettings: true)
         case .locked: return SignInNotice(text: Copy.text(.signInNoticeLocked), opensSettings: false)
         case .ok, .none, .unknown: return nil
         }

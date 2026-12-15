@@ -1658,7 +1658,7 @@ async fn try_refresh_token(
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 let (status_label, backoff) =
-                    crate::classify_refresh_failure(&err, row.refresh_failures);
+                    crate::classify_refresh_failure(&err, row.rejection_streak());
                 let next_attempt_at = backoff.map(|secs| now_unix + secs as i64);
                 if let Err(e) =
                     record_refresh_failure(&state_clone, &reg_url, status_label, next_attempt_at)

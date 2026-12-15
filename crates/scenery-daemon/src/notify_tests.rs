@@ -187,6 +187,32 @@ fn a_session_that_ended_posts_once() {
     assert!(nf.observe(&c));
 }
 
+/// IT revoking this device is part of what the app shows: the marker posts
+/// once, and so does a new pairing clearing it.
+#[test]
+fn a_revoked_device_posts_once() {
+    let c = db();
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r', '', '')",
+        [],
+    )
+    .unwrap();
+    let (nf, posts) = notifier();
+    nf.observe(&c);
+    posts.store(0, Ordering::SeqCst);
+    c.execute(
+        "INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-14T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert!(nf.observe(&c));
+    assert!(!nf.observe(&c));
+    c.execute("DELETE FROM sync_state WHERE key = 'device_revoked_at'", [])
+        .unwrap();
+    assert!(nf.observe(&c));
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+}
+
 /// Nothing posts for real unless the shipped binary installed the system
 /// poster: the library default is a no-op.
 #[test]

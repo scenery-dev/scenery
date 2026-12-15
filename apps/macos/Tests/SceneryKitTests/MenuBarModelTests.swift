@@ -155,6 +155,40 @@ struct MenuBarModelTests {
         #expect(r.menu.statusLine == "The runner isn't running")
     }
 
+    /// IT revoked this Mac: the dot, the status line and one item that opens Settings (which offers the pairing).
+    @Test func a_revoked_mac_gets_the_dot_and_the_pair_item() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([], signIn: .revoked)
+        await r.menu.reload()
+        #expect(r.menu.needsAttention)
+        #expect(r.menu.statusLine == "Pair this Mac again to keep syncing")
+        #expect(r.menu.items.map(\.title) == ["Pair this Mac again…"])
+        #expect(r.menu.items.first?.action == .settings)
+    }
+
+    /// IT revoked this Mac while the app is open: the menu's read sees it and the window and Settings follow.
+    @Test func a_revoke_while_open_reaches_the_window_through_the_menus_read() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json",
+                        record: EnableRecord(agentExisted: false, completed: true))
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([], signIn: .ok)
+        r.menu.startObserving()
+        await r.menu.settle()
+        r.handover.statusResult = .success(try Fixtures.status("status-user-agent-sign-in-revoked.json"))
+        r.attention([], signIn: .revoked)
+        r.observer.fire()
+        await r.menu.settle()
+        #expect(r.app.status?.signIn == .revoked)
+        #expect(r.app.signInNotice?.text == Copy.text(.signInNoticeRevoked))
+        #expect(r.app.runnerSection?.pairAgainVisible == true)
+        #expect(r.app.runnerSection?.signInAgainVisible == false)
+        #expect(r.menu.visible && r.app.isTeamsMode)
+        #expect(!r.handover.calls.contains(.removeAgent))
+    }
+
     /// The server ended the session while the app is open: the menu's read (on the runner's notification) sees
     /// it, and the window's notice and Settings follow because the status is read again. The Mac stays on Teams
     /// with its menu bar item. A read that agrees with the status reads nothing more.
@@ -200,6 +234,7 @@ struct MenuBarModelTests {
         #expect(await line(.unreadable) == "Sign in again to keep syncing")
         #expect(await line(.missing) == "Sign in again to keep syncing")
         #expect(await line(.ended) == "Sign in again to keep syncing")
+        #expect(await line(.revoked) == "Pair this Mac again to keep syncing")
         #expect(await line(.locked) == "The Mac's keychain is locked")
         #expect(await line(.ok) == "Not synced yet")
         // 2027-01-15T08:00:00Z is 1_800_000_000 - 3 minutes: "3 minutes ago".

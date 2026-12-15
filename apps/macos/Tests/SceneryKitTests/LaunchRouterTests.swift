@@ -585,10 +585,12 @@ struct ProcessExecutorCancelTests {
 
 struct HandoverCopyTests {
     @Test func enable_screen_copy() {
-        #expect(Copy.text(.enableLine1) == "Scenery signs you in, then manages the AI tools counted above.")
-        #expect(Copy.text(.enableLine2) == "Before managing anything it backs up the originals on this Mac.")
-        #expect(Copy.text(.enableLine3) == "Restore original setup in this app puts everything back and stops Scenery.")
-        #expect(Copy.text(.enableLine4) == "Enable is for people whose company already uses Scenery. Not yet? Request a demo.")
+        #expect(Copy.text(.enableStep1) == "Sign in")
+        #expect(Copy.text(.enableLine1) == "Your browser opens so you can sign in to Scenery.")
+        #expect(Copy.text(.enableLine2) == "The originals on this Mac are backed up before anything is managed.")
+        #expect(Copy.text(.enableLine3) == "Scenery then manages the AI tools counted above.")
+        #expect(Copy.text(.enableLine4) == "Restore original setup puts everything back and stops Scenery.")
+        #expect(Copy.text(.enableForTeams) == "For people whose company already uses Scenery.")
         #expect(Copy.text(.enableSignIn) == "Sign in")
         #expect(Copy.text(.enableWaiting) == "Finish signing in in your browser.")
         #expect(Copy.text(.enableMoveToApplications) == "Move Scenery to Applications first, then open it again.")

@@ -532,22 +532,87 @@ fn status_reports_ok_and_none_sign_in() {
 fn a_row_with_no_readable_registry_reads_ok_without_a_probe() {
     use scenery_core::auth::KeychainAccess;
     let never = |_: &str| -> KeychainAccess { panic!("probed") };
-    assert_eq!(classify_sign_in(true, None, false, never), SignIn::Ok);
-    assert_eq!(classify_sign_in(false, None, false, never), SignIn::None);
     assert_eq!(
-        classify_sign_in(true, Some("r"), false, |_| KeychainAccess::Refused),
+        classify_sign_in(true, None, false, false, never),
+        SignIn::Ok
+    );
+    assert_eq!(
+        classify_sign_in(false, None, false, false, never),
+        SignIn::None
+    );
+    assert_eq!(
+        classify_sign_in(true, Some("r"), false, false, |_| KeychainAccess::Refused),
         SignIn::Unreadable
     );
     assert_eq!(SignIn::Locked.as_str(), "locked");
     // An ended session: `none` becomes `ended`; with a row it wins over the probe.
-    assert_eq!(classify_sign_in(false, None, true, never), SignIn::Ended);
     assert_eq!(
-        classify_sign_in(true, Some("r"), true, never),
+        classify_sign_in(false, None, true, false, never),
         SignIn::Ended
     );
-    assert_eq!(classify_sign_in(true, None, true, never), SignIn::Ok);
+    assert_eq!(
+        classify_sign_in(true, Some("r"), true, false, never),
+        SignIn::Ended
+    );
+    assert_eq!(classify_sign_in(true, None, true, false, never), SignIn::Ok);
     assert_eq!(SignIn::Ended.as_str(), "ended");
     assert!(!SignIn::Ended.signed_in());
+    // A revoked device wins over everything, the probe included.
+    for (row, reg, ended) in [
+        (true, Some("r"), false),
+        (true, Some("r"), true),
+        (false, None, true),
+        (false, None, false),
+        (true, None, false),
+    ] {
+        assert_eq!(
+            classify_sign_in(row, reg, ended, true, never),
+            SignIn::Revoked
+        );
+    }
+    assert_eq!(SignIn::Revoked.as_str(), "revoked");
+    assert!(!SignIn::Revoked.signed_in());
+}
+
+/// IT revoked this device (the row stays): `revoked`, not signed in, with
+/// the row's server. A user revoke (row gone, session ended, device marked
+/// revoked) is `revoked` too, with the ended session's server. A new
+/// pairing (marker cleared) reads `ok` again.
+#[test]
+fn a_revoked_device_reads_revoked_with_its_server() {
+    let f = fx();
+    fs::write(agent_dir(&f).join(USER_AGENT), "x").unwrap();
+    let c = db(&f);
+    c.execute_batch(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r.example', '', '');
+         INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-14T10:00:00Z');",
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["sign_in"], "revoked");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["registry"], "https://r.example");
+    assert_eq!(v["user"], serde_json::Value::Null);
+
+    c.execute_batch(
+        "DELETE FROM auth_tokens;
+         INSERT INTO sync_state (key, value) VALUES ('session_ended_registry', 'https://dev.scenery.dev');",
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["sign_in"], "revoked", "wins over ended");
+    assert_eq!(v["registry"], "https://dev.scenery.dev");
+
+    c.execute_batch(
+        "DELETE FROM sync_state WHERE key IN ('device_revoked_at', 'session_ended_registry');
+         INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r.example', '', '');",
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(collect(&f.env)).unwrap()["sign_in"],
+        "ok"
+    );
 }
 
 /// The server ended the session (the row is gone, the marker names its

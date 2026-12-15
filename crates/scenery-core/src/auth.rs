@@ -45,7 +45,12 @@ pub enum RefreshError {
 }
 
 impl RefreshError {
-    /// True when the refresh token is dead and a backoff should be applied.
+    /// True when the server itself rejected the refresh token (401/403): the
+    /// one classification of "the server said no" that every refresh path
+    /// uses (the daemon's refresh loop, the SSE client, the MCP tools and the
+    /// skills MCP). Everything else (no network, DNS, TLS, timeouts, 5xx, a
+    /// body that would not decode) is transient: the tokens are kept and the
+    /// refresh is tried again later.
     pub fn is_auth_failure(&self) -> bool {
         matches!(self, RefreshError::AuthFailed { .. })
     }
@@ -74,8 +79,87 @@ pub const SESSION_ENDED_KEY: &str = "session_ended_registry";
 /// A refresh token the server rejected (401/403, not `user_revoked`) this
 /// many times in a row is a session that ended, though the daemon keeps the
 /// row and backs off. One rejection may be a token-rotation race; the
-/// daemon's second try comes 60 s later.
+/// daemon's second try comes 60 s later. Only server rejections count
+/// ([`record_refresh_failure`]): a network failure in between neither adds
+/// to the streak nor breaks it.
 pub const REFRESH_REJECTIONS_ENDING_SESSION: i64 = 2;
+
+/// `sync_state` key set by `AppState::mark_device_revoked` when IT revoked
+/// this device (directly, or by revoking the user). Only `scenery auth pair`
+/// clears it. `scenery status` reports it as `sign_in: "revoked"`.
+pub const DEVICE_REVOKED_KEY: &str = "device_revoked_at";
+
+/// Whether IT revoked this device ([`DEVICE_REVOKED_KEY`] is set).
+/// Read-only; a missing `sync_state` table reads as "not revoked".
+pub fn device_revoked(conn: &Connection) -> rusqlite::Result<bool> {
+    match conn
+        .query_row(
+            "SELECT 1 FROM sync_state WHERE key = ?1",
+            [DEVICE_REVOKED_KEY],
+            |_| Ok(()),
+        )
+        .optional()
+    {
+        Ok(v) => Ok(v.is_some()),
+        Err(e) if e.to_string().contains("no such table") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a one-off refresh made by an MCP tool call came to
+/// ([`refresh_session`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionRefresh {
+    /// A usable access token: the rotated one, or one another refresh
+    /// (the daemon's loop) stored while this one was in flight.
+    Fresh(String),
+    /// The server rejected the refresh token (or revoked the user): the
+    /// session was cleared and marked ended.
+    Ended,
+    /// The server could not be reached or did not answer properly (network,
+    /// DNS, timeout, 5xx). The session is kept; the message says to retry.
+    Unavailable(String),
+}
+
+/// Refresh the session for `registry_url` once, for a tool call whose access
+/// token was rejected. The tokens are cleared, and the session marked ended,
+/// ONLY when the server itself rejects the refresh
+/// ([`RefreshError::is_auth_failure`]); a transient failure keeps them, and
+/// the daemon's refresh loop recovers on its own once the network is back.
+/// A rejection of a refresh token that is no longer the stored one (the
+/// daemon rotated it meanwhile) is not an ended session: the stored access
+/// token is returned instead.
+pub fn refresh_session(
+    state: &AppState,
+    registry_url: &str,
+    refresh_token: &str,
+) -> SessionRefresh {
+    match AuthClient::new(registry_url).refresh_detailed(refresh_token) {
+        Ok(new) => {
+            if let Err(e) = save_tokens(state, registry_url, &new.access_token, &new.refresh_token)
+            {
+                debug!("failed to save refreshed tokens: {e}");
+            }
+            SessionRefresh::Fresh(new.access_token)
+        }
+        Err(e) if e.is_user_revoked() => {
+            let _ = handle_user_revoked(state, registry_url);
+            SessionRefresh::Ended
+        }
+        Err(e) if e.is_auth_failure() => {
+            if let Ok(Some(now)) = load_tokens(state, registry_url) {
+                if now.refresh_token != refresh_token && !now.access_token.is_empty() {
+                    return SessionRefresh::Fresh(now.access_token);
+                }
+            }
+            let _ = clear_tokens_best_effort(state, registry_url);
+            SessionRefresh::Ended
+        }
+        Err(e) => SessionRefresh::Unavailable(format!(
+            "Could not reach Scenery to refresh your sign-in, try again shortly: {e}"
+        )),
+    }
+}
 
 /// Whether this Mac's sign-in ended without a deliberate sign-out: with an
 /// `auth_tokens` row, the newest row's refresh token was rejected
@@ -281,8 +365,10 @@ pub struct StoredTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub registry_url: String,
-    /// Consecutive 401/403 responses from /portal/auth/refresh. Resets to 0
-    /// on a successful refresh.
+    /// Consecutive 401/403 responses from /portal/auth/refresh (network
+    /// failures never count; see [`record_refresh_failure`]). Resets to 0 on
+    /// a successful refresh. Only meaningful while `last_refresh_status` is
+    /// `auth_failed`: use [`StoredTokens::rejection_streak`].
     pub refresh_failures: u32,
     /// Unix timestamp (seconds) before which the daemon will not attempt
     /// another refresh. NULL/0 means "no backoff in effect".
@@ -291,6 +377,19 @@ pub struct StoredTokens {
     /// "transport_error". Used by the daemon's status surface so the CLI
     /// can show "needs re-auth" instead of "active" when appropriate.
     pub last_refresh_status: Option<String>,
+}
+
+impl StoredTokens {
+    /// How many times in a row the server has rejected this refresh token
+    /// (0 unless the last recorded answer was a rejection). Drives the
+    /// rejection backoff; see [`record_refresh_failure`].
+    pub fn rejection_streak(&self) -> u32 {
+        if self.last_refresh_status.as_deref() == Some(REFRESH_STATUS_REJECTED) {
+            self.refresh_failures
+        } else {
+            0
+        }
+    }
 }
 
 // ── PKCE helpers ─────────────────────────────────────────────────────────────
@@ -1368,7 +1467,7 @@ pub fn set_sign_in_changed_hook(hook: fn(&AppState)) {
     let _ = SIGN_IN_CHANGED_HOOK.set(hook);
 }
 
-fn sign_in_changed(state: &AppState) {
+pub(crate) fn sign_in_changed(state: &AppState) {
     if let Some(hook) = SIGN_IN_CHANGED_HOOK.get() {
         hook(state);
     }
@@ -1432,8 +1531,21 @@ pub fn sign_in_saved_at(state: &AppState, registry_url: &str) -> Result<Option<S
     .context("failed to read auth_tokens")
 }
 
+/// The `last_refresh_status` of a refresh the server rejected.
+pub const REFRESH_STATUS_REJECTED: &str = "auth_failed";
+
 /// Record a refresh attempt's outcome on the auth_tokens row. Used by the
 /// daemon refresh loop to drive backoff.
+///
+/// `refresh_failures` counts consecutive SERVER REJECTIONS only (status
+/// [`REFRESH_STATUS_REJECTED`]): a rejection adds one to a running streak
+/// (`last_refresh_status` already `auth_failed`) or starts a new one at 1.
+/// Any other failure (no network, 5xx, a bad body) leaves the counter alone
+/// and, during a streak, keeps `auth_failed` as the status, so being offline
+/// neither ends a session nor hides one the server already rejected. A row
+/// counted by an older runner (network failures included) restarts at 1 on
+/// its first rejection, since its status is not `auth_failed`. No schema
+/// change: the same three columns.
 pub fn record_refresh_failure(
     state: &AppState,
     registry_url: &str,
@@ -1443,11 +1555,21 @@ pub fn record_refresh_failure(
     let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
     conn.execute(
         "UPDATE auth_tokens
-         SET refresh_failures = refresh_failures + 1,
+         SET refresh_failures = CASE
+                 WHEN ?2 <> ?4 THEN refresh_failures
+                 WHEN last_refresh_status = ?4 THEN refresh_failures + 1
+                 ELSE 1 END,
              next_refresh_attempt_at = ?1,
-             last_refresh_status = ?2
+             last_refresh_status = CASE
+                 WHEN ?2 <> ?4 AND last_refresh_status = ?4 THEN last_refresh_status
+                 ELSE ?2 END
          WHERE registry_url = ?3",
-        params![next_attempt_at, status, registry_url],
+        params![
+            next_attempt_at,
+            status,
+            registry_url,
+            REFRESH_STATUS_REJECTED
+        ],
     )
     .context("failed to record refresh failure")?;
     Ok(())
@@ -2411,6 +2533,139 @@ mod tests {
         assert!(ended(&state));
         save_tokens(&state, url, "acc", "ref").unwrap();
         assert!(!ended(&state));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn row(state: &AppState, url: &str) -> StoredTokens {
+        load_tokens(state, url).unwrap().expect("row")
+    }
+
+    /// Offline never ends a session: network failures do not count towards
+    /// the rejection streak, before a rejection or between two of them.
+    #[test]
+    fn only_consecutive_server_rejections_end_a_session() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("session-offline");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let url = "https://offline.example";
+        save_tokens(&state, url, "acc", "ref").unwrap();
+
+        // Many offline failures, then one rejection: one rejection.
+        for _ in 0..5 {
+            record_refresh_failure(&state, url, "transport_error", None).unwrap();
+        }
+        assert_eq!(row(&state, url).refresh_failures, 0);
+        assert_eq!(row(&state, url).rejection_streak(), 0);
+        assert!(!ended(&state), "offline is not ended");
+        record_refresh_failure(&state, url, "auth_failed", Some(1)).unwrap();
+        assert_eq!(row(&state, url).rejection_streak(), 1);
+        assert!(
+            !ended(&state),
+            "one offline failure plus one 401 is not ended"
+        );
+
+        // An offline failure inside a streak neither breaks nor extends it.
+        record_refresh_failure(&state, url, "transport_error", None).unwrap();
+        record_refresh_failure(&state, url, "server_error", None).unwrap();
+        assert_eq!(row(&state, url).rejection_streak(), 1);
+        assert!(!ended(&state));
+        record_refresh_failure(&state, url, "auth_failed", Some(1)).unwrap();
+        assert_eq!(row(&state, url).rejection_streak(), 2);
+        assert!(ended(&state), "two server rejections in a row");
+
+        // A row an older runner counted (network failures included) restarts
+        // at 1 on its first rejection.
+        save_tokens(&state, url, "acc", "ref").unwrap();
+        Connection::open(&state.db_path)
+            .unwrap()
+            .execute(
+                "UPDATE auth_tokens SET refresh_failures = 7, \
+                 last_refresh_status = 'transport_error'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(row(&state, url).rejection_streak(), 0);
+        record_refresh_failure(&state, url, "auth_failed", Some(1)).unwrap();
+        assert_eq!(row(&state, url).refresh_failures, 1);
+        assert!(!ended(&state));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn device_revoked_reads_the_marker() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("device-revoked");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let conn = || Connection::open(&state.db_path).unwrap();
+        assert!(!device_revoked(&conn()).unwrap());
+        state.mark_device_revoked().unwrap();
+        assert!(device_revoked(&conn()).unwrap());
+        state.clear_device_revoked().unwrap();
+        assert!(!device_revoked(&conn()).unwrap());
+        assert!(!device_revoked(&Connection::open_in_memory().unwrap()).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `refresh_session` (the MCP tools' refresh): offline keeps the
+    /// session; a server rejection clears it and marks it ended; a rejection
+    /// of a refresh token the daemon has since rotated keeps it.
+    #[test]
+    fn refresh_session_clears_only_on_a_server_rejection() {
+        let _guard = KeychainOff::enable();
+        let root = temp_root("refresh-session");
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+
+        // Offline: nothing listens on this port.
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        save_tokens(&state, &dead, "acc", "ref").unwrap();
+        assert!(matches!(
+            refresh_session(&state, &dead, "ref"),
+            SessionRefresh::Unavailable(_)
+        ));
+        assert_eq!(row(&state, &dead).access_token, "acc", "kept offline");
+        assert_eq!(state.get_sync_state(SESSION_ENDED_KEY).unwrap(), None);
+
+        // 5xx: kept.
+        let mut server = mockito::Server::new();
+        let url = server.url();
+        save_tokens(&state, &url, "acc", "ref").unwrap();
+        let m = server
+            .mock("POST", "/portal/auth/refresh")
+            .with_status(503)
+            .create();
+        assert!(matches!(
+            refresh_session(&state, &url, "ref"),
+            SessionRefresh::Unavailable(_)
+        ));
+        assert!(load_tokens(&state, &url).unwrap().is_some());
+        m.remove();
+
+        // 401 for a refresh token that was rotated meanwhile: kept.
+        let m = server
+            .mock("POST", "/portal/auth/refresh")
+            .with_status(401)
+            .create();
+        save_tokens(&state, &url, "rotated-acc", "rotated-ref").unwrap();
+        assert_eq!(
+            refresh_session(&state, &url, "ref"),
+            SessionRefresh::Fresh("rotated-acc".into())
+        );
+        // 401 for the stored refresh token: cleared and ended.
+        assert_eq!(
+            refresh_session(&state, &url, "rotated-ref"),
+            SessionRefresh::Ended
+        );
+        m.remove();
+        assert!(load_tokens(&state, &url).unwrap().is_none());
+        assert_eq!(
+            state.get_sync_state(SESSION_ENDED_KEY).unwrap().as_deref(),
+            Some(url.as_str())
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

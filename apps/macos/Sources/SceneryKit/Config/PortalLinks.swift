@@ -6,6 +6,8 @@ public enum PortalPage: Equatable {
     case home, catalog, requestMcp, shareSkills
     /// The user's own skills (where a skill removed from this Mac can be added again).
     case mySkills
+    /// My Devices with the pairing steps open: where a pairing code is issued (`/portal/devices?pair=1`).
+    case pairDevice
 }
 
 /// Where the portal pages are. The app never shows portal state; it only links to it.
@@ -22,6 +24,7 @@ public enum PortalLinks {
         case .requestMcp: return requestMcp(registry: registry)
         case .shareSkills: return shareSkills(registry: registry)
         case .mySkills: return mySkills(registry: registry)
+        case .pairDevice: return build(registry, ["portal", "devices"], query: "pair=1")
         }
     }
 

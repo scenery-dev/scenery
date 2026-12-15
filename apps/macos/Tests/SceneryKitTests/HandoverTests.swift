@@ -44,7 +44,7 @@ private func ranRestoreOrUninstall(_ calls: [[String]]) -> Bool {
 struct HandoverDecodingTests {
     @Test func decodes_every_generated_status_and_removal() throws {
         let entries = try Fixtures.manifest().filter { $0.argv == HandoverCommands.status || $0.argv == HandoverCommands.removeAgent }
-        #expect(entries.count == 11)
+        #expect(entries.count == 12)
         let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
         #expect(signedIn.presence == .fullRunner)
         #expect(signedIn.installKind == .userAgent)

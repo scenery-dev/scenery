@@ -30,6 +30,11 @@ public struct ProcessHandoverClient: HandoverClient {
                        baseEnvironment: runner.baseEnvironment).signIn()
     }
 
+    public func pair(registry: URL, code: String) throws -> PairHandle {
+        HandoverRunner(helper: runner.helper, registry: registry, executor: runner.executor,
+                       baseEnvironment: runner.baseEnvironment).pair(code: code)
+    }
+
     /// Exit 0 (removed or nothing to remove), 1 (failed) and 2 (refused) all carry JSON.
     public func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
         let out = try await runner.run(HandoverCommands.removeAgent, timeout: HandoverTimeouts.removeAgent)

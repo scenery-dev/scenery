@@ -1713,12 +1713,13 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
                 }
             }
             Err(err) => {
-                let (status_label, backoff) = classify_refresh_failure(&err, row.refresh_failures);
+                let (status_label, backoff) =
+                    classify_refresh_failure(&err, row.rejection_streak());
                 let next_attempt_at = backoff.map(|secs| now_unix + secs as i64);
                 if err.is_auth_failure() {
                     warn!(
                         registry_url = %row.registry_url,
-                        refresh_failures = row.refresh_failures + 1,
+                        rejections = row.rejection_streak() + 1,
                         backoff_secs = backoff.unwrap_or(0),
                         "refresh_one_tick: refresh token rejected — user must re-login \
                          (scenery auth login && scenery daemon restart)"
@@ -1826,7 +1827,7 @@ fn use_unsaved_rotations(state: &AppState, rows: &mut Vec<StoredTokens>) {
 /// exponentially up to a 1-hour ceiling.
 fn classify_refresh_failure(
     err: &scenery_core::auth::RefreshError,
-    prior_failures: u32,
+    prior_rejections: u32,
 ) -> (&'static str, Option<u64>) {
     use scenery_core::auth::RefreshError;
     match err {
@@ -1836,9 +1837,12 @@ fn classify_refresh_failure(
             // rotation race — but rapid consecutive 401s walk the daemon
             // up to 1-hour intervals so a permanently-dead refresh token
             // doesn't generate 60 attempts/hour against the registry.
-            let next = prior_failures.saturating_add(1).min(7);
+            let next = prior_rejections.saturating_add(1).min(7);
             let secs = 60u64.saturating_mul(1u64 << next.saturating_sub(1));
-            ("auth_failed", Some(secs.min(3600)))
+            (
+                scenery_core::auth::REFRESH_STATUS_REJECTED,
+                Some(secs.min(3600)),
+            )
         }
         RefreshError::ServerError { .. } => ("server_error", None),
         RefreshError::Transport { .. } => ("transport_error", None),

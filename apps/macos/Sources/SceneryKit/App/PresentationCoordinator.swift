@@ -16,12 +16,14 @@ public enum Presentation: Equatable {
     case installFindings([CatalogItem])
     case removeRepositoryConfirm(String)
     case restartRunnerConfirm, signOutConfirm
+    /// "Pair this Mac again": the pairing code field (IT revoked this Mac).
+    case pairAgain
 
     public enum Kind: Equatable {
         case upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
-        case restartRunnerConfirm, signOutConfirm
+        case restartRunnerConfirm, signOutConfirm, pairAgain
     }
 
     public var kind: Kind {
@@ -41,6 +43,7 @@ public enum Presentation: Equatable {
         case .removeRepositoryConfirm: return .removeRepositoryConfirm
         case .restartRunnerConfirm: return .restartRunnerConfirm
         case .signOutConfirm: return .signOutConfirm
+        case .pairAgain: return .pairAgain
         }
     }
 }

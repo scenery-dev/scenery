@@ -1092,23 +1092,12 @@ fn try_refresh_auth(
 ) -> std::result::Result<String, ToolCallResult> {
     debug!("access token expired, attempting refresh");
 
-    let auth_client = AuthClient::new(registry_url);
-    match auth_client.refresh(refresh_token) {
-        Ok(new_tokens) => {
-            if let Err(e) = auth::save_tokens(
-                state,
-                registry_url,
-                &new_tokens.access_token,
-                &new_tokens.refresh_token,
-            ) {
-                debug!("failed to save refreshed tokens: {e}");
-            }
-            Ok(new_tokens.access_token)
-        }
-        Err(_) => {
-            let _ = auth::clear_tokens_best_effort(state, registry_url);
-            Err(auth_elicitation_prompt(registry_url))
-        }
+    // Cleared only when the server rejects the refresh; offline keeps the
+    // session and says to retry (the daemon's loop recovers on its own).
+    match auth::refresh_session(state, registry_url, refresh_token) {
+        auth::SessionRefresh::Fresh(token) => Ok(token),
+        auth::SessionRefresh::Ended => Err(auth_elicitation_prompt(registry_url)),
+        auth::SessionRefresh::Unavailable(msg) => Err(ToolCallResult::error_result(msg)),
     }
 }
 
@@ -2993,6 +2982,34 @@ mod tests {
 
         let untouched = annotate_with_upgrade(ToolCallResult::success("ok"), None);
         assert_eq!(untouched.content.len(), 1);
+    }
+
+    /// Offline (nothing listening) keeps the session and says to retry; only
+    /// a server rejection clears it and asks for a sign-in.
+    #[test]
+    fn try_refresh_auth_keeps_the_session_offline() {
+        let root = temp_root("refresh-offline");
+        let state = AppState::bootstrap_in(root.clone()).unwrap();
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        auth::save_tokens(&state, &dead, "acc", "ref").unwrap();
+        let err = try_refresh_auth(&state, &dead, "ref").unwrap_err();
+        assert!(err.content[0].text.contains("try again shortly"));
+        assert!(auth::load_tokens(&state, &dead).unwrap().is_some());
+
+        let mut server = mockito::Server::new();
+        let url = server.url();
+        auth::save_tokens(&state, &url, "acc", "ref").unwrap();
+        let _m = server
+            .mock("POST", "/portal/auth/refresh")
+            .with_status(401)
+            .create();
+        let err = try_refresh_auth(&state, &url, "ref").unwrap_err();
+        assert!(err.content[0].text.contains("Authentication required"));
+        assert!(auth::load_tokens(&state, &url).unwrap().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn temp_root(label: &str) -> camino::Utf8PathBuf {

@@ -251,7 +251,7 @@ public final class AppModel: ObservableObject {
 
     // MARK: Runner controls (logic in AppModel+Runner.swift)
 
-    public enum RunnerWork: Equatable { case refreshing, checking, restarting, signingOut, signingIn }
+    public enum RunnerWork: Equatable { case refreshing, checking, restarting, signingOut, signingIn, pairing }
     /// The last "Run a check" report (in memory only).
     @Published public internal(set) var runnerCheck: DoctorReport?
     /// The last `sync status` (feeds the support text and one row).
@@ -280,7 +280,7 @@ public final class AppModel: ObservableObject {
 
     /// Opens a web page. The app wires its link opener (`ExternalLinks`); the default opens nothing, so
     /// tests record the URL instead of starting a browser.
-    private let urlOpener: (URL) -> Void
+    let urlOpener: (URL) -> Void
 
     /// Start at login: on after a sign-in made in this app, off after sign out and Restore. Never touched in free mode.
     let loginItem: LoginItemControlling
@@ -294,6 +294,13 @@ public final class AppModel: ObservableObject {
     @Published var signInAgainHandle: SignInHandle?
     var signInAgainCancelled = false
     public var signInAgainRunning: Bool { signInAgainHandle != nil }
+
+    /// "Pair this Mac again" is running `auth pair` (the sheet shows progress; Cancel stops it).
+    @Published var pairHandle: PairHandle?
+    var pairCancelled = false
+    public var pairRunning: Bool { pairHandle != nil }
+    /// Why the last pairing failed, in the runner's own words, shown inside the sheet.
+    @Published public internal(set) var pairError: String?
 
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 registry: URL = AppConfig.defaultRegistry,
@@ -346,6 +353,8 @@ public final class AppModel: ObservableObject {
             pendingInstallAnyway = nil
         case .addRepository:
             addRepositoryError = nil
+        case .pairAgain:
+            pairError = nil
         default:
             break
         }
@@ -425,7 +434,8 @@ public final class AppModel: ObservableObject {
         // The runner could not read its sign-in (keychain locked or unreadable, token missing), or the server
         // ended the session (nobody signed out on purpose): the user is still on Teams and needs a fresh
         // sign-in, not the agent removed.
-        if known.signedIn || known.signInUnreadable || known.signInEnded { return }
+        // IT revoked this Mac (`revoked`): the same, the way back is a new pairing.
+        if known.signedIn || known.signInUnreadable || known.signInEnded || known.signInRevoked { return }
         // A finished Enable that was signed out elsewhere (the command line) is not an unfinished sign-in.
         let done = record.completed
         switch (try? await handover.removeAgentAfterFailedSignIn())?.outcome {
@@ -479,7 +489,7 @@ public final class AppModel: ObservableObject {
 
     /// The menu bar item read a sign-in state (on the runner's change notification or the menu opening) that
     /// differs from the last status: read the status again, so the notice and Settings follow a session the
-    /// server ended while the app is open. No timer of its own.
+    /// server ended (or IT revoked this Mac) while the app is open. No timer of its own.
     func runnerSignInChanged(_ signIn: SignInState) async {
         guard handover != nil, let known = status, known.detailsKnown, known.signIn != signIn else { return }
         await refreshStatus()
@@ -794,7 +804,7 @@ public final class AppModel: ObservableObject {
     /// The sheets the Settings window can ask for (its Runner, restore, Teams and report actions) show there
     /// while it is the key window; everything else, and anything asked for from the main window, shows there.
     public func presentationWindow(for p: Presentation) -> PresentationWindow {
-        let fromSettings: [Presentation.Kind] = [.restartRunnerConfirm, .signOutConfirm, .restoreConfirm,
+        let fromSettings: [Presentation.Kind] = [.restartRunnerConfirm, .signOutConfirm, .pairAgain, .restoreConfirm,
                                                   .statusRestoreConfirm, .leadForm, .leadOutcome]
         return settingsWindowKey && fromSettings.contains(p.kind) ? .settings : .main
     }

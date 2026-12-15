@@ -20,21 +20,25 @@ struct EnableSyncView: View {
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach([CopyKey.enableLine1, .enableLine2, .enableLine3], id: \.self) { key in
-                    Text(Copy.text(key))
-                        .font(Theme.Font.body)
-                        .foregroundColor(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(Copy.text(.enableLine4))
+            VStack(alignment: .leading, spacing: 14) {
+                step("person.crop.circle", .enableStep1, .enableLine1)
+                step("externaldrive", .enableStep2, .enableLine2)
+                step("arrow.triangle.2.circlepath", .enableStep3, .enableLine3)
+                step("arrow.uturn.backward", .enableStep4, .enableLine4)
+            }
+            HStack(spacing: 12) {
+                Text(Copy.text(.enableForTeams))
                     .font(Theme.Font.small)
                     .foregroundColor(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button(Copy.text(.requestDemo)) { model.requestDemoFromEnable() }
-                .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
-                .disabled(enable.isRunning)
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    .disabled(enable.isRunning)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionHeaderBackground))
             if let notice = model.registryNotice {
                 Text(notice).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
             }
@@ -58,7 +62,27 @@ struct EnableSyncView: View {
         }
     }
 
-    @ViewBuilder private var outcome: some View {
+    /// One step: an icon, what happens (bold) and one line about it.
+    private func step(_ symbol: String, _ title: CopyKey, _ detail: CopyKey) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundColor(Theme.accent)
+                .frame(width: 24, alignment: .center)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Copy.text(title)).font(Theme.Font.body.weight(.semibold)).foregroundColor(Theme.text)
+                Text(Copy.text(detail))
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var outcome
+: some View {
         switch enable.phase {
         case .installing:
             HStack(spacing: 8) {

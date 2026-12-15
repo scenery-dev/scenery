@@ -73,6 +73,10 @@ public enum CopyKey: String, CaseIterable {
     case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped, chooseCopySynced, chooseCopyUseSynced
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
     case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
+    // Pair this Mac again (IT revoked the device)
+    case runnerPairAgain, runnerPairing, runnerPairAgainNoServer, pairSheetTitle, pairSheetBody, pairSheetPortalLink
+    case pairSheetField, pairSheetPlaceholder, pairSheetButton, pairSheetFailed, menuBarPairAgain, menuBarPairAction
+    case signInNoticeRevoked, statusDeviceRevoked
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYouCount, menuBarNothingNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
     case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarSyncNow, menuBarOpenScenery
@@ -125,7 +129,7 @@ public enum CopyKey: String, CaseIterable {
     case reportColName, reportColKind, reportColPath, reportColCheck, reportColState
 
     // Enable sync and Status
-    case enableLine1, enableLine2, enableLine3, enableLine4, enableSignIn, enableWaiting, enableBack
+    case enableLine1, enableLine2, enableLine3, enableLine4, enableStep1, enableStep2, enableStep3, enableStep4, enableForTeams, enableSignIn, enableWaiting, enableBack
     case enableMoveToApplications, enableStatusFailed, enableInstallFailed
     case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
     case statusTitle, statusButton, statusSeeResults, statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
@@ -482,6 +486,21 @@ public enum Copy {
         case .runnerSignOutNoServer:
             return "Scenery can't sign out because it doesn't recognize the server this Mac is signed in to. Refresh to try again."
         case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."
+        case .runnerPairAgain: return "Pair this Mac again…"
+        case .runnerPairing: return "Pairing this Mac\u{2026}"
+        case .runnerPairAgainNoServer:
+            return "Scenery can't read which server this Mac was paired with, so it can't pair it again. Refresh to try again."
+        case .pairSheetTitle: return "Pair this Mac again"
+        case .pairSheetBody: return "IT signed this Mac out of Scenery, so it needs a new pairing code from the portal."
+        case .pairSheetPortalLink: return "Get a pairing code"
+        case .pairSheetField: return "Pairing code"
+        case .pairSheetPlaceholder: return "SCN-XXXX-XXXX"
+        case .pairSheetButton: return "Pair"
+        case .pairSheetFailed: return "Scenery could not pair this Mac. Nothing was changed. Try again."
+        case .menuBarPairAgain: return "Pair this Mac again to keep syncing"
+        case .menuBarPairAction: return "Pair this Mac again…"
+        case .signInNoticeRevoked: return "IT signed this Mac out of Scenery. Pair it again to keep syncing."
+        case .statusDeviceRevoked: return "Signed out by IT"
         case .syncRefusedByCheck: return "Scenery's security check refused it, so it was not synced."
         case .holdFixChoose: return "Choose the copy to keep."
         case .holdFixSecret: return "Remove the secret from the skill, then refresh."
@@ -682,10 +701,15 @@ public enum Copy {
         case .restoreBackToResults: return "Close"
         case .restoreDone: return "Done"
 
-        case .enableLine1: return "Scenery signs you in, then manages the AI tools counted above."
-        case .enableLine2: return "Before managing anything it backs up the originals on this Mac."
-        case .enableLine3: return "Restore original setup in this app puts everything back and stops Scenery."
-        case .enableLine4: return "Enable is for people whose company already uses Scenery. Not yet? Request a demo."
+        case .enableStep1: return "Sign in"
+        case .enableLine1: return "Your browser opens so you can sign in to Scenery."
+        case .enableStep2: return "Back up"
+        case .enableLine2: return "The originals on this Mac are backed up before anything is managed."
+        case .enableStep3: return "Sync"
+        case .enableLine3: return "Scenery then manages the AI tools counted above."
+        case .enableStep4: return "Undo any time"
+        case .enableLine4: return "Restore original setup puts everything back and stops Scenery."
+        case .enableForTeams: return "For people whose company already uses Scenery."
         case .enableSignIn: return "Sign in"
         case .enableWaiting: return "Finish signing in in your browser."
         case .enableBack: return "Back"

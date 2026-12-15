@@ -409,6 +409,7 @@ enum SnapshotRenderer {
             throw RunnerError.launchFailed("snapshot")
         }
         func signIn(registry: URL) throws -> SignInHandle { try signIn() }
+        func pair(registry: URL, code: String) throws -> PairHandle { throw RunnerError.launchFailed("snapshot") }
         func removeAgentAfterFailedSignIn() async throws -> AgentRemoval {
             AgentRemoval(schema: 1, removed: false, presence: .none, message: "")
         }
@@ -956,6 +957,18 @@ enum SnapshotRenderer {
                 m.showDetail("skill:shared:fetcher")
                 return root(m)
             },
+            Scenario(name: "sheet-pair-again", fit: true) {
+                sheet(PairAgainSheet(progress: false, error: nil, onOpenPortal: {}, onPair: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-pair-again-progress", fit: true) {
+                sheet(PairAgainSheet(initialCode: "SCN-7X4K-9M2P", progress: true, error: nil, onOpenPortal: {},
+                                     onPair: { _ in }, onCancel: {}))
+            },
+            Scenario(name: "sheet-pair-again-failed", fit: true) {
+                sheet(PairAgainSheet(initialCode: "SCN-7X4K-9M2Q", progress: false,
+                                     error: "Pairing code not found. Make sure you copied it correctly from the portal.",
+                                     onOpenPortal: {}, onPair: { _ in }, onCancel: {}))
+            },
             Scenario(name: "sheet-add-repository", fit: true) {
                 sheet(AddRepositorySheet(progress: nil, error: nil, onAdd: { _ in }, onCancel: {}))
             },
@@ -1278,6 +1291,13 @@ enum SnapshotRenderer {
                 m.closeStatus()
                 return root(m)
             },
+            Scenario(name: "results-teams-sign-in-revoked") {
+                // IT revoked this Mac: the notice asks to pair it again.
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-revoked.json", appAgent: true)
+                m.closeStatus()
+                return root(m)
+            },
             Scenario(name: "results-teams-sync-unavailable") {
                 let m = try await c.model(inventory: try c.syncUnavailableInventory(),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
@@ -1408,6 +1428,14 @@ enum SnapshotRenderer {
                 // The server ended the session: "Sign in again" leads, Sign out stays for the app's own agent.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-ended.json", appAgent: true)
+                m.closeStatus()
+                await m.settingsDidOpen()
+                return settingsWindow(m)
+            },
+            Scenario(name: "settings-teams-sign-in-revoked", size: settingsSize) {
+                // IT revoked this Mac: "Pair this Mac again…" leads, Sign out stays for the app's own agent.
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-sign-in-revoked.json", appAgent: true)
                 m.closeStatus()
                 await m.settingsDidOpen()
                 return settingsWindow(m)

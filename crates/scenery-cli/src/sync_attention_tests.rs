@@ -313,6 +313,14 @@ fn attention_reports_an_ended_session() {
     .unwrap();
     let v = serde_json::to_value(collect(&c, &f.home, &f.root).unwrap()).unwrap();
     assert_eq!(v["sign_in"], "ended");
+    // A revoked device wins over the ended session, as in `status`.
+    c.execute(
+        "INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-14T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&c, &f.home, &f.root).unwrap()).unwrap();
+    assert_eq!(v["sign_in"], "revoked");
 }
 
 #[test]

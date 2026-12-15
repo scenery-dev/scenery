@@ -153,6 +153,10 @@ pub(crate) enum SignIn {
     /// the answer for a Mac that was never signed in or signed out on
     /// purpose.
     Ended,
+    /// IT revoked this device (directly, or by revoking the user):
+    /// `sync_state.device_revoked_at` is set. Only `scenery auth pair`
+    /// brings it back (a sign-in cannot), and it wins over `ended` and `ok`.
+    Revoked,
 }
 
 impl SignIn {
@@ -174,6 +178,7 @@ impl SignIn {
             Self::Locked => "locked",
             Self::Missing => "missing",
             Self::Ended => "ended",
+            Self::Revoked => "revoked",
         }
     }
 
@@ -191,13 +196,19 @@ impl SignIn {
 /// registry. `ended` is `scenery_core::auth::session_ended` (false when it
 /// could not be read): with no row it turns `none` into `ended`; with a row
 /// (the server rejected its refresh token) it wins over the keychain probe,
-/// since a fresh sign-in fixes both.
+/// since a fresh sign-in fixes both. `revoked`
+/// (`scenery_core::auth::device_revoked`) wins over everything: only a new
+/// pairing brings the device back, and pairing also signs in.
 fn classify_sign_in(
     has_row: bool,
     registry: Option<&str>,
     ended: bool,
+    revoked: bool,
     probe: impl FnOnce(&str) -> scenery_core::auth::KeychainAccess,
 ) -> SignIn {
+    if revoked {
+        return SignIn::Revoked;
+    }
     match (has_row, registry) {
         (false, _) if ended => SignIn::Ended,
         (false, _) => SignIn::None,
@@ -208,15 +219,16 @@ fn classify_sign_in(
 }
 
 /// The sign-in as `status` and `sync attention` both report it: the row
-/// check, whether the session ended, plus the no-UI keychain probe for the
-/// row's registry.
+/// check, whether the device was revoked or the session ended, plus the
+/// no-UI keychain probe for the row's registry.
 pub(crate) fn sign_in_of(
     has_row: bool,
     registry: Option<&str>,
     ended: bool,
+    revoked: bool,
     root: &camino::Utf8Path,
 ) -> SignIn {
-    classify_sign_in(has_row, registry, ended, |r| {
+    classify_sign_in(has_row, registry, ended, revoked, |r| {
         crate::doctor::sign_in_access(Some(root), r)
     })
 }
@@ -270,9 +282,10 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         })
         .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
     let ended = db.read(scenery_core::auth::session_ended).unwrap_or(false);
+    let revoked = db.read(scenery_core::auth::device_revoked).unwrap_or(false);
     // The sign-in needs its `auth_tokens` row and a readable keychain item.
     // Same probe and labels as doctor, so the two cannot disagree.
-    let sign_in = sign_in_of(has_row, auth_registry.as_deref(), ended, &env.root);
+    let sign_in = sign_in_of(has_row, auth_registry.as_deref(), ended, revoked, &env.root);
     let signed_in = sign_in.signed_in();
     let (mut user, mut org) = (None, None);
     if signed_in {

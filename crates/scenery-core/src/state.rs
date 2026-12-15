@@ -523,7 +523,12 @@ impl AppState {
     /// that a subsequent re-pair as a *different* user could collide with.
     pub fn mark_device_revoked(&self) -> Result<()> {
         self.discard_device_identity()?;
-        self.set_sync_state("device_revoked_at", &crate::timefmt::now_rfc3339())?;
+        self.set_sync_state(
+            crate::auth::DEVICE_REVOKED_KEY,
+            &crate::timefmt::now_rfc3339(),
+        )?;
+        // `scenery status` now reads `revoked`: tell the Mac app.
+        crate::auth::sign_in_changed(self);
         Ok(())
     }
 
@@ -532,7 +537,9 @@ impl AppState {
     /// device identity, so `auth status`/`doctor` stop reporting the old
     /// revocation against the (now different) device.
     pub fn clear_device_revoked(&self) -> Result<()> {
-        self.delete_sync_state("device_revoked_at")
+        self.delete_sync_state(crate::auth::DEVICE_REVOKED_KEY)?;
+        crate::auth::sign_in_changed(self);
+        Ok(())
     }
 
     /// Return a clone of the shared handle for the "block third-party

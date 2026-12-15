@@ -146,6 +146,12 @@ extension AppModel {
             runnerMessage = Copy.text(.runnerSignInAgainFailed)
             return
         }
+        await finishSigningInAgain()
+    }
+
+    /// After "Sign in again" or "Pair this Mac again" succeeded: read the status, turn start at login back on in
+    /// Teams mode, and read the inventory and the sync state again.
+    private func finishSigningInAgain() async {
         await refreshStatus()
         // Signed in again on a Teams Mac: start at login again (sign out turned it off).
         if isTeamsMode && runnerStatusKnown { turnLoginItemOn() }
@@ -164,6 +170,69 @@ extension AppModel {
         guard let handle = signInAgainHandle else { return }
         signInAgainCancelled = true
         handle.cancel()
+    }
+
+    // MARK: Pair this Mac again
+
+    /// IT revoked this Mac (`sign_in: "revoked"`): opens the pairing sheet (`RunnerSectionPresentation.pairAgainVisible`).
+    public func requestPairAgain() {
+        guard !isBusy, runnerSection?.pairAgainVisible == true else { return }
+        pairError = nil
+        presentations.present(.pairAgain)
+    }
+
+    /// The portal page where a pairing code is issued (`/portal/devices?pair=1` opens My Devices with the pairing
+    /// steps), on the runner's own server: nil when that server is not known, never a fallback.
+    public var pairingPageURL: URL? {
+        AppConfig.validRegistry(status?.registry).map { PortalLinks.url(for: .pairDevice, registry: $0) }
+    }
+
+    /// The sheet's link button: opens the portal page that issues the code.
+    public func openPairingPage() {
+        guard let url = pairingPageURL else { return }
+        urlOpener(url)
+    }
+
+    /// Runs `scenery auth pair` with `code` against the runner's own server (never a fallback). The agent is not
+    /// installed, removed or touched. A failure stays in the sheet with the runner's message; success closes it
+    /// and goes on like "Sign in again" (pairing also signs in).
+    public func pairAgain(code input: String) async {
+        let code = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty, runnerSection?.pairAgainVisible == true, let handover,
+              let server = AppConfig.validRegistry(status?.registry), beginRunnerWork(.pairing) else { return }
+        defer {
+            pairHandle = nil
+            endRunnerWork()
+        }
+        pairCancelled = false
+        pairError = nil
+        var result = PairResult(exitCode: -1, message: "")
+        do {
+            let handle = try handover.pair(registry: server, code: code)
+            pairHandle = handle
+            result = await handle.wait()
+        } catch {
+            result = PairResult(exitCode: -1, message: "")
+        }
+        // Cancelled (Cancel, Escape, quitting): nothing was paired and nothing failed. An exit 0 that came in late
+        // still counts as paired.
+        if pairCancelled && result.exitCode != 0 { return }
+        guard result.exitCode == 0 else {
+            pairError = result.message.isEmpty ? Copy.text(.pairSheetFailed) : result.message
+            return
+        }
+        presentations.dismiss(.pairAgain)
+        await finishSigningInAgain()
+    }
+
+    /// Cancel or Escape: stops a running pairing and closes the sheet.
+    public func cancelPairAgain() {
+        if let handle = pairHandle {
+            pairCancelled = true
+            handle.cancel()
+        }
+        pairError = nil
+        presentations.dismiss(.pairAgain)
     }
 
     // MARK: Sign out

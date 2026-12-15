@@ -49,6 +49,8 @@ public struct RunnerStatus: Codable, Equatable {
     /// The server ended the session (nobody signed out on purpose). The user is still on Teams and is asked
     /// to sign in again: this is not "signed out" either.
     public var signInEnded: Bool { signIn == .ended }
+    /// IT revoked this Mac (`revoked`): the user is still on Teams and is asked to pair it again.
+    public var signInRevoked: Bool { signIn == .revoked }
     /// False when the status was guessed from files (the fallback): only
     /// `presence` and `installKind` are then known. Never in the JSON.
     public var detailsKnown = true
@@ -147,6 +149,12 @@ public enum HandoverCommands {
     public static func signIn(registry: URL) -> [String] {
         ["auth", "login", "--registry-url", registry.absoluteString]
     }
+    /// Plain text. The code is never an argument (other processes can read argv): it goes in
+    /// `pairCodeEnvironment`, the runner's unattended pairing path.
+    public static func pair(registry: URL) -> [String] {
+        ["auth", "pair", "--registry-url", registry.absoluteString]
+    }
+    public static let pairCodeEnvironment = "SCN_PAIR_CODE"
     /// Plain text (no `--json`).
     public static let fullUninstall = ["uninstall", "--yes"]
 }

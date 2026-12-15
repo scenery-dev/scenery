@@ -48,6 +48,7 @@ public struct StatusPresentation: Equatable {
         if let signIn = s.signIn, [.unreadable, .missing].contains(signIn) {
             return Copy.text(.statusSignInUnavailable)
         }
+        if s.signInRevoked { return Copy.text(.statusDeviceRevoked) }
         if !s.signedIn { return Copy.text(.statusNotSignedIn) }
         guard let user = s.user, !user.isEmpty else { return Copy.text(.statusSignedIn) }
         if let org = s.org, !org.isEmpty { return Copy.format(.statusSignedInAsOrg, user, org) }

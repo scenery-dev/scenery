@@ -8,11 +8,7 @@
 //! regardless of `SCENERY_EXPOSE_BUILTIN_TOOLS`.
 
 use crate::protocol::{ToolCallResult, ToolDefinition, ToolResultContent};
-use scenery_core::{
-    auth::{self, AuthClient, RefreshError},
-    mcp_governance,
-    state::AppState,
-};
+use scenery_core::{auth, mcp_governance, state::AppState};
 use tracing::debug;
 
 pub const TOOL_NAMES: [&str; 3] = ["search_skills", "load_skill", "install_skill"];
@@ -107,10 +103,11 @@ pub fn handle(
     if let (Err(e), Some(t)) = (&outcome, &tokens) {
         if e.is::<mcp_governance::SignInRequired>() {
             // The access token may just have expired: refresh once and retry.
-            match refresh(state, url, &t.refresh_token) {
-                Refreshed::Fresh(token) => outcome = call(Some(&token)),
-                Refreshed::SignedOut => {}
-                Refreshed::Unavailable(msg) => return ToolCallResult::error_result(msg),
+            debug!("skills MCP: access token rejected, attempting refresh");
+            match auth::refresh_session(state, url, &t.refresh_token) {
+                auth::SessionRefresh::Fresh(token) => outcome = call(Some(&token)),
+                auth::SessionRefresh::Ended => {}
+                auth::SessionRefresh::Unavailable(msg) => return ToolCallResult::error_result(msg),
             }
         }
     }
@@ -122,37 +119,6 @@ pub fn handle(
             }
             ToolCallResult::error_result(e.to_string())
         }
-    }
-}
-
-enum Refreshed {
-    Fresh(String),
-    /// The refresh token is dead (or the user was revoked): tokens cleared.
-    SignedOut,
-    /// A transient failure; the session is kept so a later call can retry.
-    Unavailable(String),
-}
-
-fn refresh(state: &AppState, url: &str, refresh_token: &str) -> Refreshed {
-    debug!("skills MCP: access token rejected, attempting refresh");
-    match AuthClient::new(url).refresh_detailed(refresh_token) {
-        Ok(new) => {
-            if let Err(e) = auth::save_tokens(state, url, &new.access_token, &new.refresh_token) {
-                debug!("failed to save refreshed tokens: {e}");
-            }
-            Refreshed::Fresh(new.access_token)
-        }
-        Err(RefreshError::AuthFailed { body, .. }) => {
-            if auth::is_user_revoked_body(&body) {
-                let _ = auth::handle_user_revoked(state, url);
-            } else {
-                let _ = auth::clear_tokens_best_effort(state, url);
-            }
-            Refreshed::SignedOut
-        }
-        Err(e) => Refreshed::Unavailable(format!(
-            "Could not reach Scenery to refresh your sign-in, try again shortly: {e}"
-        )),
     }
 }
 

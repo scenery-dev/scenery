@@ -79,6 +79,33 @@ fn refresh_5xx_keeps_the_session() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Offline (nothing listens on the server's port): the call fails and the
+/// session stays. The refresh's own offline case is in
+/// `scenery_core::auth` (`refresh_session_clears_only_on_a_server_rejection`).
+#[test]
+fn refresh_offline_keeps_the_session() {
+    let (st, root) = state("offline");
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    auth::save_tokens(&st, &dead, "old", "r1").unwrap();
+    let r = handle(
+        "search_skills",
+        &serde_json::json!({}),
+        &st,
+        &Some(dead.clone()),
+    );
+    assert_eq!(r.is_error, Some(true));
+    assert!(auth::load_tokens(&st, &dead).unwrap().is_some());
+    assert_eq!(
+        st.get_sync_state(auth::SESSION_ENDED_KEY).unwrap(),
+        None,
+        "offline is not an ended session"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn refresh_401_clears_the_session() {
     let (st, root) = state("401");

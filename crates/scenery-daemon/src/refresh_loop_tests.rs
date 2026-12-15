@@ -278,6 +278,101 @@ fn refresh_one_tick_backs_off_after_401() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Offline, then back online, with no user action: each offline tick keeps
+/// the session, sets no backoff window and is not an ended session (so
+/// `scenery status` keeps saying `ok`), and the next tick once the server
+/// answers again rotates the token. One offline failure followed by a 401
+/// is still a single rejection, not an ended session.
+#[test]
+fn refresh_one_tick_recovers_by_itself_after_being_offline() {
+    let _guard = KeychainOff::enable();
+    let root = temp_root("offline");
+    let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let ended = || {
+        scenery_core::auth::session_ended(&rusqlite::Connection::open(&state.db_path).unwrap())
+            .unwrap()
+    };
+
+    // A port nothing listens on: the network is down for this server.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let registry_url = format!("http://{addr}");
+    save_tokens(&state, &registry_url, &make_jwt_with_exp(now + 120), "r1").expect("save");
+
+    for _ in 0..3 {
+        refresh_one_tick(&state, &registry_url).expect("offline tick");
+        let row = load_tokens(&state, &registry_url)
+            .unwrap()
+            .expect("row kept");
+        assert_eq!(row.refresh_token, "r1", "tokens kept offline");
+        assert_eq!(row.rejection_streak(), 0);
+        assert_eq!(row.next_refresh_attempt_at, None, "no backoff offline");
+        assert!(!ended(), "offline is not an ended session");
+    }
+
+    // The network is back: the same address answers.
+    let listener = std::net::TcpListener::bind(addr).expect("rebind the same port");
+    let body = format!(
+        r#"{{"access_token":"{}","refresh_token":"r2","token_type":"bearer"}}"#,
+        make_jwt_with_exp(now + 7200)
+    );
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf);
+        let _ = write!(
+            s,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+    });
+    refresh_one_tick(&state, &registry_url).expect("online tick");
+    server.join().unwrap();
+    let row = load_tokens(&state, &registry_url).unwrap().expect("row");
+    assert_eq!(row.refresh_token, "r2", "recovered with no user action");
+    assert_eq!(row.last_refresh_status.as_deref(), Some("ok"));
+    assert!(!ended());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One offline failure plus one 401 reads as one rejection, not ended.
+#[test]
+fn an_offline_failure_and_one_401_is_not_an_ended_session() {
+    let _guard = KeychainOff::enable();
+    let root = temp_root("offline-401");
+    let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let mut server = Server::new();
+    let registry_url = server.url();
+    save_tokens(&state, &registry_url, &make_jwt_with_exp(now + 120), "r1").expect("save");
+    scenery_core::auth::record_refresh_failure(&state, &registry_url, "transport_error", None)
+        .unwrap();
+    let _m = server
+        .mock("POST", "/portal/auth/refresh")
+        .with_status(401)
+        .create();
+    refresh_one_tick(&state, &registry_url).expect("tick");
+    let row = load_tokens(&state, &registry_url).unwrap().expect("row");
+    assert_eq!(row.rejection_streak(), 1);
+    assert!(!scenery_core::auth::session_ended(
+        &rusqlite::Connection::open(&state.db_path).unwrap()
+    )
+    .unwrap());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A successful refresh after a prior failure must reset the backoff
 /// counters so future refreshes resume the normal cadence.
 #[test]

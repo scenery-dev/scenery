@@ -10,7 +10,8 @@
 //! seen last: attempt rows (slug, path, status, reason), `discovery_status`
 //! rows (everything but the fetch time), `local_items` (id, kind, slug, state,
 //! `prev_value`), which registries have a sign-in row and whether the session
-//! ended without a sign-out (`scenery_core::auth::session_ended`). Retry counters,
+//! ended without a sign-out (`scenery_core::auth::session_ended`) or IT revoked
+//! the device (`scenery_core::auth::device_revoked`). Retry counters,
 //! timestamps and token refreshes are left out, so a quiet tick posts nothing.
 //! The first look after the daemon starts counts as a change (the app may have
 //! missed what happened while the daemon was down). A database that cannot be
@@ -176,6 +177,9 @@ pub fn fingerprint(conn: &Connection, outcomes: &[(String, String)]) -> rusqlite
     // The session ended without a sign-out (the app's "Sign in again").
     h.update(b"session_ended\0");
     h.update([u8::from(scenery_core::auth::session_ended(conn)?)]);
+    // IT revoked this device (the app's "Pair this Mac again").
+    h.update(b"device_revoked\0");
+    h.update([u8::from(scenery_core::auth::device_revoked(conn)?)]);
     h.update(b"outcomes\0");
     for (registry, what) in outcomes {
         h.update(registry.as_bytes());

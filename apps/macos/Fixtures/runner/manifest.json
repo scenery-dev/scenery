@@ -226,6 +226,14 @@
       "--json"
     ],
     "exit": 0,
+    "file": "status-user-agent-sign-in-revoked.json"
+  },
+  {
+    "argv": [
+      "status",
+      "--json"
+    ],
+    "exit": 0,
     "file": "status-brew-old-daemon.json"
   },
   {

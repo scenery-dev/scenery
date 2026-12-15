@@ -453,6 +453,28 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     assert_eq!(v["presence"], "full_runner");
     assert_eq!(v["registry"], "https://dev.scenery.dev");
 
+    // IT revoked this device: the sign-in row stays, `device_revoked_at` is
+    // set, and `status` says `revoked` (the app's "Pair this Mac again")
+    // with the row's server.
+    let revoked = new_home(tmp_path, "revoked");
+    write(
+        &revoked.join("Library/LaunchAgents/dev.scenery.agent.plist"),
+        "<plist/>\n",
+    );
+    let state = runner_state(&revoked);
+    sign_in(&state, "https://dev.scenery.dev", false);
+    state.mark_device_revoked().unwrap();
+    let v = rec.capture(
+        &revoked,
+        "status-user-agent-sign-in-revoked.json",
+        &["status", "--json"],
+        0,
+    );
+    assert_eq!(v["sign_in"], "revoked");
+    assert_eq!(v["signed_in"], false);
+    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(v["registry"], "https://dev.scenery.dev");
+
     // A brew agent from before `daemon_version`, signed in before the
     // identity was cached: user, org and daemon_version are null. The app
     // does not remove an agent it does not own.

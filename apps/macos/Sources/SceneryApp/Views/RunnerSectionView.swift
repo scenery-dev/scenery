@@ -47,7 +47,7 @@ struct RunnerSectionView: View {
                         Text(command).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
                     }
                 }
-                if let note = section.signInAgainNote ?? section.signOutNote {
+                if let note = section.pairAgainNote ?? section.signInAgainNote ?? section.signOutNote {
                     Text(note).font(Theme.Font.small).foregroundColor(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -76,6 +76,7 @@ struct RunnerSectionView: View {
         case .restarting: return .runnerRestarting
         case .signingOut: return .runnerSigningOut
         case .signingIn: return .runnerSigningInAgain
+        case .pairing: return .runnerPairing
         }
     }
 
@@ -90,6 +91,12 @@ struct RunnerSectionView: View {
                 Button(Copy.text(.cancel)) { model.cancelSignInAgain() }
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     .accessibilityLabel(Copy.text(.cancel))
+            } else if section.pairAgainVisible {
+                // IT revoked this Mac: the pairing sheet (code from the portal).
+                Button(Copy.text(.runnerPairAgain)) { model.requestPairAgain() }
+                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                    .disabled(busy)
+                    .accessibilityLabel(Copy.text(.runnerPairAgain))
             } else if section.signInAgainVisible {
                 Button(Copy.text(.runnerSignInAgain)) { Task { await model.signInAgain() } }
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))
@@ -98,7 +105,8 @@ struct RunnerSectionView: View {
             }
             if section.checkVisible {
                 Button(Copy.text(.runnerRunCheck)) { Task { await model.runCheck() } }
-                    .buttonStyle(ScnButtonStyle(section.signInAgainVisible ? .secondary : .primary, size: .sm))
+                    .buttonStyle(ScnButtonStyle(section.signInAgainVisible || section.pairAgainVisible
+                                                    ? .secondary : .primary, size: .sm))
                     .disabled(busy)
             }
             Button(Copy.text(.runnerCopyForSupport)) { Pasteboard.copy(model.copySupportText()) }

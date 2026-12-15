@@ -818,6 +818,16 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
             "then run `scenery auth pair`",
         );
     }
+    // IT revoked this device: the same rule as `status`'s `revoked`, ahead of
+    // `ended`. Only a new pairing brings it back.
+    if scenery_core::auth::device_revoked(db.conn()).unwrap_or(false) {
+        return check_hint(
+            "signed_in",
+            CheckStatus::Fail,
+            "your organization signed this Mac out; pair it again",
+            "run `scenery auth pair` with a code from the portal",
+        );
+    }
     // The server ended the session (no deliberate sign-out): the same rule
     // as `status`'s `ended`.
     if scenery_core::auth::session_ended(db.conn()).unwrap_or(false) {
@@ -844,8 +854,8 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
                 CheckStatus::Warn,
                 "the sign-in is missing on this Mac; sign in again",
             ),
-            // `from_access` never gives `ended` (checked above) or `none`.
-            SignIn::Ok | SignIn::None | SignIn::Ended => {
+            // `from_access` never gives `ended`, `revoked` (checked above) or `none`.
+            SignIn::Ok | SignIn::None | SignIn::Ended | SignIn::Revoked => {
                 check("signed_in", CheckStatus::Ok, format!("signed in to {r}"))
             }
         },

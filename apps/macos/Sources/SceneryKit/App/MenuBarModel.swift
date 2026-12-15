@@ -76,9 +76,12 @@ public final class MenuBarModel: ObservableObject {
     /// The status item exists exactly while this Mac is on Scenery Teams.
     public var visible: Bool { app.isTeamsMode }
 
-    private var signInProblem: Bool { signIn == .locked || signIn?.needsSignInAgain == true }
+    private var signInProblem: Bool {
+        signIn == .locked || signIn?.needsSignInAgain == true || signIn?.needsPairAgain == true
+    }
 
-    /// The dot: something needs the user, the sign-in cannot be read or ended, or the runner cannot be read at all.
+    /// The dot: something needs the user, the sign-in cannot be read, ended or IT revoked this Mac, or the runner
+    /// cannot be read at all.
     public var needsAttention: Bool { visible && (!attention.isEmpty || signInProblem || readFailed) }
 
     public var accessibilityLabel: String {
@@ -88,6 +91,7 @@ public final class MenuBarModel: ObservableObject {
     public var statusLine: String {
         if let transient { return transient }
         if readFailed { return Copy.text(.menuBarRunnerNotRunning) }
+        if signIn?.needsPairAgain == true { return Copy.text(.menuBarPairAgain) }
         if signIn?.needsSignInAgain == true { return Copy.text(.menuBarSignInAgain) }
         if signIn == .locked { return Copy.text(.statusKeychainLocked) }
         // Computed from the last read and the clock each time the menu is built: fresh at every open, no ticking.
@@ -101,7 +105,12 @@ public final class MenuBarModel: ObservableObject {
     /// The sign-in line, when the runner's sign-in can be fixed from here. The status line says what is wrong;
     /// this one is the action. A locked keychain has nothing to click, so the status line alone carries it.
     private var signInItem: MenuItem? {
-        guard visible, signIn?.needsSignInAgain == true else { return nil }
+        guard visible else { return nil }
+        // IT revoked this Mac: Settings offers "Pair this Mac again…".
+        if signIn?.needsPairAgain == true {
+            return MenuItem(id: "pair", title: Copy.text(.menuBarPairAction), action: .settings)
+        }
+        guard signIn?.needsSignInAgain == true else { return nil }
         return MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings)
     }
 

@@ -40,12 +40,19 @@ public struct RunnerSectionPresentation: Equatable {
     /// Sign out is offered but the runner's server is not known (or not a Scenery one), so it cannot run:
     /// one line saying why. Nil otherwise.
     public let signOutNote: String?
+    /// IT revoked this Mac (`revoked`): "Pair this Mac again…" opens the pairing sheet, for every install kind,
+    /// with the agent left as it is. Needs the runner's own server.
+    public let pairAgainVisible: Bool
+    /// "Pair this Mac again" applies but the runner's server is not known (or not a Scenery one): one line
+    /// saying why there is no button. Nil otherwise.
+    public let pairAgainNote: String?
 
     /// Sync is on but the runner's status could not be read: a notice and Refresh only.
     public static var unknown: RunnerSectionPresentation {
         RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
                                   brewRestartCommand: nil, signOutVisible: false, checkVisible: false,
-                                  signInAgainVisible: false, signInAgainNote: nil, signOutNote: nil)
+                                  signInAgainVisible: false, signInAgainNote: nil, signOutNote: nil,
+                                  pairAgainVisible: false, pairAgainNote: nil)
     }
 
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
@@ -71,9 +78,11 @@ public struct RunnerSectionPresentation: Equatable {
         if s.detailsKnown, let n = toolErrors, n > 0 {
             rows.append(RunnerRow(label: Copy.text(.runnerRowToolErrors), value: String(n)))
         }
-        // Still on Teams after the server ended the session: Sign out stays the way back to free mode.
-        let signOutVisible = s.detailsKnown && (s.signedIn || s.signInUnreadable || s.signInEnded) && appInstalledAgent
-            && s.installKind == .userAgent
+        // Still on Teams after the server ended the session or IT revoked this Mac: Sign out stays the way back
+        // to free mode.
+        let signOutVisible = s.detailsKnown && (s.signedIn || s.signInUnreadable || s.signInEnded || s.signInRevoked)
+            && appInstalledAgent && s.installKind == .userAgent
+        let offersPair = s.detailsKnown && s.signInRevoked
         // A pkg or Homebrew runner that is not signed in has no other way to sign in from the app.
         let pkgOrBrewSignedOut = s.signIn == SignInState.none && (s.installKind == .pkg || s.installKind == .brew)
         let offersSignIn = s.detailsKnown && (s.signIn?.needsSignInAgain == true || pkgOrBrewSignedOut)
@@ -90,7 +99,10 @@ public struct RunnerSectionPresentation: Equatable {
                 ? Copy.text(.runnerSignInAgainNoServer) : nil,
             // The same rule as `AppModel.canSignOut`; the view shows "Sign in again"'s note first when both apply.
             signOutNote: signOutVisible && AppConfig.validRegistry(s.registry) == nil
-                ? Copy.text(.runnerSignOutNoServer) : nil)
+                ? Copy.text(.runnerSignOutNoServer) : nil,
+            pairAgainVisible: offersPair && AppConfig.validRegistry(s.registry) != nil,
+            pairAgainNote: offersPair && AppConfig.validRegistry(s.registry) == nil
+                ? Copy.text(.runnerPairAgainNoServer) : nil)
     }
 
     private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {

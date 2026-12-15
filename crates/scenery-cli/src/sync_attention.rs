@@ -231,7 +231,8 @@ pub(crate) fn collect(conn: &Connection, home: &Path, root: &Utf8Path) -> Result
     .into_iter()
     .next();
     let ended = scenery_core::auth::session_ended(conn)?;
-    let sign_in = sign_in_of(has_row, registry.as_deref(), ended, root);
+    let revoked = scenery_core::auth::device_revoked(conn)?;
+    let sign_in = sign_in_of(has_row, registry.as_deref(), ended, revoked, root);
     let last_sync = rows(
         conn,
         "SELECT value FROM meta WHERE key = 'last_sync_at'",

@@ -549,6 +549,31 @@ fn a_missing_sign_in_warns() {
     assert!(c.hint.is_none());
 }
 
+/// IT revoked this device: `signed_in` fails and says to pair again, ahead
+/// of an ended session.
+#[test]
+fn a_revoked_device_asks_to_pair_again() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = utf8(home.join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    sql(
+        &state,
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token, refresh_failures, last_refresh_status) \
+         VALUES ('https://r.example', '', '', 2, 'auth_failed');
+         INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-14T10:00:00Z');",
+    );
+    let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
+    let c = get(&r, "signed_in");
+    assert_eq!(c.status, CheckStatus::Fail);
+    assert_eq!(
+        c.detail,
+        "your organization signed this Mac out; pair it again"
+    );
+    assert!(c.hint.as_deref().unwrap().contains("scenery auth pair"));
+}
+
 #[test]
 fn a_locked_database_warns_and_never_says_signed_out() {
     use scenery_core::state::AppState;
