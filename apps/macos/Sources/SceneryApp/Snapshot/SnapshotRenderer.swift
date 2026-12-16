@@ -326,7 +326,17 @@ enum SnapshotRenderer {
         func manage(from inventoryFile: URL, selection: ManageSelection, keep: [String]) async throws -> LocalCommandResult { try local(localFile) }
         func disable(_ ids: [String]) async throws -> LocalCommandResult { try local(disableFile ?? localFile) }
         func enable(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
-        func remove(_ ids: [String]) async throws -> LocalCommandResult { try local(localFile) }
+        /// `remove` answers "removed" for exactly the ids it was given (the recorded fixture names one skill).
+        var echoRemove = false
+        func remove(_ ids: [String]) async throws -> LocalCommandResult {
+            guard echoRemove else { return try local(localFile) }
+            let recorded = try SnapshotRenderer.decode(LocalReport.self, localFile)
+            let message = recorded.results.first?.message ?? ""
+            return LocalCommandResult(report: LocalReport(
+                schema: 1, command: "remove", presence: recorded.presence,
+                results: ids.map { LocalItemResult(id: $0, result: .removed, message: message, candidates: []) },
+                setAside: nil), exitCode: 0)
+        }
         func restore() async throws -> LocalCommandResult { try local(localFile) }
         func runnerVersion() async -> String? { "2.9.0" }
         func doctor(registry: String?) async throws -> DoctorReport { try SnapshotRenderer.decode(DoctorReport.self, "doctor-signed-in.json") }
@@ -591,7 +601,8 @@ enum SnapshotRenderer {
                    makeBackups: Bool = false, handover: ((FixtureHandover) -> FixtureHandover)? = nil,
                    marketFile: String? = nil, planFile: String? = nil,
                    planNeverAnswers: Bool = false, useCatalog: Bool = false,
-                   archive: [String] = ["local-archive.json"], restoreOne: String = "local-restore-one.json") async throws -> AppModel {
+                   archive: [String] = ["local-archive.json"], restoreOne: String = "local-restore-one.json",
+                   echoRemove: Bool = false) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -610,6 +621,7 @@ enum SnapshotRenderer {
                                        disableFile: disable, later: later)
             runner.useCatalog = useCatalog
             runner.archiveFiles = archive
+            runner.echoRemove = echoRemove
             runner.restoreOneFile = restoreOne
             let model = AppModel(
                 runner: runner,
@@ -1062,13 +1074,13 @@ enum SnapshotRenderer {
             },
             Scenario(name: "results-managed") { root(try await c.model(inventory: "inventory-managed.json")) },
             Scenario(name: "results-removed") {
-                // Free mode, after Remove of a managed skill: the row is gone and the notice says how to get it back.
-                let after = try c.inventoryWithout("inventory-managed.json", ["skill:shared:fetcher"])
+                // Free mode, after Remove of a managed skill (no confirmation: it can be undone): the row stays in
+                // its place, muted, reads Removed and offers Undo.
+                let after = try c.inventoryWithout("inventory-managed.json", ["skill:shared:notes"])
                 let m = try await c.model(inventory: "inventory-managed.json", local: "local-remove.json",
-                                          later: [after])
+                                          later: [after], echoRemove: true)
                 await m.scan()
-                m.requestRemove(["skill:shared:fetcher"])
-                await m.confirmPendingRemove()
+                await m.requestRemove(["skill:shared:notes"])
                 return root(m)
             },
             Scenario(name: "archive-free") {
@@ -1117,7 +1129,7 @@ enum SnapshotRenderer {
                 let after = try c.inventoryWithout("inventory-market.json", ["skill:shared:proofread"])
                 let m = try await c.model(inventory: "inventory-market.json", local: "local-remove.json", later: [after])
                 await m.scan()
-                m.requestRemove(["skill:shared:proofread"])
+                await m.requestRemove(["skill:shared:proofread"])
                 await m.confirmPendingRemove()
                 return root(m)
             },
@@ -1374,7 +1386,7 @@ enum SnapshotRenderer {
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
                 m.closeStatus()
                 await m.scan()
-                m.requestRemove(["skill:shared:mine"])
+                await m.requestRemove(["skill:shared:mine"])
                 await m.confirmPendingRemove()
                 return root(m)
             },
@@ -1385,7 +1397,7 @@ enum SnapshotRenderer {
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
                 m.closeStatus()
                 await m.scan()
-                m.requestRemove(["mcp:shared:linear"])
+                await m.requestRemove(["mcp:shared:linear"])
                 await m.confirmPendingRemove()
                 return root(m)
             },
@@ -1412,7 +1424,7 @@ enum SnapshotRenderer {
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
                 m.closeStatus()
                 await m.scan()
-                m.requestRemove(["plugin:shared:toolkit@scenery"])
+                await m.requestRemove(["plugin:shared:toolkit@scenery"])
                 await m.confirmPendingRemove()
                 return root(m)
             },

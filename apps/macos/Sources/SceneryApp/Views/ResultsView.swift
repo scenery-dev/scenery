@@ -43,7 +43,8 @@ struct ResultsView: View {
                     } else if model.catalogShowing, let source = model.currentSource {
                         CatalogView(model: model, source: source, width: listWidth)
                     } else if let detail = model.detail {
-                        ItemDetailView(detail: detail, isBusy: isBusy, width: contentWidth, onBack: model.closeDetail,
+                        ItemDetailView(detail: detail, isBusy: isBusy, width: contentWidth,
+                                       removeTitle: model.removeTitle(detail.ids), onBack: model.closeDetail,
                                        onAction: perform(detail.ids), onReveal: { model.showPathInFinder($0) },
                                        showSyncUnavailable: model.syncUnavailableNoticeVisible) {
                             PageBanners(model: model)
@@ -142,7 +143,8 @@ struct ResultsView: View {
         .frame(width: width, alignment: .leading)
     }
 
-    @ViewBuilder private func content(_ inventory: Inventory, _ rows: [RowPresentation], _ width: CGFloat) -> some View {
+    @ViewBuilder private func content(_ inventory: Inventory, _ live: [RowPresentation], _ width: CGFloat) -> some View {
+        let rows = model.listRows(live)
         if rows.isEmpty {
             if ResultsSections.visible(inventory).items.isEmpty {
                 EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
@@ -177,7 +179,7 @@ struct ResultsView: View {
     private func perform(_ ids: [String]) -> (RowAction) -> Void {
         { action in
             if action == .remove {
-                model.requestRemove(ids)
+                Task { await model.requestRemove(ids) }
             } else if action == .details {
                 if let id = ids.first { model.showDetail(id) }
             } else {

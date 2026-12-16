@@ -5,7 +5,8 @@ import SwiftUI
 /// sits in the counts line above it (`SelectAllCheckbox`). Custom layout in a lazy stack.
 struct ResultsTable: View {
     @ObservedObject var model: AppModel
-    let rows: [RowPresentation]
+    /// The live rows and this page's removed rows, in list order (`AppModel.listRows`).
+    let rows: [ListRow]
     let width: CGFloat
     let isBusy: Bool
     let onAction: (RowAction, RowPresentation) -> Void
@@ -17,10 +18,18 @@ struct ResultsTable: View {
         LazyVStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { ScnRowDivider() }
-                ItemRowView(row: row, selectable: selectable.contains(row.id),
-                            selected: model.selection.contains(row.id), isBusy: isBusy,
-                            onToggle: { model.toggleSelection(row.id) }) { action in
-                    onAction(action, row)
+                switch row.content {
+                case .tool(let row):
+                    ItemRowView(row: row, removeTitle: model.removeTitle(row.ids),
+                                selectable: selectable.contains(row.id),
+                                selected: model.selection.contains(row.id), isBusy: isBusy,
+                                onToggle: { model.toggleSelection(row.id) }) { action in
+                        onAction(action, row)
+                    }
+                case .removed(let removed):
+                    RemovedRowView(removed: removed, isBusy: isBusy) {
+                        Task { await model.undoRemove(removed.id) }
+                    }
                 }
             }
         }

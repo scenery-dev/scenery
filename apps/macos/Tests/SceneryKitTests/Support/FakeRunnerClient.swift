@@ -37,6 +37,9 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var onSyncAttention: (@MainActor () -> Void)?
     /// Awaited inside `syncNow` (a test taps "Sync now" again while one is in flight).
     var onSyncNow: (@MainActor () async -> Void)?
+    /// Runs when `remove` / `restoreOne` is called (a test changes what the next scan lists).
+    var onRemove: (() -> Void)?
+    var onRestoreOne: (() -> Void)?
     /// Runs when `signOut` is called (a test changes what `status` answers next).
     var onSignOut: (() -> Void)?
 
@@ -45,6 +48,27 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
         inventoryResult = .success(InventorySnapshot(inventory: try Fixtures.inventory(inventory), raw: raw))
         localResult = .success(LocalCommandResult(
             report: try Fixtures.report(local), exitCode: try Fixtures.entry(local).exit))
+    }
+
+    /// Makes these items ones installed from the Marketplace: their Remove cannot be undone in the app, so it
+    /// asks first (what the confirmation tests need).
+    func fromMarketplace(_ ids: Set<String>) {
+        guard case .success(let s) = inventoryResult else { return }
+        let inv = s.inventory
+        let items = inv.items.map { i in
+            guard ids.contains(i.id) else { return i }
+            return InventoryItem(
+                id: i.id, kind: i.kind, client: i.client, name: i.name, path: i.path, contentHash: i.contentHash,
+                state: i.state, enabled: i.enabled, marketplace: i.marketplace, protected: i.protected,
+                paidOnly: i.paidOnly, check: i.check,
+                source: InventorySource(origin: "local_market", repo: "o/r", commit: "abc1234",
+                                        itemId: "market:o/r:skill:skills/\(i.name)"),
+                clients: i.clients, parts: i.parts, sync: i.sync)
+        }
+        inventoryResult = .success(InventorySnapshot(
+            inventory: Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
+                                 items: items, syncUnavailable: inv.syncUnavailable),
+            raw: s.raw))
     }
 
     var calls: [Call] {
@@ -91,6 +115,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
 
     func remove(_ ids: [String]) async throws -> LocalCommandResult {
         record(.remove(ids))
+        onRemove?()
         return try localResult.get()
     }
 
@@ -106,6 +131,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
 
     func restoreOne(_ ids: [String]) async throws -> LocalCommandResult {
         record(.restoreOne(ids))
+        onRestoreOne?()
         return try restoreOneResult.get()
     }
 

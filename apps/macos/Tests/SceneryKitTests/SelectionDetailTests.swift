@@ -96,14 +96,28 @@ struct SelectionTests {
         let actions = m.bulkActions
         #expect(actions.map(\.kind) == [.remove])
         #expect(actions.map(\.count) == [2])
-        #expect(actions.map(\.title) == ["Remove (2)…"])
+        // Both go to the Archive, so it runs at once: no ellipsis.
+        #expect(actions.map(\.title) == ["Remove (2)"])
+    }
+
+    @Test func a_bulk_remove_that_can_be_undone_runs_at_once() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
+        await m.performBulk(.remove)
+        #expect(m.pendingRemove == nil)
+        #expect(fake.calls.contains(.remove([notesShared, pdfShared])))
+        #expect(m.selection.isEmpty)
     }
 
     @Test func bulk_remove_goes_through_the_confirmation() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
+        fake.fromMarketplace([notesShared])  // a Marketplace skill: the Remove cannot be undone
+        await m.scan()
         m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
         #expect(m.bulkActions.map(\.kind) == [.remove])
+        #expect(m.bulkActions.map(\.title) == ["Remove (2)…"])
         await m.performBulk(.remove)
         #expect(m.pendingRemove == [notesShared, pdfShared])
         #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
@@ -124,7 +138,9 @@ struct SelectionTests {
 
     @Test func cancelling_a_bulk_remove_keeps_the_selection() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, _) = try await scanned(folder)
+        let (m, fake) = try await scanned(folder)
+        fake.fromMarketplace([notesShared])
+        await m.scan()
         m.toggleSelection(notesShared)
         await m.performBulk(.remove)
         m.cancelRemove()
@@ -418,14 +434,16 @@ struct ReviewFixWaveTests {
 
     @Test func a_dismissed_remove_confirm_is_not_remembered_as_bulk() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, _) = try await scanned(folder, local: "local-remove.json", inventory: "inventory-managed.json")
+        let (m, fake) = try await scanned(folder, local: "local-remove.json", inventory: "inventory-managed.json")
+        fake.fromMarketplace(["skill:shared:notes"])  // the bulk Remove cannot be undone, so it asks
+        await m.scan()
         m.toggleSelection("skill:shared:notes"); m.toggleSelection(acme)
         await m.performBulk(.remove)
         let id = try #require(m.presentations.current?.id)
         m.presentations.didDismiss(id)
         #expect(m.pendingRemove == nil)
         let ticked = m.selection
-        m.requestRemove([acme])  // a single remove from a row
+        await m.requestRemove([acme])  // a single remove from a row
         await m.confirmPendingRemove()
         #expect(m.selection == ticked)  // not treated as the dismissed bulk remove
     }

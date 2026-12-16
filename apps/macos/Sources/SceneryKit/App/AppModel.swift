@@ -12,11 +12,13 @@ public struct BulkAction: Equatable, Identifiable {
     }
     public let kind: Kind
     public let count: Int
+    /// A confirmation follows (the title ends with "…"); false when the action can be undone and runs at once.
+    public var asks: Bool = true
     public var id: Kind { kind }
     /// "Remove".
     public var label: String { Copy.text(.remove) }
-    /// With the count, for the button: "Remove (2)".
-    public var title: String { Copy.format(.bulkTitle, label, count) }
+    /// With the count, for the button: "Remove (2)…", or "Remove (2)" when it runs at once.
+    public var title: String { Copy.format(asks ? .bulkTitle : .bulkTitleNow, label, count) }
 }
 
 public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
@@ -86,6 +88,8 @@ public final class AppModel: ObservableObject {
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
+            // Removed rows belong to the page they were removed on.
+            removedRows = []
         }
     }
     /// What `scenery sync attention` last listed (Teams mode); the menu bar model reads it and hands it here.
@@ -147,6 +151,9 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var useCopyNotice: UseCopyNotice?
     /// What the last clean Remove did (the row is gone by then).
     @Published public internal(set) var removeNotice: RemoveNotice?
+    /// Tools removed on this page with a Remove that can be undone (`RemovedRow`): they stay in the list as removed
+    /// rows with Undo until the user leaves the page, a whole-Mac restore runs, or the app quits. In memory only.
+    @Published public internal(set) var removedRows: [RemovedRow] = []
     // MARK: Archive state (logic in AppModel+Archive.swift)
 
     /// The last `scenery local archive` list; nil until the Archive page is first opened (never read at launch).
@@ -643,7 +650,7 @@ public final class AppModel: ObservableObject {
         return visibleRows.filter { row in row.actions.contains(where: bulk.contains) }.map(\.id)
     }
 
-    private var visibleRows: [RowPresentation] {
+    var visibleRows: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory, sidebarSelection != .needsYou, sidebarSelection != .archive
         else { return [] }
         return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
@@ -699,6 +706,19 @@ public final class AppModel: ObservableObject {
         }
         pruneSelection()
         if let id = detailItemID, !now.contains(where: { $0.id == id }) { detailItemID = nil }
+        // A removed tool that is listed again (added back, found again) is a live row, not a removed one.
+        if !removedRows.isEmpty {
+            let listed = listedToolKeys
+            let kept = removedRows.filter { !listed.contains($0.toolKey) }
+            if kept.count != removedRows.count { removedRows = kept }
+        }
+    }
+
+    /// The tool keys the kind lists show now (what a removed row must not double).
+    var listedToolKeys: Set<String> {
+        guard let inventory = saved?.snapshot.inventory else { return [] }
+        return Set(ResultsSections.listed(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                          unmanageable: unmanageableIDs).items.map(ResultsSections.toolKey))
     }
 
     /// The bulk actions that apply to the ticked rows (Remove), each with how many ticked rows support it.
@@ -706,7 +726,7 @@ public final class AppModel: ObservableObject {
     public var bulkActions: [BulkAction] {
         BulkAction.Kind.allCases.compactMap { kind in
             let n = bulkRows(kind).count
-            return n == 0 ? nil : BulkAction(kind: kind, count: n)
+            return n == 0 ? nil : BulkAction(kind: kind, count: n, asks: !removeIsUndoable(bulkIDs(kind)))
         }
     }
 
@@ -724,15 +744,20 @@ public final class AppModel: ObservableObject {
     }
 
     /// Runs one bulk action on the ticked rows that support it; the others are
-    /// skipped silently. Remove always asks first. The selection is cleared when the action is done.
+    /// skipped silently. A Remove that can be undone runs at once; any other asks first. The selection is
+    /// cleared when the action is done.
     public func performBulk(_ kind: BulkAction.Kind) async {
         guard !isBusy else { return }
         let ids = bulkIDs(kind)
         guard !ids.isEmpty else { return }
         switch kind {
         case .remove:
-            pendingBulkRemove = true
-            requestRemove(ids)
+            if removeIsUndoable(ids) {
+                finishBulk(await perform(.remove, on: ids))
+            } else {
+                pendingBulkRemove = true
+                presentations.present(.removeConfirm(ids))
+            }
         }
     }
 
@@ -1594,10 +1619,24 @@ public final class AppModel: ObservableObject {
         saved?.snapshot.inventory.items.filter { ids.contains($0.id) } ?? []
     }
 
-    /// Remove always asks first: this only records what is waiting.
-    public func requestRemove(_ ids: [String]) {
+    /// A Remove whose way back is the Archive can be undone from the row (Undo runs Add back), so it runs at
+    /// once; every other Remove (Teams, the Marketplace, a mix) cannot and asks first.
+    public func requestRemove(_ ids: [String]) async {
         guard !isBusy, !ids.isEmpty else { return }
-        presentations.present(.removeConfirm(ids))
+        if removeIsUndoable(ids) {
+            await perform(.remove, on: ids)
+        } else {
+            presentations.present(.removeConfirm(ids))
+        }
+    }
+
+    /// The Remove of these copies can be undone in the app: the tools go to the Archive (free mode, no tool from
+    /// the Marketplace).
+    public func removeIsUndoable(_ ids: [String]) -> Bool { !ids.isEmpty && wayBack(ids) == .archive }
+
+    /// The Remove button's title: "Remove" when it runs at once, "Remove…" when a confirmation follows.
+    public func removeTitle(_ ids: [String]) -> String {
+        Copy.text(removeIsUndoable(ids) ? .remove : .removeEllipsis)
     }
 
     /// Yes to the Remove confirmation. The view passes the ids it showed.
@@ -1925,6 +1964,7 @@ public final class AppModel: ObservableObject {
     private func forgetAdoption() {
         adoptionReport = nil
         skippedByAuto = [:]
+        removedRows = []
     }
 
     public func dismissSummary() {

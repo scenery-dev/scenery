@@ -58,7 +58,7 @@ struct RowActionTests {
         defer { cleanUp(folder) }
         let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         await m.confirmPendingRemove()
         #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }
@@ -67,8 +67,10 @@ struct RowActionTests {
     @Test func dismissing_the_alert_by_any_route_clears_the_pending_remove() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
-        let m = await scanned(try fake(local: "local-remove.json"), folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        let f = try fake(local: "local-remove.json")
+        f.fromMarketplace(["skill:shared:fetcher"])  // its Remove cannot be undone, so it asks
+        let m = await scanned(f, folder)
+        await m.requestRemove(["skill:shared:fetcher"])
         // The alert's binding went false (SwiftUI closed it).
         m.presentations.didDismiss(try #require(m.presentations.current?.id))
         #expect(m.pendingRemove == nil)
@@ -83,21 +85,29 @@ struct RowActionTests {
         #expect(one == "Remove fetcher? It disappears from every AI client. It goes to the Archive, where you can add it back.")
         #expect((m.confirmRemoveTitle(["skill:shared:fetcher", "skill:shared:notes"]) + " " + m.confirmRemove(["skill:shared:fetcher", "skill:shared:notes"]))
             == "Remove 2 tools? They disappear from every AI client. They go to the Archive, where you can add them back.")
-        // Asking sends nothing.
-        m.requestRemove(["skill:shared:fetcher"])
-        #expect(m.pendingRemove == ["skill:shared:fetcher"])
-        #expect(!f.calls.contains(.remove(["skill:shared:fetcher"])))
-        await m.confirmPendingRemove()
+        // That Remove can be undone (the Archive), so it runs at once, with no question.
+        await m.requestRemove(["skill:shared:fetcher"])
         #expect(m.pendingRemove == nil)
         #expect(f.calls.contains(.remove(["skill:shared:fetcher"])))
+        // One that cannot (a Marketplace skill): asking sends nothing until the yes.
+        f.fromMarketplace(["skill:shared:notes"])
+        await m.scan()
+        let before = f.calls.count
+        await m.requestRemove(["skill:shared:notes"])
+        #expect(m.pendingRemove == ["skill:shared:notes"])
+        #expect(f.calls.count == before)
+        await m.confirmPendingRemove()
+        #expect(m.pendingRemove == nil)
+        #expect(f.calls.contains(.remove(["skill:shared:notes"])))
     }
 
     @Test func cancelling_remove_sends_nothing() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-remove.json")
+        f.fromMarketplace(["skill:shared:fetcher"])
         let m = await scanned(f, folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         m.cancelRemove()
         #expect(m.pendingRemove == nil)
         #expect(f.calls == [.inventory])

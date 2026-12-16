@@ -44,6 +44,7 @@ extension AppModel {
         clearPluginPlan()
         marketSelection = []
         marketplaceSelected = false
+        removedRows = []
         marketSourceID = id
     }
 

@@ -142,6 +142,8 @@ public enum Theme {
         public static let critical = "xmark.octagon.fill"
         public static let warning = "exclamationmark.triangle.fill"
         public static let installed = "checkmark"
+        /// A removed row's state ("Removed").
+        public static let removed = "trash"
     }
 
     public enum Metric {

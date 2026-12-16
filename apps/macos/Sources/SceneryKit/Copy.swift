@@ -42,7 +42,7 @@ public enum CopyKey: String, CaseIterable {
     case back, detailInstalledIn, detailNotManagedClient, detailCheck, detailState, detailHowToFix
     case detailNoFindings, detailSkippedFiles, detailNotChecked, detailNextSteps
     case findingWhat, findingReason, findingReasonNoLocation, findingRemediationFallback
-    case selectAll, selectNone, selectRow, selectionCount, bulkTitle
+    case selectAll, selectNone, selectRow, selectionCount, bulkTitle, bulkTitleNow
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
@@ -108,6 +108,7 @@ public enum CopyKey: String, CaseIterable {
     case removedMarketOne, removedMarketMany, removedMixedMany
     case removeConfirmMarketOne, removeConfirmMarketMany, removeConfirmMixedMany
     case removeTitleOne, removeTitleMany, removeTitleOneTeams, removeTitleManyTeams, removeEllipsis
+    case undo, removedState, removedStateHelp, removeNamed, undoRemoveNamed
     // The Settings window, the window title, the toolbar, Status and Welcome
     case settingsWindowTitle, settingsBackupsLabel, settingsRestoreLabel
     case windowTitleWelcome, windowTitleStatus, windowTitleEnable, windowTitleRestore
@@ -366,6 +367,7 @@ public enum Copy {
         case .selectRow: return "Select %@"
         case .selectionCount: return "%d selected"
         case .bulkTitle: return "%@ (%d)\u{2026}"
+        case .bulkTitleNow: return "%@ (%d)"
         case .emptyInventory:
             return "Nothing was found. Scenery looked for skills, plugins and MCP servers in the places AI tools keep them."
         case .stateManaged: return "In Scenery"
@@ -610,6 +612,11 @@ public enum Copy {
         case .removeTitleOneTeams: return "Remove %@ from this Mac?"
         case .removeTitleManyTeams: return "Remove %d tools from this Mac?"
         case .removeEllipsis: return "Remove\u{2026}"
+        case .undo: return "Undo"
+        case .removedState: return "Removed"
+        case .removedStateHelp: return "Removed from every AI client on this Mac. Undo adds it back from the Archive."
+        case .removeNamed: return "Remove %@"
+        case .undoRemoveNamed: return "Undo removing %@"
         case .settingsWindowTitle: return "Scenery Settings"
         case .settingsBackupsLabel: return "Backups"
         case .settingsRestoreLabel: return "Original setup"

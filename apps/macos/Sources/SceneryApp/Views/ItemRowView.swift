@@ -3,10 +3,13 @@ import SceneryKit
 import SwiftUI
 
 /// One skill, plugin or MCP server as a list row:
-/// [checkbox] mark, name and kind, a quiet Remove where the tool can be removed. Clicking the row opens its
-/// detail page, where every other action lives. A right-click offers the same actions as the detail page.
+/// [checkbox] mark, name and kind, a bordered Remove where the tool can be removed ("Remove…" when a confirmation
+/// follows). Clicking the row opens its detail page, where every other action lives. A right-click offers the same
+/// actions as the detail page.
 struct ItemRowView: View {
     let row: RowPresentation
+    /// "Remove" (runs at once, can be undone) or "Remove…" (asks first).
+    let removeTitle: String
     let selectable: Bool
     let selected: Bool
     let isBusy: Bool
@@ -41,7 +44,7 @@ struct ItemRowView: View {
         .accessibilityLabel(row.name)
         .contextMenu {
             ForEach(row.menuActions, id: \.self) { action in
-                Button(RowActionTitle.text(action)) { onAction(action) }.disabled(isBusy)
+                Button(action == .remove ? removeTitle : RowActionTitle.text(action)) { onAction(action) }.disabled(isBusy)
             }
         }
     }
@@ -76,13 +79,57 @@ struct ItemRowView: View {
 
     @ViewBuilder private var removeCell: some View {
         if row.removable {
-            Button(RowActionTitle.text(.remove)) { onAction(.remove) }
-                .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
+            Button { onAction(.remove) } label: { RowButtonLabel(text: removeTitle) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 .lineLimit(1)
                 .fixedSize()
                 .disabled(isBusy)
-                .accessibilityLabel("\(Copy.text(.remove)) \(row.name)")
+                .accessibilityLabel(Copy.format(.removeNamed, row.name))
         }
+    }
+}
+
+/// A tool just removed with a Remove that can be undone, in the place it had: no checkbox, the name muted, a typed
+/// "Removed" state, and Undo where Remove was. It does not open a page (the tool is no longer on this Mac).
+struct RemovedRowView: View {
+    let removed: RemovedRow
+    let isBusy: Bool
+    let onUndo: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: TableColumns.gap) {
+            Color.clear.frame(width: TableColumns.checkbox)
+            Color.clear.frame(width: TableColumns.mark)
+            HStack(alignment: .center, spacing: 8) {
+                Text(removed.name)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(removed.row.kindLabel)
+                    .font(Theme.Font.note)
+                    .foregroundColor(Theme.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+                ChipView(text: Copy.text(.removedState), tone: .info, symbol: Theme.Symbol.removed)
+                    .fixedSize()
+                    .help(Copy.text(.removedStateHelp))
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button(action: onUndo) { RowButtonLabel(text: Copy.text(.undo)) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(isBusy || !removed.canUndo)
+                .accessibilityLabel(Copy.format(.undoRemoveNamed, removed.name))
+                .frame(width: TableColumns.action, alignment: .trailing)
+        }
+        .padding(.vertical, Theme.Metric.cellVertical)
+        .padding(.horizontal, TableColumns.inset)
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(removed.name), \(Copy.text(.removedState))")
     }
 }
 
@@ -147,5 +194,15 @@ struct ActionNeededRowView: View {
         } else {
             line
         }
+    }
+}
+
+/// The label of a list row's Remove or Undo: one line, at least as wide as the widest of them, so the buttons of
+/// every row line up.
+struct RowButtonLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text).lineLimit(1).frame(minWidth: TableColumns.rowButtonLabel)
     }
 }

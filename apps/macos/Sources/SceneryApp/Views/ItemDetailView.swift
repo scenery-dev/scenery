@@ -10,6 +10,8 @@ struct ItemDetailView<Banners: View>: View {
     let isBusy: Bool
     /// The width the page has (the column is capped at `DetailMetric.column`).
     var width: CGFloat = DetailMetric.column
+    /// "Remove" (runs at once, can be undone) or "Remove…" (asks first).
+    var removeTitle: String = Copy.text(.removeEllipsis)
     /// Escape. The visible Back control is the window toolbar's (and View > Back).
     let onBack: () -> Void
     let onAction: (RowAction) -> Void
@@ -108,7 +110,7 @@ struct ItemDetailView<Banners: View>: View {
             }
         }
         if plan.remove {
-            Button(RowActionTitle.text(.remove)) { onAction(.remove) }
+            Button(removeTitle) { onAction(.remove) }
                 .buttonStyle(ScnButtonStyle(.danger, size: .sm))
         }
     }

@@ -22,6 +22,8 @@ enum TableColumns {
     static let state: CGFloat = 124
     /// The quiet Remove (or an Action needed row's button) at a row's end.
     static let action: CGFloat = 120
+    /// The least width of a row's Remove / Undo label, so those buttons are one width on every row.
+    static let rowButtonLabel: CGFloat = 64
 }
 
 /// The user-facing title of a row action.

@@ -152,7 +152,7 @@ struct ArchiveTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
         let m = await freeModel(f, folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         await m.confirmPendingRemove()
         #expect(m.removeNotice != nil)
         m.selectSidebar(.category(.skills))
@@ -166,7 +166,7 @@ struct ArchiveTests {
         let m = await freeModel(f, folder)
         #expect((m.confirmRemoveTitle(["skill:shared:fetcher"]) + " " + m.confirmRemove(["skill:shared:fetcher"]))
             == "Remove fetcher? It disappears from every AI client. It goes to the Archive, where you can add it back.")
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         await m.confirmPendingRemove()
         #expect(m.removeNotice == RemoveNotice(text: "Removed fetcher. It is in the Archive.", link: .archive))
         #expect(!f.calls.contains(.archive), "the Archive was never opened, so it is not read")
@@ -204,7 +204,7 @@ struct ArchiveTests {
         // The local remove of the skill itself (the runner removes it) shows the Marketplace notice.
         f.inventoryResult = .success(snapshot([market]))
         await m.scan()
-        m.requestRemove(["skill:shared:pdf"])
+        await m.requestRemove(["skill:shared:pdf"])
         await m.confirmPendingRemove()
         #expect(m.removeNotice?.text == "Removed pdf. You can install it again from the Marketplace.")
         #expect(m.removeNotice?.link == nil)

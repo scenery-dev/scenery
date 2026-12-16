@@ -142,7 +142,7 @@ struct LayoutReviewTests {
         viewReportsDismissed(m.presentations)
         // Settings key, but Remove is never a Settings sheet.
         m.settingsWindowChanged(open: true, key: true)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         #expect(m.presentations.current?.window == .main)
     }
 

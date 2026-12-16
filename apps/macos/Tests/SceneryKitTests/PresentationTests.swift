@@ -376,13 +376,14 @@ struct PresentationChainTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let c = PresentationCoordinator(showTimeout: 0.05, dismissTimeout: 600, settle: 0)
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        f.fromMarketplace(["skill:shared:fetcher"])  // its Remove cannot be undone, so it asks
         let m = model(f, folder, c)
         await m.start(); await m.scan()
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         try await waitUntil { m.pendingRemove == nil }
         #expect(m.pendingRemove == nil)
         #expect(!f.calls.contains(.remove(["skill:shared:fetcher"])))
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         #expect(m.pendingRemove == ["skill:shared:fetcher"])
         // Shown the way the host reports it (onAppear): it waits for the user.
         c.didShow(try #require(c.current?.id))
@@ -497,15 +498,16 @@ struct ConfirmationTests {
     @Test func return_on_remove_does_not_remove() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        f.fromMarketplace(["skill:shared:fetcher"])  // its Remove cannot be undone, so it asks
         let m = await scanned(f, folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         let shown = try #require(m.presentations.current?.presentation)
         let confirmation = try #require(m.confirmation(for: shown))
         await m.answer(confirmation.choice(for: .returnKey), to: shown)
         #expect(m.pendingRemove == nil)
         #expect(f.calls == [.inventory])
         viewReportsDismissed(m.presentations)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         await m.answer(.confirm, to: try #require(m.presentations.current?.presentation))
         #expect(f.calls.contains(.remove(["skill:shared:fetcher"])))
     }
@@ -524,8 +526,9 @@ struct ConfirmationTests {
     @Test func confirmation_closed_by_the_system_does_nothing() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        f.fromMarketplace(["skill:shared:fetcher"])  // its Remove cannot be undone, so it asks
         let m = await scanned(f, folder)
-        m.requestRemove(["skill:shared:fetcher"])
+        await m.requestRemove(["skill:shared:fetcher"])
         m.presentations.didDismiss(try #require(m.presentations.current?.id))
         #expect(m.pendingRemove == nil)
         #expect(f.calls == [.inventory])

@@ -89,6 +89,19 @@ struct CopyTests {
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }
 
+    @Test func remove_and_undo_strings_are_exact() {
+        // A Remove that runs at once (it can be undone) has no ellipsis; one that asks first keeps it.
+        #expect(Copy.text(.remove) == "Remove")
+        #expect(Copy.text(.removeEllipsis) == "Remove\u{2026}")
+        #expect(Copy.format(.bulkTitleNow, Copy.text(.remove), 2) == "Remove (2)")
+        #expect(Copy.format(.bulkTitle, Copy.text(.remove), 2) == "Remove (2)\u{2026}")
+        #expect(Copy.text(.undo) == "Undo")
+        #expect(Copy.text(.removedState) == "Removed")
+        #expect(Copy.text(.removedStateHelp) == "Removed from every AI client on this Mac. Undo adds it back from the Archive.")
+        #expect(Copy.format(.removeNamed, "notes") == "Remove notes")
+        #expect(Copy.format(.undoRemoveNamed, "notes") == "Undo removing notes")
+    }
+
     @Test func no_overclaiming_words() throws {
         let banned = try NSRegularExpression(
             pattern: #"(?i)\b(safe|safely|safety|clean|secure|secured|secures|guarantee[sd]?)\b"#)
