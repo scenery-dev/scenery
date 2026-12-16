@@ -15,15 +15,18 @@ struct UpgradeSheet: View {
                 Spacer()
                 Button(Copy.text(.close), role: .cancel, action: onClose)
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .fixedSize()
                     .keyboardShortcut(.cancelAction)
                 Button(Copy.text(.enableSync), action: onEnableSync)
                     .buttonStyle(ScnButtonStyle(.secondary))
+                    .fixedSize()
                 Button(Copy.text(.requestDemo), action: onRequestDemo)
                     .buttonStyle(ScnButtonStyle(.primary))
+                    .fixedSize()
             }
         }
         .scnSheet()
-        .frame(minWidth: 460)
+        .frame(minWidth: 520)
     }
 
     private var headline: String {
