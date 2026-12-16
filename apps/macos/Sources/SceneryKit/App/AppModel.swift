@@ -2020,7 +2020,9 @@ public final class AppModel: ObservableObject {
     /// and saves. A thrown `RunnerError` leaves the saved scan alone.
     /// Returns whether the command ran (false: nothing was run, or the runner threw).
     @discardableResult
-    func run(needsFile: Bool,
+    /// `quiet`: a result the caller shows in its own way (a removed row with Undo); no summary notice is shown
+    /// for it, not even while the rescan runs.
+    func run(needsFile: Bool, quiet: ((LocalCommandResult) -> Bool)? = nil,
                      _ command: (RunnerClient, URL?) async throws -> LocalCommandResult) async -> Bool {
         guard !isBusy else { return false }
         isBusy = true
@@ -2053,7 +2055,8 @@ public final class AppModel: ObservableObject {
         if let again = resolvingConflict, summary.conflicts.contains(again) {
             summary = ActionSummarizer.settingAside(again, in: summary)
         }
-        lastSummary = summary
+        let shown = !(quiet?(result) ?? false)
+        lastSummary = shown ? summary : nil
         do {
             adopt(try await runner.inventory())
         } catch let e as RunnerError {
@@ -2068,7 +2071,7 @@ public final class AppModel: ObservableObject {
         presentations.removeQueued(.conflict)
         if let next = conflictQueue.first(where: \.isChoosable) {
             // The sheet asks about these copies: no notice behind it says the same.
-            lastSummary = ActionSummarizer.withoutChoosableConflicts(summary)
+            if shown { lastSummary = ActionSummarizer.withoutChoosableConflicts(summary) }
             presentations.present(.conflict(next))
         }
         return true

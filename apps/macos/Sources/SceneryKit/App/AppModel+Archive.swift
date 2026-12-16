@@ -122,7 +122,9 @@ extension AppModel {
     /// runner's own words.
     func restoreArchived(_ id: String) async -> AddBackOutcome {
         var result: LocalCommandResult?
-        let ran = await run(needsFile: false) { runner, _ in
+        let ran = await run(needsFile: false, quiet: { r in
+            r.exitCode == 0 && !r.report.results.isEmpty && r.report.results.allSatisfy { $0.result == .restored }
+        }) { runner, _ in
             let r = try await runner.restoreOne([id])
             result = r
             return r
@@ -228,7 +230,9 @@ extension AppModel {
         var removedIDs = Set<String>()
         if !others.isEmpty {
             var result: LocalCommandResult?
-            ran = await run(needsFile: false) { runner, _ in
+            ran = await run(needsFile: false, quiet: { r in
+                r.exitCode == 0 && !r.report.results.isEmpty && r.report.results.allSatisfy { $0.result == .removed }
+            }) { runner, _ in
                 let r = try await runner.remove(others)
                 result = r
                 return r
