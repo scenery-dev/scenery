@@ -2,7 +2,7 @@ import SceneryKit
 import SwiftUI
 
 /// The Settings "Runner" section: what the runner on this Mac is doing, a
-/// check, Restart, Sign out and Refresh. Free mode shows only a lock.
+/// check, Restart, Sign out and Refresh. Nothing in free mode (Settings shows a locked row under Scenery for Teams).
 struct RunnerSectionView: View {
     @ObservedObject var model: AppModel
 
@@ -55,17 +55,6 @@ struct RunnerSectionView: View {
                     checkRows(DoctorPresentation.rows(check))
                 }
             }
-        } else {
-            HStack(spacing: 8) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 13))
-                    .foregroundColor(Theme.textMuted)
-                Text(Copy.text(.settingsRunnerLocked)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-            }
-            .frame(minHeight: 28, alignment: .leading)
-            .help(Copy.text(.teamsLockHelp))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Copy.text(.settingsRunnerLocked) + ". " + Copy.text(.teamsLockHelp))
         }
     }
 

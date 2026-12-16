@@ -4,9 +4,9 @@ import SwiftUI
 
 /// The Settings window's content (app menu > Settings…, Cmd-,): what is setup rather than daily use. The runner
 /// (paid mode: its facts, Run a check, Restart, Sign out and the check list; free mode: a lock), the original
-/// setup (the backups and Restore original setup…), Scenery for Teams and the report (free mode), and About.
-/// Laid out like the detail page: sentence-case sections, forms with aligned labels, each section's actions in
-/// its heading row or right under it, nothing actionable at the bottom.
+/// setup (the backups and Restore original setup…), Scenery for Teams (free mode), and About.
+/// Outside the runner, every section is one card of rows of one shape: what it is at the leading edge, its one
+/// control at the trailing edge.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
 
@@ -16,17 +16,15 @@ struct SettingsView: View {
                 runnerSection
                 setupSection
             } else {
-                setupSection
+                thisMacSection
                 teamsSection
-                reportSection
-                runnerSection
             }
             aboutSection
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: Runner
+    // MARK: Runner (Teams mode)
 
     private var runnerSection: some View {
         SettingsSection(title: Copy.text(.settingsRunnerTitle)) {
@@ -36,29 +34,43 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Original setup
+    // MARK: This Mac (Teams mode): the backups, restore
 
     @ViewBuilder private var setupSection: some View {
         let restore = model.settingsRestore
         if model.backupFolderPath != nil || restore != .none {
-            SettingsSection(title: Copy.text(.settingsRestoreLabel)) {
-                DetailForm {
-                    if let path = model.backupFolderPath {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            DetailFieldRow(label: Copy.text(.settingsBackupsLabel)) {
-                                Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
-                                    .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
-                            }
-                            Button(Copy.text(.showInFinder)) {
-                                if let url = model.backupFolderURL { ExternalLinks.revealInFinder(url) }
-                            }
-                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                            .fixedSize()
-                        }
-                    }
-                    if model.backupFolderPath != nil && restore != .none { ScnRowDivider() }
+            SettingsSection(title: Copy.text(.settingsThisMacTitle)) {
+                SettingsGroup {
+                    backupsRow
                     restoreRow(restore)
                 }
+            }
+        }
+    }
+
+    // MARK: This Mac (free mode): the report, the backups, restore
+
+    private var thisMacSection: some View {
+        SettingsSection(title: Copy.text(.settingsThisMacTitle)) {
+            SettingsGroup {
+                SettingsRow(title: Copy.text(.settingsReportTitle), detail: Copy.text(.settingsReportBody)) {
+                    Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                        .disabled(model.isBusy || model.isSubmittingLead)
+                }
+                backupsRow
+                restoreRow(model.settingsRestore)
+            }
+        }
+    }
+
+    @ViewBuilder private var backupsRow: some View {
+        if let path = model.backupFolderPath {
+            SettingsRow(title: Copy.text(.settingsBackupsLabel), detail: path, detailIsPath: true) {
+                Button(Copy.text(.showInFinder)) {
+                    if let url = model.backupFolderURL { ExternalLinks.revealInFinder(url) }
+                }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
         }
     }
@@ -66,55 +78,48 @@ struct SettingsView: View {
     @ViewBuilder private func restoreRow(_ restore: SettingsRestore) -> some View {
         switch restore {
         case .free, .full:
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(Copy.text(restore == .free ? .settingsRestoreNote : .statusRestoreConfirmBody))
-                    .font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            SettingsRow(title: Copy.text(.settingsRestoreLabel),
+                        detail: Copy.text(restore == .free ? .settingsRestoreNote : .statusRestoreConfirmBody)) {
                 Button(Copy.text(.restoreButton)) { model.requestSettingsRestore() }
                     .buttonStyle(ScnButtonStyle(.danger, size: .sm))
-                    .fixedSize()
                     .disabled(model.isBusy)
             }
         case .managedByIT:
-            Text(Copy.text(.statusManagedByIT)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingsRow(title: Copy.text(.settingsRestoreLabel), detail: Copy.text(.statusManagedByIT)) { EmptyView() }
         case .none:
             EmptyView()
         }
     }
 
-    // MARK: Scenery for Teams and the report (free mode)
+    // MARK: Scenery for Teams (free mode): enable, a demo, and what Teams unlocks here
 
     private var teamsSection: some View {
         let busy = model.isBusy
         return SettingsSection(title: Copy.text(.settingsTeamsTitle)) {
-            Text(Copy.text(.settingsTeamsBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        } actions: {
-            if model.enableVisible {
-                Button(Copy.text(.enableSync)) {
-                    // The Enable screen is a page of the main window.
-                    model.openEnable()
-                    model.onShowMainWindow?()
+            SettingsGroup {
+                if model.enableVisible {
+                    SettingsRow(title: Copy.text(.settingsSyncRow), detail: Copy.text(.settingsTeamsBody)) {
+                        Button(Copy.text(.enableSync)) {
+                            // The Enable screen is a page of the main window.
+                            model.openEnable()
+                            model.onShowMainWindow?()
+                        }
+                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
+                        .disabled(busy)
+                    }
                 }
-                    .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                    .disabled(busy)
+                SettingsRow(title: Copy.text(.settingsDemoRow), detail: Copy.text(.settingsDemoBody)) {
+                    Button(Copy.text(.requestDemo)) { model.openLeadForm(demo: true) }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                        .disabled(busy || model.isSubmittingLead)
+                }
+                SettingsRow(title: Copy.text(.settingsRunnerLocked), detail: Copy.text(.teamsLockHelp)) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.textMuted)
+                        .accessibilityHidden(true)
+                }
             }
-            Button(Copy.text(.requestDemo)) { model.openLeadForm(demo: true) }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .disabled(busy || model.isSubmittingLead)
-        }
-    }
-
-    private var reportSection: some View {
-        SettingsSection(title: Copy.text(.settingsReportTitle)) {
-            Text(Copy.text(.settingsReportBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        } actions: {
-            Button(Copy.text(.getReport)) { model.openLeadForm(demo: false) }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .disabled(model.isBusy || model.isSubmittingLead)
         }
     }
 
@@ -122,17 +127,74 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         SettingsSection(title: Copy.text(.settingsAboutTitle)) {
-            DetailForm {
-                DetailFieldRow(label: Copy.text(.settingsAppVersion)) {
-                    Text(AboutInfo.appVersion).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
-                }
+            SettingsGroup {
+                SettingsRow(title: Copy.text(.settingsAppVersion)) { value(AboutInfo.appVersion) }
                 if let runner = model.runnerVersion {
-                    DetailFieldRow(label: Copy.text(model.aboutRunnerLabel)) {
-                        Text(runner).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
-                    }
+                    SettingsRow(title: Copy.text(model.aboutRunnerLabel)) { value(runner) }
                 }
             }
         }
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text).font(Theme.Font.mono).foregroundColor(Theme.textMuted).textSelection(.enabled)
+    }
+}
+
+/// One card of settings rows, a hairline between each two.
+struct SettingsGroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        _VariadicView.Tree(SettingsGroupLayout()) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnCard(padding: EdgeInsets())
+    }
+}
+
+private struct SettingsGroupLayout: _VariadicView_MultiViewRoot {
+    func body(children: _VariadicView.Children) -> some View {
+        let last = children.last?.id
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(children) { child in
+                child
+                if child.id != last { ScnRowDivider().padding(.leading, SettingsRow<EmptyView>.inset) }
+            }
+        }
+    }
+}
+
+/// One settings row: what it is (and one quiet line about it) at the leading edge, its one control or value at
+/// the trailing edge. Every row of the window has this shape.
+struct SettingsRow<Control: View>: View {
+    static var inset: CGFloat { 16 }
+
+    let title: String
+    var detail: String? = nil
+    /// The detail is a path: monospaced, one line, cut in the middle, whole on hover.
+    var detailIsPath = false
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Theme.Font.body.weight(.medium)).foregroundColor(Theme.text)
+                if let detail {
+                    if detailIsPath {
+                        Text(detail).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                            .lineLimit(1).truncationMode(.middle).help(detail).textSelection(.enabled)
+                    } else {
+                        Text(detail).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            control().fixedSize()
+        }
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
     }
 }
 
