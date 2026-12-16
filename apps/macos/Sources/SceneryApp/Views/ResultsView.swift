@@ -27,7 +27,8 @@ struct ResultsView: View {
                             onOpen: { model.showCatalogDetail($0) },
                             onInstall: { ids in Task { await model.install(ids) } },
                             onUpdate: { ids in Task { await model.update(ids) } },
-                            onUninstall: { ids in Task { await model.uninstall(ids) } },
+                            onUninstall: { ids in model.requestUninstall(ids) },
+                            undoFor: { id in model.installUndo[id] == nil ? nil : { Task { await model.undoInstall(id) } } },
                             plan: model.currentPluginPlan, planLoading: model.pluginPlanLoading, planError: model.pluginPlanError,
                             results: model.pluginResults[catalogDetail.item.id] ?? [],
                             resultsAfterUpdate: model.pluginResultsAfterUpdate[catalogDetail.item.id] ?? false,
@@ -178,12 +179,11 @@ struct ResultsView: View {
     /// The same model calls for a row's buttons, its menus and the detail page; `ids` are every copy of the tool.
     private func perform(_ ids: [String]) -> (RowAction) -> Void {
         { action in
-            if action == .remove {
-                Task { await model.requestRemove(ids) }
-            } else if action == .details {
+            if action == .details {
                 if let id = ids.first { model.showDetail(id) }
             } else {
-                Task { await model.perform(action, on: ids) }
+                // What asks first (Remove that cannot be undone, Add to Scenery, Turn on, Remove duplicate) asks.
+                Task { await model.request(action, on: ids) }
             }
         }
     }

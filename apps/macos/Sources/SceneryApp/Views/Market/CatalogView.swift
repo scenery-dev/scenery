@@ -75,7 +75,7 @@ struct CatalogView: View {
                 Text(Copy.format(.selectionCount, count))
                     .font(Theme.Font.buttonMd)
                     .foregroundColor(Theme.text)
-                Button(Copy.format(.catalogInstallMany, count)) { Task { await model.installSelection() } }
+                Button(model.marketBulkTitle) { Task { await model.installSelection() } }
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     .disabled(model.isBusy)
                 Spacer(minLength: 8)
@@ -103,7 +103,8 @@ struct CatalogView: View {
                         onToggle: { model.toggleMarketSelection(row.id) },
                         onOpen: { model.showCatalogDetail(row.id) },
                         onInstall: { Task { await model.install([row.id]) } },
-                        onUpdate: { Task { await model.update([row.id]) } })
+                        onUpdate: { Task { await model.update([row.id]) } },
+                        onUndo: model.installUndo[row.id] == nil ? nil : { Task { await model.undoInstall(row.id) } })
                 }
             }
         }

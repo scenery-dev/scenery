@@ -382,10 +382,13 @@ enum SnapshotRenderer {
         var planFile: String? = nil
         /// The plan never answers (the card's loading state).
         var planNeverAnswers = false
-        private func answer() throws -> MarketCommandResult {
-            MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, file), exitCode: 0)
+        /// What `market install` answers, when it is not `file` (an install that changes the catalog).
+        var installFile: String? = nil
+        private func answer(_ other: String? = nil) throws -> MarketCommandResult {
+            MarketCommandResult(report: try SnapshotRenderer.decode(MarketReport.self, other ?? file), exitCode: 0)
         }
-        func marketList() async throws -> MarketCommandResult { try answer() }
+        // After an install the catalog is read again: it then shows what the install left.
+        func marketList() async throws -> MarketCommandResult { try answer(installFile) }
         func marketPlan(_ itemID: String) async throws -> MarketCommandResult {
             if planNeverAnswers { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
             guard let planFile else { return try answer() }
@@ -394,7 +397,7 @@ enum SnapshotRenderer {
         func marketAdd(_ input: String) async throws -> MarketCommandResult { try answer() }
         func marketRefresh(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
         func marketRemove(_ sourceID: String) async throws -> MarketCommandResult { try answer() }
-        func marketInstall(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult { try answer() }
+        func marketInstall(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult { try answer(installFile) }
         func marketUpdate(_ itemIDs: [String], acceptFindings: Bool) async throws -> MarketCommandResult { try answer() }
         func marketUninstall(_ itemIDs: [String]) async throws -> MarketCommandResult { try answer() }
     }
@@ -500,8 +503,9 @@ enum SnapshotRenderer {
         /// A model with the market report cached (as after a launch), the repository open when `open` is given.
         func marketModel(_ report: String, open: String? = nil, detail: String? = nil,
                          inventory: String = "inventory-market.json", planFile: String? = nil,
-                         planNeverAnswers: Bool = false) async throws -> AppModel {
-            let m = try await model(inventory: inventory, marketFile: report, planFile: planFile, planNeverAnswers: planNeverAnswers)
+                         planNeverAnswers: Bool = false, installFile: String? = nil) async throws -> AppModel {
+            let m = try await model(inventory: inventory, marketFile: report, planFile: planFile, planNeverAnswers: planNeverAnswers,
+                                    marketInstallFile: installFile)
             if let open { m.showRepository(open) }
             if let detail { m.showCatalogDetail(detail) }
             if !planNeverAnswers { await m.pluginPlanSettled() }
@@ -602,7 +606,7 @@ enum SnapshotRenderer {
                    marketFile: String? = nil, planFile: String? = nil,
                    planNeverAnswers: Bool = false, useCatalog: Bool = false,
                    archive: [String] = ["local-archive.json"], restoreOne: String = "local-restore-one.json",
-                   echoRemove: Bool = false) async throws -> AppModel {
+                   echoRemove: Bool = false, marketInstallFile: String? = nil) async throws -> AppModel {
             counter += 1
             let folder = AppFolder(url: scratch.appendingPathComponent("m\(counter)", isDirectory: true))
             let scans = ScanStore(folder: folder)
@@ -630,7 +634,8 @@ enum SnapshotRenderer {
                 handover: status.map { handover?(FixtureHandover(statusFile: $0)) ?? FixtureHandover(statusFile: $0) },
                 bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"), home: home,
                 enableRecords: records,
-                market: marketFile.map { FixtureMarket(file: $0, planFile: planFile, planNeverAnswers: planNeverAnswers) }, marketStore: marketStore)
+                market: marketFile.map { FixtureMarket(file: $0, planFile: planFile, planNeverAnswers: planNeverAnswers,
+                                                       installFile: marketInstallFile) }, marketStore: marketStore)
             if started { await model.start() }
             return model
         }
@@ -1001,6 +1006,38 @@ enum SnapshotRenderer {
                 let items = report.sources.flatMap(\.items).filter { $0.id == fetcher }
                 return sheet(InstallFindingsSheet(items: items, onInstall: {}, onCancel: {}))
             },
+            Scenario(name: "market-catalog-install-undo") {
+                // Install acts at once (it can be undone): the row's state cell reads Undo.
+                let m = try await c.marketModel("market-add.json", open: demoRepo, installFile: "market-install.json")
+                await m.install([item("skill", "plugins/writing/skills/proofread")])
+                return root(m)
+            },
+            Scenario(name: "market-detail-install-undo") {
+                let proofread = item("skill", "plugins/writing/skills/proofread")
+                let m = try await c.marketModel("market-add.json", open: demoRepo, installFile: "market-install.json")
+                m.showCatalogDetail(proofread)
+                await m.install([proofread])
+                return root(m)
+            },
+            Scenario(name: "market-detail-plugin-install-undo", tall: true) {
+                let m = try await c.marketModel("market-add.json", open: demoRepo, detail: item("plugin", "writing"),
+                                                planFile: "market-plan.json", installFile: "market-install-plugin.json")
+                await m.installPlugin(item("plugin", "writing"))
+                return root(m)
+            },
+            Scenario(name: "sheet-confirm-uninstall", fit: true) {
+                let m = try await c.marketModel("market-install.json")
+                guard let confirmation = m.confirmation(for: .marketUninstallConfirm([item("skill", "plugins/writing/skills/proofread")]))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-update", fit: true) {
+                let m = try await c.marketModel("market-install.json")
+                let r = MarketUpdateRequest(install: [], update: [item("skill", "plugins/writing/skills/proofread")],
+                                            fromSelection: false)
+                guard let confirmation = m.confirmation(for: .marketUpdateConfirm(r)) else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
             Scenario(name: "sheet-confirm-remove-repository", fit: true) {
                 let m = try await c.marketModel("market-add.json")
                 guard let confirmation = m.confirmation(for: .removeRepositoryConfirm(demoRepo)) else { throw CocoaError(.fileReadUnknown) }
@@ -1097,7 +1134,7 @@ enum SnapshotRenderer {
                 return root(m)
             },
             Scenario(name: "archive-added-back") {
-                // After Add back: the notice, and the Archive is empty again.
+                // After Add back (free mode, it can be undone): the row stays, reads Added back and offers Undo.
                 let m = try await c.model(inventory: "inventory-managed.json",
                                           archive: ["local-archive.json", "local-archive-empty.json"])
                 m.selectSidebar(.category(.archive))
@@ -1654,6 +1691,36 @@ enum SnapshotRenderer {
                     group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
                     onKeep: { _ in }, onCancel: {}, diff: .loading))
             },
+            Scenario(name: "sheet-confirm-remove-duplicate", fit: true) {
+                let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.requestRemoveDuplicate(["skill:claude-code:notes", "skill:shared:notes"])
+                guard let p = m.presentations.current?.presentation, let confirmation = m.confirmation(for: p)
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-manage", fit: true) {
+                let m = try await c.model()
+                guard let confirmation = m.confirmation(for: .manageConfirm(["skill:claude-code:fetcher"]))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-turn-on", fit: true) {
+                let m = try await c.model(inventory: "inventory-disabled.json")
+                guard let confirmation = m.confirmation(for: .turnOnConfirm(["skill:shared:pdf-tools"]))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
+            Scenario(name: "sheet-confirm-add-back-teams", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.closeStatus()
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                guard let confirmation = m.confirmation(for: .addBackConfirm("skill:shared:notes"))
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
+            },
             Scenario(name: "sheet-use-copy-confirm", fit: true) {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
@@ -1708,7 +1775,7 @@ enum SnapshotRenderer {
 private struct ChipGallery: View {
     private let chips: [(String, ChipTone, String?)] = [
         (Copy.text(.catalogInstalled), .installed, Theme.Symbol.installed),
-        (Copy.text(.catalogUpdate), .update, nil),
+        (Copy.text(.pluginUpdate), .update, nil),
         (Copy.text(.catalogKindSkill), .info, nil),
         (Copy.text(.catalogNotSupported), .unavailable, nil),
         (Copy.text(.checkChipCritical), .critical, Theme.Symbol.critical),

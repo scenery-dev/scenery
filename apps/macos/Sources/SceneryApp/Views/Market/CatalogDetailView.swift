@@ -13,6 +13,8 @@ struct CatalogDetailView<Banners: View>: View {
     let onInstall: ([String]) -> Void
     let onUpdate: ([String]) -> Void
     let onUninstall: ([String]) -> Void
+    /// Undo of an Install made on this page, by catalog id; nil when there is none.
+    var undoFor: (String) -> (() -> Void)? = { _ in nil }
     /// A plugin's card: the plan, what the last action did, and the card's button.
     var plan: PluginPlan? = nil
     var planLoading = false
@@ -161,7 +163,7 @@ struct CatalogDetailView<Banners: View>: View {
     private var installCard: some View {
         PluginInstallCard(plan: plan, results: results, resultsAfterUpdate: resultsAfterUpdate, loading: planLoading, error: planError,
                           findings: detail.findings, missingClients: item.installed?.missingClients ?? [],
-                          action: cardAction, isBusy: isBusy,
+                          action: cardAction, undo: undoFor(item.id), name: item.name, isBusy: isBusy,
                           onRun: onRunPluginAction, onRetry: { onOpen(item.id) })
     }
 
@@ -201,7 +203,8 @@ struct CatalogDetailView<Banners: View>: View {
             .buttonStyle(.plain)
             .overlay(PointingHandCursor())
             CatalogStateView(button: row.button, isPlugin: false, reason: row.reason, isBusy: isBusy,
-                             onInstall: { onInstall([row.id]) }, onUpdate: { onUpdate([row.id]) })
+                             onInstall: { onInstall([row.id]) }, onUpdate: { onUpdate([row.id]) },
+                             name: row.name, onUndo: undoFor(row.id))
                 .frame(width: TableColumns.state, alignment: .leading)
         }
         .padding(.vertical, Theme.Metric.cellVertical)
@@ -229,6 +232,8 @@ struct CatalogDetailView<Banners: View>: View {
     // MARK: Buttons
 
     private var canInstall: Bool { item.kind == "skill" && item.state == .available }
+    /// The skill was installed on this page: Undo stands where Install was.
+    private var undo: (() -> Void)? { item.kind == "skill" ? undoFor(item.id) : nil }
     // A skill installed with a plugin is updated and removed with the plugin.
     private var canUpdate: Bool { item.kind == "skill" && item.state == .updateAvailable && detail.partOf == nil }
     private var canUninstall: Bool {
@@ -236,22 +241,29 @@ struct CatalogDetailView<Banners: View>: View {
     }
 
     private var actionTitles: [String] {
-        [canInstall ? Copy.text(.catalogInstall) : nil, canUpdate ? Copy.text(.catalogUpdate) : nil,
-         canUninstall ? Copy.text(.catalogUninstall) : nil].compactMap { $0 }
+        [canInstall ? Copy.text(.catalogInstall) : nil, undo != nil ? Copy.text(.undo) : nil,
+         canUpdate ? Copy.text(.catalogUpdateEllipsis) : nil,
+         canUninstall ? Copy.text(.catalogUninstallEllipsis) : nil].compactMap { $0 }
     }
 
-    /// Install or Update (prominent), then Uninstall (destructive). A plugin's button lives on its card.
+    /// Install or Update (prominent), Undo of an install made here, then Uninstall… (destructive). A plugin's button lives on its card.
     @ViewBuilder private var actionButtons: some View {
         if canInstall {
             Button(Copy.text(.catalogInstall)) { onInstall([item.id]) }
                 .buttonStyle(ScnButtonStyle(.primary, size: .sm))
         }
+        if let undo {
+            Button(Copy.text(.undo), action: undo)
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .help(Copy.text(.undoInstallHelp))
+                .accessibilityLabel(Copy.format(.undoInstallNamed, item.name))
+        }
         if canUpdate {
-            Button(Copy.text(.catalogUpdate)) { onUpdate([item.id]) }
+            Button(Copy.text(.catalogUpdateEllipsis)) { onUpdate([item.id]) }
                 .buttonStyle(ScnButtonStyle(.primary, size: .sm))
         }
         if canUninstall {
-            Button(Copy.text(.catalogUninstall)) { onUninstall([item.id]) }
+            Button(Copy.text(.catalogUninstallEllipsis)) { onUninstall([item.id]) }
                 .buttonStyle(ScnButtonStyle(.danger, size: .sm))
         }
     }

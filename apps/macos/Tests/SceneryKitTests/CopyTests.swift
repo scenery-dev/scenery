@@ -102,6 +102,33 @@ struct CopyTests {
         #expect(Copy.format(.undoRemoveNamed, "notes") == "Undo removing notes")
     }
 
+    @Test func undo_rule_strings_are_exact() {
+        #expect(Copy.text(.manageEllipsis) == "Add to Scenery\u{2026}")
+        #expect(Copy.text(.turnOnEllipsis) == "Turn on\u{2026}")
+        #expect(Copy.text(.removeDuplicateEllipsis) == "Remove duplicate\u{2026}")
+        #expect(Copy.text(.catalogUpdateEllipsis) == "Update\u{2026}")
+        #expect(Copy.text(.catalogUninstallEllipsis) == "Uninstall\u{2026}")
+        #expect(Copy.format(.manageConfirmTitle, "notes") == "Add notes to Scenery?")
+        #expect(Copy.format(.turnOnConfirmTitle, "notes") == "Turn on notes?")
+        #expect(Copy.format(.removeDuplicateConfirmTitle, "notes") == "Remove the duplicate of notes?")
+        #expect(Copy.format(.uninstallConfirmTitle, "notes") == "Uninstall notes?")
+        #expect(Copy.format(.updateConfirmTitle, "notes") == "Update notes?")
+        #expect(Copy.format(.updateConfirmTitleMany, 2) == "Update 2 skills?")
+        #expect(Copy.format(.addBackConfirmTitle, "notes") == "Add notes back to this Mac?")
+        #expect(Copy.text(.addedBackState) == "Added back")
+        #expect(Copy.text(.addedBackStateHelp) == "Added back to this Mac. Undo removes it again, to the Archive.")
+        #expect(Copy.format(.undoInstallNamed, "notes") == "Undo installing notes")
+        #expect(Copy.format(.undoAddBackNamed, "notes") == "Undo adding notes back")
+        // Every sheet of the rule says the only way back (or that there is none in the app).
+        for key: CopyKey in [.manageConfirmBody, .manageConfirmBodyMany, .removeDuplicateConfirmBody,
+                             .removeDuplicateConfirmBodyMany] {
+            #expect(Copy.text(key).contains("Restore original setup"), "\(key)")
+        }
+        #expect(Copy.text(.uninstallConfirmBody).contains("Only Install in the Marketplace"))
+        #expect(Copy.text(.updateConfirmBody).contains("cannot go back"))
+        #expect(Copy.text(.turnOnConfirmBody).contains("no Turn off"))
+    }
+
     @Test func no_overclaiming_words() throws {
         let banned = try NSRegularExpression(
             pattern: #"(?i)\b(safe|safely|safety|clean|secure|secured|secures|guarantee[sd]?)\b"#)

@@ -144,6 +144,8 @@ public enum Theme {
         public static let installed = "checkmark"
         /// A removed row's state ("Removed").
         public static let removed = "trash"
+        /// An Archive row just added back ("Added back").
+        public static let addedBack = "arrow.uturn.backward"
     }
 
     public enum Metric {

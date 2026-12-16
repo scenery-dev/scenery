@@ -105,6 +105,8 @@ struct ArchiveTests {
 
     // MARK: Add back
 
+    /// Free mode: Add back can be undone, so it runs at once and the row stays, "Added back", with Undo (the row says
+    /// it; no notice).
     @Test func add_back_restores_the_tool_and_says_so() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json")
@@ -118,12 +120,12 @@ struct ArchiveTests {
         let before = f.calls.count
         await m.addBack("skill:shared:notes")
         #expect(Array(f.calls.dropFirst(before)) == [.restoreOne(["skill:shared:notes"]), .inventory, .archive])
-        #expect(m.addBackNotice == "Added notes back. It is in All tools again.")
+        #expect(m.addBackNotice == nil, "the row says it")
         #expect(m.lastSummary == nil && m.actionMessage == nil && m.error == nil)
         #expect(m.archiveRows.isEmpty)
+        #expect(m.archiveListRows.map(\.id) == ["addedBack\u{1F}skill:shared:notes"])
+        #expect(m.addedBackRows.first?.ids == ["skill:shared:notes"])
         #expect(m.sidebarSelection == .archive, "the page stays")
-        m.dismissSummary()
-        #expect(m.addBackNotice == nil)
     }
 
     @Test func add_back_when_the_name_is_taken_shows_the_runners_words_and_changes_nothing() async throws {

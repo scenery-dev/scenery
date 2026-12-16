@@ -417,9 +417,37 @@ struct DuplicateFlowModelTests {
         let m = try await model(folder, f)
         _ = await m.perform(.compareCopy, on: pair)
         await m.compareRemoveDuplicate()
+        // It cannot be undone in the app: the confirmation follows the compare sheet, and nothing runs before it.
+        #expect(!f.calls.contains(.chooseCopy(published)))
+        viewReportsDismissed(m.presentations)
+        #expect(current(m) == .removeDuplicateConfirm(pair))
+        await m.answer(.confirm, to: .removeDuplicateConfirm(pair))
         #expect(f.calls.contains(.chooseCopy(published)))
         viewReportsDismissed(m.presentations)
         #expect(current(m) == nil)
+    }
+
+    /// Remove duplicate cannot be undone in the app (only a whole-Mac restore brings the copy back): the row's
+    /// button, its menu and the page ask first, say so, and run nothing until confirmed.
+    @Test func remove_duplicate_asks_first_and_cancel_runs_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try fake(synced: true)
+        let m = try await model(folder, f)
+        await m.request(.removeDuplicate, on: pair)
+        #expect(current(m) == .removeDuplicateConfirm(pair))
+        #expect(!f.calls.contains(.chooseCopy(published)), "nothing runs before the answer")
+        let c = try #require(m.confirmation(for: .removeDuplicateConfirm(pair)))
+        #expect(c.title == "Remove the duplicate of notes?")
+        #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("Only Restore original setup"))
+        #expect(c.confirmLabel == "Remove duplicate" && c.isDestructive && c.defaultChoice == .cancel)
+        await m.answer(.cancel, to: .removeDuplicateConfirm(pair))
+        viewReportsDismissed(m.presentations)
+        #expect(current(m) == nil)
+        #expect(!f.calls.contains(.chooseCopy(published)))
+        // Asked again and confirmed: it runs.
+        await m.request(.removeDuplicate, on: pair)
+        await m.answer(.confirm, to: .removeDuplicateConfirm(pair))
+        #expect(f.calls.contains(.chooseCopy(published)))
     }
 
     @Test func use_asks_first_with_cancel_the_default() async throws {

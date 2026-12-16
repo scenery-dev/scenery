@@ -17,6 +17,9 @@ struct PluginInstallCard: View {
     var missingClients: [ClientID] = []
     /// The card's one button, from the model.
     let action: PluginCardAction?
+    /// Undo of the Install made on this page (uninstalls exactly what it added); nil when there is none.
+    var undo: (() -> Void)? = nil
+    var name: String = ""
     let isBusy: Bool
     let onRun: (PluginCardAction) -> Void
     let onRetry: () -> Void
@@ -35,6 +38,14 @@ struct PluginInstallCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 12)
+                if let undo {
+                    Button(Copy.text(.undo), action: undo)
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                        .fixedSize()
+                        .disabled(isBusy)
+                        .help(Copy.text(.undoInstallHelp))
+                        .accessibilityLabel(Copy.format(.undoInstallNamed, name))
+                }
                 if let action { button(action) }
             }
             content

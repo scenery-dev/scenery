@@ -63,7 +63,8 @@ struct PresentationHost: ViewModifier {
                 onRemove: { Task { await model.compareRemoveDuplicate() } },
                 onClose: { model.closeCompare() })
         case .removeConfirm, .restoreConfirm, .statusRestoreConfirm, .removeRepositoryConfirm,
-             .restartRunnerConfirm, .signOutConfirm, .useCopyConfirm:
+             .restartRunnerConfirm, .signOutConfirm, .useCopyConfirm, .manageConfirm, .turnOnConfirm,
+             .removeDuplicateConfirm, .marketUninstallConfirm, .marketUpdateConfirm, .addBackConfirm:
             if let confirmation = model.confirmation(for: p) {
                 ConfirmationSheet(confirmation: confirmation,
                                   onAnswer: { choice in Task { await model.answer(choice, to: p) } })

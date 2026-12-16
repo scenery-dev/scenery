@@ -18,12 +18,18 @@ public enum Presentation: Equatable {
     case restartRunnerConfirm, signOutConfirm
     /// "Pair this Mac again": the pairing code field (IT revoked this Mac).
     case pairAgain
+    /// Asks first because the app cannot undo it: Add to Scenery, Turn on, Remove duplicate, a Marketplace
+    /// Uninstall or Update, and (Teams) Add back.
+    case manageConfirm([String]), turnOnConfirm([String]), removeDuplicateConfirm([String])
+    case marketUninstallConfirm([String]), marketUpdateConfirm(MarketUpdateRequest), addBackConfirm(String)
 
     public enum Kind: Equatable {
         case upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
         case restartRunnerConfirm, signOutConfirm, pairAgain
+        case manageConfirm, turnOnConfirm, removeDuplicateConfirm, marketUninstallConfirm, marketUpdateConfirm
+        case addBackConfirm
     }
 
     public var kind: Kind {
@@ -44,7 +50,28 @@ public enum Presentation: Equatable {
         case .restartRunnerConfirm: return .restartRunnerConfirm
         case .signOutConfirm: return .signOutConfirm
         case .pairAgain: return .pairAgain
+        case .manageConfirm: return .manageConfirm
+        case .turnOnConfirm: return .turnOnConfirm
+        case .removeDuplicateConfirm: return .removeDuplicateConfirm
+        case .marketUninstallConfirm: return .marketUninstallConfirm
+        case .marketUpdateConfirm: return .marketUpdateConfirm
+        case .addBackConfirm: return .addBackConfirm
         }
+    }
+}
+
+/// What a Marketplace Update confirmation runs: the skills to update, and (Install (N) with updates among the
+/// ticked rows) the ones installed with them.
+public struct MarketUpdateRequest: Equatable {
+    public let install: [String]
+    public let update: [String]
+    /// From the bulk bar: the ticks go once it ran.
+    public let fromSelection: Bool
+
+    public init(install: [String], update: [String], fromSelection: Bool) {
+        self.install = install
+        self.update = update
+        self.fromSelection = fromSelection
     }
 }
 

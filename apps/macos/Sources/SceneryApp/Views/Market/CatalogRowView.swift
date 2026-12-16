@@ -9,15 +9,30 @@ struct CatalogStateView: View {
     let isBusy: Bool
     let onInstall: () -> Void
     let onUpdate: () -> Void
+    /// Undo of an Install made on this page (shown in place of the state); nil when there is none.
+    var name: String = ""
+    var onUndo: (() -> Void)? = nil
 
     var body: some View {
+        if let onUndo {
+            Button(action: onUndo) { RowButtonLabel(text: Copy.text(.undo)) }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .lineLimit(1).fixedSize().disabled(isBusy)
+                .help(Copy.text(.undoInstallHelp))
+                .accessibilityLabel(Copy.format(.undoInstallNamed, name))
+        } else {
+            state
+        }
+    }
+
+    @ViewBuilder private var state: some View {
         switch button {
         case .install:
             Button(Copy.text(.catalogInstall), action: onInstall)
                 .buttonStyle(ScnButtonStyle(.pill(Theme.accent), size: .sm))
                 .lineLimit(1).fixedSize().disabled(isBusy)
         case .update:
-            Button(Copy.text(.catalogUpdate), action: onUpdate)
+            Button(Copy.text(.catalogUpdateEllipsis), action: onUpdate)
                 .buttonStyle(ScnButtonStyle(.pill(Theme.accent), size: .sm))
                 .lineLimit(1).fixedSize().disabled(isBusy)
         case .installed:
@@ -55,6 +70,7 @@ struct CatalogRowView: View {
     let onOpen: () -> Void
     let onInstall: () -> Void
     let onUpdate: () -> Void
+    var onUndo: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -70,7 +86,8 @@ struct CatalogRowView: View {
                 RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 CatalogStateView(button: row.button, isPlugin: row.kindLabel == Copy.text(.catalogKindPlugin),
-                                 reason: row.reason, isBusy: isBusy, onInstall: onInstall, onUpdate: onUpdate)
+                                 reason: row.reason, isBusy: isBusy, onInstall: onInstall, onUpdate: onUpdate,
+                                 name: row.name, onUndo: onUndo)
                     .frame(width: TableColumns.state, alignment: .leading)
             }
             .padding(.vertical, Theme.Metric.cellVertical)

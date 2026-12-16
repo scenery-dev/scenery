@@ -29,7 +29,7 @@ extension AppModel {
 
     /// The list is stale (a whole-Mac restore): it is read again when the page is next opened.
     func forgetArchive() {
-        removedRows = []
+        forgetUndo()
         archiveGeneration += 1
         archive = nil
         archiveError = nil
@@ -44,14 +44,75 @@ extension AppModel {
     /// The Teams line's portal button: the user's skills there.
     public func openArchivedInPortal() { openPortal(.mySkills) }
 
-    /// Add back: `scenery local restore-one <id>`, then the scan and the list are read again. When it worked the
-    /// tool leaves the Archive, is in All tools again and a notice says so. When the name or path is taken (or the
-    /// tool is no longer in the Archive) nothing was changed and the runner's own words are shown.
+    /// The Archive's list: what can be added back, with the tools added back on this visit in the places they had.
+    public var archiveListRows: [ArchiveListRow] {
+        let listed = archiveRows
+        let ids = Set(listed.map(\.id))
+        var out = listed.map(ArchiveListRow.archived)
+        // A tool listed again (removed once more) is a plain Archive row.
+        for added in addedBackRows.filter({ !ids.contains($0.row.id) }).sorted(by: { $0.index < $1.index }) {
+            out.insert(.addedBack(added), at: min(added.index, out.count))
+        }
+        return out
+    }
+
+    /// Add back. Free mode: it can be undone (Undo removes it again, to the Archive), so it runs at once and the row
+    /// stays, "Added back", with Undo. Teams mode: the runner then adds the skill to the portal, and a later Remove
+    /// leaves it there rather than in the Archive, so it asks first.
     public func addBack(_ id: String) async {
         guard !isBusy else { return }
-        let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
-        if await restoreArchived(id) == .restored {
+        if isTeamsMode {
+            presentations.present(.addBackConfirm(id))
+        } else {
+            await runAddBack(id)
+        }
+    }
+
+    /// `scenery local restore-one <id>`, then the scan and the list are read again. When it worked the tool leaves
+    /// the Archive and is in All tools again: in free mode its row stays as "Added back" with Undo (no notice, the
+    /// row says it); otherwise, or when the scan does not list it, a notice says so. When the name or path is taken
+    /// (or the tool is no longer in the Archive) nothing was changed and the runner's own words are shown.
+    func runAddBack(_ id: String) async {
+        guard !isBusy else { return }
+        let entry = archive?.items.first { $0.id == id }
+        let shown = archiveListRows
+        let name = entry?.name ?? ActionSummarizer.displayName(id)
+        guard await restoreArchived(id) == .restored else { return }
+        if !isTeamsMode, let entry, let row = ArchivePresenter.rows(LocalArchiveReport(presence: archive?.presence ?? .freeMode,
+                                                                                     items: [entry])).first,
+           let live = addedBackCopies(kind: entry.kind, name: entry.name) {
+            addedBackRows.removeAll { $0.row.id == id }
+            addedBackRows.append(AddedBackRow(row: row, index: shown.firstIndex { $0.id == id } ?? 0,
+                                              ids: live.ids, toolKey: live.key))
+        } else {
             addBackNotice = Copy.format(.addedBackOne, name)
+        }
+    }
+
+    /// The copies of a tool just added back that its Undo removes: the listed tool of that kind and name, every
+    /// copy of it that offers Remove.
+    private func addedBackCopies(kind: ItemKind, name: String) -> (ids: [String], key: String)? {
+        guard let inventory = saved?.snapshot.inventory else { return nil }
+        let listed = ResultsSections.listed(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                            unmanageable: unmanageableIDs).items
+        guard let first = listed.first(where: { $0.kind == kind && $0.name == name }) else { return nil }
+        let key = ResultsSections.toolKey(first)
+        let rows = itemRowsByID
+        let ids = listed.filter { ResultsSections.toolKey($0) == key && rows[$0.id]?.actions.contains(.remove) == true }
+            .map(\.id).sorted()
+        return ids.isEmpty ? nil : (ids, key)
+    }
+
+    /// Undo on an "Added back" row: removes the tool again (`scenery local remove`), so it is back in the Archive,
+    /// with no dialog. When it worked the row is a plain Archive row again; when it did not, the runner's words show
+    /// and the row stays.
+    public func undoAddBack(_ rowID: String) async {
+        guard !isBusy, let row = addedBackRows.first(where: { $0.id == rowID }) else { return }
+        let ran = await remove(row.ids)
+        // The list says it (the tool is in the Archive again), not a notice.
+        removeNotice = nil
+        if ran, !listedToolKeys.contains(row.toolKey) {
+            addedBackRows.removeAll { $0.id == rowID }
         }
     }
 

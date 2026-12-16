@@ -109,6 +109,15 @@ public enum CopyKey: String, CaseIterable {
     case removeConfirmMarketOne, removeConfirmMarketMany, removeConfirmMixedMany
     case removeTitleOne, removeTitleMany, removeTitleOneTeams, removeTitleManyTeams, removeEllipsis
     case undo, removedState, removedStateHelp, removeNamed, undoRemoveNamed
+    // Undo or ask first: the buttons that ask end with an ellipsis, their sheets, and the Undo states
+    case manageEllipsis, turnOnEllipsis, removeDuplicateEllipsis, catalogUpdateEllipsis, catalogUninstallEllipsis
+    case catalogInstallManyAsk, manageConfirmTitle, manageConfirmBody, manageConfirmTitleMany, manageConfirmBodyMany
+    case turnOnConfirmTitle, turnOnConfirmBody, turnOnConfirmTitleMany, turnOnConfirmBodyMany
+    case removeDuplicateConfirmTitle, removeDuplicateConfirmBody, removeDuplicateConfirmBodyMany
+    case uninstallConfirmTitle, uninstallConfirmBody
+    case updateConfirmTitle, updateConfirmBody, updateConfirmTitleMany, updateConfirmBodyMany, updateConfirmTitleMixed
+    case addBackConfirmTitle, addBackConfirmBody
+    case undoInstallNamed, undoInstallHelp, addedBackState, addedBackStateHelp, undoAddBackNamed
     // The Settings window, the window title, the toolbar, Status and Welcome
     case settingsWindowTitle, settingsBackupsLabel, settingsRestoreLabel
     case windowTitleWelcome, windowTitleStatus, windowTitleEnable, windowTitleRestore
@@ -617,6 +626,47 @@ public enum Copy {
         case .removedStateHelp: return "Removed from every AI client on this Mac. Undo adds it back from the Archive."
         case .removeNamed: return "Remove %@"
         case .undoRemoveNamed: return "Undo removing %@"
+        case .manageEllipsis: return "Add to Scenery\u{2026}"
+        case .turnOnEllipsis: return "Turn on\u{2026}"
+        case .removeDuplicateEllipsis: return "Remove duplicate\u{2026}"
+        case .catalogUpdateEllipsis: return "Update\u{2026}"
+        case .catalogUninstallEllipsis: return "Uninstall\u{2026}"
+        case .catalogInstallManyAsk: return "Install (%d)\u{2026}"
+        case .manageConfirmTitle: return "Add %@ to Scenery?"
+        case .manageConfirmBody:
+            return "Scenery moves %@ to its shared skills folder and links it into Claude Code. The original is backed up first. The app cannot undo this for one tool: only Restore original setup in Settings puts it back, and that puts back every tool on this Mac."
+        case .manageConfirmTitleMany: return "Add %d tools to Scenery?"
+        case .manageConfirmBodyMany:
+            return "Scenery moves them to its shared skills folder and links them into Claude Code. The originals are backed up first. The app cannot undo this for single tools: only Restore original setup in Settings puts them back, and that puts back every tool on this Mac."
+        case .turnOnConfirmTitle: return "Turn on %@?"
+        case .turnOnConfirmBody:
+            return "%@ goes back into your AI clients on this Mac. The app has no Turn off, so it stays on until you remove it."
+        case .turnOnConfirmTitleMany: return "Turn on %d tools?"
+        case .turnOnConfirmBodyMany:
+            return "They go back into your AI clients on this Mac. The app has no Turn off, so they stay on until you remove them."
+        case .removeDuplicateConfirmTitle: return "Remove the duplicate of %@?"
+        case .removeDuplicateConfirmBody:
+            return "Scenery keeps your published copy and takes the copy at %@ out of your AI clients. That copy goes to Scenery's backups. Only Restore original setup in Settings brings it back, and that undoes Scenery on this whole Mac."
+        case .removeDuplicateConfirmBodyMany:
+            return "Scenery keeps your published copy and takes the other %d copies out of your AI clients. They go to Scenery's backups. Only Restore original setup in Settings brings them back, and that undoes Scenery on this whole Mac."
+        case .uninstallConfirmTitle: return "Uninstall %@?"
+        case .uninstallConfirmBody:
+            return "Scenery removes %@ from every AI client on this Mac. Only Install in the Marketplace brings it back, as the version the repository has then. If you changed it, your changes are kept in the Archive."
+        case .updateConfirmTitle: return "Update %@?"
+        case .updateConfirmBody:
+            return "Scenery replaces the installed copy of %@ with the version from %@. The app cannot go back to the copy you have now. If you changed it, your changes are kept in a backup folder."
+        case .updateConfirmTitleMany: return "Update %d skills?"
+        case .updateConfirmBodyMany:
+            return "Scenery replaces the installed copies with the versions from the repository. The app cannot go back to the copies you have now. Changes you made are kept in a backup folder."
+        case .updateConfirmTitleMixed: return "Install %d and update %d skills?"
+        case .addBackConfirmTitle: return "Add %@ back to this Mac?"
+        case .addBackConfirmBody:
+            return "Scenery puts %@ back in your AI clients, and the runner adds it to your skills in the Scenery portal. The app cannot put it back in the Archive: if you remove it later, it stays in the portal."
+        case .undoInstallNamed: return "Undo installing %@"
+        case .undoInstallHelp: return "Installed just now. Undo uninstalls it."
+        case .addedBackState: return "Added back"
+        case .addedBackStateHelp: return "Added back to this Mac. Undo removes it again, to the Archive."
+        case .undoAddBackNamed: return "Undo adding %@ back"
         case .settingsWindowTitle: return "Scenery Settings"
         case .settingsBackupsLabel: return "Backups"
         case .settingsRestoreLabel: return "Original setup"

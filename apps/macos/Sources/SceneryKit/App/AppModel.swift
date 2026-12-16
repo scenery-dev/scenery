@@ -88,8 +88,8 @@ public final class AppModel: ObservableObject {
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
-            // Removed rows belong to the page they were removed on.
-            removedRows = []
+            // Removed rows (and every other Undo) belong to the page they appeared on.
+            forgetUndo()
         }
     }
     /// What `scenery sync attention` last listed (Teams mode); the menu bar model reads it and hands it here.
@@ -128,7 +128,9 @@ public final class AppModel: ObservableObject {
         guard let button = row.button else { return }
         switch button {
         case .details: if let id = row.ids.first { showDetail(id) }
-        case .addToScenery, .chooseCopy: await perform(.manage, on: row.ids)
+        // Add to Scenery cannot be undone for one tool, so it asks; Choose a copy opens its own sheet.
+        case .addToScenery: await requestManage(row.ids)
+        case .chooseCopy: await perform(.manage, on: row.ids)
         case .compare: await perform(.compareCopy, on: row.ids)
         }
     }
@@ -154,6 +156,12 @@ public final class AppModel: ObservableObject {
     /// Tools removed on this page with a Remove that can be undone (`RemovedRow`): they stay in the list as removed
     /// rows with Undo until the user leaves the page, a whole-Mac restore runs, or the app quits. In memory only.
     @Published public internal(set) var removedRows: [RemovedRow] = []
+    /// Catalog items installed on this page with an Install that can be undone (catalog id -> what Undo
+    /// uninstalls). Same lifetime as `removedRows`. In memory only.
+    @Published public internal(set) var installUndo: [String: InstallUndo] = [:]
+    /// Free mode: tools added back from the Archive on this visit; they stay in the Archive list, "Added back",
+    /// with Undo. Same lifetime as `removedRows`. In memory only.
+    @Published public internal(set) var addedBackRows: [AddedBackRow] = []
     // MARK: Archive state (logic in AppModel+Archive.swift)
 
     /// The last `scenery local archive` list; nil until the Archive page is first opened (never read at launch).
@@ -953,13 +961,13 @@ public final class AppModel: ObservableObject {
     }
 
     /// Copies of the saved scan the runner turned down for Manage, while their content is unchanged.
-    private var unmanageableIDs: Set<String> {
+    var unmanageableIDs: Set<String> {
         guard !cannotManage.isEmpty, let inventory = saved?.snapshot.inventory else { return [] }
         return Set(inventory.items.filter { cannotManage[$0.id] == ($0.contentHash ?? "") }.map(\.id))
     }
 
     /// One presentation per inventory item (copy), by item id: what an action may be sent for.
-    private var itemRowsByID: [String: RowPresentation] {
+    var itemRowsByID: [String: RowPresentation] {
         guard let inventory = saved?.snapshot.inventory else { return [:] }
         let unmanageable = unmanageableIDs
         return Dictionary(inventory.items.map {
@@ -1402,7 +1410,7 @@ public final class AppModel: ObservableObject {
     // MARK: Duplicates (Teams mode)
 
     /// The duplicate among these copies, from the rows on screen.
-    private func duplicate(_ ids: [String]) -> DuplicateCopies? { RowPresenter.duplicate(ids, rows: itemRowsByID) }
+    func duplicate(_ ids: [String]) -> DuplicateCopies? { RowPresenter.duplicate(ids, rows: itemRowsByID) }
 
     /// "Remove duplicate": keeps the user's published copy in one click; the held copies go to the restore backups.
     @discardableResult
@@ -1445,7 +1453,8 @@ public final class AppModel: ObservableObject {
     public func compareRemoveDuplicate() async {
         guard case .compareCopy(let sheet)? = shown, sheet.canRemoveDuplicate else { return }
         presentations.dismiss(.compareCopy)
-        await removeDuplicate(sheet.rowIDs)
+        // It cannot be undone in the app: the confirmation opens once the sheet has closed.
+        requestRemoveDuplicate(sheet.rowIDs)
     }
 
     /// The compare sheet's "Use this copy instead…": the confirmation opens once the sheet has closed.
@@ -1573,7 +1582,7 @@ public final class AppModel: ObservableObject {
     }
 
     /// How many tools these copies are (copies of one tool are one tool to the user), and the name when it is one.
-    private func removedTools(_ ids: [String]) -> (count: Int, name: String?) {
+    func removedTools(_ ids: [String]) -> (count: Int, name: String?) {
         let tools = saved.map { ResultsSections.toolCount(ids, in: $0.snapshot.inventory) } ?? ids.count
         guard tools == 1, let first = ids.first else { return (tools, nil) }
         return (1, saved?.snapshot.inventory.items.first { $0.id == first }?.name ?? ActionSummarizer.displayName(first))
@@ -1679,6 +1688,18 @@ public final class AppModel: ObservableObject {
                                 confirmLabel: Copy.text(.removeConfirmButton), cancelLabel: Copy.text(.cancel))
         case .useCopyConfirm(let r):
             return useCopyConfirmation(r)
+        case .manageConfirm(let ids):
+            return manageConfirmation(ids)
+        case .turnOnConfirm(let ids):
+            return turnOnConfirmation(ids)
+        case .removeDuplicateConfirm(let ids):
+            return removeDuplicateConfirmation(ids)
+        case .marketUninstallConfirm(let ids):
+            return marketUninstallConfirmation(ids)
+        case .marketUpdateConfirm(let r):
+            return marketUpdateConfirmation(r)
+        case .addBackConfirm(let id):
+            return addBackConfirmation(id)
         default:
             return nil
         }
@@ -1702,6 +1723,26 @@ public final class AppModel: ObservableObject {
         case (.removeRepositoryConfirm, .cancel): presentations.dismiss(.removeRepositoryConfirm)
         case (.useCopyConfirm(let r), .confirm): await confirmUseCopy(r)
         case (.useCopyConfirm, .cancel): presentations.dismiss(.useCopyConfirm)
+        case (.manageConfirm(let ids), .confirm):
+            presentations.dismiss(.manageConfirm)
+            await perform(.manage, on: ids)
+        case (.turnOnConfirm(let ids), .confirm):
+            presentations.dismiss(.turnOnConfirm)
+            await perform(.turnOn, on: ids)
+        case (.removeDuplicateConfirm(let ids), .confirm):
+            presentations.dismiss(.removeDuplicateConfirm)
+            await removeDuplicate(ids)
+        case (.marketUninstallConfirm(let ids), .confirm):
+            presentations.dismiss(.marketUninstallConfirm)
+            await uninstall(ids)
+        case (.marketUpdateConfirm(let r), .confirm):
+            presentations.dismiss(.marketUpdateConfirm)
+            await runUpdate(r)
+        case (.addBackConfirm(let id), .confirm):
+            presentations.dismiss(.addBackConfirm)
+            await runAddBack(id)
+        case (let p, .cancel) where Self.asksFirst.contains(p.kind):
+            presentations.dismiss(p.kind)
         default: break
         }
     }

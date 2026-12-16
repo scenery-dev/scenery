@@ -30,8 +30,8 @@ enum TableColumns {
 enum RowActionTitle {
     static func text(_ action: RowAction) -> String {
         switch action {
-        case .manage: return Copy.text(.manage)
-        case .turnOn: return Copy.text(.enable)
+        case .manage: return Copy.text(.manageEllipsis)
+        case .turnOn: return Copy.text(.turnOnEllipsis)
         case .remove: return Copy.text(.removeEllipsis)
         case .shareWithTeam: return Copy.text(.shareWithTeam)
         case .teamsFeature: return Copy.text(.stateTeamsFeature)
@@ -40,7 +40,7 @@ enum RowActionTitle {
         case .finishInstall: return Copy.text(.pluginFinishInstall)
         case .chooseCopy: return Copy.text(.chooseCopy)
         case .openInPortal: return Copy.text(.openInPortal)
-        case .removeDuplicate: return Copy.text(.removeDuplicate)
+        case .removeDuplicate: return Copy.text(.removeDuplicateEllipsis)
         case .compareCopy: return Copy.text(.compareCopy)
         case .useCopy: return Copy.text(.useCopy)
         }

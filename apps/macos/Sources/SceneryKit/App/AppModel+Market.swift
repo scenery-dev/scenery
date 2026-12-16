@@ -44,7 +44,7 @@ extension AppModel {
         clearPluginPlan()
         marketSelection = []
         marketplaceSelected = false
-        removedRows = []
+        forgetUndo()
         marketSourceID = id
     }
 
@@ -223,6 +223,13 @@ extension AppModel {
         if reloadsPlan, let before, let now = openPluginSignature, before != now { reloadPluginPlan() }
         let keep = Set(selectableMarketIDs)
         if !marketSelection.isSubset(of: keep) { marketSelection = marketSelection.intersection(keep) }
+        // An Undo is offered only while the item is still installed.
+        if !installUndo.isEmpty {
+            let installed = Set(report.sources.flatMap(\.items)
+                .filter { $0.state == .installed || $0.state == .updateAvailable }.map(\.id))
+            let kept = installUndo.filter { installed.contains($0.key) }
+            if kept.count != installUndo.count { installUndo = kept }
+        }
     }
 
     /// After Restore original setup: the market cache and everything on screen from it.
@@ -238,6 +245,7 @@ extension AppModel {
         marketSelection = []
         pendingInstallAnyway = nil
         addRepositoryError = nil
+        installUndo = [:]
     }
 
     /// The end of Get started and Refresh: one offline `market list`, so the catalog matches what is installed.
@@ -384,19 +392,79 @@ extension AppModel {
 
     // MARK: Install, update, uninstall
 
-    /// A plugin's Install opens its card (the card is the confirmation); only skills install from here.
+    /// A plugin's Install opens its card (the card is the confirmation); only skills install from here. An
+    /// install can be undone (Undo uninstalls exactly what it added), so it runs at once and the button then reads
+    /// Undo.
     public func install(_ ids: [String]) async {
         let (plugins, skills) = splitPlugins(ids)
         if let first = plugins.first { showCatalogDetail(first, intent: .install) }
         _ = await installOrUpdate(install: skills, update: [], accept: false)
     }
 
-    /// A skill updates directly. A plugin's Update opens its card: an update can add a hook or an MCP
-    /// server, and nothing is installed without the per-client plan the user read.
+    /// A skill's Update replaces the installed copy and the app cannot go back to it, so it asks first. A plugin's
+    /// Update opens its card: an update can add a hook or an MCP server, and nothing is installed without the
+    /// per-client plan the user read.
     public func update(_ ids: [String]) async {
+        guard marketplaceVisible, !isBusy else { return }
         let (plugins, skills) = splitPlugins(ids)
         if let first = plugins.first { showCatalogDetail(first, intent: .update) }
-        _ = await installOrUpdate(install: [], update: skills, accept: false)
+        guard !skills.isEmpty else { return }
+        presentations.present(.marketUpdateConfirm(MarketUpdateRequest(install: [], update: skills, fromSelection: false)))
+    }
+
+    /// Yes to the Update confirmation: the updates (and the installs ticked with them).
+    func runUpdate(_ r: MarketUpdateRequest) async {
+        let ran = await installOrUpdate(install: r.install, update: r.update, accept: false)
+        if ran && r.fromSelection { marketSelection = [] }
+    }
+
+    /// Uninstall (a skill's catalog page) cannot be undone in the app: only Install brings it back, as the
+    /// version the repository has then. It asks first.
+    public func requestUninstall(_ ids: [String]) {
+        guard marketplaceVisible, !isBusy, !ids.isEmpty else { return }
+        presentations.present(.marketUninstallConfirm(ids))
+    }
+
+    /// Undo on an item just installed: uninstalls exactly that item, with no dialog (it only returns to the state
+    /// before the install). A failure shows the runner's words; the Undo stays while the item is still installed.
+    public func undoInstall(_ itemID: String) async {
+        guard !isBusy, installUndo[itemID] != nil else { return }
+        await uninstall([itemID])
+        if catalogDetailItemID == itemID { reloadPluginPlan() }
+    }
+
+    /// The bulk bar's button: "Install (2)", or "Install (2)…" when an update among the ticked rows asks first.
+    public var marketBulkTitle: String {
+        let byID = Dictionary((currentSource?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let n = marketSelection.count
+        let asks = marketSelection.contains { byID[$0]?.state == .updateAvailable }
+        return Copy.format(asks ? .catalogInstallManyAsk : .catalogInstallMany, n)
+    }
+
+    func marketUninstallConfirmation(_ ids: [String]) -> Confirmation {
+        let items = marketReport?.sources.flatMap(\.items) ?? []
+        let name = items.first { $0.id == ids.first }?.name ?? ids.first.map(ActionSummarizer.displayName) ?? ""
+        return Confirmation(title: Copy.format(.uninstallConfirmTitle, name), message: Copy.format(.uninstallConfirmBody, name),
+                            confirmLabel: Copy.text(.catalogUninstall), cancelLabel: Copy.text(.cancel))
+    }
+
+    func marketUpdateConfirmation(_ r: MarketUpdateRequest) -> Confirmation {
+        let sources = marketReport?.sources ?? []
+        let title: String
+        let message: String
+        if r.update.count == 1, let id = r.update.first,
+           let source = sources.first(where: { $0.items.contains { $0.id == id } }),
+           let item = source.items.first(where: { $0.id == id }) {
+            title = r.install.isEmpty ? Copy.format(.updateConfirmTitle, item.name)
+                : Copy.format(.updateConfirmTitleMixed, r.install.count, 1)
+            message = Copy.format(.updateConfirmBody, item.name, source.id)
+        } else {
+            title = r.install.isEmpty ? Copy.format(.updateConfirmTitleMany, r.update.count)
+                : Copy.format(.updateConfirmTitleMixed, r.install.count, r.update.count)
+            message = Copy.text(.updateConfirmBodyMany)
+        }
+        return Confirmation(title: title, message: message, confirmLabel: Copy.text(.catalogUpdate),
+                            cancelLabel: Copy.text(.cancel), isDestructive: false, cancelIsDefault: true)
     }
 
     /// Installs a whole plugin into every AI client on this Mac (the card's Install, and Finish install).
@@ -420,6 +488,13 @@ extension AppModel {
         let ids = marketSelection.sorted()
         let toInstall = ids.filter { byID[$0]?.state == .available }
         let toUpdate = ids.filter { byID[$0]?.state == .updateAvailable }
+        // An update among them cannot be undone: the whole run asks first.
+        if !toUpdate.isEmpty {
+            guard marketplaceVisible, !isBusy else { return }
+            presentations.present(.marketUpdateConfirm(MarketUpdateRequest(install: toInstall, update: toUpdate,
+                                                                           fromSelection: true)))
+            return
+        }
         if await installOrUpdate(install: toInstall, update: toUpdate, accept: false) { marketSelection = [] }
     }
 
@@ -453,6 +528,10 @@ extension AppModel {
     /// Returns whether a command ran.
     private func installOrUpdate(install: [String], update: [String], accept: Bool) async -> Bool {
         guard !(install + update).isEmpty else { return false }
+        // What each item was before: only a fresh install can be undone (one that found the item installed
+        // or replaced something cannot go back to the state before it).
+        let before = Dictionary((marketReport?.sources.flatMap(\.items) ?? []).map { ($0.id, $0) },
+                                uniquingKeysWith: { a, _ in a })
         let outcome = await runMarket(rescanAfter: [.installed, .updated]) { client in
             var results: [MarketResult] = []
             var last: MarketCommandResult?
@@ -481,6 +560,9 @@ extension AppModel {
             return true
         case .success(let result):
             let results = result.report.results
+            for r in results where r.result == .installed && install.contains(r.id) && before[r.id]?.state == .available {
+                installUndo[r.id] = InstallUndo(itemID: r.id, name: before[r.id]?.name ?? ActionSummarizer.displayName(r.id))
+            }
             for r in results where !r.clients.isEmpty {
                 pluginResults[r.id] = r.clients
                 pluginResultsAfterUpdate[r.id] = update.contains(r.id)

@@ -14,7 +14,7 @@ public enum ActionNeededButton: Equatable {
     public var title: String {
         switch self {
         case .details: return Copy.text(.details)
-        case .addToScenery: return Copy.text(.manage)
+        case .addToScenery: return Copy.text(.manageEllipsis)
         case .chooseCopy: return Copy.text(.actionChooseCopy)
         case .compare: return Copy.text(.actionCompare)
         }

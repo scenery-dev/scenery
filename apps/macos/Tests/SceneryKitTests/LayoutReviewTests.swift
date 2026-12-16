@@ -81,12 +81,17 @@ struct LayoutReviewTests {
     @Test func buttons_that_ask_first_end_with_an_ellipsis() {
         for key: CopyKey in [.removeEllipsis, .chooseCopy, .actionChooseCopy, .restoreButton, .runnerRestart,
                              .runnerSignOut, .requestDemo, .getReport, .openSettings, .addRepository,
-                             .removeRepositoryMenu, .useCopy] {
+                             .removeRepositoryMenu, .useCopy, .manageEllipsis, .turnOnEllipsis,
+                             .removeDuplicateEllipsis, .catalogUpdateEllipsis, .catalogUninstallEllipsis] {
             #expect(Copy.text(key).hasSuffix("\u{2026}"), "\(key)")
         }
         #expect(Copy.format(.bulkTitle, Copy.text(.remove), 2) == "Remove (2)\u{2026}")
-        // Remove duplicate runs at once (no sheet), so no ellipsis.
-        #expect(!Copy.text(.removeDuplicate).hasSuffix("\u{2026}"))
+        #expect(Copy.format(.catalogInstallManyAsk, 2) == "Install (2)\u{2026}")
+        // The sheets' confirm buttons are named after the action, with no ellipsis; Undo and Install run at once.
+        for key: CopyKey in [.removeDuplicate, .manage, .enable, .catalogUpdate, .catalogUninstall, .undo,
+                             .catalogInstall, .archiveAddBack] {
+            #expect(!Copy.text(key).hasSuffix("\u{2026}"), "\(key)")
+        }
     }
 
     // MARK: Settings window

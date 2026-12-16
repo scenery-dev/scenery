@@ -204,7 +204,7 @@ struct CompareSheet: View {
                 .buttonStyle(ScnButtonStyle(.secondary))
                 .keyboardShortcut(.cancelAction)
             if presentation.canRemoveDuplicate {
-                Button(Copy.text(.removeDuplicate), role: .destructive, action: onRemove)
+                Button(Copy.text(.removeDuplicateEllipsis), role: .destructive, action: onRemove)
                     .buttonStyle(ScnButtonStyle(.danger))
             }
         }

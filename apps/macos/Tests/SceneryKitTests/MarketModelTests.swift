@@ -272,6 +272,8 @@ struct MarketModelTests {
         let runner = try scripted()
         let m = try await model(runner, market, folder, cache: "market-add.json")
         await m.update([proofreadItem])
+        await m.answer(.confirm, to: .marketUpdateConfirm(MarketUpdateRequest(install: [], update: [proofreadItem],
+                                                                              fromSelection: false)))
         #expect(market.calls == [.update([proofreadItem], false)])
         #expect(runner.calls == [.inventory])
         await m.uninstall([fetcherItem])
@@ -522,8 +524,13 @@ struct PluginModelTests {
         // The user's click on the card's Update runs it.
         await m.runPluginCardAction(.update)
         #expect(market.calls.contains(.update([planID], false)))
-        // A skill keeps the direct update.
+        // A skill's Update asks first (the app cannot go back to the copy it replaces), then runs.
+        viewReportsDismissed(m.presentations)
         await m.update([proofreadItem])
+        #expect(!market.calls.contains(.update([proofreadItem], false)))
+        let ask = MarketUpdateRequest(install: [], update: [proofreadItem], fromSelection: false)
+        #expect(m.presentations.current?.presentation == .marketUpdateConfirm(ask))
+        await m.answer(.confirm, to: .marketUpdateConfirm(ask))
         #expect(market.calls.contains(.update([proofreadItem], false)))
     }
 

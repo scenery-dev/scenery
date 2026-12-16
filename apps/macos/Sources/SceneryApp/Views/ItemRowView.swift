@@ -79,8 +79,9 @@ struct ItemRowView: View {
 
     @ViewBuilder private var removeCell: some View {
         if row.removable {
+            // Red like every destructive action; the label says it too.
             Button { onAction(.remove) } label: { RowButtonLabel(text: removeTitle) }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .buttonStyle(ScnButtonStyle(.danger, size: .sm))
                 .lineLimit(1)
                 .fixedSize()
                 .disabled(isBusy)
