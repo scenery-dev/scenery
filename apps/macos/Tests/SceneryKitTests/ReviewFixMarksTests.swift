@@ -16,22 +16,22 @@ private func inv(_ items: [InventoryItem]) -> Inventory {
 }
 
 struct ReviewFixMarksTests {
-    // 1. Turned-off tools live only in Action needed.
-    @Test func turned_off_tools_are_not_in_all_tools_in_either_mode() {
+    // 1. Turned-off tools are listed as Turned off, and wait in Action needed.
+    @Test func turned_off_tools_are_listed_in_either_mode() {
         let free = inv([makeItem(id: "skill:shared:old", client: "shared", name: "old", state: .disabled),
                         makeItem(id: "skill:shared:on", client: "shared", name: "on", state: .managed)])
-        #expect(ResultsSections.rows(free, category: .all, managementAllowed: true).map(\.name) == ["on"])
-        #expect(ResultsSections.categoryCounts(free, managementAllowed: true)[.all] == 1)
+        #expect(ResultsSections.rows(free, category: .all, managementAllowed: true).map(\.name) == ["old", "on"])
+        #expect(ResultsSections.categoryCounts(free, managementAllowed: true)[.all] == 2)
         #expect(ActionNeeded.rows(free, teamsMode: false, managementAllowed: true).map(\.name) == ["old"])
 
         let t = inv([teams("off", .turnedOff, itemState: .disabled), teams("on", .synced)])
-        #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["on"])
-        #expect(ResultsSections.displayCounts(t, teamsMode: true).skills == 1)
+        #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off", "on"])
+        #expect(ResultsSections.displayCounts(t, teamsMode: true).skills == 2)
         let needed = ActionNeeded.rows(t, teamsMode: true, managementAllowed: false, attention: [])
         #expect(needed.map(\.name) == ["off"] && needed.first?.button == .details && needed.first?.mark == .warning)
-        // A turned-off state read from sync alone (item state not disabled) is hidden too.
+        // A turned-off state read from sync alone (item state not disabled) is listed too.
         let t2 = inv([teams("off", .turnedOff)])
-        #expect(ResultsSections.rows(t2, category: .all, managementAllowed: false, teamsMode: true).isEmpty)
+        #expect(ResultsSections.rows(t2, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off"])
         // Its page still offers Turn on and Remove.
         let page = DetailPresenter.make(free.items[0], managementAllowed: true)
         #expect(page.actions.contains(.turnOn) && page.actions.contains(.remove))
@@ -55,7 +55,9 @@ struct ReviewFixMarksTests {
         let plugin = teams("writing", .synced, kind: .plugin, id: "plugin:shared:writing@scenery", enabled: false)
         let own = makeItem(id: "plugin:claude-code:shy@m", kind: .plugin, name: "shy@m", enabled: false)
         let i = inv([plugin, own])
-        #expect(ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true).isEmpty)
+        // Both plugins are listed: Scenery's as Turned off, the user's own by the sync state it has (none).
+        let listed = ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true)
+        #expect(listed.map(\.name) == ["shy@m", "writing"] && listed.last?.status.word == "Turned off")
         let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: [])
         #expect(rows.map(\.name) == ["writing"])
         #expect(rows[0].mark == .warning && rows[0].reason == "Switched off in Claude Code." && rows[0].button == .details)

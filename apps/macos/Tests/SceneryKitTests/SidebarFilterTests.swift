@@ -25,8 +25,9 @@ struct SidebarFilterTests {
         let today = ResultsSections.rows(inventory, managementAllowed: false)
         let all = ResultsSections.rows(inventory, category: .all, managementAllowed: false)
         #expect(all == today)
-        // Free mode: the skills not added yet wait in Action needed.
-        #expect(ResultsSections.rows(inventory, category: .all, managementAllowed: true).map(\.name) == ["plug", "srv", "srv2"])
+        // Free mode lists the skills not added yet too.
+        #expect(ResultsSections.rows(inventory, category: .all, managementAllowed: true).map(\.name)
+                == ["a-skill", "b-skill", "plug", "srv", "srv2"])
     }
 
     @Test func filter_lists_one_flat_name_ordered_list() {

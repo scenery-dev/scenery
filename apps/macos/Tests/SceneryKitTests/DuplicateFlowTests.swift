@@ -159,9 +159,9 @@ struct DuplicatePresentationTests {
 
     @Test func a_turned_off_own_skill_keeps_its_enable_button() throws {
         let inv = try teamsInventory()
-        // Turned off: not in All tools; Action needed lists it with a warning and its page offers Turn on.
+        // Turned off: All tools lists it as Turned off; Action needed lists it with a warning and its page offers Turn on.
         let rows = ResultsSections.rows(inv, category: .all, managementAllowed: false, teamsMode: true)
-        #expect(!rows.contains { $0.name == "parked" })
+        #expect(rows.first { $0.name == "parked" }?.status.word == "Turned off")
         let needed = ActionNeeded.rows(inv, teamsMode: true, managementAllowed: false, attention: [])
         let parked = try #require(needed.first { $0.name == "parked" })
         #expect(parked.mark == .warning && parked.button == .details)

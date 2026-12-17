@@ -59,7 +59,7 @@ extension ResultsSections {
     /// The count beside each kind row: the tools listed under it (`listed`).
     public static func categoryCounts(_ full: Inventory, teamsMode: Bool = false, managementAllowed: Bool = false,
                                       unmanageable: Set<String> = []) -> [SidebarCategory: Int] {
-        let inventory = listed(full, teamsMode: teamsMode, managementAllowed: managementAllowed, unmanageable: unmanageable)
+        let inventory = listed(full)
         return Dictionary(uniqueKeysWithValues: SidebarCategory.allCases.map { category in
             (category, groups(filtered(inventory, by: category).items).count)
         })

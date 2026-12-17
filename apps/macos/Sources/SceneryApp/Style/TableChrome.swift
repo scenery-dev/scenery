@@ -18,6 +18,9 @@ enum TableColumns {
     static let inset: CGFloat = Theme.Metric.cellHorizontal
     static let checkbox: CGFloat = 20
     static let mark: CGFloat = 16
+    /// A typed Status word with its dot, and a Check word (free mode).
+    static let status: CGFloat = 112
+    static let check: CGFloat = 96
     /// The catalog's State column.
     static let state: CGFloat = 124
     /// The quiet Remove (or an Action needed row's button) at a row's end.

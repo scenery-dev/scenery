@@ -181,9 +181,10 @@ struct AdoptionTests {
         // The notice and Settings name the tool, and the name opens its page from anywhere.
         #expect(m.adoptionAttention?.needsChoice.map(\.name) == ["n"])
         #expect(m.setupAttention?.needsChoice.map(\.name) == ["n"] && m.setupAttention?.withFindings.isEmpty == true)
-        // It is not in All tools; Action needed has it, with Choose a copy (the copies differ).
+        // All tools lists it as Held; Action needed has it, with Choose a copy (the copies differ).
         let saved = try #require(m.saved)
-        #expect(ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true).isEmpty)
+        #expect(ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true)
+            .map(\.status.word) == ["Held"])
         #expect(m.actionNeededRows.map(\.name) == ["n"] && m.actionNeededRows.first?.button == .chooseCopy)
         #expect(m.actionNeededRows.first?.reason == "Found on this Mac, not added yet.")
         m.selectSidebar(.category(.archive))

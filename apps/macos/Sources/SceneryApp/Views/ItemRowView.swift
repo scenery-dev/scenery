@@ -12,6 +12,8 @@ struct ItemRowView: View {
     let removeTitle: String
     let selectable: Bool
     let selected: Bool
+    /// Free mode: the Check word follows the name.
+    let showsCheck: Bool
     let isBusy: Bool
     let onToggle: () -> Void
     let onAction: (RowAction) -> Void
@@ -27,9 +29,11 @@ struct ItemRowView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if selectable { onToggle() } }
             Group {
-                RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
+                StatusLabel(row.status).help(row.markHelp).frame(width: TableColumns.status, alignment: .leading)
                 nameCell.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                removeCell.frame(width: TableColumns.action, alignment: .trailing)
+                if showsCheck { StatusLabel(row.check).frame(width: TableColumns.check, alignment: .leading) }
+                // A ZStack, so the column keeps its width on a row with nothing to remove.
+                ZStack(alignment: .trailing) { removeCell }.frame(width: TableColumns.action, alignment: .trailing)
             }
             .padding(.vertical, Theme.Metric.cellVertical)
         }
@@ -41,12 +45,18 @@ struct ItemRowView: View {
         .onTapGesture { onAction(.details) }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(row.name)
+        .accessibilityLabel(announcement)
         .contextMenu {
             ForEach(row.menuActions, id: \.self) { action in
                 Button(action == .remove ? removeTitle : RowActionTitle.text(action)) { onAction(action) }.disabled(isBusy)
             }
         }
+    }
+
+    /// "name, kind, status, check" (the check only where the row shows it).
+    private var announcement: String {
+        [row.name, row.kindLabel, row.status.word, showsCheck ? row.check.word : ""].filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     @ViewBuilder private var checkboxCell: some View {
@@ -74,7 +84,7 @@ struct ItemRowView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(row.mark == .none ? row.name : "\(row.name), \(row.mark.label)")
+        .accessibilityLabel(announcement)
     }
 
     @ViewBuilder private var removeCell: some View {
@@ -138,6 +148,8 @@ struct RemovedRowView: View {
 /// (outside its button) opens the detail page, by keyboard too (the name is a plain button, as in All tools).
 struct ActionNeededRowView: View {
     let row: ActionNeededRow
+    /// Free mode: the Check word follows the text.
+    let showsCheck: Bool
     let isBusy: Bool
     let onOpen: () -> Void
     let onButton: () -> Void
@@ -148,7 +160,7 @@ struct ActionNeededRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: TableColumns.gap) {
-            RowMarkView(mark: row.mark, help: row.markHelp).frame(width: TableColumns.mark)
+            StatusLabel(row.status).help(row.markHelp).frame(width: TableColumns.status, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 nameLine
                 Text(row.reason)
@@ -158,6 +170,7 @@ struct ActionNeededRowView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
+            if showsCheck { StatusLabel(row.check).frame(width: TableColumns.check, alignment: .leading) }
             if let button = row.button {
                 Button(button.title, action: onButton)
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
@@ -191,7 +204,8 @@ struct ActionNeededRowView: View {
         }
         if canOpen {
             Button(action: onOpen) { line }.buttonStyle(.plain)
-                .accessibilityLabel("\(row.name), \(row.mark.label)")
+                .accessibilityLabel([row.name, row.kindLabel, row.status.word, showsCheck ? row.check.word : ""]
+                    .filter { !$0.isEmpty }.joined(separator: ", "))
         } else {
             line
         }

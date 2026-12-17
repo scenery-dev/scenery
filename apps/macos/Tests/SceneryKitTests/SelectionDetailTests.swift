@@ -271,17 +271,17 @@ struct DetailAndHiddenTests {
         let inv = try Fixtures.inventory("inventory-unmanaged.json")
         // Under a runner the app cannot manage with (nothing hidden as "not added yet").
         let listed = ResultsSections.rows(inv, category: .all, managementAllowed: false).map(\.id)
-        #expect(!listed.contains(official) && !listed.contains(userOff))  // protected; off in Claude Code
-        #expect(listed.count == inv.items.count - 3)  // those two, and two copies of notes in one row
+        #expect(!listed.contains(official) && listed.contains(userOff))  // protected; off in Claude Code is listed
+        #expect(listed.count == inv.items.count - 2)  // the protected one, and two copies of notes in one row
         let counts = ResultsSections.displayCounts(inv)
-        #expect(counts.plugins == 1 && counts.skills == 3 && counts.mcpServers == 1)
+        #expect(counts.plugins == 2 && counts.skills == 3 && counts.mcpServers == 1)
         #expect(ResultsSections.counts(inv).plugins == 3)
         let side = ResultsSections.categoryCounts(inv)
-        #expect(side[.all] == inv.items.count - 3 && side[.plugins] == 1)
-        #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id) == [acme])
-        // Free mode: the skills not added yet wait in Action needed, not in All tools.
-        #expect(ResultsSections.rows(inv, category: .skills, managementAllowed: true).isEmpty)
-        #expect(ResultsSections.categoryCounts(inv, managementAllowed: true)[.skills] == 0)
+        #expect(side[.all] == inv.items.count - 2 && side[.plugins] == 2)
+        #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id) == [acme, userOff])
+        // Free mode lists the skills not added yet too.
+        #expect(ResultsSections.rows(inv, category: .skills, managementAllowed: true).count == 3)
+        #expect(ResultsSections.categoryCounts(inv, managementAllowed: true)[.skills] == 3)
     }
 
     @Test func the_report_and_lead_totals_leave_protected_items_out() throws {

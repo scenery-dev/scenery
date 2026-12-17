@@ -76,6 +76,12 @@ public struct RowPresentation: Equatable, Identifiable {
     public var mark: RowMark = .none
     /// The mark's tooltip, with the reason when there is one.
     public var markHelp: String = ""
+    /// The Status column's typed word (`ToolStatus`); the mark above stays for the views not moved to it yet.
+    public var status: StatusWord = StatusWord(word: "", tone: .none)
+    /// The Where column: "Shared", "Claude Code" or "2 places".
+    public var whereText: String = ""
+    /// The Check column's typed word, from the verdict.
+    public var check: StatusWord { CheckWord.make(verdict) }
     /// The row offers Remove (the quiet button at its end).
     public var removable: Bool { actions.contains(.remove) }
     /// The context menu: Details, then a plugin's Update and Finish install (each opens the plugin's card), then the rest,
@@ -100,7 +106,8 @@ public enum RowPresenter {
     /// paid-only row then has no Teams-feature lock, label or upgrade action.
     public static func make(_ item: InventoryItem, managementAllowed: Bool, actionsAllowed: Bool = true,
                             unmanageable: Bool = false, market: [String: PluginMarketState] = [:],
-                            teamsMode: Bool = false, syncUnavailable: Bool = false) -> RowPresentation {
+                            teamsMode: Bool = false, syncUnavailable: Bool = false,
+                            notAddedYet: Bool? = nil, copiesDiffer: Bool = false) -> RowPresentation {
         let (checkText, tone) = check(item.check)
         // The runner could not read the state: whatever `sync` an item carries is not meaningful.
         let sync = teamsMode && !syncUnavailable ? item.sync : nil
@@ -109,11 +116,17 @@ public enum RowPresenter {
         if unmanageable { acts.removeAll { $0 == .manage } }
         let text = stateText(item, teamsMode: teamsMode, sync: sync)
         let (mark, help) = mark(item, teamsMode: teamsMode, sync: knownSync(sync), verdict: CheckVerdict(tone))
+        // `notAddedYet` and `copiesDiffer` are what the tool's other copies say; a lone copy answers for itself.
+        let addable = notAddedYet ?? ResultsSections.isNotAddedYet(
+            item, managementAllowed: managementAllowed, unmanageable: unmanageable ? [item.id] : [])
+        let status = teamsMode ? ToolStatus.teams(sync, item: item, removedPendingUndo: false)
+            : ToolStatus.free(item, notAddedYet: addable, copiesDiffer: copiesDiffer, removedPendingUndo: false)
         return RowPresentation(
             id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
             verdict: CheckVerdict(tone),
-            moreActions: more(acts), sync: knownSync(sync), mark: mark, markHelp: help)
+            moreActions: more(acts), sync: knownSync(sync), mark: mark, markHelp: help,
+            status: status, whereText: ToolStatus.whereText(copies: [item]))
     }
 
     /// The row's mark and its tooltip. Teams mode reads the sync state (none when it is not known); free mode
@@ -225,7 +238,9 @@ public enum RowPresenter {
             id: first.id, ids: rows.map(\.id), name: first.name, kindLabel: first.kindLabel, path: first.path,
             checkText: worst.checkText, checkTone: worst.checkTone, stateText: source.stateText, actions: acts,
             verdict: worst.verdict,
-            moreActions: more(acts), sync: source.sync, mark: markRow.mark, markHelp: markRow.markHelp)
+            moreActions: more(acts), sync: source.sync, mark: markRow.mark, markHelp: markRow.markHelp,
+            status: rows.map(\.status).max { ToolStatus.rank($0) < ToolStatus.rank($1) } ?? first.status,
+            whereText: Copy.format(.wherePlaces, rows.count))
     }
 
     static func kindLabel(_ kind: ItemKind) -> String {

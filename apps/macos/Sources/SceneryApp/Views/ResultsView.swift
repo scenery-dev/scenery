@@ -77,8 +77,8 @@ struct ResultsView: View {
     /// Select all, then the rows. Refresh and the Teams portal links are in the toolbar.
     @ViewBuilder private func list(_ inventory: Inventory, _ rows: [RowPresentation], width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            PageHeader(title: Copy.text(.resultsTitle), subtitle: ResultsModel.scannedText(inventory),
-                       subtitleHelp: ResultsModel.scannedAbsolute(inventory), width: width, busyText: busyText)
+            // The title and the count with its scan time are in the window's title bar (`AppModel.windowSubtitle`).
+            BusyLine(text: busyText)
             PageBanners(model: model)
             if model.lastSummary != nil || model.actionMessage != nil {
                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
@@ -135,7 +135,7 @@ struct ResultsView: View {
             if rows.isEmpty {
                 EmptyStateCard(symbol: "tray", line: Copy.text(.actionNeededEmpty), hint: nil)
             } else {
-                ActionNeededTable(rows: rows, width: width, isBusy: isBusy,
+                ActionNeededTable(rows: rows, showsCheck: !model.isTeamsMode, width: width, isBusy: isBusy,
                                   onOpen: { row in if let id = row.ids.first { model.showDetail(id) } }) { row in
                     Task { await model.performActionNeeded(row) }
                 }

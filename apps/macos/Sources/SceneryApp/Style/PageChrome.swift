@@ -68,6 +68,35 @@ struct PageHeader<Actions: View>: View {
     }
 }
 
+/// The progress line of a page with no header of its own (the title is in the window's title bar). Shown with the
+/// same delay as `PageHeader`'s, so a quick Remove or Undo does not flash it; nothing when no run is going.
+struct BusyLine: View {
+    let text: String?
+    @State private var shown = false
+    @State private var appeared = false
+
+    var body: some View {
+        Group {
+            if shown, let text {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(text)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.textMuted)
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .task(id: text != nil) {
+            defer { appeared = true }
+            guard text != nil else { shown = false; return }
+            if appeared { try? await Task.sleep(nanoseconds: PageHeader<EmptyView>.busyDelay) }
+            if !Task.isCancelled { shown = true }
+        }
+    }
+}
+
 extension PageHeader where Actions == EmptyView {
     init(title: String, subtitle: String = "", subtitleHelp: String? = nil, notes: [String] = [], width: CGFloat,
          busyText: String? = nil) {

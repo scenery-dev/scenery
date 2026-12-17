@@ -11,6 +11,15 @@ public enum ResultsModel {
         ].joined(separator: " · ")
     }
 
+    /// "2 weeks ago" (the time the scan, or a sync, is from), "just now" under a minute; nil when it does not parse.
+    static func agoText(_ date: Date?, now: Date) -> String? {
+        guard let date else { return nil }
+        if now.timeIntervalSince(date) < 60 { return Copy.text(.agoJustNow) }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
     /// "scanned 3 hours ago".
     public static func scannedText(_ inventory: Inventory, now: Date = Date()) -> String {
         guard let date = inventory.scannedDate else { return Copy.format(.scannedAt, inventory.scannedAt) }

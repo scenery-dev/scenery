@@ -93,8 +93,7 @@ extension AppModel {
     /// copy of it that offers Remove.
     private func addedBackCopies(kind: ItemKind, name: String) -> (ids: [String], key: String)? {
         guard let inventory = saved?.snapshot.inventory else { return nil }
-        let listed = ResultsSections.listed(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                            unmanageable: unmanageableIDs).items
+        let listed = ResultsSections.listed(inventory).items
         guard let first = listed.first(where: { $0.kind == kind && $0.name == name }) else { return nil }
         let key = ResultsSections.toolKey(first)
         let rows = itemRowsByID
@@ -290,6 +289,8 @@ public struct RemovedRow: Equatable, Identifiable {
     public var id: String { "removed\u{1F}" + row.id }
     public var name: String { row.name }
     public var canUndo: Bool { archiveID != nil }
+    /// The Status word the row shows.
+    public var status: StatusWord { ToolStatus.removed }
 }
 
 /// One row of a kind list: a tool on this Mac, or one just removed from it.

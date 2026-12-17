@@ -111,6 +111,12 @@ public enum CopyKey: String, CaseIterable {
     case removeConfirmMarketOne, removeConfirmMarketMany, removeConfirmMixedMany
     case removeTitleOne, removeTitleMany, removeTitleOneTeams, removeTitleManyTeams, removeEllipsis
     case undo, removedState, removedStateHelp, removeNamed, undoRemoveNamed
+    // The typed Status words of a row (Removed is `removedState`), where a tool is, and the window subtitle
+    case statusInstalledWord, statusLocalWord, statusSyncingWord, statusWaitingForITWord, statusHeldWord
+    case statusRejectedWord, statusRevokedWord, statusTurnedOffWord, statusListedOnlyWord, statusNotAddedWord
+    case wherePlaces
+    case subtitleToolOne, subtitleToolMany, subtitleScanned, subtitleSynced, subtitleWaitOne, subtitleWaitMany
+    case subtitleWaitNone, subtitleCatalog, agoJustNow
     // Undo or ask first: the buttons that ask end with an ellipsis, their sheets, and the Undo states
     case manageEllipsis, turnOnEllipsis, removeDuplicateEllipsis, catalogUpdateEllipsis, catalogUninstallEllipsis
     case catalogInstallManyAsk, manageConfirmTitle, manageConfirmBody, manageConfirmTitleMany, manageConfirmBodyMany
@@ -630,6 +636,26 @@ public enum Copy {
         case .removeEllipsis: return "Remove\u{2026}"
         case .undo: return "Undo"
         case .removedState: return "Removed"
+        case .statusInstalledWord: return "Installed"
+        case .statusLocalWord: return "Local"
+        case .statusSyncingWord: return "Syncing"
+        case .statusWaitingForITWord: return "Waiting for IT"
+        case .statusHeldWord: return "Held"
+        case .statusRejectedWord: return "Rejected"
+        case .statusRevokedWord: return "Revoked"
+        case .statusTurnedOffWord: return "Turned off"
+        case .statusListedOnlyWord: return "Listed only"
+        case .statusNotAddedWord: return "Not added"
+        case .wherePlaces: return "%d places"
+        case .subtitleToolOne: return "1 tool"
+        case .subtitleToolMany: return "%d tools"
+        case .subtitleScanned: return "%@, scanned %@"
+        case .subtitleSynced: return "%@, synced %@"
+        case .subtitleWaitOne: return "1 tool waits on you"
+        case .subtitleWaitMany: return "%d tools wait on you"
+        case .subtitleWaitNone: return "Nothing waits on you"
+        case .agoJustNow: return "just now"
+        case .subtitleCatalog: return "%@, commit %@, downloaded %@"
         case .removedStateHelp: return "Removed from every AI client on this Mac. Undo adds it back from the Archive."
         case .removeNamed: return "Remove %@"
         case .undoRemoveNamed: return "Undo removing %@"

@@ -35,6 +35,43 @@ extension AppModel {
         }
     }
 
+    /// The window's subtitle, under its title: how many tools the page lists and how fresh that is. Empty on a tool's
+    /// page, on Welcome, Status and the other full-page screens. The counts are the sidebar's.
+    public var windowSubtitle: String {
+        guard !isStarting, route == .results, let inventory = saved?.snapshot.inventory, detail == nil else { return "" }
+        if catalogShowing {
+            guard catalogDetail == nil, let source = currentSource else { return "" }
+            let f = DateFormatter()
+            f.dateStyle = .medium
+            f.timeStyle = .short
+            let downloaded = source.fetchedDate.map(f.string(from:)) ?? source.fetchedAt
+            return Copy.format(.subtitleCatalog, count(source.items.count), String(source.commit.prefix(7)), downloaded)
+        }
+        if marketplacePageShowing { return "" }
+        switch sidebarSelection {
+        case .needsYou:
+            let n = needsYouCount
+            return n == 0 ? Copy.text(.subtitleWaitNone)
+                : n == 1 ? Copy.text(.subtitleWaitOne) : Copy.format(.subtitleWaitMany, n)
+        case .archive:
+            return count(archiveListRows.count)
+        case .all, .skills, .plugins, .mcp:
+            let counts = categoryCounts
+            let text: String
+            switch sidebarSelection {
+            case .skills: text = (counts[.skills] ?? 0) == 1 ? Copy.text(.countSkillOne) : Copy.format(.countSkillMany, counts[.skills] ?? 0)
+            case .plugins: text = (counts[.plugins] ?? 0) == 1 ? Copy.text(.countPluginOne) : Copy.format(.countPluginMany, counts[.plugins] ?? 0)
+            case .mcp: text = (counts[.mcp] ?? 0) == 1 ? Copy.text(.countMcpOne) : Copy.format(.countMcpMany, counts[.mcp] ?? 0)
+            default: text = count(counts[.all] ?? 0)
+            }
+            let ago = ResultsModel.agoText(inventory.scannedDate, now: now()) ?? inventory.scannedAt
+            // Teams lists what the portal sync last saw of this Mac; the scan is the time the list is from.
+            return Copy.format(isTeamsMode ? .subtitleSynced : .subtitleScanned, text, ago)
+        }
+    }
+
+    private func count(_ n: Int) -> String { n == 1 ? Copy.text(.subtitleToolOne) : Copy.format(.subtitleToolMany, n) }
+
     /// The toolbar's page actions for the current screen, leading to trailing. Each one is also in the menu bar
     /// with its shortcut (View menu); none is shown on Welcome, the Enable screen or a restore report.
     public var toolbarActions: [ToolbarAction] {

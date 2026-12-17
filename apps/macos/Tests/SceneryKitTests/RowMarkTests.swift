@@ -155,12 +155,13 @@ struct RowMarkTests {
 
     // MARK: What All tools lists
 
-    @Test func a_blocked_tool_is_only_in_action_needed() {
+    @Test func a_blocked_tool_is_listed_as_revoked_and_in_action_needed() {
         let i = inv([teamsItem("ok", .synced), teamsItem("old-deploy", .blocked, reason: "revoked")])
         let all = ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true)
-        #expect(all.map(\.name) == ["ok"])
-        #expect(ResultsSections.categoryCounts(i, teamsMode: true)[.all] == 1)
-        #expect(ResultsSections.displayCounts(i, teamsMode: true).skills == 1)
+        #expect(all.map(\.name) == ["ok", "old-deploy"])
+        #expect(all.last?.status.word == "Revoked")
+        #expect(ResultsSections.categoryCounts(i, teamsMode: true)[.all] == 2)
+        #expect(ResultsSections.displayCounts(i, teamsMode: true).skills == 2)
         let needed = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false)
         #expect(needed.map(\.name) == ["old-deploy"])
         #expect(needed.first?.mark == .critical && needed.first?.button == .details)
@@ -185,7 +186,7 @@ struct RowMarkTests {
         #expect(rows.count == NeedsYou.count(attention, in: i))
     }
 
-    @Test func plugins_off_in_claude_code_are_not_listed_and_claude_codes_own_plugins_are_removable_in_free_mode() {
+    @Test func plugins_off_in_claude_code_are_listed_as_turned_off_and_claude_codes_own_plugins_are_removable_in_free_mode() {
         let off = makeItem(id: "plugin:claude-code:off@m", kind: .plugin, name: "off@m", enabled: false)
         let on = makeItem(id: "plugin:claude-code:on@m", kind: .plugin, name: "on@m", enabled: true)
         let turnedOffEarlier = makeItem(id: "plugin:claude-code:was@m", kind: .plugin, name: "was@m", state: .disabled,
@@ -193,8 +194,9 @@ struct RowMarkTests {
         let i = inv([off, on, turnedOffEarlier])
         for teams in [false, true] {
             let rows = ResultsSections.rows(i, category: .all, managementAllowed: !teams, teamsMode: teams)
-            #expect(rows.map(\.name) == ["on@m"], "teams \(teams)")
-            #expect(ResultsSections.categoryCounts(i, teamsMode: teams, managementAllowed: !teams)[.plugins] == 1)
+            #expect(rows.map(\.name) == ["off@m", "on@m", "was@m"], "teams \(teams)")
+            #expect(ResultsSections.categoryCounts(i, teamsMode: teams, managementAllowed: !teams)[.plugins] == 3)
+            if !teams { #expect(rows.map(\.status.word) == ["Turned off", "Installed", "Turned off"]) }
         }
         // Free mode: Remove (the runner keeps it in the Archive), no "cannot remove" note.
         let row = RowPresenter.make(on, managementAllowed: true)
@@ -235,10 +237,10 @@ struct RowMarkTests {
         #expect(by["notes"]?.button == .chooseCopy && by["notes"]?.ids.count == 2)
         #expect(by["summarize"]?.button == .addToScenery && by["summarize"]?.reason == "Found on this Mac, not added yet.")
         #expect(by["summarize"]?.mark == .local && by["summarize"]?.markHelp == Copy.text(.markFoundHelp))
-        // The found skills are not in All tools; the others are (on, with their marks).
+        // All tools lists every tool, the found and turned-off ones too.
         let all = ResultsSections.rows(i, category: .all, managementAllowed: true).map(\.name)
-        #expect(all == ["clean", "fetcher", "github"])
-        #expect(ResultsSections.categoryCounts(i, managementAllowed: true)[.all] == 3)
+        #expect(all == ["clean", "fetcher", "notes", "old", "summarize", "shy@m", "github"])
+        #expect(ResultsSections.categoryCounts(i, managementAllowed: true)[.all] == 7)
         // A conflict the last run left alone reads Choose a copy even when the hashes are unknown.
         let same = inv([makeItem(id: "skill:claude-code:x", name: "x", state: .unmanaged)])
         #expect(ActionNeeded.rows(same, teamsMode: false, managementAllowed: true).first?.button == .addToScenery)
@@ -270,9 +272,10 @@ struct RowMarkTests {
         #expect(found?.mark == .local && found?.reason == "Found on this Mac, not added yet.")
         #expect(found?.button == .chooseCopy)
         let all = ResultsSections.rows(i, category: .all, managementAllowed: true)
-        #expect(all.map(\.name) == ["notes", "same"])
+        #expect(all.map(\.name) == ["notes", "release-notes", "same"])
         #expect(all[0].mark == .warning && all[0].markHelp == notes?.markHelp && all[0].removable)
-        #expect(all[1].mark == .none)
+        #expect(all[0].status.word == "Held")
+        #expect(all[2].mark == .none && all[2].status.word == "Installed")
     }
 
     @MainActor

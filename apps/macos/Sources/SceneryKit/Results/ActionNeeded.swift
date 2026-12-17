@@ -34,9 +34,13 @@ public struct ActionNeededRow: Equatable, Identifiable {
     public let reason: String
     /// Nil only for a Teams item the last scan does not list (nothing to open yet).
     public let button: ActionNeededButton?
+    /// The typed Status and Check words (the row's own, `RowPresentation.status` and `.check`).
+    public let status: StatusWord
+    public let check: StatusWord
 
     public init(id: String, ids: [String], name: String, kindLabel: String, mark: RowMark, markHelp: String,
-                reason: String, button: ActionNeededButton?) {
+                reason: String, button: ActionNeededButton?, status: StatusWord = ToolStatus.empty,
+                check: StatusWord = CheckWord.make(.none)) {
         self.id = id
         self.ids = ids
         self.name = name
@@ -45,6 +49,8 @@ public struct ActionNeededRow: Equatable, Identifiable {
         self.markHelp = markHelp
         self.reason = reason
         self.button = button
+        self.status = status
+        self.check = check
     }
 }
 
@@ -86,12 +92,9 @@ public enum ActionNeeded {
         let all = Set(full.items.map(\.id))
         var keys = NeedsYou.toolKeys(attention, in: full)
         keys.formUnion(blocked.map(ResultsSections.toolKey))
-        // Every row All tools lists (or a blocked one) whose mark is an alert: the list agrees with the marks.
-        let waiting = { (i: InventoryItem) in ResultsSections.isTurnedOff(i) || ResultsSections.isSwitchedOffSceneryPlugin(i) }
-        let shown = visible.items.filter {
-            waiting($0) || !ResultsSections.isHidden($0, teamsMode: true, syncKnown: false, managementAllowed: false,
-                                                     unmanageable: [])
-        }
+        // Every tool whose mark is an alert: the list agrees with the marks. A plugin the user switched off in their
+        // client is their choice and never waits here.
+        let shown = visible.items.filter { !ResultsSections.isSwitchedOffByUser($0) }
         let shownInventory = Inventory(schema: visible.schema, runnerVersion: visible.runnerVersion,
                                        scannedAt: visible.scannedAt, items: shown, syncUnavailable: visible.syncUnavailable)
         let shownByID = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -122,7 +125,8 @@ public enum ActionNeeded {
             out.append(ActionNeededRow(
                 id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, mark: mark,
                 markHelp: RowMark.help(mark, reason: isBlocked ? Copy.text(.syncReasonBlocked) : TeamsStatePresenter.reason(sync)),
-                reason: words, button: row.actions.contains(.compareCopy) ? .compare : .details))
+                reason: words, button: row.actions.contains(.compareCopy) ? .compare : .details,
+                status: listed != nil ? ToolStatus.teams(sync) : row.status, check: row.check))
         }
         // An attention item the scan does not list yet still counts; there is no page to open for it.
         let listedKeys = Set(items.map(ResultsSections.toolKey))
@@ -138,7 +142,7 @@ public enum ActionNeeded {
                 id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), mark: mark,
                 markHelp: RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)),
                 reason: item.state == .blocked ? Copy.text(.actionWhyBlocked) : sentence(TeamsStatePresenter.reason(sync)),
-                button: nil))
+                button: nil, status: ToolStatus.teams(sync), check: CheckWord.make(.notChecked)))
         }
         return out
     }
@@ -166,7 +170,7 @@ public enum ActionNeeded {
             }
             func make(_ mark: RowMark, _ help: String, _ reason: String, _ button: ActionNeededButton) -> ActionNeededRow {
                 ActionNeededRow(id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, mark: mark,
-                                markHelp: help, reason: reason, button: button)
+                                markHelp: help, reason: reason, button: button, status: row.status, check: row.check)
             }
             if copyDiffers, !notAdded.isEmpty, row.actions.contains(.manage) {
                 let help = RowMark.help(.warning, reason: Copy.text(.actionWhyCopyDiffers))

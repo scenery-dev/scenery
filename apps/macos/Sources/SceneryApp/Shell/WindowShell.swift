@@ -128,6 +128,7 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
         if window.title != model.windowTitle { window.title = model.windowTitle }
+        if window.subtitle != model.windowSubtitle { window.subtitle = model.windowSubtitle }
         var wanted: [NSToolbarItem.Identifier] = model.canGoBack ? [Item.back] : []
         wanted.append(.flexibleSpace)
         wanted += model.toolbarActions.map(Item.of)

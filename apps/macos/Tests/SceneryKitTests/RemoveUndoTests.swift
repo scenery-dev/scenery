@@ -73,8 +73,8 @@ struct RemoveUndoTests {
         let skills = list.filter { $0.kind == .skill }
         #expect(skills.map(\.name) == ["fetcher", "notes", "pdf-tools"])
         #expect(skills.first?.isRemoved == true)
-        // Not counted, not tickable.
-        #expect(m.displayCounts?.skills == (skillsBefore ?? 0) - 1)
+        // Still counted while its row stays (Removed), not tickable.
+        #expect(m.displayCounts?.skills == skillsBefore)
         #expect(!m.selectableIDs.contains(fetcher))
         m.selectAll()
         #expect(!m.selection.contains(fetcher) && !m.selection.contains(row.id))

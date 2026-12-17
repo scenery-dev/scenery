@@ -22,7 +22,8 @@ struct ResultsTable: View {
                 case .tool(let row):
                     ItemRowView(row: row, removeTitle: model.removeTitle(row.ids),
                                 selectable: selectable.contains(row.id),
-                                selected: model.selection.contains(row.id), isBusy: isBusy,
+                                selected: model.selection.contains(row.id), showsCheck: !model.isTeamsMode,
+                                isBusy: isBusy,
                                 onToggle: { model.toggleSelection(row.id) }) { action in
                         onAction(action, row)
                     }
@@ -58,6 +59,7 @@ struct SelectAllCheckbox: View {
 /// Action needed: the same bordered card, one row per tool waiting for the user.
 struct ActionNeededTable: View {
     let rows: [ActionNeededRow]
+    let showsCheck: Bool
     let width: CGFloat
     let isBusy: Bool
     /// A click on the row (outside its button): the tool's detail page.
@@ -70,7 +72,7 @@ struct ActionNeededTable: View {
         LazyVStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { ScnRowDivider() }
-                ActionNeededRowView(row: row, isBusy: isBusy, onOpen: { onOpen(row) }) { onButton(row) }
+                ActionNeededRowView(row: row, showsCheck: showsCheck, isBusy: isBusy, onOpen: { onOpen(row) }) { onButton(row) }
             }
         }
         .frame(width: width)

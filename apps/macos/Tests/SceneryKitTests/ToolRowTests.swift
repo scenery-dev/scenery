@@ -92,11 +92,11 @@ struct ToolRowTests {
         let rows = ResultsSections.rows(try #require(m.saved).snapshot.inventory, managementAllowed: true)
         let merged = try #require(rows.first { $0.name == "n" })
         #expect(merged.ids == [a.id, c.id, b.id].sorted())
-        // All tools lists the added copies only (the unmanaged one waits in Action needed).
+        // All tools lists every copy, the one not added yet too.
         let saved = try #require(m.saved)
         let listed = try #require(ResultsSections.rows(saved.snapshot.inventory, category: .all,
                                                         managementAllowed: true).first { $0.name == "n" })
-        #expect(listed.ids == [a.id, b.id].sorted())
+        #expect(listed.ids == [a.id, c.id, b.id].sorted())
         // Selection and the bulk bar work on the merged row.
         m.toggleSelection(listed.id)
         #expect(m.selection == [listed.id])

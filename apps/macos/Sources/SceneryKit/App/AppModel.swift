@@ -111,17 +111,31 @@ public final class AppModel: ObservableObject {
     public func setSyncAttention(_ items: [SyncAttentionItem]) {
         if items != syncAttention { syncAttention = items }
     }
-    /// The sidebar's kind counts: what each kind row lists.
+    /// The sidebar's kind counts: what each kind row lists, with the tools removed on this page (their rows stay,
+    /// "Removed", until Undo or until the user leaves the page).
     public var categoryCounts: [SidebarCategory: Int] {
         guard let inventory = saved?.snapshot.inventory else { return [:] }
-        return ResultsSections.categoryCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                              unmanageable: unmanageableIDs)
+        var counts = ResultsSections.categoryCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                                    unmanageable: unmanageableIDs)
+        let live = listedToolKeys
+        for removed in removedRows where !live.contains(removed.toolKey) {
+            counts[.all, default: 0] += 1
+            if let category = SidebarCategory.allCases.first(where: { $0 != .all && $0.includes(removed.kind) }) {
+                counts[category, default: 0] += 1
+            }
+        }
+        return counts
     }
-    /// The counts line under the title: what All tools lists.
+    /// The counts line: what All tools lists, with the tools removed on this page.
     public var displayCounts: Counts? {
         guard let inventory = saved?.snapshot.inventory else { return nil }
-        return ResultsSections.displayCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                             unmanageable: unmanageableIDs)
+        let base = ResultsSections.displayCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
+                                                 unmanageable: unmanageableIDs)
+        let live = listedToolKeys
+        let removed = removedRows.filter { !live.contains($0.toolKey) }
+        func n(_ kind: ItemKind) -> Int { removed.filter { $0.kind == kind }.count }
+        return Counts(skills: base.skills + n(.skill), plugins: base.plugins + n(.plugin),
+                      mcpServers: base.mcpServers + n(.mcp), clients: base.clients)
     }
     /// One button of an Action needed row.
     public func performActionNeeded(_ row: ActionNeededRow) async {
@@ -317,6 +331,9 @@ public final class AppModel: ObservableObject {
     /// Why the last pairing failed, in the runner's own words, shown inside the sheet.
     @Published public internal(set) var pairError: String?
 
+    /// The clock the window subtitle's "scanned 2 weeks ago" reads (tests fix it).
+    let now: () -> Date
+
     public init(runner: RunnerClient, scans: ScanStore, appState: AppStateStore,
                 registry: URL = AppConfig.defaultRegistry,
                 leads: LeadSending? = nil, pendingLeads: PendingLeadStore? = nil,
@@ -331,7 +348,9 @@ public final class AppModel: ObservableObject {
                 urlOpener: @escaping (URL) -> Void = { _ in },
                 copyModified: @escaping (URL) -> Date? = { ChooseCopyPresentation.diskModified($0) },
                 revealCopy: @escaping (URL) -> Void = { _ in },
-                loginItem: LoginItemControlling = NoLoginItem()) {
+                loginItem: LoginItemControlling = NoLoginItem(),
+                now: @escaping () -> Date = Date.init) {
+        self.now = now
         self.loginItem = loginItem
         self.urlOpener = urlOpener
         self.copyModified = copyModified
@@ -725,8 +744,7 @@ public final class AppModel: ObservableObject {
     /// The tool keys the kind lists show now (what a removed row must not double).
     var listedToolKeys: Set<String> {
         guard let inventory = saved?.snapshot.inventory else { return [] }
-        return Set(ResultsSections.listed(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                          unmanageable: unmanageableIDs).items.map(ResultsSections.toolKey))
+        return Set(ResultsSections.listed(inventory).items.map(ResultsSections.toolKey))
     }
 
     /// The bulk actions that apply to the ticked rows (Remove), each with how many ticked rows support it.
