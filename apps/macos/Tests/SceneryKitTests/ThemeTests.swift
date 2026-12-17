@@ -13,38 +13,71 @@ struct ThemeTests {
         #expect(t.dark == ThemeShade(dark, alpha: darkAlpha))
     }
 
-    @Test func surface_and_border_tokens_match_the_table() {
+    @Test func portalTokens() {
         typealias T = Theme.Tokens
-        expect(T.background, 0xFFFFFF, 0x000000)
-        expect(T.chrome, 0xFAFAFA, 0x0A0A0A)
-        expect(T.card, 0xFFFFFF, 0x111111)
-        expect(T.border, 0xE5E7EB, 0x222222)
-        expect(T.borderSubtle, 0x000000, 0.04, 0xFFFFFF, 0.06)
-        expect(T.theadBackground, 0xF8FAFC, 1, 0x0A0A0A, 0.5)
-        expect(T.sectionHeaderBackground, 0xF1F5F9, 0x1A1A1A)
+        expect(T.page, 0xF7F7F5, 0x111418)
+        expect(T.surface, 0xFFFFFF, 0x171B20)
+        expect(T.raised, 0xEBECEA, 0x22272E)
+        expect(T.sidebar, 0xEFF0EE, 0x22262C)
+        expect(T.hairline, 0x121820, 0.10, 0xEEF1F4, 0.10)
+        expect(T.text, 0x141820, 0xEEF1F4)
+        expect(T.textSecondary, 0x4A5058, 0xB0B8C1)
+        expect(T.textTertiary, 0x626870, 0x8F99A3)
+        expect(T.accent, 0x0E6F6A, 0x4FC4BA)
+        expect(T.accentText, 0x0D6964, 0x5FCDC3)
+        expect(T.accentTint, 0xDCEFED, 0x153537)
+        expect(T.onAccent, 0xFFFFFF, 0x051413)
+        expect(T.kindIcon, 0x1D7D77, 0x4FC4BA)
+        expect(T.cue, 0xF5A623, 0xF5A623)
+        expect(T.cueRing, 0x8A5200, 0.8, 0x000000, 0)
+        expect(T.cueText, 0x8A5200, 0xF5B74F)
+        expect(T.positive, 0x2C7A2F, 0x79CF5F)
+        expect(T.danger, 0xC4312C, 0xF0666A)
+        expect(T.idle, 0x9CA1A6, 0x5F6873)
+        expect(T.busy, 0x6D7A86, 0x8A97A3)
+        expect(T.fill, 0x121820, 0.065, 0xEEF1F4, 0.11)
+        expect(T.addBackground, 0x2C7A2F, 0.09, 0x79CF5F, 0.10)
+        expect(T.removeBackground, 0xC4312C, 0.08, 0xF0666A, 0.10)
+        expect(T.addWord, 0x2C7A2F, 0.24, 0x79CF5F, 0.26)
+        expect(T.removeWord, 0xC4312C, 0.22, 0xF0666A, 0.28)
     }
 
-    @Test func colour_tokens_match_the_table() {
-        typealias T = Theme.Tokens
-        expect(T.accent, 0x2563EB, 0x0070F3)
-        expect(T.accentDim, 0x2563EB, 0.08, 0x0070F3, 0.12)
-        expect(T.accentWash, 0x2563EB, 0.04, 0x0070F3, 0.04)
-        expect(T.sidebarSelected, 0x2563EB, 0.14, 0x0070F3, 0.28)
-        expect(T.green, 0x059669, 0x50E3C2)
-        expect(T.greenDim, 0x059669, 0.10, 0x50E3C2, 0.12)
-        expect(T.red, 0xDC2626, 0xFF4444)
-        expect(T.redDim, 0xDC2626, 0.10, 0xFF4444, 0.12)
-        expect(T.orange, 0xD97706, 0xF5A623)
-        expect(T.orangeText, 0xB45309, 0xF5A623)
-        expect(T.orangeDim, 0xD97706, 0.10, 0xF5A623, 0.12)
+    private func luminance(_ hex: UInt32) -> Double {
+        func c(_ v: UInt32) -> Double {
+            let x = Double(v & 0xFF) / 255
+            return x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * c(hex >> 16) + 0.7152 * c(hex >> 8) + 0.0722 * c(hex)
     }
 
-    @Test func text_tokens_match_the_table() {
+    func contrastRatio(_ a: UInt32, _ b: UInt32) -> Double {
+        let (hi, lo) = (max(luminance(a), luminance(b)), min(luminance(a), luminance(b)))
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    @Test func textContrast() {
         typealias T = Theme.Tokens
-        expect(T.text, 0x0F172A, 0xFAFAFA)
-        expect(T.textMuted, 0x475569, 0xAAAAAA)
-        expect(T.textFaint, 0x94A3B8, 0x777777)
-        expect(T.textOnAccent, 0xFFFFFF, 0xFFFFFF)
+        let texts: [(String, ThemeToken, Bool)] = [
+            ("text", T.text, false), ("textSecondary", T.textSecondary, false),
+            ("textTertiary", T.textTertiary, false), ("accentText", T.accentText, false),
+            ("cueText", T.cueText, false), ("danger", T.danger, false), ("positive", T.positive, false),
+        ]
+        for dark in [false, true] {
+            for (name, token, lightOnly) in texts where !(lightOnly && dark) {
+                for bg in [T.surface, T.page] {
+                    let r = contrastRatio(token.shade(dark: dark).hex, bg.shade(dark: dark).hex)
+                    #expect(r >= 4.5, "\(name) dark \(dark) ratio \(r)")
+                }
+            }
+        }
+    }
+
+    @Test func fontWeightsAreRegularOrMedium() {
+        #expect(!Theme.Font.scale.isEmpty)
+        for entry in Theme.Font.scale {
+            #expect([11, 12, 13, 15, 22].contains(entry.size), "size \(entry.size)")
+            #expect(entry.weight == .regular || entry.weight == .medium)
+        }
     }
 
     @Test func metrics_match_the_table() {
@@ -52,7 +85,9 @@ struct ThemeTests {
         #expect(Theme.Metric.pillHeight == 24 && Theme.Metric.pillRadius == Theme.Metric.pillHeight / 2)
         #expect(Theme.Metric.pillHorizontal == 10 && Theme.Metric.pillSymbolSpacing == 4)
         #expect(Theme.Metric.input == 6 && Theme.Metric.card == 8)
-        #expect(Theme.Metric.borderWidth == 2 && Theme.Metric.hairline == 1)
+        #expect(Theme.Metric.borderWidth == 1 && Theme.Metric.hairline == 1)
+        #expect(Theme.Metric.rowHeight == 32 && Theme.Metric.headerHeight == 28 && Theme.Metric.rowRadius == 6)
+        #expect(Theme.Metric.groupRadius == 12 && Theme.Metric.factsWidth == 280 && Theme.Metric.pageTitleTracking == 0)
         #expect(Theme.Metric.pagePadding == 32 && Theme.Metric.headerBottom == 24)
     }
 
