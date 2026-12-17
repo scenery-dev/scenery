@@ -98,49 +98,86 @@ struct ScnButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Native buttons
+// MARK: - Portal buttons
 
-/// The portal's four button kinds, drawn by the system's own controls.
+/// The portal's four button kinds.
 enum ScnButtonKind: Equatable { case primary, secondary, destructive, link }
 
-private struct ScnNativeButton: ViewModifier {
+/// Draws primary, secondary, destructive and link buttons itself, so they look the same on macOS 12-26 and in
+/// off-screen renders. Native metrics: 28 pt regular, 22 pt small, 12 / 8 pt padding, 13 / 11 pt text,
+/// a capsule on macOS 26 and later and a 6 pt rounded rectangle before. Keeps keyboard focusability and a focus ring.
+struct ScnNativeButtonStyle: ButtonStyle {
     let kind: ScnButtonKind
     let size: ControlSize
-    let isDefault: Bool
     let leavesApp: Bool
 
-    @ViewBuilder func body(content: Content) -> some View {
-        switch kind {
-        case .primary:
-            if isDefault {
-                content.buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(size)
-                    .keyboardShortcut(.defaultAction)
-            } else {
-                content.buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(size)
-            }
-        case .secondary:
-            content.buttonStyle(.bordered).controlSize(size)
-        case .destructive:
-            // Never prominent, never the default button.
-            content.foregroundColor(Theme.danger).buttonStyle(.bordered).controlSize(size)
-        case .link:
+    func makeBody(configuration: Configuration) -> some View {
+        Content(configuration: configuration, kind: kind, size: size, leavesApp: leavesApp)
+    }
+
+    struct Content: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: ScnButtonKind
+        let size: ControlSize
+        let leavesApp: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.isFocused) private var isFocused
+
+        private var small: Bool { size == .small }
+        private var fontSize: CGFloat { small ? 11 : 13 }
+
+        var body: some View {
+            if kind == .link { link } else if #available(macOS 26, *) { boxed(Capsule()) } else { boxed(RoundedRectangle(cornerRadius: 6, style: .continuous)) }
+        }
+
+        private var link: some View {
             HStack(spacing: 4) {
-                content
+                configuration.label
                 if leavesApp {
-                    Image(systemName: "arrow.up.right").font(.system(size: 11)).accessibilityHidden(true)
+                    Image(systemName: "arrow.up.right").font(.system(size: fontSize)).accessibilityHidden(true)
                 }
             }
-            .buttonStyle(.plain).foregroundColor(Theme.accentText).controlSize(size)
+            .font(.system(size: fontSize))
+            .foregroundColor(Theme.accentText)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
+            .contentShape(Rectangle())
         }
+
+        private func boxed<S: InsettableShape>(_ shape: S) -> some View {
+            configuration.label
+                .font(.system(size: fontSize, weight: kind == .primary ? .medium : .regular))
+                .foregroundColor(foreground)
+                .padding(.horizontal, small ? 8 : 12)
+                .frame(minHeight: small ? 22 : 28)
+                .background(shape.fill(fill))
+                .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.08 : 0)))
+                .overlay(shape.inset(by: -2).stroke(Theme.accent, lineWidth: 2).opacity(isFocused ? 1 : 0))
+                .contentShape(shape)
+                .opacity(isEnabled ? 1 : 0.5)
+        }
+
+        private var foreground: Color {
+            switch kind {
+            case .primary: return Theme.onAccent
+            case .destructive: return Theme.danger
+            default: return Theme.text
+            }
+        }
+
+        private var fill: Color { kind == .primary ? Theme.accent : Theme.raised }
     }
 }
 
 extension View {
     /// Row buttons use `.small`; header and sheet buttons `.regular`. `isDefault` (primary only) makes Return press it.
     /// `leavesApp` adds the trailing arrow to a link.
-    func scnButton(_ kind: ScnButtonKind, size: ControlSize = .regular, isDefault: Bool = false,
-                   leavesApp: Bool = false) -> some View {
-        modifier(ScnNativeButton(kind: kind, size: size, isDefault: isDefault && kind == .primary,
-                                 leavesApp: leavesApp))
+    @ViewBuilder func scnButton(_ kind: ScnButtonKind, size: ControlSize = .regular, isDefault: Bool = false,
+                                leavesApp: Bool = false) -> some View {
+        let style = ScnNativeButtonStyle(kind: kind, size: size, leavesApp: leavesApp)
+        if isDefault && kind == .primary {
+            buttonStyle(style).keyboardShortcut(.defaultAction)
+        } else {
+            buttonStyle(style)
+        }
     }
 }

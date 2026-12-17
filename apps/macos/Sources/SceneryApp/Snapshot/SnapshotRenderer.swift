@@ -1803,7 +1803,6 @@ private struct ChipGallery: View {
         .background(Theme.background)
     }
 }
-#endif
 
 /// Task 2's shared controls in one column.
 private struct ComponentsGallery: View {
@@ -1811,7 +1810,7 @@ private struct ComponentsGallery: View {
         Text(text).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
     }
 
-    private func Button(verbatim title: String) -> some View { SwiftUI.Button(title) {} }
+    private func action(_ title: String) -> some View { Button(title) {} }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1826,22 +1825,22 @@ private struct ComponentsGallery: View {
             }
             label("Buttons, regular")
             HStack(spacing: 10) {
-                Button(verbatim: "Cancel").scnButton(.secondary)
-                Button(verbatim: "Add back").scnButton(.primary)
-                Button(verbatim: "Remove...").scnButton(.destructive)
-                Button(verbatim: "Open in portal").scnButton(.link, leavesApp: true)
+                action("Cancel").scnButton(.secondary)
+                action("Add back").scnButton(.primary)
+                action("Remove...").scnButton(.destructive)
+                action("Open in portal").scnButton(.link, leavesApp: true)
             }
             label("Buttons, small")
             HStack(spacing: 10) {
-                Button(verbatim: "Undo").scnButton(.secondary, size: .small)
-                Button(verbatim: "Install").scnButton(.primary, size: .small)
-                Button(verbatim: "Remove...").scnButton(.destructive, size: .small)
-                Button(verbatim: "Open").scnButton(.link, size: .small)
+                action("Undo").scnButton(.secondary, size: .small)
+                action("Install").scnButton(.primary, size: .small)
+                action("Remove...").scnButton(.destructive, size: .small)
+                action("Open").scnButton(.link, size: .small)
                 QuietMoreButton(label: "notes") { [] }
             }
             label("Form group")
             FormGroup {
-                FormRow(label: "Start at login", sub: "Opens Scenery when you sign in", isFirst: true) {
+                FormRow(label: "Start at login", sub: "Opens Scenery when you sign in") {
                     Toggle("", isOn: .constant(true)).labelsHidden()
                 }
                 FormRow(label: "Show in menu bar") {
@@ -1855,3 +1854,4 @@ private struct ComponentsGallery: View {
         .background(Theme.page)
     }
 }
+#endif

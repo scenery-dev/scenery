@@ -8,6 +8,8 @@ struct QuietMoreButton: View {
     let menu: () -> [PopUpMenuButton.Item]
     @StateObject private var presenter = MenuPresenter()
 
+    private var moreLabel: String { String(format: Copy.text(.moreActionsFor), label) }
+
     var body: some View {
         Button {
             presenter.show(menu())
@@ -20,8 +22,8 @@ struct QuietMoreButton: View {
         }
         .buttonStyle(.borderless)
         .background(QuietMenuAnchor(presenter: presenter))
-        .help(label)
-        .accessibilityLabel(String(format: Copy.text(.moreActionsFor), label))
+        .help(moreLabel)
+        .accessibilityLabel(moreLabel)
     }
 }
 
