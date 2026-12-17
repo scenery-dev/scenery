@@ -67,6 +67,8 @@
 //! delete.
 
 mod archive;
+mod claude_plugin_remove;
+pub use claude_plugin_remove::{REMOVED_PLUGIN_KIND, REMOVED_PLUGIN_PREFIX};
 mod compare;
 mod device_remove;
 pub use device_remove::{governed_mcp_slug, remove_governed_mcp};
@@ -453,6 +455,22 @@ pub fn set_plugin_enabled_under_runner(
 /// needed. Shares its checks with `set_plugin_enabled`.
 pub fn plugin_preflight(home: &Path, id: &str, enabled: bool) -> Option<LocalResult> {
     plugins::preflight(home, id, enabled)
+}
+
+/// Remove a plugin the user installed with Claude Code itself
+/// (`plugin:claude-code:<name>@<marketplace>`, user scope only), free mode
+/// only: its cache folder, `installed_plugins.json` entry and
+/// `enabledPlugins` value are kept in the Archive first, then taken out of
+/// Claude Code. `restore-one` adds it back. See `claude_plugin_remove.rs`.
+pub fn remove_claude_plugin(state: &AppState, home: &Path, id: &str) -> LocalResult {
+    claude_plugin_remove::remove(state, home, id)
+}
+
+/// What [`remove_claude_plugin`] would answer without a change, from the
+/// files alone (no state is opened, nothing is written). `None` means a
+/// removal will be attempted and state is needed.
+pub fn claude_plugin_remove_preflight(home: &Path, id: &str) -> Option<LocalResult> {
+    claude_plugin_remove::preflight(home, id)
 }
 
 // ── Injection points (tests only replace these)─────────────────────────────────

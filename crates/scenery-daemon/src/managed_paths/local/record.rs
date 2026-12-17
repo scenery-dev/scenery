@@ -256,6 +256,9 @@ pub(super) fn validate_info(
 
 /// See [`super::backups_named_by`]. Pure.
 pub(super) fn backups_named_by(row: &LocalItem) -> Option<Vec<String>> {
+    if row.kind == super::REMOVED_PLUGIN_KIND {
+        return super::claude_plugin_remove::backups_named(row);
+    }
     if row.kind != "skill" && row.kind != super::REMOVED_STASH_KIND {
         return Some(Vec::new());
     }

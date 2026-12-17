@@ -48,7 +48,6 @@ use std::{
 };
 
 const ATTEMPTS: usize = 3;
-const OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
 const ABSENT: &str = "absent";
 
 /// Runs after each read of the settings file and before the pre-write re-read
@@ -84,7 +83,7 @@ fn checks(home: &Path, id: &str, enabled: bool) -> Result<(String, String, PathB
     if name.is_empty() || marketplace.is_empty() {
         return Err(done(LocalOutcome::NotFound, shape));
     }
-    if marketplace == OFFICIAL_MARKETPLACE {
+    if crate::managed_paths::inventory_plugins::is_official_claude_marketplace(marketplace) {
         return Err(done(
             LocalOutcome::Protected,
             "This plugin comes from Anthropic's official marketplace and is left alone.",

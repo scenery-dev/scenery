@@ -914,3 +914,113 @@ fn a_teams_leftover_and_a_stray_are_a_choice_and_restore_keeps_both() {
         stray_md
     );
 }
+
+/// A home with a plugin Claude Code installed itself (`helper@acme`): a tree
+/// with an executable and an inner link, its `installed_plugins.json` entry
+/// and its `enabledPlugins` value, beside another plugin and a marketplace.
+fn claude_plugin_home() -> (tempfile::TempDir, PathBuf) {
+    let (tmp, home) = bare_home();
+    let claude = home.join(".claude");
+    let cache = claude.join("plugins/cache/acme/helper/1.0.0");
+    write(
+        &cache.join(".claude-plugin/plugin.json"),
+        r#"{"name":"helper"}"#,
+    );
+    write(&cache.join("bin/tool"), "#!/bin/sh\necho tool\n");
+    fs::set_permissions(cache.join("bin/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("bin/tool", cache.join("tool-link")).unwrap();
+    write(
+        &claude.join("plugins/known_marketplaces.json"),
+        "{\"acme\": {\"source\": \"x\"}}\n",
+    );
+    write(
+        &claude.join("plugins/marketplaces/acme/marketplace.json"),
+        "{}",
+    );
+    let installed = serde_json::json!({
+        "version": 2,
+        "plugins": {
+            "other@acme": [{"scope": "user", "installPath": "/x", "version": "1"}],
+            "helper@acme": [{"scope": "user", "installPath": cache.to_string_lossy(), "version": "1.0.0"}]
+        }
+    });
+    write(
+        &claude.join("plugins/installed_plugins.json"),
+        &(serde_json::to_string_pretty(&installed).unwrap() + "\n"),
+    );
+    write(
+        &claude.join("settings.json"),
+        "{\n  \"model\": \"opus\",\n  \"enabledPlugins\": {\n    \"helper@acme\": true,\n    \"other@acme\": false\n  }\n}\n",
+    );
+    (tmp, home)
+}
+
+fn read_json(p: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// `~/.claude` without the two JSON files Scenery edits (compared by value).
+fn claude_tree(home: &Path) -> Snapshot {
+    let mut s = snapshot(&home.join(".claude"));
+    s.remove(Path::new("plugins/installed_plugins.json"));
+    s.remove(Path::new("settings.json"));
+    s
+}
+
+/// Remove of a Claude Code plugin -> Archive -> restore-one puts it back;
+/// remove again -> whole-Mac restore puts it back and leaves no data.
+#[test]
+fn claude_code_plugin_remove_archive_restore_one_then_restore() {
+    let (_tmp, home) = claude_plugin_home();
+    let installed = home.join(".claude/plugins/installed_plugins.json");
+    let settings = home.join(".claude/settings.json");
+    let (tree, inst, set) = (
+        claude_tree(&home),
+        read_json(&installed),
+        read_json(&settings),
+    );
+    let id = "plugin:claude-code:helper@acme";
+
+    let out = scenery(&home, &["local", "remove", id, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(json(&out)["results"][0]["result"], "removed");
+    assert!(!home
+        .join(".claude/plugins/cache/acme/helper/1.0.0")
+        .exists());
+    assert!(read_json(&installed)["plugins"]
+        .get("helper@acme")
+        .is_none());
+    assert!(read_json(&settings)["enabledPlugins"]
+        .get("helper@acme")
+        .is_none());
+
+    let out = scenery(&home, &["local", "archive", "--json"]);
+    let v = json(&out);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(
+        (items[0]["kind"].as_str(), items[0]["name"].as_str()),
+        (Some("plugin"), Some("helper"))
+    );
+    let archived = items[0]["id"].as_str().unwrap().to_string();
+
+    let out = scenery(&home, &["local", "restore-one", &archived, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(json(&out)["results"][0]["result"], "restored");
+    assert_eq!(claude_tree(&home), tree);
+    assert_eq!(read_json(&installed), inst);
+    assert_eq!(read_json(&settings), set);
+    assert_eq!(
+        json(&scenery(&home, &["local", "archive", "--json"]))["items"],
+        serde_json::json!([])
+    );
+
+    let out = scenery(&home, &["local", "remove", id, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    let out = scenery(&home, &["local", "restore", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", json(&out));
+    assert_eq!(claude_tree(&home), tree);
+    assert_eq!(read_json(&installed), inst);
+    assert_eq!(read_json(&settings), set);
+    assert!(!data_dir(&home).exists(), "every backup was used");
+}

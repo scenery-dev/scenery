@@ -308,7 +308,7 @@ pub(super) fn drop_backup(journal: &RestoreJournal, backup: &Path) -> Result<()>
 }
 
 /// The tree half of [`drop_backup`] (no journal change).
-fn drop_backup_tree(journal: &RestoreJournal, backup: &Path) -> Result<()> {
+pub(super) fn drop_backup_tree(journal: &RestoreJournal, backup: &Path) -> Result<()> {
     let root = journal.backups_root();
     let root = root.as_std_path();
     if !inside(root, backup) {

@@ -1,5 +1,6 @@
 //! `scenery local`: free local mode. Manage a skill, turn skills and plugins
-//! off and on, remove a skill, and put everything back. No daemon, no agent,
+//! off and on, remove a skill or a Claude Code plugin, and put everything
+//! back. No daemon, no agent,
 //! no network, no keychain. The work is done by
 //! `scenery_daemon::managed_paths::local`; this file only reads the
 //! arguments, decides which function an id goes to, and reports.
@@ -15,11 +16,12 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use scenery_core::state::AppState;
 use scenery_daemon::managed_paths::local::{
-    archive_items, disable_own_skill, disable_skill, enable_skill, enable_skill_under_runner,
-    governed_plugin_slug, manage_skill, market_plugin_row_ids, plugin_preflight,
-    remove_governed_mcp, remove_governed_plugin, remove_skill, remove_skill_under_runner,
-    restore_one, set_market_plugin_enabled, set_plugin_enabled, set_plugin_enabled_under_runner,
-    uninstall_market_plugin, LocalOutcome, LocalResult, SkillSource,
+    archive_items, claude_plugin_remove_preflight, disable_own_skill, disable_skill, enable_skill,
+    enable_skill_under_runner, governed_plugin_slug, manage_skill, market_plugin_row_ids,
+    plugin_preflight, remove_claude_plugin, remove_governed_mcp, remove_governed_plugin,
+    remove_skill, remove_skill_under_runner, restore_one, set_market_plugin_enabled,
+    set_plugin_enabled, set_plugin_enabled_under_runner, uninstall_market_plugin, LocalOutcome,
+    LocalResult, SkillSource, REMOVED_PLUGIN_PREFIX,
 };
 use scenery_daemon::market::MarketOutcome;
 use serde::{Deserialize, Serialize};
@@ -46,13 +48,14 @@ pub enum LocalCommand {
     Disable(IdsArgs),
     /// Turn skills or plugins back on.
     Enable(IdsArgs),
-    /// Remove managed or turned-off skills (a backup is kept).
+    /// Remove managed or turned-off skills, or Claude Code plugins (a backup
+    /// is kept in the Archive).
     Remove(IdsArgs),
     /// Put everything free mode changed back where it was.
     Restore(JsonArgs),
-    /// List the skills removed from this Mac that can be added back.
+    /// List the skills and plugins removed from this Mac that can be added back.
     Archive(JsonArgs),
-    /// Add removed skills back from the Archive (never over anything).
+    /// Add removed skills and plugins back from the Archive (never over anything).
     RestoreOne(IdsArgs),
     /// Show how the differing copies of one skill differ (read-only).
     Compare(CompareArgs),
@@ -650,11 +653,25 @@ fn remove(ids: &[String], env: &LocalEnv) -> Done {
                 let row = market_plugin_row(id, env).unwrap_or_default();
                 remove_market_plugin(id, &row, env, &mut state, &mut refused_any)
             }
-            IdKind::Plugin => LocalResult::new(
-                id,
-                LocalOutcome::Unsupported,
-                "Plugins can be turned off, not removed, in free mode; nothing was changed.",
-            ),
+            // A plugin the user installed with Claude Code itself: kept in the
+            // Archive, then taken out of Claude Code. With no `state.db`, a
+            // refusal is answered from the files alone, so nothing is created.
+            IdKind::Plugin => {
+                let early = if db_exists(env) {
+                    None
+                } else {
+                    claude_plugin_remove_preflight(&env.home, id)
+                };
+                let mut r = match early {
+                    Some(r) => r,
+                    None => match state.get() {
+                        Ok(s) => remove_claude_plugin(s, &env.home, id),
+                        Err(e) => state_failed(id, &e),
+                    },
+                };
+                r.message = mask_text(env, &r.message);
+                r
+            }
             IdKind::Skill if !id.starts_with("skill:shared:") => not_managed(id),
             // A full runner with no `state.db` manages no skill of the user's.
             IdKind::Skill if env.presence == RunnerPresence::FullRunner && !db_exists(env) => {
@@ -752,14 +769,16 @@ fn archive(env: &LocalEnv, json: bool, out: &mut dyn std::io::Write) -> Result<i
     Ok(0)
 }
 
-/// `restore-one`: add archived skills back, one result per id.
+/// `restore-one`: add archived skills and plugins back, one result per id.
 fn restore_ids(ids: &[String], env: &LocalEnv) -> Done {
     let mut state = LazyState::new(&env.root);
     let mut refused_any = false;
     let mut results = Vec::new();
     let under_runner = env.presence == RunnerPresence::FullRunner;
     for id in ids {
-        let archived = id.starts_with("skill:shared:") || id.starts_with("removed:");
+        let archived = id.starts_with("skill:shared:")
+            || id.starts_with("removed:")
+            || id.starts_with(REMOVED_PLUGIN_PREFIX);
         let r = if !archived || !db_exists(env) {
             LocalResult::new(
                 id,

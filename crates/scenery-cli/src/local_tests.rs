@@ -97,9 +97,15 @@ fn mcp_ids_are_paid_only() {
 fn plugin_and_unknown_ids_in_manage_and_remove() {
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::FreeMode, tmp.path());
+    // A Claude Code plugin Claude Code does not list: nothing to remove, and
+    // no state is created to say so.
     let d = remove(&["plugin:claude-code:x@y".into(), "weird".into()], &env);
-    assert_eq!(d.results[0].result, LocalOutcome::Unsupported);
+    assert_eq!(d.results[0].result, LocalOutcome::NotFound);
     assert_eq!(d.results[1].result, LocalOutcome::NotFound);
+    assert!(!env.root.as_std_path().exists(), "state was created");
+    // Another client's plugin is not removed here.
+    let d = remove(&["plugin:codex:x@y".into()], &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Unsupported);
     let p = item("plugin:claude-code:x@y", "plugin", "x", "unmanaged");
     let mut prot = item("skill:shared:q", "skill", "q", "unmanaged");
     prot.protected = true;
@@ -881,6 +887,85 @@ fn local_remove_market_plugin_uninstalls() {
     // A second time there is nothing to remove.
     let d = remove(std::slice::from_ref(&id), &env);
     assert_eq!(d.results[0].result, LocalOutcome::NotFound);
+}
+
+#[test]
+fn local_remove_claude_code_plugin_archives_it_and_restore_one_adds_it_back() {
+    let (_tmp, env) = plugin_fixture(r#"{"enabledPlugins":{"helper@acme":true}}"#);
+    let claude = env.home.join(".claude");
+    let cache = claude.join("plugins/cache/acme/helper/1.0.0");
+    let id = "plugin:claude-code:helper@acme".to_string();
+    // Refusals answered from the files alone create no state.
+    for (refused, want) in [
+        (
+            "plugin:claude-code:x@claude-plugins-official",
+            LocalOutcome::Protected,
+        ),
+        ("plugin:claude-code:nope@acme", LocalOutcome::NotFound),
+    ] {
+        let d = remove(&[refused.to_string()], &env);
+        assert_eq!(d.results[0].result, want, "{refused}");
+    }
+    assert!(!env.root.as_std_path().exists(), "state was created");
+    let d = remove(std::slice::from_ref(&id), &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Removed,
+        "{}",
+        d.results[0].message
+    );
+    assert_eq!(exit_code(&d.results, d.refused), 0);
+    assert!(!d.kick);
+    assert!(!cache.exists());
+    let installed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(claude.join("plugins/installed_plugins.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(installed["plugins"].get("helper@acme").is_none());
+    // The Archive lists it; restore-one takes its id.
+    let conn =
+        scenery_core::state::open_read_only_no_new_files(&env.root.as_std_path().join("state.db"))
+            .unwrap();
+    let items = archive_items(&conn, env.root.as_std_path(), &env.home).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].kind.as_str(), items[0].name.as_str()),
+        ("plugin", "helper")
+    );
+    let d = restore_ids(std::slice::from_ref(&items[0].id), &env);
+    assert_eq!(
+        d.results[0].result,
+        LocalOutcome::Restored,
+        "{}",
+        d.results[0].message
+    );
+    assert!(cache.join(".claude-plugin/plugin.json").exists());
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["enabledPlugins"]["helper@acme"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn a_full_runner_still_refuses_a_plugin_scenery_did_not_install() {
+    let (_tmp, mut env) = plugin_fixture(r#"{"enabledPlugins":{"helper@acme":true}}"#);
+    env.presence = RunnerPresence::FullRunner;
+    let installed = std::fs::read(env.home.join(".claude/plugins/installed_plugins.json")).unwrap();
+    let d = remove(&["plugin:claude-code:helper@acme".to_string()], &env);
+    assert_eq!(d.results[0].result, LocalOutcome::Refused);
+    assert_eq!(d.results[0].message, PLUGIN_NOT_GOVERNED);
+    assert!(d.refused);
+    assert_eq!(
+        std::fs::read(env.home.join(".claude/plugins/installed_plugins.json")).unwrap(),
+        installed
+    );
+    assert!(env
+        .home
+        .join(".claude/plugins/cache/acme/helper/1.0.0")
+        .exists());
 }
 
 #[test]

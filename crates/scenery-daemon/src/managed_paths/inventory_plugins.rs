@@ -14,6 +14,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
+
+/// Anthropic's own Claude Code marketplace (all of it, `external_plugins`
+/// included: those are keyed by the same marketplace name). Never reported
+/// as removable and never touched. Pure.
+pub fn is_official_claude_marketplace(marketplace: &str) -> bool {
+    marketplace == CLAUDE_OFFICIAL_MARKETPLACE
+}
 const CODEX_PROTECTED_PREFIX: &str = "openai-";
 
 /// Every plugin on this machine for the four supported clients.
@@ -135,7 +142,9 @@ pub struct InstalledClaudePlugin {
 impl InstalledClaudePlugin {
     /// Anthropic's own marketplace: never reported, never touched.
     pub fn is_official(&self) -> bool {
-        self.marketplace.as_deref() == Some(CLAUDE_OFFICIAL_MARKETPLACE)
+        self.marketplace
+            .as_deref()
+            .is_some_and(is_official_claude_marketplace)
     }
 }
 

@@ -606,7 +606,7 @@ fn exists_no_link(path: &Path) -> Result<bool, EditError> {
     }
 }
 
-fn read_text(path: &Path) -> Result<Option<(Vec<u8>, String)>, EditError> {
+pub(super) fn read_text(path: &Path) -> Result<Option<(Vec<u8>, String)>, EditError> {
     if !exists_no_link(path)? {
         return Ok(None);
     }

@@ -57,6 +57,12 @@
 //!
 //! # Plugins
 //!
+//! Every Claude Code plugin removed in free mode (kind
+//! [`super::REMOVED_PLUGIN_KIND`], in the Archive or cut short while being
+//! removed) goes back into Claude Code from its backup, with the
+//! `enabledPlugins` value it had before Scenery; one whose key or cache path
+//! is in use again fails and stays in the backups, named in the report.
+//!
 //! Every `off` plugin row is turned on with [`super::set_plugin_enabled`]
 //! (after the lock is released: it takes the lock itself).
 //!
@@ -290,6 +296,9 @@ pub(super) fn restore_all_with(
         let (marketplaces, rest): (Vec<_>, Vec<_>) = rest
             .into_iter()
             .partition(|r| r.kind == "market_marketplace");
+        let (removed_plugins, rest): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|r| r.kind == super::REMOVED_PLUGIN_KIND);
         // The ledger and the shared-folders record are deleted with the last
         // plugin that needed them, never listed on their own.
         let (_ledgers, unknown): (Vec<_>, Vec<_>) = rest
@@ -369,6 +378,16 @@ pub(super) fn restore_all_with(
             }
         }
         remove_created_dirs(&created);
+        // Claude Code plugins removed in free mode go back into Claude Code,
+        // with the setting they had before Scenery (before the turned-off
+        // plugins below are turned on again).
+        for row in &removed_plugins {
+            report
+                .results
+                .push(super::claude_plugin_remove::restore_for_whole_mac(
+                    home, root, &conn, row,
+                ));
+        }
         report.results.extend(market_state.marketplaces(
             &locked,
             &marketplaces,

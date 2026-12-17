@@ -74,10 +74,11 @@ use time::format_description::well_known::Rfc3339;
 /// One tool in the Archive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ArchiveItem {
-    /// The `local_items` row id: `skill:shared:<slug>` or
-    /// `removed:<slug>:<token>`. What `restore-one` takes.
+    /// The `local_items` row id: `skill:shared:<slug>`,
+    /// `removed:<slug>:<token>` or `removed-plugin:<name>@<marketplace>:<token>`.
+    /// What `restore-one` takes.
     pub id: String,
-    /// Always `skill` for now.
+    /// `skill`, or `plugin` for a Claude Code plugin removed in free mode.
     pub kind: String,
     pub name: String,
     /// When it was removed (RFC 3339), or `None` when the record does not say.
@@ -92,22 +93,36 @@ pub struct ArchiveItem {
 pub fn archive_items(conn: &Connection, root: &Path, home: &Path) -> Result<Vec<ArchiveItem>> {
     let mut items = Vec::new();
     for row in local_state::list(conn)? {
+        if let Some((name, backup)) = super::claude_plugin_remove::archived(&row, root) {
+            items.push(ArchiveItem {
+                id: row.id.clone(),
+                kind: "plugin".into(),
+                removed_at: removed_at(&row),
+                name,
+                backup: tilde(home, &backup),
+            });
+            continue;
+        }
         let Some(backup) = archived_backup(&row, root) else {
             continue;
         };
-        let removed_at = time::OffsetDateTime::parse(&row.changed_at, &Rfc3339)
-            .ok()
-            .map(|_| row.changed_at.clone());
         items.push(ArchiveItem {
             id: row.id.clone(),
             kind: "skill".into(),
             name: row.slug.clone(),
-            removed_at,
+            removed_at: removed_at(&row),
             backup: tilde(home, &backup),
         });
     }
     items.sort_by(|a, b| b.removed_at.cmp(&a.removed_at).then(a.id.cmp(&b.id)));
     Ok(items)
+}
+
+/// When the row was removed (RFC 3339), when the record says.
+fn removed_at(row: &LocalItem) -> Option<String> {
+    time::OffsetDateTime::parse(&row.changed_at, &Rfc3339)
+        .ok()
+        .map(|_| row.changed_at.clone())
 }
 
 /// The backup an archived row is added back from, or `None` when the row is
@@ -199,6 +214,9 @@ fn name_taken(conn: &Connection, home: &Path, row: &LocalItem, backup: &Path) ->
 /// runner manages this Mac, so its own conversions are left alone and the
 /// tree is only put back at its path.
 pub fn restore_one(state: &AppState, home: &Path, id: &str, under_runner: bool) -> LocalResult {
+    if id.starts_with(super::REMOVED_PLUGIN_PREFIX) {
+        return super::claude_plugin_remove::restore_one(state, home, id, under_runner);
+    }
     let placed = match put_back(state, home, id, under_runner) {
         Ok(p) => p,
         Err(r) => return r,
