@@ -385,7 +385,11 @@ pub(super) fn restore_all_with(
             report
                 .results
                 .push(super::claude_plugin_remove::restore_for_whole_mac(
-                    home, root, &conn, row,
+                    home,
+                    root,
+                    &conn,
+                    row,
+                    &mut report.set_aside,
                 ));
         }
         report.results.extend(market_state.marketplaces(

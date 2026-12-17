@@ -112,6 +112,7 @@ pub(super) fn fold(conn: &Connection, home: &Path, root: &Path, items: &mut Vec<
             source: None,
             clients: Vec::new(),
             parts: None,
+            removable: None,
             sync: Some(SyncView {
                 state: if blocked { "blocked" } else { "synced" },
                 reason: blocked.then(|| "revoked".to_string()),

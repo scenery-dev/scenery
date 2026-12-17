@@ -66,7 +66,7 @@ use super::super::inventory_plugins::is_official_claude_marketplace;
 use super::super::marker::ORIGIN_LOCAL_MANAGED;
 use super::super::plugin_marketplace::MARKETPLACE_NAME;
 use super::compare::{is_subset, tree_equal};
-use super::fsops::{drop_backup, drop_backup_tree, sync_dir_modes};
+use super::fsops::{claim_restored, drop_backup, drop_backup_tree, sync_dir_modes};
 use super::json_edit::{edit_file, edit_text, read_text, EditError, MemberEdit};
 use super::lock::try_lock_commands;
 use super::ops::{is_real_dir, recover_ops, OpHooks};
@@ -350,6 +350,28 @@ fn plan(home: &Path, id: &str) -> Result<Plan, LocalResult> {
             ));
         }
     }
+    // Another key whose files overlap these (the same folder, or one inside
+    // the other): deleting them would break that plugin.
+    let all = member(&text, &["plugins"], INSTALLED_LABEL).map_err(fail)?;
+    let others = all
+        .as_ref()
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| **k != t.key)
+        .flat_map(|(_, v)| v.as_array().cloned().unwrap_or_default())
+        .filter_map(|e| {
+            e.get("installPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+        });
+    for o in others {
+        if caches.iter().any(|p| o.starts_with(p) || p.starts_with(&o)) {
+            return Err(leave(
+                "Another Claude Code plugin uses the same files, so Scenery leaves them alone. Remove it in Claude Code; nothing was changed.",
+            ));
+        }
+    }
     let settings = settings_file(home);
     let enabled = match text_of(&settings, SETTINGS_LABEL).map_err(fail)? {
         None => None,
@@ -388,7 +410,7 @@ fn open_locked(
     home: &Path,
     id: &str,
     under_runner: bool,
-) -> Result<(fs::File, Connection), LocalResult> {
+) -> Result<(fs::File, Connection, Vec<Unsettled>), LocalResult> {
     let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, mask(home, &m));
     let lock = match try_lock_commands(state) {
         Ok(Some(f)) => f,
@@ -407,21 +429,30 @@ fn open_locked(
     })?;
     let _ = recover_pending_locked(state.root_dir.as_std_path(), home, &conn);
     let _ = recover_ops(state, home, &conn, &OpHooks::real());
-    settle_removing(state, home, &conn);
-    Ok((lock, conn))
+    let unsettled = settle_removing(state, home, &conn);
+    Ok((lock, conn, unsettled))
 }
 
 /// Remove a Claude Code plugin (see the module docs). Free mode only.
 pub fn remove(state: &AppState, home: &Path, id: &str) -> LocalResult {
-    let (_lock, conn) = match open_locked(state, home, id, false) {
+    let (_lock, conn, unsettled) = match open_locked(state, home, id, false) {
         Ok(x) => x,
         Err(r) => return r,
     };
+    let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, mask(home, &m));
+    if let Some(u) = unsettled
+        .iter()
+        .find(|u| id.strip_prefix("plugin:claude-code:") == Some(u.key.as_str()))
+    {
+        return fail(format!(
+            "An earlier removal of this plugin could not be finished: {} Nothing new was changed.",
+            u.why
+        ));
+    }
     let plan = match plan(home, id) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let fail = |m: String| LocalResult::new(id, LocalOutcome::Failed, mask(home, &m));
     let turned_off = match local_state::get(&conn, id) {
         Ok(Some(r)) if r.kind == "plugin" && r.state == "off" => Some(TurnedOff {
             prev_value: r.prev_value,
@@ -475,23 +506,56 @@ pub fn remove(state: &AppState, home: &Path, id: &str) -> LocalResult {
         drop_all(&journal, &rec.cache);
         return fail("Could not record the plugin in the Archive. Nothing was changed.".into());
     }
-    if let Err(why) = take_out(home, &rec) {
-        // Put back what was taken out; the plugin is as it was.
-        let target = rec.enabled.clone();
-        return match put_back(home, &conn, &rec, target.as_deref(), false) {
-            Ok(()) => {
-                let _ = local_state::delete(&conn, &row.id);
-                drop_all(&journal, &rec.cache);
-                fail(format!("Could not remove it: {why} Nothing was changed."))
+    // Nothing was taken out: the plugin is exactly as it was, so the record
+    // and the fresh backups go.
+    let forget = || {
+        let _ = local_state::delete(&conn, &row.id);
+        drop_all(&journal, &rec.cache);
+    };
+    match take_out(home, &rec) {
+        Ok((TakeOut::Done, _)) => {}
+        Ok((TakeOut::InstalledAgain, false)) => {
+            forget();
+            return LocalResult::new(
+                id,
+                LocalOutcome::Changed,
+                "Claude Code changed this plugin while Scenery was removing it. Nothing was changed; refresh and try again.",
+            );
+        }
+        Ok((TakeOut::InstalledAgain, true)) => {
+            row.state = REMOVED.into();
+            if local_state::upsert(&conn, &row).is_ok() && rec.turned_off.is_some() {
+                let _ = local_state::delete(&conn, id);
             }
-            Err(_) => {
-                row.state = REMOVED.into();
-                let _ = local_state::upsert(&conn, &row);
-                fail(format!(
-                    "Removing it stopped part-way: {why} Its files and settings are kept in the Archive; add it back from there."
-                ))
-            }
-        };
+            return LocalResult::new(
+                id,
+                LocalOutcome::Changed,
+                "Claude Code installed this plugin again while Scenery was removing it. The new copy was left alone; the old one is in the Archive.",
+            );
+        }
+        Err(e) if e.crashed => return fail(e.why),
+        Err(e) if !e.changed => {
+            forget();
+            return fail(format!(
+                "Could not remove it: {} Nothing was changed.",
+                e.why
+            ));
+        }
+        Err(e) => {
+            // Put back what was taken out; the plugin is as it was.
+            return match put_back(home, &conn, &rec, rec.enabled.as_deref(), false) {
+                Ok(()) => {
+                    forget();
+                    fail(format!("Could not remove it: {} Nothing was changed.", e.why))
+                }
+                // The row stays `removing`: the next Scenery command finishes
+                // the removal, and whole-Mac restore puts it back.
+                Err(_) => fail(format!(
+                    "Removing it stopped part-way: {} Scenery keeps a copy of everything and finishes the removal with the next Scenery command.",
+                    e.why
+                )),
+            };
+        }
     }
     row.state = REMOVED.into();
     if let Err(e) = local_state::upsert(&conn, &row) {
@@ -557,19 +621,88 @@ fn drop_all(journal: &RestoreJournal, cache: &[CacheCopy]) {
     }
 }
 
+/// How step 4 ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TakeOut {
+    /// Everything of the recorded plugin is out of Claude Code.
+    Done,
+    /// Claude Code lists the key again with another value (the user
+    /// installed it again): nothing of that install was touched.
+    InstalledAgain,
+}
+
+/// Why step 4 stopped.
+#[derive(Debug)]
+struct Stopped {
+    why: String,
+    /// Something was already taken out.
+    changed: bool,
+    /// Tests only: the process "died" here; nothing is undone.
+    crashed: bool,
+}
+
+/// Points where a test makes step 4 fail or "die".
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Fault {
+    /// Die right after the settings edit.
+    CrashAfterSettings,
+    /// Fail right after the settings edit.
+    FailAfterSettings,
+    /// Fail right before the cache folders.
+    FailBeforeCache,
+    /// Claude Code installs the plugin again right before the cache folders.
+    ReinstallBeforeCache,
+    /// Fail right before the cache folders, with `settings.json` made
+    /// unreadable (so the rollback fails too).
+    FailBeforeCacheBreakingSettings,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn fault(f: Fault) -> bool {
+    FAULT.with(|c| c.get() == Some(f))
+}
+
+/// The value Claude Code lists for `key` now. Read-only.
+fn installed_now(home: &Path, key: &str) -> Result<Option<Value>, String> {
+    match text_of(&installed_file(home), INSTALLED_LABEL)? {
+        Some(t) => member(&t, &["plugins", key], INSTALLED_LABEL),
+        None => Ok(None),
+    }
+}
+
 /// Step 4: the settings member, the installed member, then the cache
 /// folders. Idempotent: a value that is already gone counts as done, and a
-/// value that differs from the record is left alone.
-fn take_out(home: &Path, rec: &Record) -> Result<(), String> {
+/// setting that differs from the record is left alone. Nothing is touched
+/// unless Claude Code lists the key with the recorded value or not at all:
+/// a key installed again is the user's ([`TakeOut::InstalledAgain`]), and
+/// the check is made again right before the cache folders. `Ok` carries
+/// whether anything was taken out by this call.
+fn take_out(home: &Path, rec: &Record) -> Result<(TakeOut, bool), Stopped> {
     let key = rec.key.as_str();
+    let mut changed = false;
+    let stop = |why: String, changed: bool| Stopped {
+        why,
+        changed,
+        crashed: false,
+    };
+    match installed_now(home, key).map_err(|e| stop(e, false))? {
+        Some(v) if v != rec.entries => return Ok((TakeOut::InstalledAgain, false)),
+        _ => {}
+    }
     let settings = settings_file(home);
     let wanted_enabled: Option<Value> = rec
         .enabled
         .as_deref()
         .and_then(|t| serde_json::from_str(t).ok());
-    if let Some(st) = text_of(&settings, SETTINGS_LABEL)? {
+    if let Some(st) = text_of(&settings, SETTINGS_LABEL).map_err(|e| stop(e, changed))? {
         let path = ["enabledPlugins", key];
-        let cur = member(&st, &path, SETTINGS_LABEL)?;
+        let cur = member(&st, &path, SETTINGS_LABEL).map_err(|e| stop(e, changed))?;
         if cur.is_some() && cur == wanted_enabled {
             edit_file(
                 &settings,
@@ -580,48 +713,152 @@ fn take_out(home: &Path, rec: &Record) -> Result<(), String> {
                 false,
                 &|_| {},
             )
-            .map_err(|e| e.message(SETTINGS_LABEL))?;
+            .map_err(|e| stop(e.message(SETTINGS_LABEL), changed))?;
+            changed = true;
+        }
+    }
+    #[cfg(test)]
+    {
+        if fault(Fault::CrashAfterSettings) {
+            return Err(Stopped {
+                why: "simulated crash".into(),
+                changed,
+                crashed: true,
+            });
+        }
+        if fault(Fault::FailAfterSettings) {
+            return Err(stop("simulated failure.".into(), changed));
         }
     }
     let installed = installed_file(home);
-    if let Some(it) = text_of(&installed, INSTALLED_LABEL)? {
+    if let Some(it) = text_of(&installed, INSTALLED_LABEL).map_err(|e| stop(e, changed))? {
         let path = ["plugins", key];
-        if member(&it, &path, INSTALLED_LABEL)?.as_ref() == Some(&rec.entries) {
-            edit_file(
-                &installed,
-                &MemberEdit::Remove {
-                    path: &path,
-                    drop_empty_parents: 0,
-                },
-                false,
-                &|_| {},
+        match member(&it, &path, INSTALLED_LABEL).map_err(|e| stop(e, changed))? {
+            Some(v) if v == rec.entries => {
+                edit_file(
+                    &installed,
+                    &MemberEdit::Remove {
+                        path: &path,
+                        drop_empty_parents: 0,
+                    },
+                    false,
+                    &|_| {},
+                )
+                .map_err(|e| stop(e.message(INSTALLED_LABEL), changed))?;
+                changed = true;
+            }
+            Some(_) => return Ok((TakeOut::InstalledAgain, changed)),
+            None => {}
+        }
+    }
+    #[cfg(test)]
+    {
+        if fault(Fault::FailBeforeCache) {
+            return Err(stop("simulated failure.".into(), changed));
+        }
+        if fault(Fault::FailBeforeCacheBreakingSettings) {
+            let _ = fs::write(&settings, "not json");
+            return Err(stop("simulated failure.".into(), changed));
+        }
+        if fault(Fault::ReinstallBeforeCache) {
+            let mut v: Value = serde_json::from_str(
+                &fs::read_to_string(&installed).unwrap_or_else(|_| "{}".into()),
             )
-            .map_err(|e| e.message(INSTALLED_LABEL))?;
+            .unwrap_or_default();
+            v["plugins"][key] = serde_json::json!([{"scope": "user", "installPath": rec.cache[0].path, "version": "again"}]);
+            let _ = fs::write(&installed, v.to_string());
         }
     }
     for c in &rec.cache {
         let p = Path::new(&c.path);
+        let b = Path::new(&c.backup);
+        sweep_asides(p, b);
         if !exists_no_follow(p) {
             continue;
         }
-        if !cache_path_ok(home, &rec.marketplace, &rec.name, p) {
-            return Err("a recorded plugin folder is outside Claude Code's plugin folder.".into());
+        // Installed again since the entry came out: the folder is the new
+        // install's now.
+        if installed_now(home, key)
+            .map_err(|e| stop(e, changed))?
+            .is_some()
+        {
+            return Ok((TakeOut::InstalledAgain, changed));
         }
-        if !is_real_dir(p) || !is_subset(p, Path::new(&c.backup)) {
-            return Err(format!(
-                "{} changed while it was being removed.",
-                tilde(home, p)
+        if !cache_path_ok(home, &rec.marketplace, &rec.name, p) {
+            return Err(stop(
+                "a recorded plugin folder is outside Claude Code's plugin folder.".into(),
+                changed,
             ));
         }
-        remove_tree(p).map_err(|e| format!("Could not delete {}: {e}.", tilde(home, p)))?;
+        remove_if_backed_up(home, p, b).map_err(|e| stop(e, changed))?;
+        changed = true;
     }
-    Ok(())
+    Ok((TakeOut::Done, changed))
 }
 
-/// Finish every removal a crash left `removing`. Caller holds the lock.
-fn settle_removing(state: &AppState, home: &Path, conn: &Connection) {
-    let Ok(rows) = local_state::list(conn) else {
+/// Delete the folder at `p` only if it holds nothing but `backup`'s
+/// content. It is first renamed beside itself (so nothing can write into it
+/// between the check and the delete), checked there and moved back if it
+/// holds anything else.
+fn remove_if_backed_up(home: &Path, p: &Path, backup: &Path) -> Result<(), String> {
+    let changed = || format!("{} changed while it was being removed.", tilde(home, p));
+    if !is_real_dir(p) {
+        return Err(changed());
+    }
+    let aside = aside_path(p, "removing").ok_or_else(changed)?;
+    fs::rename(p, &aside).map_err(|e| format!("Could not move {}: {e}.", tilde(home, p)))?;
+    if !is_real_dir(&aside) || !is_subset(&aside, backup) {
+        // Put it back where it was (nothing can have taken the path but a
+        // new folder; then the moved one is left beside it, not lost).
+        let _ = fs::rename(&aside, p);
+        return Err(changed());
+    }
+    remove_tree(&aside).map_err(|e| format!("Could not delete {}: {e}.", tilde(home, p)))
+}
+
+/// A fresh hidden name beside `p`: `.<name>.scenery-<what>-<token>`.
+fn aside_path(p: &Path, what: &str) -> Option<PathBuf> {
+    let name = p.file_name()?.to_string_lossy().to_string();
+    Some(p.with_file_name(format!(".{name}.scenery-{what}-{}", unique_token())))
+}
+
+/// Remove what an interrupted delete left beside `p` (`.<name>.scenery-removing-*`),
+/// only while it holds nothing but `backup`'s content.
+fn sweep_asides(p: &Path, backup: &Path) {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
         return;
+    };
+    let prefix = format!(".{}.scenery-removing-", name.to_string_lossy());
+    if let Ok(rd) = fs::read_dir(parent) {
+        for e in rd.flatten() {
+            let ep = e.path();
+            if e.file_name().to_string_lossy().starts_with(&prefix)
+                && is_real_dir(&ep)
+                && is_subset(&ep, backup)
+            {
+                let _ = remove_tree(&ep);
+            }
+        }
+    }
+}
+
+/// A `removing` row whose removal could not be finished.
+#[derive(Debug, Clone)]
+struct Unsettled {
+    key: String,
+    id: String,
+    why: String,
+}
+
+/// Finish every removal a crash left `removing`. Caller holds the lock. A
+/// row whose removal cannot be finished stays `removing` and is returned; a
+/// key installed again in the meantime is left alone and its row becomes
+/// `removed` (the old copy stays in the Archive; Add back answers
+/// `name_taken` while the new install is there).
+fn settle_removing(state: &AppState, home: &Path, conn: &Connection) -> Vec<Unsettled> {
+    let mut out = Vec::new();
+    let Ok(rows) = local_state::list(conn) else {
+        return out;
     };
     for mut row in rows
         .into_iter()
@@ -634,7 +871,13 @@ fn settle_removing(state: &AppState, home: &Path, conn: &Connection) {
             continue;
         }
         if let Err(e) = take_out(home, &rec) {
-            tracing::warn!(error = %mask(home, &e), "plugin remove: an interrupted removal could not be finished");
+            tracing::warn!(error = %mask(home, &e.why), "plugin remove: an interrupted removal could not be finished");
+            out.push(Unsettled {
+                key: rec.key.clone(),
+                id: row.id.clone(),
+                why: mask(home, &e.why),
+            });
+            continue;
         }
         row.state = REMOVED.into();
         if local_state::upsert(conn, &row).is_ok() && rec.turned_off.is_some() {
@@ -646,6 +889,7 @@ fn settle_removing(state: &AppState, home: &Path, conn: &Connection) {
             }
         }
     }
+    out
 }
 
 /// The record's paths are where they must be (rule D: a record is never
@@ -833,8 +1077,8 @@ fn put_back(
 }
 
 /// Copy `backup` to `dest` through a staging folder beside it, check it and
-/// rename it into place. A partial folder at `dest` (only backed-up content,
-/// checked by the caller) is replaced.
+/// rename it into place. A partial folder at `dest` is replaced only after it
+/// was moved aside and shown again to hold nothing but backed-up content.
 fn place_copy(backup: &Path, dest: &Path) -> Result<(), String> {
     let parent = dest.parent().ok_or("the plugin folder has no parent")?;
     let file = dest
@@ -863,10 +1107,10 @@ fn place_copy(backup: &Path, dest: &Path) -> Result<(), String> {
         return Err("the copy did not match Scenery's backup".into());
     }
     if exists_no_follow(dest) {
-        remove_tree(dest).map_err(|e| {
+        if let Err(e) = remove_if_backed_up(Path::new("/"), dest, backup) {
             let _ = remove_tree(&staging);
-            e.to_string()
-        })?;
+            return Err(e);
+        }
     }
     fs::rename(&staging, dest).map_err(|e| {
         let _ = remove_tree(&staging);
@@ -895,10 +1139,20 @@ pub(super) fn archived(row: &LocalItem, root: &Path) -> Option<(String, PathBuf)
 
 /// Add back one removed plugin (`restore-one removed-plugin:…`).
 pub fn restore_one(state: &AppState, home: &Path, id: &str, under_runner: bool) -> LocalResult {
-    let (_lock, conn) = match open_locked(state, home, id, under_runner) {
+    let (_lock, conn, unsettled) = match open_locked(state, home, id, under_runner) {
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(u) = unsettled.iter().find(|u| u.id == id) {
+        return LocalResult::new(
+            id,
+            LocalOutcome::Failed,
+            format!(
+                "Removing this plugin stopped part-way and could not be finished yet: {} Nothing new was changed.",
+                u.why
+            ),
+        );
+    }
     let not_found = || {
         LocalResult::new(
             id,
@@ -968,12 +1222,19 @@ pub fn restore_one(state: &AppState, home: &Path, id: &str, under_runner: bool) 
 /// Whole-Mac restore of one removed plugin row (`removing` or `removed`):
 /// back with the setting it had before Scenery, no turned-off row. The row
 /// is deleted when it is back; its backups are left for the purge (the row
-/// names them). Caller holds the lock.
+/// names them). When something of the plugin's is in use again (the user
+/// installed it again, another folder at its path, its own setting), what
+/// is live is left as it is and Scenery's copy goes to
+/// `~/Scenery-restored/<name>-plugin[-N]` (its folders plus
+/// `claude-code-entry.json`, the entry and setting it had), listed in
+/// `set_aside`; the row goes only once that copy is in place. Caller holds
+/// the lock.
 pub(super) fn restore_for_whole_mac(
     home: &Path,
     root: &Path,
     conn: &Connection,
     row: &LocalItem,
+    set_aside: &mut Vec<String>,
 ) -> LocalResult {
     let failed = |m: String| LocalResult::new(&row.id, LocalOutcome::Failed, m);
     let Some(rec) = parse_record(row) else {
@@ -996,21 +1257,80 @@ pub(super) fn restore_for_whole_mac(
         None => rec.enabled.clone(),
     };
     let kept = || tilde(home, Path::new(&rec.cache[0].backup));
-    match put_back(home, conn, &rec, before.as_deref(), false) {
-        Ok(()) => {}
-        Err(NotBack::Taken(why)) | Err(NotBack::Failed(why)) => {
+    let message = match put_back(home, conn, &rec, before.as_deref(), false) {
+        Ok(()) => "Put back in Claude Code.".to_string(),
+        Err(NotBack::Taken(why)) => match keep_copy(home, &rec, before.as_deref()) {
+            Ok(dir) => {
+                let shown = tilde(home, &dir);
+                set_aside.push(shown.clone());
+                format!(
+                    "Claude Code has this plugin again, so that copy was left as it is. Scenery's copy is kept at {shown}. ({why})"
+                )
+            }
+            Err(e) => {
+                return failed(format!(
+                    "Not restored: {why} Scenery's copy could not be kept in ~/Scenery-restored ({}); the plugin's files are kept at {}.",
+                    mask(home, &e),
+                    kept()
+                ))
+            }
+        },
+        Err(NotBack::Failed(why)) => {
             return failed(format!(
                 "Not restored: {why} The plugin's files are kept at {}.",
                 kept()
             ))
         }
-    }
+    };
     if let Err(e) = local_state::delete(conn, &row.id) {
         return failed(format!(
-            "The plugin is back in Claude Code, but Scenery's record of it could not be deleted ({e:#}); run restore again."
+            "{message} Scenery's record of it could not be deleted ({e:#}); run restore again."
         ));
     }
-    LocalResult::new(&row.id, LocalOutcome::Restored, "Put back in Claude Code.")
+    LocalResult::new(&row.id, LocalOutcome::Restored, message)
+}
+
+/// Copy the plugin's backups and its recorded entry into a fresh
+/// `~/Scenery-restored/<name>-plugin[-N]` folder, each copy checked. On any
+/// error the new folder is removed again and nothing else changes.
+fn keep_copy(home: &Path, rec: &Record, enabled: Option<&str>) -> Result<PathBuf, String> {
+    let dir =
+        claim_restored(home, &format!("{}-plugin", rec.name)).map_err(|e| format!("{e:#}"))?;
+    let undo = |e: String| {
+        let _ = remove_tree(&dir);
+        e
+    };
+    for (i, c) in rec.cache.iter().enumerate() {
+        let b = Path::new(&c.backup);
+        let base = Path::new(&c.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "files".into());
+        let name = if rec.cache.len() == 1 {
+            base
+        } else {
+            format!("{}-{base}", i + 1)
+        };
+        let dest = dir.join(name);
+        let stats = copy_tree(b, &dest).map_err(|e| undo(format!("{e:#}")))?;
+        sync_dir_modes(b, &dest);
+        if !stats.skipped_special.is_empty() || !tree_equal(b, &dest, None, true) {
+            return Err(undo("the copy did not match Scenery's backup".into()));
+        }
+    }
+    let entry = serde_json::json!({
+        "key": rec.key,
+        "installed_plugins": rec.entries,
+        "enabledPlugins": enabled.and_then(|t| serde_json::from_str::<Value>(t).ok()),
+    });
+    let text = serde_json::to_string_pretty(&entry).map_err(|e| undo(e.to_string()))?;
+    scenery_core::atomic_file::write_atomic(
+        &dir.join("claude-code-entry.json"),
+        text.as_bytes(),
+        Some(0o600),
+    )
+    .map_err(|e| undo(e.to_string()))?;
+    Ok(dir)
 }
 
 #[cfg(test)]

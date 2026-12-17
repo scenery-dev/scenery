@@ -225,6 +225,7 @@ mod tests {
             clients: Vec::new(),
             parts: None,
             sync: None,
+            removable: None,
         }
     }
 

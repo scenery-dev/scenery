@@ -509,21 +509,337 @@ fn whole_mac_restore_puts_a_removed_plugin_back_as_before_scenery() {
 }
 
 #[test]
-fn whole_mac_restore_keeps_a_plugin_it_cannot_put_back() {
+fn whole_mac_restore_keeps_a_copy_when_the_plugin_was_installed_again() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let b = before(&env);
+    assert_eq!(remove_it(&env).result, LocalOutcome::Removed);
+    let id = archived_id(&env);
+    // The user installs it again with Claude Code (a newer copy, same path).
+    let (inst, set, mine) = reinstall(&env);
+    let report = restore_all(&env.state, &env.home);
+    let r = report.results.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.result, LocalOutcome::Restored, "{}", r.message);
+    // The live install is untouched.
+    assert_eq!(fs::read(installed(&env)).unwrap(), inst);
+    assert_eq!(fs::read(settings(&env)).unwrap(), set);
+    assert_eq!(
+        fs::read_to_string(cache(&env).join("new.txt")).unwrap(),
+        mine
+    );
+    // Scenery's copy is kept, named in the report, with the entry it had.
+    let kept = env.home.join("Scenery-restored/demo-plugin");
+    assert_eq!(
+        report.set_aside,
+        vec!["~/Scenery-restored/demo-plugin".to_string()]
+    );
+    assert!(
+        r.message.contains("~/Scenery-restored/demo-plugin"),
+        "{}",
+        r.message
+    );
+    assert!(tree_equal(
+        &kept.join("1.2.0"),
+        &b.tree.path().join("tree"),
+        None,
+        true
+    ));
+    let entry = json_of(&kept.join("claude-code-entry.json"));
+    assert_eq!(entry["key"], json!(KEY));
+    assert_eq!(entry["enabledPlugins"], json!(true));
+    assert!(rows(&env).is_empty(), "{:?}", rows(&env));
+    // A second restore has nothing left to do.
+    let again = restore_all(&env.state, &env.home);
+    assert!(
+        again
+            .results
+            .iter()
+            .all(|r| r.result != LocalOutcome::Failed),
+        "{:?}",
+        again.results
+    );
+}
+
+/// Claude Code installs `demo@acme` again (a newer entry, the same path, a
+/// new file). Returns the installed and settings bytes and the new file.
+fn reinstall(env: &Env) -> (Vec<u8>, Vec<u8>, String) {
+    fs::create_dir_all(cache(env)).unwrap();
+    fs::write(cache(env).join("new.txt"), "mine").unwrap();
+    let mut file = json_of(&installed(env));
+    let mut e = entry(env, "user");
+    e["installedAt"] = json!("2026-12-20T10:00:00.000Z");
+    file["plugins"][KEY] = json!([e]);
+    fs::write(installed(env), file.to_string()).unwrap();
+    let mut set = json_of(&settings(env));
+    set["enabledPlugins"][KEY] = json!(true);
+    fs::write(settings(env), set.to_string()).unwrap();
+    (
+        fs::read(installed(env)).unwrap(),
+        fs::read(settings(env)).unwrap(),
+        "mine".into(),
+    )
+}
+
+fn with_fault<T>(f: Fault, run: impl FnOnce() -> T) -> T {
+    FAULT.with(|c| c.set(Some(f)));
+    let out = run();
+    FAULT.with(|c| c.set(None));
+    out
+}
+
+fn row_state(env: &Env) -> Vec<String> {
+    rows(env)
+        .into_iter()
+        .filter(|r| r.kind == REMOVED_PLUGIN_KIND)
+        .map(|r| r.state)
+        .collect()
+}
+
+#[test]
+fn a_reinstall_after_a_crash_is_never_touched_by_the_finishing_command() {
     let env = Env::new();
     setup(&env, Some(json!(true)));
     assert_eq!(remove_it(&env).result, LocalOutcome::Removed);
     let id = archived_id(&env);
-    let mut file = json_of(&installed(&env));
-    file["plugins"][KEY] = json!([{"scope": "user", "installPath": "/x"}]);
-    fs::write(installed(&env), file.to_string()).unwrap();
-    let report = restore_all(&env.state, &env.home);
-    let r = report.results.iter().find(|r| r.id == id).unwrap();
+    // As if the process died after the entry came out and before the cache
+    // folder went: the row is `removing`, the folder is still there.
+    let mut row = local_state::get(&env.conn(), &id).unwrap().unwrap();
+    row.state = REMOVING.into();
+    local_state::upsert(&env.conn(), &row).unwrap();
+    // The user then installs it again with Claude Code: same path, same files.
+    let (inst, set, _) = reinstall(&env);
+    fs::remove_file(cache(&env).join("new.txt")).unwrap();
+    let backup = PathBuf::from(&backups_named_by(&row).unwrap()[0]);
+    copy_tree(&backup, &cache(&env)).unwrap();
+    sync_dir_modes(&backup, &cache(&env));
+    // Any later command finishes the old removal: nothing of the new install
+    // is touched, the old copy stays in the Archive.
+    let r = remove(&env.state, &env.home, "plugin:claude-code:nope@acme");
+    assert_eq!(r.result, LocalOutcome::NotFound);
+    assert_eq!(fs::read(installed(&env)).unwrap(), inst);
+    assert_eq!(fs::read(settings(&env)).unwrap(), set);
+    assert!(
+        tree_equal(&cache(&env), &backup, None, true),
+        "the live folder was deleted"
+    );
+    assert_eq!(row_state(&env), vec![REMOVED.to_string()]);
+    assert!(backup.exists());
+    // Add back will not overwrite the new install.
+    let r = super::super::restore_one(&env.state, &env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::NameTaken, "{}", r.message);
+    assert_eq!(fs::read(installed(&env)).unwrap(), inst);
+}
+
+#[test]
+fn a_reinstall_during_remove_is_left_alone() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let b = before(&env);
+    let r = with_fault(Fault::ReinstallBeforeCache, || remove_it(&env));
+    assert_eq!(r.result, LocalOutcome::Changed, "{}", r.message);
+    // The new install's folder (the same path) was not deleted.
+    assert!(tree_equal(
+        &cache(&env),
+        &b.tree.path().join("tree"),
+        None,
+        true
+    ));
+    assert_eq!(
+        json_of(&installed(&env))["plugins"][KEY][0]["version"],
+        json!("again")
+    );
+    // The old copy is in the Archive.
+    assert_eq!(row_state(&env), vec![REMOVED.to_string()]);
+    assert_eq!(archive(&env).len(), 1);
+}
+
+#[test]
+fn a_failure_before_anything_changed_drops_the_record_and_backups() {
+    let env = Env::new();
+    // No setting to remove, so the failure after the settings step has
+    // changed nothing.
+    setup(&env, None);
+    let b = before(&env);
+    let r = with_fault(Fault::FailAfterSettings, || remove_it(&env));
     assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
-    assert!(r.message.contains("restore-backups"), "{}", r.message);
-    // Kept: the row and its backup.
-    assert_eq!(archived_id(&env), id);
-    assert!(backups_exist(&env));
+    assert!(r.message.contains("Nothing was changed"), "{}", r.message);
+    assert_unchanged(&env, &b);
+}
+
+#[test]
+fn a_failure_mid_removal_is_rolled_back() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let b = before(&env);
+    let r = with_fault(Fault::FailBeforeCache, || remove_it(&env));
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("Nothing was changed"), "{}", r.message);
+    assert!(tree_equal(
+        &cache(&env),
+        &b.tree.path().join("tree"),
+        None,
+        true
+    ));
+    assert_eq!(
+        json_of(&installed(&env)),
+        serde_json::from_slice::<Value>(&b.installed).unwrap()
+    );
+    assert_eq!(
+        json_of(&settings(&env)),
+        serde_json::from_slice::<Value>(&b.settings).unwrap()
+    );
+    assert!(rows(&env).is_empty());
+    assert!(!backups_exist(&env));
+}
+
+#[test]
+fn a_failed_rollback_keeps_the_row_removing_never_removed() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let r = with_fault(Fault::FailBeforeCacheBreakingSettings, || remove_it(&env));
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("stopped part-way"), "{}", r.message);
+    assert_eq!(row_state(&env), vec![REMOVING.to_string()]);
+    assert!(archive(&env).is_empty(), "never listed as removed");
+    // The next command cannot finish it either (settings.json is not JSON):
+    // the row stays `removing`, and Remove of the same plugin says so.
+    let r = remove_it(&env);
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("could not be finished"), "{}", r.message);
+    assert_eq!(row_state(&env), vec![REMOVING.to_string()]);
+    // Once the file is readable again, the next command finishes it.
+    fs::write(settings(&env), "{\"enabledPlugins\": {}}\n").unwrap();
+    let r = remove(&env.state, &env.home, "plugin:claude-code:nope@acme");
+    assert_eq!(r.result, LocalOutcome::NotFound);
+    assert_eq!(row_state(&env), vec![REMOVED.to_string()]);
+    assert!(!cache(&env).exists());
+    assert!(json_of(&installed(&env))["plugins"].get(KEY).is_none());
+}
+
+#[test]
+fn a_crash_after_the_settings_edit_is_finished_by_the_next_command() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let b = before(&env);
+    let r = with_fault(Fault::CrashAfterSettings, || remove_it(&env));
+    assert_eq!(r.result, LocalOutcome::Failed);
+    // Died between the two edits.
+    assert!(json_of(&settings(&env))["enabledPlugins"]
+        .get(KEY)
+        .is_none());
+    assert!(json_of(&installed(&env))["plugins"].get(KEY).is_some());
+    assert!(cache(&env).exists());
+    assert_eq!(row_state(&env), vec![REMOVING.to_string()]);
+    // An unrelated command finishes it.
+    let r = remove(&env.state, &env.home, "plugin:claude-code:nope@acme");
+    assert_eq!(r.result, LocalOutcome::NotFound);
+    assert!(json_of(&installed(&env))["plugins"].get(KEY).is_none());
+    assert!(!cache(&env).exists());
+    assert_eq!(row_state(&env), vec![REMOVED.to_string()]);
+    // And it comes back whole.
+    let id = archived_id(&env);
+    let r = super::super::restore_one(&env.state, &env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Restored, "{}", r.message);
+    assert!(tree_equal(
+        &cache(&env),
+        &b.tree.path().join("tree"),
+        None,
+        true
+    ));
+    assert_eq!(
+        json_of(&settings(&env)),
+        serde_json::from_slice::<Value>(&b.settings).unwrap()
+    );
+}
+
+#[test]
+fn a_symlinked_installed_plugins_file_changes_nothing() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let real = env.home.join("dotfiles-installed.json");
+    fs::rename(installed(&env), &real).unwrap();
+    std::os::unix::fs::symlink(&real, installed(&env)).unwrap();
+    let b = before(&env);
+    let r = remove_it(&env);
+    assert_eq!(r.result, LocalOutcome::Failed, "{}", r.message);
+    assert_unchanged(&env, &b);
+    assert!(fs::symlink_metadata(installed(&env))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn several_entries_for_one_key_are_removed_and_added_back_together() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let old = env.home.join(".claude/plugins/cache/acme/demo/1.1.0");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("old.txt"), "old").unwrap();
+    let mut second = entry(&env, "user");
+    second["installPath"] = json!(old.to_string_lossy());
+    let mut file = json_of(&installed(&env));
+    file["plugins"][KEY] = json!([entry(&env, "user"), second]);
+    fs::write(installed(&env), file.to_string()).unwrap();
+    let b = before(&env);
+    assert_eq!(remove_it(&env).result, LocalOutcome::Removed);
+    assert!(!cache(&env).exists() && !old.exists());
+    let id = archived_id(&env);
+    let row = local_state::get(&env.conn(), &id).unwrap().unwrap();
+    assert_eq!(backups_named_by(&row).unwrap().len(), 2);
+    let r = super::super::restore_one(&env.state, &env.home, &id, false);
+    assert_eq!(r.result, LocalOutcome::Restored, "{}", r.message);
+    assert!(tree_equal(
+        &cache(&env),
+        &b.tree.path().join("tree"),
+        None,
+        true
+    ));
+    assert_eq!(fs::read_to_string(old.join("old.txt")).unwrap(), "old");
+    assert_eq!(
+        json_of(&installed(&env))["plugins"][KEY],
+        file["plugins"][KEY]
+    );
+}
+
+#[test]
+fn a_cache_folder_another_key_also_uses_is_refused() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let mut file = json_of(&installed(&env));
+    file["plugins"]["alias@acme"] =
+        json!([{"scope": "user", "installPath": cache(&env).to_string_lossy()}]);
+    fs::write(installed(&env), file.to_string()).unwrap();
+    let b = before(&env);
+    let r = remove_it(&env);
+    assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+    assert_unchanged(&env, &b);
+}
+
+#[test]
+fn the_inventory_says_which_claude_code_plugins_remove_would_take() {
+    let env = Env::new();
+    setup(&env, Some(json!(true)));
+    let mut project = entry(&env, "project");
+    project["projectPath"] = json!("/Users/x/app");
+    project["installPath"] = json!(env
+        .home
+        .join(".claude/plugins/cache/acme/proj/1")
+        .to_string_lossy());
+    let mut file = json_of(&installed(&env));
+    file["plugins"]["proj@acme"] = json!([project]);
+    file["plugins"]["x@claude-plugins-official"] = json!([{"scope": "user", "installPath": "/x"}]);
+    fs::write(installed(&env), file.to_string()).unwrap();
+    let items = crate::managed_paths::inventory_plugins::collect(&env.home);
+    let removable = |id: &str| items.iter().find(|i| i.id == id).unwrap().removable;
+    assert_eq!(removable(ID), Some(true));
+    // Its files are outside its own cache folder, a project install, protected.
+    assert_eq!(removable("plugin:claude-code:other@acme"), Some(false));
+    assert_eq!(removable("plugin:claude-code:proj@acme"), Some(false));
+    assert_eq!(
+        removable("plugin:claude-code:x@claude-plugins-official"),
+        Some(false)
+    );
 }
 
 #[test]
@@ -544,7 +860,17 @@ fn an_interrupted_removal_is_finished_by_the_next_command() {
     local_state::upsert(&env.conn(), &row).unwrap();
     // Not listed while in flight.
     assert!(archive(&env).is_empty());
-    // The next command finishes it, then adds it back.
+    // The next command (any one) finishes it: everything is out now.
+    let r = remove(&env.state, &env.home, "plugin:claude-code:nope@acme");
+    assert_eq!(r.result, LocalOutcome::NotFound);
+    assert!(!cache(&env).exists());
+    assert!(json_of(&installed(&env))["plugins"].get(KEY).is_none());
+    assert!(json_of(&settings(&env))["enabledPlugins"]
+        .get(KEY)
+        .is_none());
+    assert_eq!(row_state(&env), vec![REMOVED.to_string()]);
+    assert_eq!(archived_id(&env), id);
+    // Then Add back puts it back.
     let r = super::super::restore_one(&env.state, &env.home, &id, false);
     assert_eq!(r.result, LocalOutcome::Restored, "{}", r.message);
     assert!(tree_equal(

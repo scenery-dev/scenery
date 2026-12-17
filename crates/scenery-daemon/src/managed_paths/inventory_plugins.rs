@@ -95,6 +95,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         clients: Vec::new(),
         parts: None,
         sync: None,
+        removable: None,
     }
 }
 
@@ -211,7 +212,7 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
     Ok(claude_code_installed(home)?
         .into_iter()
         .map(|p| {
-            item(
+            let mut it = item(
                 home,
                 Plugin {
                     client: "claude-code",
@@ -222,7 +223,13 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     // Protected by marketplace name only, never by install path.
                     protected: p.is_official(),
                 },
-            )
+            );
+            // The same read-only checks `scenery local remove` makes first.
+            it.removable = Some(
+                !it.protected
+                    && super::local::claude_plugin_remove_preflight(home, &it.id).is_none(),
+            );
+            it
         })
         .collect())
 }

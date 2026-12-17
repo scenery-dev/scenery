@@ -114,7 +114,7 @@ pub(crate) fn set_aside_bytes(
 
 /// Create `~/Scenery-restored` if needed (never through a link) and claim a
 /// fresh `<slug>`, `<slug>-2`, ... folder in it.
-fn claim_restored(home: &Path, slug: &str) -> Result<PathBuf> {
+pub(super) fn claim_restored(home: &Path, slug: &str) -> Result<PathBuf> {
     let base = home.join("Scenery-restored");
     match fs::symlink_metadata(&base) {
         // Never followed: the content stays where it is.

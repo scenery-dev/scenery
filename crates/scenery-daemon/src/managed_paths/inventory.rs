@@ -79,6 +79,12 @@ pub struct InventoryItem {
     /// this item stands with the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncView>,
+    /// Claude Code plugins only: whether free mode's `scenery local remove`
+    /// would act on it (the same read-only checks it makes first: user scope
+    /// only, files inside Claude Code's plugin cache, readable config, not a
+    /// protected marketplace). Absent on every other item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removable: Option<bool>,
 }
 
 /// What one AI client got of a marketplace plugin.
@@ -436,6 +442,7 @@ fn plugin_item(
         clients,
         parts: rec.parts.clone(),
         sync: None,
+        removable: None,
     }
 }
 
@@ -588,6 +595,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 clients: Vec::new(),
                 parts: None,
                 sync: None,
+                removable: None,
             });
         }
     }
@@ -667,6 +675,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             clients: Vec::new(),
             parts: None,
             sync: None,
+            removable: None,
         });
     }
     out
@@ -701,6 +710,7 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 clients: Vec::new(),
                 parts: None,
                 sync: None,
+                removable: None,
             }
         })
         .collect()
