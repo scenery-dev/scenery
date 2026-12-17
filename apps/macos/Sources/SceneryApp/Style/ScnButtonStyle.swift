@@ -105,7 +105,8 @@ enum ScnButtonKind: Equatable { case primary, secondary, destructive, link }
 
 /// Draws primary, secondary, destructive and link buttons itself, so they look the same on macOS 12-26 and in
 /// off-screen renders. Native metrics: 28 pt regular, 22 pt small, 12 / 8 pt padding, 13 / 11 pt text,
-/// a capsule on macOS 26 and later and a 6 pt rounded rectangle before. Keeps keyboard focusability and a focus ring.
+/// a capsule on macOS 26 and later and a 6 pt rounded rectangle before. Focus: the system draws its own ring on the
+/// focusable button (no hand-drawn ring, which `\.isFocused` never drives in a button style).
 struct ScnNativeButtonStyle: ButtonStyle {
     let kind: ScnButtonKind
     let size: ControlSize
@@ -121,7 +122,6 @@ struct ScnNativeButtonStyle: ButtonStyle {
         let size: ControlSize
         let leavesApp: Bool
         @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.isFocused) private var isFocused
 
         private var small: Bool { size == .small }
         private var fontSize: CGFloat { small ? 11 : 13 }
@@ -151,7 +151,6 @@ struct ScnNativeButtonStyle: ButtonStyle {
                 .frame(minHeight: small ? 22 : 28)
                 .background(shape.fill(fill))
                 .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.08 : 0)))
-                .overlay(shape.inset(by: -2).stroke(Theme.accent, lineWidth: 2).opacity(isFocused ? 1 : 0))
                 .contentShape(shape)
                 .opacity(isEnabled ? 1 : 0.5)
         }
