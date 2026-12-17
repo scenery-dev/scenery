@@ -107,6 +107,34 @@ struct RemoveUndoTests {
         #expect(m.removedRows.isEmpty)
     }
 
+    @Test func a_plugin_the_runner_would_refuse_offers_no_remove_and_says_why() {
+        // A project install, Scenery Teams' marketplace left after sign-out, files outside the cache: the runner's
+        // inventory says `removable: false`, so the app offers nothing that would only fail.
+        for state in [ItemState.unmanaged, .disabled] {
+            let item = makeItem(id: "plugin:claude-code:p@scenery", kind: .plugin, name: "p", state: state,
+                                enabled: state == .unmanaged, removable: false)
+            let row = RowPresenter.make(item, managementAllowed: true)
+            #expect(!row.removable, "\(state)")
+            #expect(row.actions == (state == .disabled ? [.turnOn] : []))
+            let page = DetailPresenter.make(item, managementAllowed: true)
+            #expect(page.removalNote == Copy.text(.detailNotRemovableClaudePlugin), "\(state)")
+            #expect(!page.notes.contains(Copy.text(.detailClaudePluginRestart)))
+        }
+        // Nil (an older runner's inventory) offers no Remove either.
+        let unknown = InventoryItem(id: "plugin:claude-code:q@m", kind: .plugin, client: "claude-code", name: "q",
+                                    path: "~/q", contentHash: nil, state: .unmanaged, enabled: true, marketplace: "m",
+                                    protected: false, paidOnly: false,
+                                    check: makeItem().check)
+        #expect(!RowPresenter.make(unknown, managementAllowed: true).removable)
+    }
+
+    @Test func the_fixture_plugins_carry_the_runners_answer() throws {
+        let inv = try Fixtures.inventory("inventory-managed.json")
+        #expect(inv.items.first { $0.id == "plugin:claude-code:acme-toolkit@acme" }?.removable == true)
+        #expect(inv.items.first { $0.id == "plugin:claude-code:github@claude-plugins-official" }?.removable == false)
+        #expect(inv.items.first { $0.kind == .skill }?.removable == nil)
+    }
+
     @Test func teams_mode_offers_no_remove_for_a_plugin_claude_code_installed() {
         let item = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p", enabled: true)
         #expect(!RowPresenter.make(item, managementAllowed: false, teamsMode: true).removable)

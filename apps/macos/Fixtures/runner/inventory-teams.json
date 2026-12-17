@@ -73,6 +73,7 @@
       "paid_only": false,
       "path": "~/.claude/plugins/cache/acme/acme-toolkit/1.0.0",
       "protected": false,
+      "removable": true,
       "state": "unmanaged",
       "sync": {
         "discovery_id": "d-pl",

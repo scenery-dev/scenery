@@ -228,12 +228,14 @@ public enum DetailPresenter {
         return Copy.text(.detailStateOn)
     }
 
-    /// A plugin Claude Code installed itself that Scenery cannot remove here (Teams mode, or a full runner that
-    /// is not signed in; free mode offers Remove) says so. (A copy in a client folder Scenery does not manage says
+    /// A plugin Claude Code installed itself that Scenery cannot remove here (Teams mode, a full runner that is not
+    /// signed in, or one the runner's checks refuse: a project install, files outside Claude Code's plugin cache)
+    /// says so. (A copy in a client folder Scenery does not manage says
     /// so under that copy.)
     private static func removalNote(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool) -> String? {
         guard !row.actions.contains(.remove) else { return nil }
-        if items.contains(where: { $0.kind == .plugin && $0.client == "claude-code" && $0.state != .disabled }) {
+        if items.contains(where: { $0.kind == .plugin && $0.client == "claude-code"
+            && ($0.state != .disabled || $0.removable == false) }) {
             return Copy.text(.detailNotRemovableClaudePlugin)
         }
         // Teams: an MCP server or plugin the user's own client holds, which Scenery did not install.

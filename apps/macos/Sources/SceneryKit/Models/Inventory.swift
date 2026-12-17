@@ -60,11 +60,15 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     public let parts: PluginParts?
     /// Teams sync state; nil outside Teams mode or when `Inventory.syncUnavailable`.
     public let sync: ItemSync?
+    /// Claude Code plugins only: free mode's `scenery local remove` would act on it (the runner's own read-only
+    /// checks: user scope, files in Claude Code's plugin cache, readable config, not protected). Nil elsewhere.
+    public let removable: Bool?
 
     public init(id: String, kind: ItemKind, client: String, name: String, path: String,
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
                 protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil,
-                clients: [InventoryClient]? = nil, parts: PluginParts? = nil, sync: ItemSync? = nil) {
+                clients: [InventoryClient]? = nil, parts: PluginParts? = nil, sync: ItemSync? = nil,
+                removable: Bool? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -81,6 +85,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.clients = clients
         self.parts = parts
         self.sync = sync
+        self.removable = removable
     }
 }
 
