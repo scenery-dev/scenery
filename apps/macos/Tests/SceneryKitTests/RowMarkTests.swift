@@ -129,13 +129,22 @@ struct RowMarkTests {
             let (hi, lo) = (max(lum(a), lum(b)), min(lum(a), lum(b)))
             return (hi + 0.05) / (lo + 0.05)
         }
+        // A mark's contrast is measured on the colour that draws its edge: the cue mark's ring (light) and
+        // the hollow marks' control edge; filled marks are their own edge.
+        func blend(_ s: ThemeShade, over bg: UInt32) -> UInt32 {
+            func ch(_ shift: UInt32) -> UInt32 {
+                let f = Double((s.hex >> shift) & 0xFF), b = Double((bg >> shift) & 0xFF)
+                return UInt32((f * s.alpha + b * (1 - s.alpha)).rounded())
+            }
+            return ch(16) << 16 | ch(8) << 8 | ch(0)
+        }
         for dark in [false, true] {
-            let card = Theme.Tokens.surface.shade(dark: dark).hex
+            let surface = Theme.Tokens.surface.shade(dark: dark).hex
             for mark in RowMark.allCases where mark != .none {
-                let shade = try! #require(Theme.MarkTokens.token(mark)).shade(dark: dark)
-                #expect(shade.alpha == 1)
-                // Portal tokens: idle grey and cue amber are quiet by design; the status word beside the mark carries the meaning.
-                #expect(ratio(shade.hex, card) >= 2, "\(mark) dark \(dark)")
+                let token = try! #require(Theme.MarkTokens.token(mark))
+                var edge = token.shade(dark: dark)
+                if mark == .warning && !dark { edge = Theme.MarkTokens.warningEdge.light }
+                #expect(ratio(blend(edge, over: surface), surface) >= 3, "\(mark) dark \(dark)")
             }
         }
         #expect(Theme.MarkTokens.token(.none) == nil)

@@ -82,6 +82,8 @@ public enum Theme {
         public static let danger = t(0xC4312C, 1, 0xF0666A, 1)
         public static let idle = t(0x9CA1A6, 1, 0x5F6873, 1)
         public static let busy = t(0x6D7A86, 1, 0x8A97A3, 1)
+        /// The outline of a hollow control or mark.
+        public static let controlEdge = t(0x848A90, 1, 0x6D7681, 1)
         public static let fill = t(0x121820, 0.065, 0xEEF1F4, 0.11)
 
         // Diff
@@ -141,6 +143,7 @@ public enum Theme {
     public static let danger = Tokens.danger.color
     public static let idle = Tokens.idle.color
     public static let busy = Tokens.busy.color
+    public static let controlEdge = Tokens.controlEdge.color
     public static let fill = Tokens.fill.color
 
     // Diff
@@ -186,7 +189,7 @@ public enum Theme {
         /// Every size and weight above, so a test can pin them.
         public static let scale: [(size: CGFloat, weight: SwiftUI.Font.Weight)] = [
             (11, .regular), (11, .medium), (13, .regular), (13, .medium), (15, .medium), (22, .medium),
-            (12, .regular), (11, .regular),
+            (12, .regular),
         ]
 
         // Old names, mapped onto the scale until Task 15 removes them.
@@ -232,6 +235,7 @@ public enum Theme {
 
         // Borders
         /// Cards, tables, inputs and sheets.
+        /// Table-header, grouped-row and diff dividers.
         public static let hairline: CGFloat = 1
         /// Alias of `hairline` until Task 15.
         public static let borderWidth: CGFloat = hairline
@@ -262,8 +266,8 @@ public enum Theme {
         public static let detailTop: CGFloat = 12
 
         // Controls
-        public static let buttonHeightMd: CGFloat = 28
-        public static let buttonHeightSm: CGFloat = 24
+        public static let buttonHeightMd: CGFloat = 36
+        public static let buttonHeightSm: CGFloat = 30
         public static let disabledOpacity: Double = 0.5
     }
 }
@@ -281,42 +285,38 @@ public struct ChipShade: Equatable {
 }
 
 extension Theme {
-    /// The chip palette, light and dark. One hue per state; text on the fill is at least 4.5:1 and the
-    /// mark at least 3:1 in both appearances (checked by `ThemeTests`).
+    /// The chip palette, light and dark, built from the portal tokens: one raised fill, one mark colour per
+    /// state. Text on the fill is at least 4.5:1 (checked by `ThemeTests`).
     public enum ChipTokens {
-        /// Sky: installed from a catalog.
-        public static let installed = ChipShade(fill: ThemeToken(light: ThemeShade(0xD9E6F4), dark: ThemeShade(0x273749)),
-            mark: ThemeToken(light: ThemeShade(0x215DA1), dark: ThemeShade(0x85B4EA)))
-        /// Orchid: an update is available.
-        public static let update = ChipShade(fill: ThemeToken(light: ThemeShade(0xF2DCE5), dark: ThemeShade(0x462A36)),
-            mark: ThemeToken(light: ThemeShade(0x972B58), dark: ThemeShade(0xE38CB0)))
-        /// Slate: a neutral label or an informational notice.
-        public static let info = ChipShade(fill: ThemeToken(light: ThemeShade(0xE1E6EC), dark: ThemeShade(0x31373F)),
-            mark: ThemeToken(light: ThemeShade(0x425D80), dark: ThemeShade(0x9DB4D2)))
-        /// Clay: cannot be installed here.
-        public static let unavailable = ChipShade(fill: ThemeToken(light: ThemeShade(0xEEE4E0), dark: ThemeShade(0x41352F)),
-            mark: ThemeToken(light: ThemeShade(0x86523C), dark: ThemeShade(0xD6AB99)))
-        /// Rose: the most urgent.
-        public static let critical = ChipShade(fill: ThemeToken(light: ThemeShade(0xF6D8DC), dark: ThemeShade(0x4B252A)),
-            mark: ThemeToken(light: ThemeShade(0xA71B2E), dark: ThemeShade(0xEF818F)))
-        /// Amber: needs a look.
-        public static let warning = ChipShade(fill: ThemeToken(light: ThemeShade(0xF8EBD5), dark: ThemeShade(0x4E3E22)),
-            mark: ThemeToken(light: ThemeShade(0xB07611), dark: ThemeShade(0xF6C879)))
+        /// Installed from a catalog.
+        public static let installed = ChipShade(fill: Tokens.raised, mark: Tokens.positive)
+        /// An update is available.
+        public static let update = ChipShade(fill: Tokens.raised, mark: Tokens.accent)
+        /// A neutral label or an informational notice.
+        public static let info = ChipShade(fill: Tokens.raised, mark: Tokens.busy)
+        /// Cannot be installed here.
+        public static let unavailable = ChipShade(fill: Tokens.raised, mark: Tokens.idle)
+        /// The most urgent.
+        public static let critical = ChipShade(fill: Tokens.raised, mark: Tokens.danger)
+        /// Needs a look.
+        public static let warning = ChipShade(fill: Tokens.raised, mark: Tokens.cueText)
     }
 }
 
 extension Theme {
-    /// The list marks' colours, light and dark: muted, each at least 3:1 against the card (checked by `ThemeTests`).
+    /// The list marks' colours, light and dark: each at least 3:1 against the surface where its edge is drawn (checked by `RowMarkTests`).
     /// The shape carries the meaning too, so colour is never the only signal.
     public enum MarkTokens {
         /// Online and the filled half of Syncing.
         public static let online = Tokens.positive
         /// Local only: a quiet grey ring.
-        public static let local = Tokens.idle
+        public static let local = Tokens.controlEdge
         public static let warning = Tokens.cue
+        /// The warning mark's outline in light mode (the fill is `cue`).
+        public static let warningEdge = Tokens.cueRing
         public static let critical = Tokens.danger
         /// The Teams lock.
-        public static let teamsFeature = Tokens.idle
+        public static let teamsFeature = Tokens.controlEdge
 
         /// The colour token of one mark; nil for no mark.
         public static func token(_ mark: RowMark) -> ThemeToken? {
