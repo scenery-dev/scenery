@@ -45,9 +45,14 @@ struct DetailHeaderTests {
         #expect(mcp.subtitle == "MCP server · Teams feature")
         #expect(mcp.notes == [Copy.text(.detailTeamsFeatureNote)])
         let plugin = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p@m", enabled: true)
+        // Free mode: Remove, and one sentence that Claude Code notices it after a restart.
         let page = DetailPresenter.make(plugin, managementAllowed: true)
-        #expect(page.notes == [Copy.text(.detailNotRemovableClaudePlugin)])
-        #expect(!page.actions.contains(.remove))
+        #expect(page.notes == [Copy.text(.detailClaudePluginRestart)])
+        #expect(page.actions.contains(.remove))
+        // Teams mode: Scenery did not install it, so no Remove, and the page says why.
+        let teams = DetailPresenter.make(plugin, managementAllowed: false, teamsMode: true)
+        #expect(teams.notes == [Copy.text(.detailNotRemovableClaudePlugin)])
+        #expect(!teams.actions.contains(.remove))
     }
 
     @Test func teams_headline_is_the_reason_or_the_marks_word() {

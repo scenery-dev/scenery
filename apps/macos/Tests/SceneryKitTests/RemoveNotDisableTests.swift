@@ -51,11 +51,11 @@ struct RemoveNotDisableTests {
         #expect(r.moreActions == [.details, .turnOn, .remove])
     }
 
-    @Test func a_plugin_claude_code_installed_offers_nothing_while_on_and_turn_on_when_off_earlier() {
+    @Test func a_plugin_claude_code_installed_offers_remove_and_turn_on_when_off_earlier() {
         let on = free(makeItem(kind: .plugin, name: "acme@m", enabled: true))
-        #expect(on.actions.isEmpty && !on.removable)
+        #expect(on.actions == [.remove] && on.removable)
         let off = free(makeItem(kind: .plugin, name: "acme@m", state: .disabled, enabled: false))
-        #expect(off.actions == [.turnOn])
+        #expect(off.actions == [.turnOn, .remove])
     }
 
     @Test func a_plugin_scenery_installed_offers_remove_not_disable() {
@@ -93,7 +93,7 @@ struct RemoveNotDisableTests {
 
     // MARK: Bulk bar
 
-    @Test func remove_is_the_only_bulk_action_and_a_claude_code_plugin_cannot_be_ticked() async throws {
+    @Test func remove_is_the_only_bulk_action_and_a_claude_code_plugin_can_be_ticked() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
@@ -104,7 +104,12 @@ struct RemoveNotDisableTests {
         #expect(m.bulkActions.map(\.kind) == [.remove])
         m.toggleSelection("plugin:claude-code:acme-toolkit@acme")
         #expect(m.bulkActions.map(\.kind) == [.remove])
-        #expect(!m.selection.contains("plugin:claude-code:acme-toolkit@acme"))
+        #expect(m.selection.contains("plugin:claude-code:acme-toolkit@acme"))
+        // Both go to the Archive, so the bulk Remove runs at once.
+        #expect(m.bulkActions.first?.asks == false)
+        // The official marketplace's plugin is never offered.
+        m.toggleSelection("plugin:claude-code:github@claude-plugins-official")
+        #expect(!m.selection.contains("plugin:claude-code:github@claude-plugins-official"))
     }
 
     // MARK: Remove and its notice

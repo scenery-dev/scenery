@@ -168,6 +168,7 @@ public enum DetailPresenter {
         }
         if !teamsState, row.actions.contains(.teamsFeature) { notes.append(Copy.text(.detailTeamsFeatureNote)) }
         if let removal { notes.append(removal) }
+        if let restart = claudePluginRestartNote(items, row: row) { notes.append(restart) }
         if let turnOn { notes.append(turnOn) }
         return DetailPresentation(
             id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
@@ -227,8 +228,9 @@ public enum DetailPresenter {
         return Copy.text(.detailStateOn)
     }
 
-    /// A plugin Claude Code installed itself is on this Mac but Scenery cannot remove it: the page says so.
-    /// (A copy in a client folder Scenery does not manage says so under that copy.)
+    /// A plugin Claude Code installed itself that Scenery cannot remove here (Teams mode, or a full runner that
+    /// is not signed in; free mode offers Remove) says so. (A copy in a client folder Scenery does not manage says
+    /// so under that copy.)
     private static func removalNote(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool) -> String? {
         guard !row.actions.contains(.remove) else { return nil }
         if items.contains(where: { $0.kind == .plugin && $0.client == "claude-code" && $0.state != .disabled }) {
@@ -239,6 +241,15 @@ public enum DetailPresenter {
             return Copy.text(.detailNotRemovableNotInstalled)
         }
         return nil
+    }
+
+    /// Free mode, a plugin Claude Code installed itself that can be removed here: Claude Code notices the change
+    /// only after it restarts.
+    private static func claudePluginRestartNote(_ items: [InventoryItem], row: RowPresentation) -> String? {
+        guard row.actions.contains(.remove),
+              items.contains(where: { $0.kind == .plugin && $0.client == "claude-code" && $0.source == nil })
+        else { return nil }
+        return Copy.text(.detailClaudePluginRestart)
     }
 
     /// A duplicate's page names the copy that is not in use and what fixes it.

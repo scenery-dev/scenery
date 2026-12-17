@@ -14,18 +14,20 @@ struct PluginTurnOnTests {
     @Test func plugin_turned_off_by_scenery_shows_turn_on() throws {
         let on = try item("inventory-managed.json", acme)
         #expect(on.state == .unmanaged && on.enabled == true)
-        // On: Claude Code installed it, so nothing (no Turn off any more, and Scenery cannot remove it).
-        #expect(RowPresenter.make(on, managementAllowed: true).actions.isEmpty)
+        // On: Claude Code installed it; free mode offers Remove (to the Archive), no Turn off any more.
+        #expect(RowPresenter.make(on, managementAllowed: true).actions == [.remove])
+        #expect(RowPresenter.make(on, managementAllowed: false).actions.isEmpty)
 
         let off = try item("inventory-disabled.json", acme)
         #expect(off.state == .disabled && off.enabled == false)
+        // Turn on stays, with Remove beside it in free mode.
+        #expect(RowPresenter.make(off, managementAllowed: true).actions == [.turnOn, .remove])
+        #expect(RowPresenter.make(off, managementAllowed: false).actions == [.turnOn])
         for allowed in [true, false] {
-            let r = RowPresenter.make(off, managementAllowed: allowed)
-            #expect(r.actions == [.turnOn], "managementAllowed \(allowed)")
-            #expect(r.stateText == Copy.text(.stateOff))
+            #expect(RowPresenter.make(off, managementAllowed: allowed).stateText == Copy.text(.stateOff))
         }
         let rows = ResultsSections.rows(try Fixtures.inventory("inventory-disabled.json"), managementAllowed: true)
-        #expect(rows.first { $0.id == acme }?.actions == [.turnOn])
+        #expect(rows.first { $0.id == acme }?.actions == [.turnOn, .remove])
         #expect(rows.first { $0.id == userOff }?.actions.contains(.turnOn) == false)
 
         let back = try item("inventory-unmanaged.json", acme)
@@ -38,7 +40,8 @@ struct PluginTurnOnTests {
             #expect(off.state == .unmanaged && off.enabled == false, "\(file)")
             for allowed in [true, false] {
                 let r = RowPresenter.make(off, managementAllowed: allowed)
-                #expect(r.actions.isEmpty, "\(file)")
+                // Never Turn on; free mode can still remove it.
+                #expect(r.actions == (allowed ? [.remove] : []), "\(file)")
                 #expect(r.stateText == Copy.text(.stateOffInClient))
             }
         }

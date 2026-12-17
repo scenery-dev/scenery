@@ -175,7 +175,7 @@ struct RowMarkTests {
         #expect(rows.count == NeedsYou.count(attention, in: i))
     }
 
-    @Test func plugins_off_in_claude_code_are_not_listed_and_claude_codes_own_plugins_have_no_remove() {
+    @Test func plugins_off_in_claude_code_are_not_listed_and_claude_codes_own_plugins_are_removable_in_free_mode() {
         let off = makeItem(id: "plugin:claude-code:off@m", kind: .plugin, name: "off@m", enabled: false)
         let on = makeItem(id: "plugin:claude-code:on@m", kind: .plugin, name: "on@m", enabled: true)
         let turnedOffEarlier = makeItem(id: "plugin:claude-code:was@m", kind: .plugin, name: "was@m", state: .disabled,
@@ -186,9 +186,15 @@ struct RowMarkTests {
             #expect(rows.map(\.name) == ["on@m"], "teams \(teams)")
             #expect(ResultsSections.categoryCounts(i, teamsMode: teams, managementAllowed: !teams)[.plugins] == 1)
         }
+        // Free mode: Remove (the runner keeps it in the Archive), no "cannot remove" note.
         let row = RowPresenter.make(on, managementAllowed: true)
-        #expect(!row.removable)
-        #expect(DetailPresenter.make(on, managementAllowed: true).removalNote == Copy.text(.detailNotRemovableClaudePlugin))
+        #expect(row.removable)
+        #expect(DetailPresenter.make(on, managementAllowed: true).removalNote == nil)
+        // Teams mode and a full runner: the runner removes only what Scenery installed.
+        #expect(!RowPresenter.make(on, managementAllowed: false, teamsMode: true).removable)
+        #expect(DetailPresenter.make(on, managementAllowed: false, teamsMode: true).removalNote
+                == Copy.text(.detailNotRemovableClaudePlugin))
+        #expect(!RowPresenter.make(on, managementAllowed: false).removable)
         // Free Action needed: only the one turned off earlier, never the one off in Claude Code.
         #expect(ActionNeeded.rows(i, teamsMode: false, managementAllowed: true).map(\.name) == ["was@m"])
     }

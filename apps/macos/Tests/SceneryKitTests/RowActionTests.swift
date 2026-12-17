@@ -20,15 +20,15 @@ struct RowActionTests {
         try FakeRunnerClient(inventory: "inventory-managed.json", local: local)
     }
 
-    @Test func a_plugin_claude_code_installed_is_neither_turned_on_nor_removed_while_it_is_on() async throws {
+    @Test func a_plugin_claude_code_installed_is_removed_but_never_turned_on_while_it_is_on() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-remove.json")
         let m = await scanned(f, folder)
-        for action in [RowAction.turnOn, .remove] {
-            await m.perform(action, on: ["plugin:claude-code:acme-toolkit@acme"])
-        }
+        await m.perform(.turnOn, on: ["plugin:claude-code:acme-toolkit@acme"])
         #expect(f.calls == [.inventory])
+        await m.perform(.remove, on: ["plugin:claude-code:acme-toolkit@acme"])
+        #expect(f.calls.contains(.remove(["plugin:claude-code:acme-toolkit@acme"])))
     }
 
     @Test func turn_on_plugin_calls_enable() async throws {
@@ -178,7 +178,11 @@ struct RowActionTests {
         await m.perform(.remove, on: [
             "plugin:claude-code:acme-toolkit@acme", "skill:shared:notes", "mcp:claude-code:github",
             "plugin:claude-code:github@claude-plugins-official", "skill:shared:gone"])
-        #expect(f.calls.contains(.remove(["skill:shared:notes"])))
+        // The protected plugin, the MCP server and the unknown id are dropped; the Claude Code plugin is removed.
+        let removed = f.calls.compactMap { call -> Set<String>? in
+            if case .remove(let ids) = call { return Set(ids) } else { return nil }
+        }
+        #expect(removed == [["plugin:claude-code:acme-toolkit@acme", "skill:shared:notes"]])
     }
 
     @Test func scenerys_own_mcp_is_left_alone_without_an_upsell() throws {

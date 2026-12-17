@@ -382,9 +382,12 @@ public enum RowPresenter {
             }
             guard item.client == "claude-code" else { return [] }
             // Turn on only undoes a Turn off by Scenery earlier; a plugin switched off
-            // in the client's own settings is the user's choice and is left as is. One that is on offers nothing:
-            // Claude Code installed it, and Scenery cannot remove it.
-            return item.state == .disabled ? [.turnOn] : []
+            // in the client's own settings is the user's choice and is left as is. In free mode a plugin Claude Code
+            // installed itself can be removed: the runner keeps it in the Archive first, so Remove runs at once and
+            // Undo adds it back. Under a full runner (Teams) the runner removes only plugins Scenery installed.
+            let turnOn: [RowAction] = item.state == .disabled ? [.turnOn] : []
+            guard managementAllowed, !teamsMode else { return turnOn }
+            return turnOn + [.remove]
         case .mcp, .unknown:
             return []
         }

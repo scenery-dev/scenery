@@ -21,6 +21,7 @@ public enum CopyKey: String, CaseIterable {
     case actionChooseCopy, actionCompare
     case attentionWithFindingsOne, attentionWithFindingsMany, setupFindingsOne, setupFindingsMany
     case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled, detailBlockedNote
+    case detailClaudePluginRestart
     // Archive
     case sidebarArchive, archiveTitle, archiveCountOne, archiveCountMany, archiveEmpty, archiveTeamsLine
     case archiveAddBack, archiveAddBackLabel, archiveRemovedAt, archiveRemovedJustNow, archiveRemovedUnknown, archiveLoadFailed, archiveLoading
@@ -295,6 +296,7 @@ public enum Copy {
         case .setupFindingsOne: return "1 has findings."
         case .setupFindingsMany: return "%d have findings."
         case .detailNotRemovableClaudePlugin: return "Claude Code installed this plugin itself, so Scenery cannot remove it. Remove it in Claude Code."
+        case .detailClaudePluginRestart: return "Claude Code notices a removed or added-back plugin after it restarts."
         case .detailNotRemovableNotInstalled: return "Scenery did not install this, so it cannot remove it."
         case .detailNotRemovableClient: return "Scenery does not manage this client's folder yet, so it cannot remove this copy."
         case .detailBlockedNote: return "Your company blocked this tool. It is not in your AI clients."

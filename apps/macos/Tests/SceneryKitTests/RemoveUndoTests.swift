@@ -80,6 +80,43 @@ struct RemoveUndoTests {
         #expect(!m.selection.contains(fetcher) && !m.selection.contains(row.id))
     }
 
+    @Test func a_claude_code_plugin_is_removed_at_once_and_undo_adds_it_back_from_the_archive() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let acme = "plugin:claude-code:acme-toolkit@acme"
+        let archiveID = "removed-plugin:acme-toolkit@acme:18f0-1-0"
+        let (m, f) = try await freeModel(folder)
+        f.archiveResult = .success(LocalArchiveReport(presence: .freeMode, items: [
+            ArchivedTool(id: archiveID, kind: .plugin, name: "acme-toolkit", removedAt: nil, backup: "~/b")]))
+        f.localResult = .success(removed([acme]))
+        // Undoable, so no dialog and no ellipsis.
+        #expect(m.removeIsUndoable([acme]))
+        #expect(m.removeTitle([acme]) == "Remove")
+        await m.requestRemove([acme])
+        #expect(m.pendingRemove == nil && !m.presentationActive, "no confirmation")
+        #expect(f.calls.contains(.remove([acme])))
+        let row = try #require(m.removedRows.first)
+        #expect(row.kind == .plugin && row.name == "acme-toolkit" && row.archiveID == archiveID && row.canUndo)
+        #expect(m.removeNotice == nil)
+        // Undo runs restore-one with the plugin's Archive id.
+        f.restoreOneResult = .success(try local("local-restore-one.json"))
+        f.onRestoreOne = { [self] in f.inventoryResult = .success(try! full()) }
+        f.archiveResult = .success(archive([]))
+        let before = f.calls.count
+        await m.undoRemove(row.id)
+        #expect(Array(f.calls.dropFirst(before)) == [.restoreOne([archiveID]), .inventory, .archive])
+        #expect(m.removedRows.isEmpty)
+    }
+
+    @Test func teams_mode_offers_no_remove_for_a_plugin_claude_code_installed() {
+        let item = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p", enabled: true)
+        #expect(!RowPresenter.make(item, managementAllowed: false, teamsMode: true).removable)
+        #expect(RowPresenter.make(item, managementAllowed: true).removable)
+        // Anthropic's own plugins stay protected.
+        let official = makeItem(id: "plugin:claude-code:g@claude-plugins-official", kind: .plugin, name: "g",
+                                enabled: true, isProtected: true)
+        #expect(!RowPresenter.make(official, managementAllowed: true).removable)
+    }
+
     @Test func the_archive_id_is_matched_by_name_when_the_runner_stashed_it_under_another_id() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await freeModel(folder, archiveItems: [("removed:fetcher:abc", "fetcher"), ("removed:fetcher:old", "fetcher")])

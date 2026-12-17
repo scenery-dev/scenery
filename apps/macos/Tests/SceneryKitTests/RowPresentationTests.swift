@@ -66,29 +66,29 @@ struct RowPresentationTests {
         #expect(r.stateText == "Off")
     }
 
-    @Test func plugin_on_offers_nothing() throws {
+    @Test func plugin_on_offers_remove_in_free_mode() throws {
         let r = try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme")
-        #expect(r.actions.isEmpty && !r.removable)
+        #expect(r.actions == [.remove] && r.removable)
         #expect(r.stateText == "On")
     }
 
     @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
         let r = try row("inventory-disabled.json", "plugin:claude-code:user-off@acme")
-        #expect(r.actions.isEmpty)
+        #expect(r.actions == [.remove])
         #expect(r.stateText == "Off in Claude Code")
     }
 
     @Test func plugin_scenery_turned_off_shows_turn_on() {
         let r = RowPresenter.make(
             makeItem(kind: .plugin, name: "p@m", state: .disabled, enabled: false), managementAllowed: true)
-        #expect(r.actions == [.turnOn])
+        #expect(r.actions == [.turnOn, .remove])
         #expect(r.stateText == "Off")
     }
 
     @Test func plugin_with_unknown_enabled_state() {
         let r = RowPresenter.make(makeItem(kind: .plugin, enabled: nil), managementAllowed: true)
         #expect(r.stateText == "")
-        #expect(r.actions.isEmpty)
+        #expect(r.actions == [.remove])
     }
 
     @Test func official_plugin_is_left_alone() throws {
@@ -139,8 +139,11 @@ struct RowPresentationTests {
             #expect(try row(file, id, allowed: false).actions.isEmpty, "\(id)")
         }
         #expect(try row("inventory-disabled.json", "skill:shared:pdf-tools", allowed: false).actions == [.turnOn])
+        // Free mode removes a Claude Code plugin; under a full runner it is left alone.
         #expect(try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme", allowed: false).actions
-            == (try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme", allowed: true).actions))
+            .isEmpty)
+        #expect(try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme", allowed: true).actions
+            == [.remove])
         #expect(try row("inventory-unmanaged.json", "mcp:claude-code:github", allowed: false).actions == [.teamsFeature])
     }
 

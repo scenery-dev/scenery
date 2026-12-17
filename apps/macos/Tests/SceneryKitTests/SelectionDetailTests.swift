@@ -34,7 +34,7 @@ struct SelectionTests {
         let (m, _) = try await scanned(folder)
         let ids = Set(m.selectableIDs)
         #expect(ids.contains(fetcherShared) && ids.contains(notesShared))
-        #expect(!ids.contains(acme))  // Claude Code installed it: no Remove
+        #expect(ids.contains(acme))  // Claude Code installed it: free mode removes it to the Archive
         #expect(!ids.contains(github))  // only the Teams upgrade: not selectable
         #expect(!ids.contains(official))  // protected, not listed
     }
@@ -47,7 +47,7 @@ struct SelectionTests {
         #expect(m.selection == [notesShared] && m.selectionState == .some)
         m.toggleSelection(notesShared)
         #expect(m.selection.isEmpty && m.selectionState == .none)
-        m.toggleSelection(acme)  // not selectable
+        m.toggleSelection(github)  // not selectable
         m.toggleSelection(official)
         #expect(m.selection.isEmpty)
         m.selectAll()
@@ -95,9 +95,9 @@ struct SelectionTests {
         m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme); m.toggleSelection(github)
         let actions = m.bulkActions
         #expect(actions.map(\.kind) == [.remove])
-        #expect(actions.map(\.count) == [2])
-        // Both go to the Archive, so it runs at once: no ellipsis.
-        #expect(actions.map(\.title) == ["Remove (2)"])
+        #expect(actions.map(\.count) == [3])
+        // All go to the Archive (the Claude Code plugin too), so it runs at once: no ellipsis.
+        #expect(actions.map(\.title) == ["Remove (3)"])
     }
 
     @Test func a_bulk_remove_that_can_be_undone_runs_at_once() async throws {
@@ -106,7 +106,10 @@ struct SelectionTests {
         m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
         await m.performBulk(.remove)
         #expect(m.pendingRemove == nil)
-        #expect(fake.calls.contains(.remove([notesShared, pdfShared])))
+        let removed = fake.calls.compactMap { call -> Set<String>? in
+            if case .remove(let ids) = call { return Set(ids) } else { return nil }
+        }
+        #expect(removed == [[notesShared, pdfShared, acme]])
         #expect(m.selection.isEmpty)
     }
 
@@ -117,12 +120,15 @@ struct SelectionTests {
         await m.scan()
         m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
         #expect(m.bulkActions.map(\.kind) == [.remove])
-        #expect(m.bulkActions.map(\.title) == ["Remove (2)…"])
+        #expect(m.bulkActions.map(\.title) == ["Remove (3)…"])
         await m.performBulk(.remove)
-        #expect(m.pendingRemove == [notesShared, pdfShared])
+        #expect(Set(m.pendingRemove ?? []) == [notesShared, pdfShared, acme])
         #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
         await m.confirmPendingRemove()
-        #expect(fake.calls.contains(.remove([notesShared, pdfShared])))
+        let removed = fake.calls.compactMap { call -> Set<String>? in
+            if case .remove(let ids) = call { return Set(ids) } else { return nil }
+        }
+        #expect(removed == [[notesShared, pdfShared, acme]])
         #expect(m.selection.isEmpty)
     }
 
@@ -315,10 +321,11 @@ struct StateControlTests {
         #expect(try row(u, notes).moreActions == [.details, .manage])
         let managed = try row("inventory-managed.json", "skill:shared:notes")
         let off = try row("inventory-disabled.json", "skill:shared:pdf-tools")
-        #expect(try row(u, acme).actions.isEmpty && row(u, acme).moreActions == [.details])
-        #expect(try row("inventory-disabled.json", acme).actions == [.turnOn])
+        #expect(try row(u, acme).actions == [.remove] && row(u, acme).moreActions == [.details, .remove])
+        #expect(try row(u, acme, allowed: false).actions.isEmpty)
+        #expect(try row("inventory-disabled.json", acme).actions == [.turnOn, .remove])
         #expect(try row(u, userOff).stateText == "Off in Claude Code")
-        #expect(try row(u, userOff).moreActions == [.details])
+        #expect(try row(u, userOff).moreActions == [.details, .remove])
         #expect(try row(u, github).stateText == "Teams feature")
         #expect(try row(u, github).actions == [.teamsFeature])
         #expect(try row(u, official).stateText == "built in · left alone")
