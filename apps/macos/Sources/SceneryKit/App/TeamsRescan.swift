@@ -1,15 +1,16 @@
 import Foundation
 
-/// Teams mode only: keeps the list current without a timer. A saved scan from yesterday (or from before an app
+/// Keeps the list current without a timer. A saved scan from yesterday (or from before an app
 /// update) would otherwise show until the user pressed Refresh.
 ///
-/// - Once per launch, as soon as the first status is known and the Mac is on Teams: one rescan.
-/// - On the runner's change notification (`dev.scenery.agent.changed`, heard by `MenuBarModel`), while a window
+/// - Once per launch, as soon as the first status is known: one rescan, in free mode too (a read only: nothing is
+///   managed).
+/// - Teams mode only: on the runner's change notification (`dev.scenery.agent.changed`, heard by `MenuBarModel`), while a window
 ///   shows, no sheet is up and the app runs nothing else: one rescan. Coalesced like the menu's reload: one runs,
 ///   any number of notifications meanwhile become one more.
 ///
 /// A rescan never moves the user: the page and the open tool stay (`AppModel.quietRescan`), a tool that is gone
-/// falls back to the list. Free mode never rescans by itself.
+/// falls back to the list. Free mode rescans by itself only at launch.
 @MainActor
 public final class TeamsRescan {
     private let app: AppModel
@@ -27,7 +28,6 @@ public final class TeamsRescan {
     public func launchStatusKnown() {
         guard !launchDone else { return }
         launchDone = true
-        guard app.isTeamsMode else { return }
         request()
     }
 
@@ -50,7 +50,7 @@ public final class TeamsRescan {
     }
 
     private var mayRun: Bool {
-        app.isTeamsMode && !app.isBusy && !app.presentationActive
+        !app.isBusy && !app.presentationActive
             && [.results, .status].contains(app.route)
     }
 

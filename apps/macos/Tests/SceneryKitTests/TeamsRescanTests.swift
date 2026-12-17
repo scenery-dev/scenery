@@ -3,7 +3,7 @@ import Testing
 @testable import SceneryKit
 
 /// Teams mode keeps the list current without a timer: one rescan once the first status is known, and one on
-/// the runner's change notification while a window shows and nothing else runs. Free mode never rescans by itself.
+/// the runner's change notification while a window shows and nothing else runs. Free mode rescans by itself only at launch.
 @MainActor
 struct TeamsRescanTests {
     final class Window: @unchecked Sendable { var visible = true }
@@ -47,7 +47,9 @@ struct TeamsRescanTests {
         #expect(scans(f) == 1)
     }
 
-    @Test func free_mode_does_not_rescan_at_launch() async throws {
+    /// A list saved by an older build never stays: free mode reads the inventory once at launch, and manages
+    /// nothing. A runner change starts nothing in free mode.
+    @Test func free_mode_rescans_once_at_launch_and_manages_nothing() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient()
         _ = try ScanStore(folder: folder).save(InventorySnapshot(
@@ -55,9 +57,34 @@ struct TeamsRescanTests {
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
         await m.start()
         #expect(!m.isTeamsMode)
+        #expect(m.route == .results)
+        let raw = try Fixtures.data("inventory-unmanaged.json")
+        var object = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        object["scanned_at"] = "2030-01-01T00:00:00Z"
+        let newer = try JSONSerialization.data(withJSONObject: object)
+        f.inventoryResult = .success(InventorySnapshot(
+            inventory: try RunnerJSON.decoder().decode(Inventory.self, from: newer), raw: newer))
         let rescan = TeamsRescan(app: m, windowVisible: { true })
         rescan.launchStatusKnown()
         rescan.runnerChanged()
+        await rescan.settle()
+        #expect(f.calls == [.inventory])
+        #expect(m.saved?.snapshot.inventory.scannedAt == "2030-01-01T00:00:00Z")
+        #expect(m.route == .results)
+        rescan.launchStatusKnown()
+        rescan.runnerChanged()
+        await rescan.settle()
+        #expect(f.calls == [.inventory])
+    }
+
+    /// Welcome (no saved scan): launching reads nothing.
+    @Test func free_mode_with_no_saved_scan_reads_nothing_at_launch() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient()
+        let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder))
+        await m.start()
+        let rescan = TeamsRescan(app: m, windowVisible: { true })
+        rescan.launchStatusKnown()
         await rescan.settle()
         #expect(f.calls.isEmpty)
     }

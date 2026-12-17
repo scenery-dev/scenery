@@ -627,7 +627,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Teams mode's automatic rescan (`TeamsRescan`): reads the inventory and shows it without moving the user.
+    /// The automatic rescan (`TeamsRescan`: at launch, and in Teams mode on a runner change): reads the inventory and shows it without moving the user.
     /// The page, the sidebar filter, the open tool and the ticks stay (a tool that is gone falls back to the
     /// list, see `followScan`). It never sets `isBusy`, so no control is disabled and no spinner shows; a user
     /// action started meanwhile runs at once and wins (this result is then dropped: that action reads the runner

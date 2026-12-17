@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self.menuModel = menuModel
         self.menuBar = menuBar
         // Teams mode: rescan once the first status is known, and on the runner's change notification while the
-        // window shows (no timer). Free mode never rescans by itself.
+        // window shows (no timer). Free mode rescans by itself only at launch.
         let rescan = TeamsRescan(app: model, windowVisible: { [weak window] in
             guard let window else { return false }
             return window.isVisible && !window.isMiniaturized && !NSApp.isHidden
