@@ -24,10 +24,18 @@ struct PageHeader<Actions: View>: View {
     var busyText: String? = nil
     /// The width the page's own actions need on one line (0 when there are none).
     var actionsWidth: CGFloat = 0
+    /// A run that starts while the page is up shows its line only once it has lasted this long, so a quick
+    /// Remove or Undo does not flash it. A run already going when the page appears shows at once.
+    static var busyDelay: UInt64 { 700_000_000 }
+    @State private var busyShown = false
+    @State private var appeared = false
+
+    private var shownBusyText: String? { busyShown ? busyText : nil }
+
     @ViewBuilder let actions: () -> Actions
 
     private var busyWidth: CGFloat {
-        guard let busyText else { return 0 }
+        guard let busyText = shownBusyText else { return 0 }
         let font = NSFont.systemFont(ofSize: 13)
         return ceil((busyText as NSString).size(withAttributes: [.font: font]).width) + 24
     }
@@ -39,7 +47,7 @@ struct PageHeader<Actions: View>: View {
             width: width, actionsWidth: total,
             mark: { EmptyView() },
             actions: {
-                if let busyText {
+                if let busyText = shownBusyText {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(busyText)
@@ -51,6 +59,12 @@ struct PageHeader<Actions: View>: View {
                 }
                 actions()
             })
+        .task(id: busyText != nil) {
+            defer { appeared = true }
+            guard busyText != nil else { busyShown = false; return }
+            if appeared { try? await Task.sleep(nanoseconds: Self.busyDelay) }
+            if !Task.isCancelled { busyShown = true }
+        }
     }
 }
 
