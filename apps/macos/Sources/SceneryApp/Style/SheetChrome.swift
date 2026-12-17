@@ -1,13 +1,13 @@
 import SceneryKit
 import SwiftUI
 
-/// Sheet surface: card background, 24pt padding. Sheets draw their own
+/// Sheet surface: surface background, 24pt padding. Sheets draw their own
 /// buttons; the keyboard shortcuts stay on the buttons themselves.
 private struct ScnSheet: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(24)
-            .background(Theme.card)
+            .background(Theme.surface)
     }
 }
 

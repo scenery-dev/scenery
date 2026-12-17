@@ -1053,6 +1053,7 @@ enum SnapshotRenderer {
         let settingsSize = CGSize(width: SettingsWindow.size.width, height: 1100)
         return marketScenarios(c, root) + [
             Scenario(name: "chip-gallery", fit: true) { AnyView(ChipGallery()) },
+            Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-free-marks") {
@@ -1803,3 +1804,54 @@ private struct ChipGallery: View {
     }
 }
 #endif
+
+/// Task 2's shared controls in one column.
+private struct ComponentsGallery: View {
+    private func label(_ text: String) -> some View {
+        Text(text).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+    }
+
+    private func Button(verbatim title: String) -> some View { SwiftUI.Button(title) {} }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            label("Status")
+            VStack(alignment: .leading, spacing: 6) {
+                StatusLabel(StatusWord(word: "Installed", tone: .ok))
+                StatusLabel(StatusWord(word: "Held", tone: .cue))
+                StatusLabel(StatusWord(word: "Failed", tone: .bad))
+                StatusLabel(StatusWord(word: "Waiting for IT", tone: .busy))
+                StatusLabel(StatusWord(word: "Local", tone: .idle))
+                StatusLabel(StatusWord(word: "No findings", tone: .none))
+            }
+            label("Buttons, regular")
+            HStack(spacing: 10) {
+                Button(verbatim: "Cancel").scnButton(.secondary)
+                Button(verbatim: "Add back").scnButton(.primary)
+                Button(verbatim: "Remove...").scnButton(.destructive)
+                Button(verbatim: "Open in portal").scnButton(.link, leavesApp: true)
+            }
+            label("Buttons, small")
+            HStack(spacing: 10) {
+                Button(verbatim: "Undo").scnButton(.secondary, size: .small)
+                Button(verbatim: "Install").scnButton(.primary, size: .small)
+                Button(verbatim: "Remove...").scnButton(.destructive, size: .small)
+                Button(verbatim: "Open").scnButton(.link, size: .small)
+                QuietMoreButton(label: "notes") { [] }
+            }
+            label("Form group")
+            FormGroup {
+                FormRow(label: "Start at login", sub: "Opens Scenery when you sign in", isFirst: true) {
+                    Toggle("", isOn: .constant(true)).labelsHidden()
+                }
+                FormRow(label: "Show in menu bar") {
+                    Toggle("", isOn: .constant(false)).labelsHidden()
+                }
+            }
+            .frame(width: 360)
+        }
+        .padding(24)
+        .frame(width: 480, alignment: .leading)
+        .background(Theme.page)
+    }
+}

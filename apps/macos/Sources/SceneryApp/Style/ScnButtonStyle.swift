@@ -97,3 +97,50 @@ struct ScnButtonStyle: ButtonStyle {
         private var border: Color { contrast == .increased ? Theme.textMuted : Theme.border }
     }
 }
+
+// MARK: - Native buttons
+
+/// The portal's four button kinds, drawn by the system's own controls.
+enum ScnButtonKind: Equatable { case primary, secondary, destructive, link }
+
+private struct ScnNativeButton: ViewModifier {
+    let kind: ScnButtonKind
+    let size: ControlSize
+    let isDefault: Bool
+    let leavesApp: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        switch kind {
+        case .primary:
+            if isDefault {
+                content.buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(size)
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                content.buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(size)
+            }
+        case .secondary:
+            content.buttonStyle(.bordered).controlSize(size)
+        case .destructive:
+            // Never prominent, never the default button.
+            content.foregroundColor(Theme.danger).buttonStyle(.bordered).controlSize(size)
+        case .link:
+            HStack(spacing: 4) {
+                content
+                if leavesApp {
+                    Image(systemName: "arrow.up.right").font(.system(size: 11)).accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.plain).foregroundColor(Theme.accentText).controlSize(size)
+        }
+    }
+}
+
+extension View {
+    /// Row buttons use `.small`; header and sheet buttons `.regular`. `isDefault` (primary only) makes Return press it.
+    /// `leavesApp` adds the trailing arrow to a link.
+    func scnButton(_ kind: ScnButtonKind, size: ControlSize = .regular, isDefault: Bool = false,
+                   leavesApp: Bool = false) -> some View {
+        modifier(ScnNativeButton(kind: kind, size: size, isDefault: isDefault && kind == .primary,
+                                 leavesApp: leavesApp))
+    }
+}

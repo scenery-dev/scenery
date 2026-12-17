@@ -11,7 +11,8 @@ public enum CopyKey: String, CaseIterable {
 
     // Window shell
     case brandName, sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
-    case columnName, columnState, moreActions
+    case columnName, columnState, moreActions, moreActionsFor
+    case checkCritical, checkWarning, checkNoFindings
     // List marks and Action needed
     case markOnline, markLocal, markSyncing, markWarning, markCritical, markTeamsFeature
     case markOnlineHelp, markLocalHelp, markSyncingHelp, markWarningHelp, markCriticalHelp, markTeamsFeatureHelp
@@ -261,6 +262,10 @@ public enum Copy {
         case .columnName: return "Name"
         case .columnState: return "State"
         case .moreActions: return "More actions"
+        case .moreActionsFor: return "More actions for %@"
+        case .checkCritical: return "Critical"
+        case .checkWarning: return "Warning"
+        case .checkNoFindings: return "No findings"
         case .markOnline: return "Online"
         case .markLocal: return "Local only"
         case .markSyncing: return "Syncing"
