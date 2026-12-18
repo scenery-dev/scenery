@@ -59,37 +59,140 @@ extension AppModel {
         return out
     }
 
+    // MARK: The Archive's selection, menu and keys
+
+    /// The Archive's table is the screen (rows listed, the page itself, no tool page over it).
+    public var archiveTableShowing: Bool {
+        resultsShowing && detail == nil && !catalogShowing && sidebarSelection == .archive && archiveError == nil
+            && archive != nil && !shownArchiveListRows.isEmpty
+    }
+
+    /// The selected Archive rows in list order (a row that is not showing is not selected).
+    public var selectedArchiveRowIDs: [String] {
+        shownArchiveListRows.map(\.id).filter(archiveSelection.contains)
+    }
+
+    /// Tool menu entries on the Archive's selection.
+    public var archiveToolMenuEnabled: Bool { archiveTableShowing && !selectedArchiveRowIDs.isEmpty }
+
+    /// Edit > Select All on the Archive.
+    public func selectAllArchiveRows() { archiveSelection = Set(shownArchiveListRows.map(\.id)) }
+
+    /// The listed Archive rows with these ids, in the order given.
+    private func listedArchiveRows(for ids: [String]) -> [ArchiveListRow] {
+        let byID = Dictionary(archiveListRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// The menu for these Archive rows (right-click, "..." and the Tool menu): built for the whole selection.
+    public func archiveMenuEntries(for ids: [String]) -> [RowMenuEntry] {
+        let rows = listedArchiveRows(for: ids)
+        var archived = 0, addedBack = 0, withBackup = 0
+        for row in rows {
+            switch row {
+            case .archived(let r): archived += 1; if !r.backup.isEmpty { withBackup += 1 }
+            case .addedBack: addedBack += 1
+            }
+        }
+        return RowMenu.archiveSelectionEntries(archived: archived, addedBack: addedBack, withBackup: withBackup)
+    }
+
+    /// One entry of an Archive menu, run on these rows (ids in list order): Add back for the whole selection at
+    /// once, Undo on each tool added back, the backup folders in Finder.
+    public func performArchiveAction(_ action: RowMenuAction, ids: [String]) async {
+        let rows = listedArchiveRows(for: ids)
+        switch action {
+        case .addBack:
+            let archived = rows.compactMap { row -> String? in if case .archived(let r) = row { return r.id } else { return nil } }
+            await addBack(archived)
+        case .undo:
+            for case .addedBack(let a) in rows { await undoAddBack(a.id) }
+        case .showInFinder:
+            for case .archived(let r) in rows where !r.backup.isEmpty { showBackupInFinder(r.backup) }
+        default: break
+        }
+    }
+
+    /// Return on selected Archive rows: what the first one's button does (Add back, or Undo for a tool added
+    /// back), for the selected rows of that kind. Nil when nothing is selected.
+    public func archiveReturnAction(for ids: [String]) -> (action: RowMenuAction, ids: [String])? {
+        let rows = listedArchiveRows(for: ids)
+        guard let first = rows.first else { return nil }
+        switch first {
+        case .archived:
+            return (.addBack, rows.compactMap { if case .archived(let r) = $0 { return r.id } else { return nil } })
+        case .addedBack:
+            return (.undo, rows.compactMap { if case .addedBack(let a) = $0 { return a.id } else { return nil } })
+        }
+    }
+
+    public func performArchiveReturn(ids: [String]) async {
+        guard !isBusy, let plan = archiveReturnAction(for: ids) else { return }
+        await performArchiveAction(plan.action, ids: plan.ids)
+    }
+
     /// Add back. Free mode: it can be undone (Undo removes it again, to the Archive), so it runs at once and the row
     /// stays, "Added back", with Undo. Teams mode: the runner then adds the skill to the portal, and a later Remove
-    /// leaves it there rather than in the Archive, so it asks first.
-    public func addBack(_ id: String) async {
-        guard !isBusy else { return }
+    /// leaves it there rather than in the Archive, so it asks first (once, for the whole selection).
+    public func addBack(_ id: String) async { await addBack([id]) }
+
+    public func addBack(_ ids: [String]) async {
+        guard !isBusy, !ids.isEmpty else { return }
         if isTeamsMode {
-            presentations.present(.addBackConfirm(id))
+            presentations.present(.addBackConfirm(ids))
         } else {
-            await runAddBack(id)
+            await runAddBack(ids)
         }
+    }
+
+    /// One tool or a selection, one after the other (never two runs at once). One tool: the row says it, or a
+    /// notice, or the name-taken sheet. A selection: one notice says how many were added back and, of those that
+    /// were not, why (the runner's own words); nothing opens a sheet.
+    func runAddBack(_ ids: [String]) async {
+        guard !isBusy, !ids.isEmpty else { return }
+        if ids.count == 1 { _ = await runAddBackOne(ids[0], alone: true); return }
+        var added = 0
+        var refused: [String] = []
+        for id in ids {
+            let (outcome, words) = await runAddBackOne(id, alone: false)
+            if outcome == .notRun { break }
+            if outcome == .restored { added += 1 } else if outcome == .refused {
+                refused.append(words ?? Copy.text(.noticeNotFound))
+            }
+        }
+        addBackNotice = Self.addBackResult(added: added, refused: refused)
+    }
+
+    /// The one notice a selection's Add back leaves.
+    static func addBackResult(added: Int, refused: [String]) -> String? {
+        var seen = Set<String>()
+        let words = refused.filter { seen.insert($0).inserted }.joined(separator: " ")
+        if refused.isEmpty { return added == 0 ? nil : Copy.format(.addedBackMany, added) }
+        return added == 0 ? Copy.format(.addedBackNone, words) : Copy.format(.addedBackSome, added, refused.count, words)
     }
 
     /// `scenery local restore-one <id>`, then the scan and the list are read again. When it worked the tool leaves
     /// the Archive and is in All tools again: in free mode its row stays as "Added back" with Undo (no notice, the
     /// row says it); otherwise, or when the scan does not list it, a notice says so. When the name or path is taken
-    /// (or the tool is no longer in the Archive) nothing was changed and the runner's own words are shown.
-    func runAddBack(_ id: String) async {
-        guard !isBusy else { return }
+    /// (or the tool is no longer in the Archive) nothing was changed and the runner's own words are shown (`alone`:
+    /// in a sheet or the notice; otherwise they come back for the selection's one notice).
+    private func runAddBackOne(_ id: String, alone: Bool) async -> (AddBackOutcome, String?) {
+        guard !isBusy else { return (.notRun, nil) }
         let entry = archive?.items.first { $0.id == id }
         let shown = archiveListRows
         let name = entry?.name ?? ActionSummarizer.displayName(id)
-        guard await restoreArchived(id) == .restored else { return }
+        let (outcome, words) = await restoreArchivedDetailed(id, report: alone)
+        guard outcome == .restored else { return (outcome, words) }
         if !isTeamsMode, let entry, let row = ArchivePresenter.rows(LocalArchiveReport(presence: archive?.presence ?? .freeMode,
                                                                                      items: [entry])).first,
            let live = addedBackCopies(kind: entry.kind, name: entry.name) {
             addedBackRows.removeAll { $0.row.id == id }
             addedBackRows.append(AddedBackRow(row: row, index: shown.firstIndex { $0.id == id } ?? 0,
                                               ids: live.ids, toolKey: live.key))
-        } else {
+        } else if alone {
             addBackNotice = Copy.format(.addedBackOne, name)
         }
+        return (outcome, words)
     }
 
     /// The copies of a tool just added back that its Undo removes: the listed tool of that kind and name, every
@@ -123,6 +226,11 @@ extension AppModel {
     /// The run behind Add back and Undo: `restore-one`, the rescan, then the Archive read again. A refusal shows the
     /// runner's own words.
     func restoreArchived(_ id: String) async -> AddBackOutcome {
+        await restoreArchivedDetailed(id, report: true).0
+    }
+
+    /// As `restoreArchived`; `report: false` shows no sheet or notice for a refusal and hands the words back instead.
+    func restoreArchivedDetailed(_ id: String, report: Bool) async -> (AddBackOutcome, String?) {
         let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
         var result: LocalCommandResult?
         let ran = await run(needsFile: false, quiet: { r in
@@ -133,6 +241,7 @@ extension AppModel {
             return r
         }
         var outcome = AddBackOutcome.notRun
+        var refusalWords: String?
         if ran, let r = result {
             let results = r.report.results
             if r.exitCode == 0, !results.isEmpty, results.allSatisfy({ $0.result == .restored }) {
@@ -143,10 +252,13 @@ extension AppModel {
                 lastSummary = nil
                 let words = results.map(\.message).filter { !$0.isEmpty }
                 let sentence = words.isEmpty ? Copy.text(.noticeNotFound) : words.joined(separator: " ")
-                if results.contains(where: { $0.result == .nameTaken }) {
-                    presentations.present(.addBackRefused(AddBackRefusal(name: name, message: sentence)))
-                } else {
-                    actionMessage = sentence
+                refusalWords = sentence
+                if report {
+                    if results.contains(where: { $0.result == .nameTaken }) {
+                        presentations.present(.addBackRefused(AddBackRefusal(name: name, message: sentence)))
+                    } else {
+                        actionMessage = sentence
+                    }
                 }
                 outcome = .refused
             } else {
@@ -154,7 +266,7 @@ extension AppModel {
             }
         }
         await loadArchive()
-        return outcome
+        return (outcome, refusalWords)
     }
 
     /// Undo on a removed row: adds the tool back from the Archive (as Add back does). When it worked the row is a

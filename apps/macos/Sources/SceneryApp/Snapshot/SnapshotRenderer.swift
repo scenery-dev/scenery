@@ -1843,7 +1843,7 @@ enum SnapshotRenderer {
                                           appAgent: true)
                 m.selectSidebar(.category(.archive))
                 await m.archiveTask?.value
-                guard let confirmation = m.confirmation(for: .addBackConfirm("skill:shared:notes"))
+                guard let confirmation = m.confirmation(for: .addBackConfirm(["skill:shared:notes"]))
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },

@@ -61,6 +61,8 @@ struct ToolTable: NSViewRepresentable {
     let onDelete: () -> Void
     let menu: ([String]) -> [RowMenuEntry]
     let onPerform: (RowMenuAction, [String]) -> Void
+    /// Return only (a click opens through `onOpen`): defaults to `onOpen`. The Archive runs its row's button.
+    var onReturn: (([String]) -> Void)?
     /// Tooltips of column headers, by column id.
     var headerHelp: [String: String] = [:]
     /// VoiceOver's name for the table: the page's title.
@@ -298,6 +300,13 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         if !ids.isEmpty { parent.onOpen(ids) }
     }
 
+    /// Return or Enter: the selected rows' ids go to `onReturn`, else to `onOpen`.
+    func returnPressed() {
+        let ids = selectedIDs
+        guard !ids.isEmpty else { return }
+        (parent.onReturn ?? parent.onOpen)(ids)
+    }
+
     func delete() { parent.onDelete() }
 
     /// The ids a right-click on `row` is about: the whole selection when the row is in it, else the row.
@@ -388,7 +397,7 @@ final class ToolNSTableView: NSTableView {
         let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
         switch event.keyCode {
         case 36 where plain, 76 where plain:  // Return, Enter
-            coordinator?.open()
+            coordinator?.returnPressed()
         case 51, 117:  // Delete, forward delete (also with Command)
             coordinator?.delete()
         default:

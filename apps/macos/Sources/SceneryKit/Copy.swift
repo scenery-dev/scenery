@@ -139,7 +139,8 @@ public enum CopyKey: String, CaseIterable {
     case removeDuplicateConfirmTitle, removeDuplicateConfirmBody, removeDuplicateConfirmBodyMany
     case uninstallConfirmTitle, uninstallConfirmBody
     case updateConfirmTitle, updateConfirmBody, updateConfirmTitleMany, updateConfirmBodyMany, updateConfirmTitleMixed
-    case addBackConfirmTitle, addBackConfirmBody
+    case addBackConfirmTitle, addBackConfirmBody, addBackConfirmTitleMany, addBackConfirmBodyMany
+    case addedBackMany, addedBackSome, addedBackNone, archiveAddBackMany
     case undoInstallNamed, undoInstallHelp, addedBackState, undoAddBackNamed
     // The Settings window, the window title, the toolbar, Status and Welcome
     case settingsBackupsLabel, settingsRestoreLabel
@@ -332,6 +333,7 @@ public enum Copy {
         case .archiveEmpty: return "Nothing has been removed from this Mac"
         case .archiveTeamsLine: return "Skills that are in the Scenery portal are not listed here. Add them again from the portal."
         case .archiveAddBack: return "Add back"
+        case .archiveAddBackMany: return "Add back %d"
         case .archiveAddBackLabel: return "Add %@ back"
         case .archiveRemovedJustNow: return "Just now"
         case .archiveRemovedUnknown: return "Earlier"
@@ -750,6 +752,12 @@ public enum Copy {
         case .updateConfirmBodyMany:
             return "Scenery replaces the installed copies with the versions from the repository. The app cannot go back to the copies you have now. Changes you made are kept in a backup folder."
         case .updateConfirmTitleMixed: return "Install %d and update %d skills?"
+        case .addBackConfirmTitleMany: return "Add %d tools back to this Mac?"
+        case .addBackConfirmBodyMany:
+            return "Scenery puts them back in your AI clients, and the runner adds them to your skills in the Scenery portal. The app cannot put them back in the Archive: if you remove them later, they stay in the portal."
+        case .addedBackMany: return "Added %d back. They are in All tools again."
+        case .addedBackSome: return "Added %d back. %d could not be added back. %@"
+        case .addedBackNone: return "Nothing was added back. %@"
         case .addBackConfirmTitle: return "Add %@ back to this Mac?"
         case .addBackConfirmBody:
             return "Scenery puts %@ back in your AI clients, and the runner adds it to your skills in the Scenery portal. The app cannot put it back in the Archive: if you remove it later, it stays in the portal."

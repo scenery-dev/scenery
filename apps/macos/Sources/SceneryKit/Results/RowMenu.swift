@@ -91,6 +91,16 @@ public enum RowMenu {
                 RowMenuEntry(.showInFinder, Copy.text(.showBackupInFinder), enabled: hasBackup)]
     }
 
+    /// The Archive menu for a whole selection (right-click, "...", the Tool menu): Add back over the tools still in
+    /// the Archive (named with their count when several) and the backup folder, or Undo when only tools added back
+    /// are selected. Remove is never offered here.
+    public static func archiveSelectionEntries(archived: Int, addedBack: Int, withBackup: Int) -> [RowMenuEntry] {
+        guard archived > 0 else { return addedBack > 0 ? [RowMenuEntry(.undo, Copy.text(.undo))] : [] }
+        let title = archived == 1 ? Copy.text(.archiveAddBack) : Copy.format(.archiveAddBackMany, archived)
+        return [RowMenuEntry(.addBack, title),
+                RowMenuEntry(.showInFinder, Copy.text(.showBackupInFinder), enabled: withBackup > 0)]
+    }
+
     /// A tool removed with Undo still offered: its menu is Undo.
     public static func removedEntries(canUndo: Bool) -> [RowMenuEntry] {
         [RowMenuEntry(.undo, Copy.text(.undo), enabled: canUndo)]

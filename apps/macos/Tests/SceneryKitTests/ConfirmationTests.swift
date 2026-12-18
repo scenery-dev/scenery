@@ -48,7 +48,7 @@ extension ConfirmationTests {
         let m = try await askModel(folder: folder)
         let reversible: [Presentation] = [
             .turnOnConfirm(["skill:shared:fetcher"]), .manageConfirm(["skill:shared:fetcher"]),
-            .restartRunnerConfirm, .addBackConfirm("skill:shared:notes"),
+            .restartRunnerConfirm, .addBackConfirm(["skill:shared:notes"]),
             .marketUpdateConfirm(MarketUpdateRequest(install: [], update: ["x"], fromSelection: false)),
         ]
         for p in reversible {

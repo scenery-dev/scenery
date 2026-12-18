@@ -31,6 +31,8 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     var signOutResult: Result<SignOutResult, RunnerError> = .failure(.helperMissing)
     var archiveResult: Result<LocalArchiveReport, RunnerError> = .failure(.helperMissing)
     var restoreOneResult: Result<LocalCommandResult, RunnerError> = .failure(.helperMissing)
+    /// An answer for one id of `restoreOne`, ahead of `restoreOneResult` (a selection where one is refused).
+    var restoreOneByID: [String: Result<LocalCommandResult, RunnerError>] = [:]
     /// `restartRunner()` waits here first when set.
     var restartGate: RestartGate?
     /// Runs inside `syncAttention` (a test posts a notification while a read is running).
@@ -132,6 +134,7 @@ final class FakeRunnerClient: RunnerClient, @unchecked Sendable {
     func restoreOne(_ ids: [String]) async throws -> LocalCommandResult {
         record(.restoreOne(ids))
         onRestoreOne?()
+        if ids.count == 1, let own = restoreOneByID[ids[0]] { return try own.get() }
         return try restoreOneResult.get()
     }
 

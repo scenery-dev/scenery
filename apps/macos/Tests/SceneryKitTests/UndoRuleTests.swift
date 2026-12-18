@@ -332,17 +332,17 @@ struct UndoRuleTests {
         await m.archiveTask?.value
         let id = "skill:shared:notes"
         await m.addBack(id)
-        #expect(current(m) == .addBackConfirm(id))
+        #expect(current(m) == .addBackConfirm([id]))
         #expect(!f.calls.contains(.restoreOne([id])))
-        let c = try #require(m.confirmation(for: .addBackConfirm(id)))
+        let c = try #require(m.confirmation(for: .addBackConfirm([id])))
         #expect(c.title == "Add notes back to this Mac?")
         #expect(c.message.contains("Scenery portal") && c.message.contains("cannot put it back in the Archive"))
         #expect(c.confirmLabel == "Add back" && !c.isIrreversible && c.defaultChoice == .confirm)
-        await m.answer(.cancel, to: .addBackConfirm(id))
+        await m.answer(.cancel, to: .addBackConfirm([id]))
         #expect(!f.calls.contains(.restoreOne([id])))
         viewReportsDismissed(m.presentations)
         await m.addBack(id)
-        await m.answer(.confirm, to: .addBackConfirm(id))
+        await m.answer(.confirm, to: .addBackConfirm([id]))
         #expect(f.calls.contains(.restoreOne([id])))
         #expect(m.addedBackRows.isEmpty, "no Undo in Teams mode")
     }

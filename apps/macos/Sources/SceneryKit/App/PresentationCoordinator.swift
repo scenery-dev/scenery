@@ -20,7 +20,7 @@ public enum Presentation: Equatable {
     /// Asks first because the app cannot undo it: Add to Scenery, Turn on, Remove duplicate, a Marketplace
     /// Uninstall or Update, and (Teams) Add back.
     case manageConfirm([String]), turnOnConfirm([String]), removeDuplicateConfirm([String])
-    case marketUninstallConfirm([String]), marketUpdateConfirm(MarketUpdateRequest), addBackConfirm(String)
+    case marketUninstallConfirm([String]), marketUpdateConfirm(MarketUpdateRequest), addBackConfirm([String])
     /// Add back refused because the name is in use: a sheet with the runner's sentence and OK.
     case addBackRefused(AddBackRefusal)
 

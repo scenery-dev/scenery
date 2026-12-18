@@ -297,6 +297,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             Task { @MainActor in await model.performCatalogSelection(action) }
             return
         }
+        if model.archiveTableShowing {
+            let ids = model.selectedArchiveRowIDs
+            Task { @MainActor in await model.performArchiveAction(action, ids: ids) }
+            return
+        }
         let ids = model.selectedRows.map(\.id)
         Task { @MainActor in await model.performRowAction(action, ids: ids) }
     }
@@ -311,15 +316,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let model, menu.items.contains(where: { $0.action == #selector(toolOpen) }) else { return }
         menu.items.filter { $0.tag == 100 }.forEach(menu.removeItem)
         let onCatalog = model.catalogTableShowing
+        let onArchive = model.archiveTableShowing
         // On the catalog the selection's own entry is Install (N), Update or Undo; Show in Finder and Remove are off.
+        // On the Archive it is Add back, Show backup in Finder or Undo; Remove stays off.
         let entries = onCatalog ? model.catalogMenuEntries(for: model.selectedCatalogRowIDs)
+            : onArchive ? model.archiveMenuEntries(for: model.selectedArchiveRowIDs)
             : model.menuEntries(for: model.selectedRows.map(\.id))
         let remove = menu.items.first { $0.action == #selector(toolRemove) }
         remove?.title = entries.last(where: { $0.action == .row(.remove) })?.title ?? Copy.text(.remove)
         guard let anchor = menu.items.firstIndex(where: { $0.action == #selector(toolShowInFinder) }) else { return }
         var at = anchor + 1
         for entry in entries {
-            if onCatalog {
+            if onArchive {
+                guard entry.action != .separator else { continue }
+            } else if onCatalog {
                 guard entry.action != .open, entry.action != .separator else { continue }
             } else {
                 guard case .row(let action) = entry.action, action != .remove else { continue }
@@ -338,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toolOpen):
-            return model?.toolMenuEnabled ?? false
+            return model?.toolOpenEnabled ?? false
         case #selector(toolShowInFinder):
             return model?.toolRowsMenuEnabled ?? false
         case #selector(toolRun(_:)):

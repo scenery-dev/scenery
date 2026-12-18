@@ -10,7 +10,6 @@ struct ArchiveView: View {
     let width: CGFloat
     /// Removed, newest first, until a header is clicked.
     @State private var sort: TableSort = (column: "removed", ascending: false)
-    @State private var selection: Set<String> = []
 
     var body: some View {
         let all = model.archiveListRows
@@ -47,7 +46,7 @@ struct ArchiveView: View {
         .frame(maxHeight: showsTable ? nil : .infinity)
         // A selection never holds a row that is not showing.
         .onChange(of: model.searchQuery) { _ in
-            selection = selection.intersection(Set(model.shownArchiveListRows.map(\.id)))
+            model.archiveSelection = model.archiveSelection.intersection(Set(model.shownArchiveListRows.map(\.id)))
         }
     }
 
@@ -67,25 +66,14 @@ struct ArchiveView: View {
 
     private func table(_ list: [ArchiveListRow], busy: Bool) -> some View {
         let rows = Self.sorted(Self.tableRows(list, busy: busy), list: list, sort: sort)
-        let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return ToolTable(
-            columns: ToolColumns.archive(), rows: rows, selection: $selection, sort: $sort,
+            columns: ToolColumns.archive(), rows: rows, selection: $model.archiveSelection, sort: $sort,
             onOpen: { _ in }, onDelete: { NSSound.beep() },
-            menu: { ids in
-                // Add back and the backup folder; a tool already added back has its Undo button only.
-                guard let first = ids.first, case .archived(let r)? = byID[first] else { return [] }
-                return RowMenu.archiveEntries(canUndo: false, hasBackup: !r.backup.isEmpty)
-            },
-            onPerform: { action, ids in
-                for id in ids {
-                    switch (action, byID[id]) {
-                    case (.addBack, .archived?): Task { await model.addBack(id) }
-                    case (.undo, .addedBack?): Task { await model.undoAddBack(id) }
-                    case (.showInFinder, .archived(let r)?): if !r.backup.isEmpty { model.showBackupInFinder(r.backup) }
-                    default: break
-                    }
-                }
-            },
+            // Add back and the backup folder for the whole selection; a tool already added back has Undo only.
+            menu: { ids in model.archiveMenuEntries(for: ids) },
+            onPerform: { action, ids in Task { await model.performArchiveAction(action, ids: ids) } },
+            // Return does what the row's button does.
+            onReturn: { ids in Task { await model.performArchiveReturn(ids: ids) } },
             accessibilityTitle: model.windowTitle)
             .padding(.horizontal, 8)
     }

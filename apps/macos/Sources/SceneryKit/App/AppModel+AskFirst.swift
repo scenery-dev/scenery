@@ -88,7 +88,15 @@ extension AppModel {
                             confirmLabel: Copy.text(.removeDuplicate), cancelLabel: Copy.text(.cancel))
     }
 
-    func addBackConfirmation(_ id: String) -> Confirmation {
+    /// One confirmation for the whole selection, not one per tool.
+    func addBackConfirmation(_ ids: [String]) -> Confirmation {
+        if ids.count > 1 {
+            return Confirmation(title: Copy.format(.addBackConfirmTitleMany, ids.count),
+                                message: Copy.text(.addBackConfirmBodyMany),
+                                confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel),
+                                isIrreversible: false)
+        }
+        let id = ids.first ?? ""
         let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
         return Confirmation(title: Copy.format(.addBackConfirmTitle, name), message: Copy.format(.addBackConfirmBody, name),
                             confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel),

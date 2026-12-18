@@ -150,6 +150,8 @@ public final class AppModel: ObservableObject {
     /// The selected rows of the tool table (row ids). Not saved. Cleared after a Remove that ran, pruned to
     /// rows still listed whenever the scan or the sidebar filter changes.
     @Published public var selection: Set<String> = []
+    /// The selected rows of the Archive's table (row ids). Not saved; cleared when the page changes.
+    @Published public var archiveSelection: Set<String> = []
     /// The toolbar search's text (`AppModel+Search`). Not saved; dropped when the page changes. Narrowing it drops
     /// the selected rows that stop showing.
     @Published var searchText = "" {
@@ -731,7 +733,10 @@ public final class AppModel: ObservableObject {
         resultsShowing && detail == nil && !catalogShowing && !listedRows.isEmpty
     }
 
-    public var toolMenuEnabled: Bool { (toolTableShowing && !selectedRows.isEmpty) || catalogToolMenuEnabled }
+    public var toolMenuEnabled: Bool { toolOpenEnabled || archiveToolMenuEnabled }
+
+    /// Tool > Open: a tool list or the catalog with rows selected (the Archive has no page to open).
+    public var toolOpenEnabled: Bool { (toolTableShowing && !selectedRows.isEmpty) || catalogToolMenuEnabled }
 
     /// Show in Finder and the selection's own fixes: a tool list with rows selected (not the catalog).
     public var toolRowsMenuEnabled: Bool { toolTableShowing && !selectedRows.isEmpty }
@@ -779,7 +784,7 @@ public final class AppModel: ObservableObject {
         case .row(.details): if let id = ids.first { showDetail(id) }
         case .row(let rowAction): await request(rowAction, on: copyIDs)
         case .undo: for id in ids { await undoRemove(id) }
-        case .addBack: for id in ids { await addBack(id) }
+        case .addBack: await addBack(ids)
         case .install: await install(ids)
         }
     }
@@ -877,6 +882,7 @@ public final class AppModel: ObservableObject {
         case .category(let category):
             // The setter resets the detail, repository and Settings state, also for the same category.
             sidebarSelection = category
+            archiveSelection = []
             clearPluginPlan()
             // The Archive is read when its page is opened, never on a timer or at launch.
             if category == .archive { archiveTask = Task { await loadArchive() } }
@@ -1756,8 +1762,8 @@ public final class AppModel: ObservableObject {
             return marketUninstallConfirmation(ids)
         case .marketUpdateConfirm(let r):
             return marketUpdateConfirmation(r)
-        case .addBackConfirm(let id):
-            return addBackConfirmation(id)
+        case .addBackConfirm(let ids):
+            return addBackConfirmation(ids)
         case .installFindings(let items):
             return Confirmation.installAnyway(names: items.map(\.name))
         default:
@@ -1798,9 +1804,9 @@ public final class AppModel: ObservableObject {
         case (.marketUpdateConfirm(let r), .confirm):
             presentations.dismiss(.marketUpdateConfirm)
             await runUpdate(r)
-        case (.addBackConfirm(let id), .confirm):
+        case (.addBackConfirm(let ids), .confirm):
             presentations.dismiss(.addBackConfirm)
-            await runAddBack(id)
+            await runAddBack(ids)
         case (let p, .cancel) where Self.asksFirst.contains(p.kind):
             presentations.dismiss(p.kind)
         default: break
