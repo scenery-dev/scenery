@@ -134,7 +134,8 @@ struct ResultsView: View {
                       onDelete: { Task { if await !model.removeSelected() { NSSound.beep() } } },
                       menu: { ids in model.menuEntries(for: ids) },
                       onPerform: { action, ids in Task { await model.performRowAction(action, ids: ids) } },
-                      headerHelp: model.isTeamsMode ? [:] : ["check": Copy.text(.basicCheckScope)])
+                      headerHelp: model.isTeamsMode ? [:] : ["check": Copy.text(.basicCheckScope)],
+                      accessibilityTitle: model.windowTitle)
                 .padding(.horizontal, margin)
             footer
                 .padding(.horizontal, Theme.Metric.pagePadding)
@@ -142,7 +143,7 @@ struct ResultsView: View {
         .frame(width: width, alignment: .leading)
     }
 
-    private func sorted(_ rows: [TableRow]) -> [TableRow] {
+    private func sorted(_ rows: [ToolTableRow]) -> [ToolTableRow] {
         rows.enumerated().sorted { a, b in
             let order = a.element.sortText(sort.column).localizedStandardCompare(b.element.sortText(sort.column))
             if order == .orderedSame {
@@ -154,7 +155,7 @@ struct ResultsView: View {
     }
 
     /// The table's rows: a tool on this Mac, or one just removed (muted, Removed, with Undo).
-    static func tableRows(_ list: [ListRow], teamsMode: Bool) -> [TableRow] {
+    static func tableRows(_ list: [ListRow], teamsMode: Bool) -> [ToolTableRow] {
         func symbol(_ kind: ItemKind) -> String {
             switch kind {
             case .skill: return "sparkles"
@@ -175,7 +176,7 @@ struct ResultsView: View {
                 if !teamsMode { cells["check"] = .status(row.check) }
                 let announcement = [row.name, row.kindLabel, row.status.word, teamsMode ? "" : row.check.word]
                     .filter { !$0.isEmpty }.joined(separator: ", ")
-                return TableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
+                return ToolTableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
                                 moreLabel: Copy.format(.moreActionsFor, row.name), name: row.name)
             case .removed(let removed):
                 let row = removed.row
@@ -186,7 +187,7 @@ struct ResultsView: View {
                     "status": .status(removed.status),
                     "check": .empty,
                 ]
-                return TableRow(
+                return ToolTableRow(
                     id: removed.id, cells: cells,
                     accessibilityLabel: "\(removed.name), \(Copy.text(.removedState))",
                     moreLabel: Copy.format(.moreActionsFor, row.name), dimmed: true, selectable: false,

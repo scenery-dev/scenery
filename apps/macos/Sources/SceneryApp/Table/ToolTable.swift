@@ -27,7 +27,7 @@ struct RowButton: Equatable {
 }
 
 /// A row of the table: an id plus its cell values by column id.
-struct TableRow: Equatable, Identifiable {
+struct ToolTableRow: Equatable, Identifiable {
     let id: String
     var cells: [String: TableCellValue]
     /// "name, kind, status, check", read by VoiceOver for the row.
@@ -49,7 +49,7 @@ typealias TableSort = (column: String, ascending: Bool)
 /// Return and Delete, and a menu for right-click. Click or Return opens the first selected row; Delete removes.
 struct ToolTable: NSViewRepresentable {
     let columns: [ColumnSpec]
-    let rows: [TableRow]
+    let rows: [ToolTableRow]
     @Binding var selection: Set<String>
     @Binding var sort: TableSort
     /// Click or Return: the selected rows' ids in list order (the first one opens).
@@ -59,15 +59,31 @@ struct ToolTable: NSViewRepresentable {
     let onPerform: (RowMenuAction, [String]) -> Void
     /// Tooltips of column headers, by column id.
     var headerHelp: [String: String] = [:]
+    /// VoiceOver's name for the table: the page's title.
+    var accessibilityTitle = ""
 
     func makeCoordinator() -> ToolTableCoordinator { ToolTableCoordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        let table = Self.makeTable(coordinator: context.coordinator)
+        table.setAccessibilityLabel(accessibilityTitle)
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        context.coordinator.update(self)
+        return scroll
+    }
+
+    /// The configured table (also what the tests drive without a window).
+    static func makeTable(coordinator: ToolTableCoordinator) -> ToolNSTableView {
         let table = ToolNSTableView()
-        table.coordinator = context.coordinator
-        context.coordinator.table = table
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.coordinator = coordinator
+        coordinator.table = table
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.style = .fullWidth
         table.rowHeight = Theme.Metric.rowHeight
         table.intercellSpacing = .zero
@@ -83,15 +99,7 @@ struct ToolTable: NSViewRepresentable {
         table.selectionHighlightStyle = .regular
         table.focusRingType = .none
         table.headerView = ToolHeaderView(frame: NSRect(x: 0, y: 0, width: 100, height: Theme.Metric.headerHeight))
-        table.setAccessibilityLabel(Copy.text(.sidebarAll))
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        context.coordinator.update(self)
-        return scroll
+        return table
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -102,7 +110,7 @@ struct ToolTable: NSViewRepresentable {
 final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var parent: ToolTable
     weak var table: ToolNSTableView?
-    private var rows: [TableRow] = []
+    private var rows: [ToolTableRow] = []
     private var columns: [ColumnSpec] = []
     /// Set while the coordinator itself changes the table, so the changes are not echoed to the binding.
     private var syncing = false
@@ -280,6 +288,8 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         return [rows[row].id]
     }
 
+    func isSelectable(_ row: Int) -> Bool { rows.indices.contains(row) && rows[row].selectable }
+
     func makeMenu(ids: [String]) -> NSMenu? {
         let entries = parent.menu(ids)
         guard !entries.isEmpty else { return nil }
@@ -331,6 +341,22 @@ final class ToolNSTableView: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// The table takes the keyboard when it appears (after Back too), so Select All and Delete reach it, unless
+    /// a text field (the toolbar search) has it.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, !(window.firstResponder is NSText) else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
+    /// Select All takes the rows that can be selected (the system one gives up when the delegate refuses any row).
+    override func selectAll(_ sender: Any?) {
+        let all = IndexSet((0..<numberOfRows).filter { coordinator?.isSelectable($0) == true })
+        selectRowIndexes(all, byExtendingSelection: false)
+    }
+
     override func keyDown(with event: NSEvent) {
         let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
         switch event.keyCode {
@@ -357,7 +383,10 @@ final class ToolNSTableView: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         guard row >= 0, let coordinator else { return nil }
-        if !selectedRowIndexes.contains(row) { selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        // A row that cannot be selected (a removed one) shows its own menu and leaves the selection alone.
+        if !selectedRowIndexes.contains(row), coordinator.isSelectable(row) {
+            selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
         return coordinator.makeMenu(ids: coordinator.menuIDs(forClickedRow: row))
     }
 }

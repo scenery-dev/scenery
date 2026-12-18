@@ -100,6 +100,24 @@ struct SelectionTests {
         #expect(m.selection == [github])
     }
 
+    @Test func delete_while_busy_reports_false_so_the_table_beeps() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.selection = [notesShared]
+        m.isBusy = true
+        #expect(await m.removeSelected() == false)
+        #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
+    }
+
+    @Test func tool_menu_remove_follows_the_row_menu() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, _) = try await scanned(folder)
+        m.selection = [github]  // cannot be removed: the menu's Remove is disabled
+        #expect(m.toolMenuEnabled && !m.toolRemoveEnabled)
+        m.selection = [notesShared]
+        #expect(m.toolRemoveEnabled)
+    }
+
     @Test func remove_goes_through_the_confirmation_when_it_cannot_be_undone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)

@@ -244,6 +244,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     // MARK: Tool menu
 
+    /// Edit > Select All: whatever has the keyboard handles it (a text field, the table); with focus elsewhere on a
+    /// tool list it selects every row.
+    @objc func selectAllTools(_ sender: Any?) {
+        if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender) { return }
+        if model?.toolTableShowing == true { model?.selectAllRows() }
+    }
+
     @objc func toolOpen() {
         guard let model, let id = model.selectedRows.first?.id else { return }
         model.showDetail(id)
@@ -298,8 +305,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(toolOpen), #selector(toolShowInFinder), #selector(toolRun(_:)):
             return model?.toolMenuEnabled ?? false
         case #selector(toolRemove):
-            // Command-Delete in a text field edits the text.
-            return (model?.toolMenuEnabled ?? false) && !(NSApp.keyWindow?.firstResponder is NSText)
+            // Command-Delete in a text field edits the text; Remove is off when the row menu's Remove is.
+            return (model?.toolRemoveEnabled ?? false) && !(NSApp.keyWindow?.firstResponder is NSText)
         case #selector(scanAgain):
             return model?.canScanAgain ?? false
         case #selector(addRepository):

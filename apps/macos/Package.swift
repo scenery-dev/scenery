@@ -10,7 +10,7 @@ let package = Package(
     targets: [
         .target(name: "SceneryKit"),
         .executableTarget(name: "SceneryApp", dependencies: ["SceneryKit"]),
-        .testTarget(name: "SceneryKitTests", dependencies: ["SceneryKit"]),
+        .testTarget(name: "SceneryKitTests", dependencies: ["SceneryKit", "SceneryApp"]),
     ],
     swiftLanguageVersions: [.v5]
 )

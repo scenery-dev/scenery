@@ -237,13 +237,12 @@ enum SnapshotRenderer {
         hosting.layoutSubtreeIfNeeded()
         await settle(0.2)
         hosting.layoutSubtreeIfNeeded()
-        // A titled window: a borderless one never paints AppKit tables and lists (rows stay blank). Only the
+        // The window is titled: a borderless one never paints AppKit tables and lists (rows stay blank). Only the
         // content view is drawn, so the PNG is exactly the asked size.
-        let target = hosting
-        guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else {
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        target.cacheDisplay(in: target.bounds, to: rep)
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: file, options: .atomic)
         window.contentView = nil
@@ -588,7 +587,6 @@ enum SnapshotRenderer {
             return file.path
         }
 
-        /// `file` without the items `ids` (what the runner lists after a Remove): written to the scratch folder.
         /// The archive report with one removed skill (what the runner lists after a Remove of it): scratch file.
         func archiveWithSkill(_ id: String, name: String) throws -> String {
             let object: [String: Any] = [
@@ -602,6 +600,7 @@ enum SnapshotRenderer {
             return out.path
         }
 
+        /// `file` without the items `ids` (what the runner lists after a Remove): written to the scratch folder.
         func inventoryWithout(_ file: String, _ ids: Set<String>) throws -> String {
             guard var object = try JSONSerialization.jsonObject(with: fixtureData(file)) as? [String: Any],
                   let items = object["items"] as? [[String: Any]]

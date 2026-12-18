@@ -676,8 +676,15 @@ public final class AppModel: ObservableObject {
     public var selectedRows: [RowPresentation] { visibleRows.filter { selection.contains($0.id) } }
 
     /// The Tool menu works on the selection of the table that is on screen.
-    public var toolMenuEnabled: Bool {
-        resultsShowing && detail == nil && !marketplacePageShowing && !catalogShowing && !selectedRows.isEmpty
+    public var toolTableShowing: Bool {
+        resultsShowing && detail == nil && !marketplacePageShowing && !catalogShowing && !listedRows.isEmpty
+    }
+
+    public var toolMenuEnabled: Bool { toolTableShowing && !selectedRows.isEmpty }
+
+    /// Tool > Remove: the row menu's Remove for the selection is there and enabled.
+    public var toolRemoveEnabled: Bool {
+        toolMenuEnabled && menuEntries(for: selectedRows.map(\.id)).contains { $0.action == .row(.remove) && $0.enabled }
     }
 
     /// Selects every listed row (Edit > Select All).
@@ -724,7 +731,7 @@ public final class AppModel: ObservableObject {
     /// Delete and Command-Delete: removes the removable selected rows. False when none can be removed (the table beeps).
     @discardableResult
     public func removeSelected() async -> Bool {
-        guard let delete = RowMenu.deleteKeyAction(for: selectedRows, teamsMode: isTeamsMode) else { return false }
+        guard !isBusy, let delete = RowMenu.deleteKeyAction(for: selectedRows, teamsMode: isTeamsMode) else { return false }
         let wanted = Set(delete.ids)
         await removeRows(selectedRows.filter { !wanted.isDisjoint(with: $0.ids) })
         return true

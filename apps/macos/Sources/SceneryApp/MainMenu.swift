@@ -23,7 +23,7 @@ enum MainMenu {
             item(.menuCut, #selector(NSText.cut(_:)), "x"),
             item(.menuCopy, #selector(NSText.copy(_:)), "c"),
             item(.menuPaste, #selector(NSText.paste(_:)), "v"),
-            item(.menuSelectAll, #selector(NSText.selectAll(_:)), "a"),
+            item(.menuSelectAll, #selector(AppDelegate.selectAllTools(_:)), "a", target: target),
         ]))
         let view = submenu(Copy.text(.menuView), [
             item(.menuRefresh, #selector(AppDelegate.scanAgain), "r", target: target),
