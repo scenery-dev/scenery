@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// One finding from the inventory JSON, as the detail page shows it.
@@ -554,5 +555,18 @@ extension DetailPresentation {
     public var findingsCountText: String? {
         let n = findings.count
         return n == 0 ? nil : (n == 1 ? Copy.text(.detailFindingsOne) : Copy.format(.detailFindingsMany, n))
+    }
+}
+
+/// The facts column's label width: the widest label of the page (13 pt regular) and a 12 pt gap, at most 120 pt.
+/// A label never truncates; the value side does.
+public enum DetailFactsMetric {
+    public static let labelCap: CGFloat = 120
+    public static let gap: CGFloat = 12
+
+    public static func labelWidth(_ groups: [DetailFactGroup]) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        let widest = groups.flatMap(\.facts).map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        return min(ceil(widest) + gap, labelCap)
     }
 }

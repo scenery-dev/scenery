@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import SceneryKit
@@ -185,5 +186,20 @@ struct DetailFixTests {
         #expect(try #require(Fixtures.inventory(file).scannedDate) != nil as Date?)
         let scanned = detail.factGroups.flatMap(\.facts).first { $0.label == "Scanned" }
         #expect(scanned?.value == "Dec 2, 2026")
+    }
+}
+
+/// F8: the facts column's label width fits every label of the page.
+struct DetailFactsMetricTests {
+    @Test func labelWidthFitsTheWidestLabel() {
+        let font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        func width(_ s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: font]).width }
+        for label in ["Claude Code", "Revoked by"] {
+            let groups = [DetailFactGroup(title: "t", facts: [DetailFact(label: label, value: "x"),
+                                                              DetailFact(label: "Path", value: "y")])]
+            #expect(DetailFactsMetric.labelWidth(groups) >= width(label) + 12 - 1)
+        }
+        let long = [DetailFactGroup(title: "t", facts: [DetailFact(label: String(repeating: "W", count: 40), value: "x")])]
+        #expect(DetailFactsMetric.labelWidth(long) == DetailFactsMetric.labelCap)
     }
 }

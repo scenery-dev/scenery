@@ -74,9 +74,10 @@ struct ItemDetailView<Banners: View>: View {
     private var actionsWidth: CGFloat {
         let buttons = detail.headerActions.filter { $0.role != .more }
         let more: CGFloat = detail.headerActions.contains { $0.role == .more } ? 22 : 0
+        // A link-role action is drawn as a secondary button with the arrow of a button that leaves the app.
         let leaves = buttons.filter { $0.role == .link }.count
         guard !buttons.isEmpty || more > 0 else { return 0 }
-        return DetailActionsWidth.of(buttons.map(title), extra: more + CGFloat(leaves) * 14)
+        return DetailActionsWidth.of(buttons.map(title), extra: more + CGFloat(leaves) * 17)
     }
 
     private func run(_ action: DetailAction) {

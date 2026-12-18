@@ -404,7 +404,8 @@ struct DetailFactsColumn: View {
     var onReveal: (String) -> Void = { _ in }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        let labelWidth = DetailFactsMetric.labelWidth(groups)
+        return VStack(alignment: .leading, spacing: 24) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 VStack(alignment: .leading, spacing: 10) {
                     Text(group.title)
@@ -412,12 +413,12 @@ struct DetailFactsColumn: View {
                         .foregroundColor(Theme.textSecondary)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(Array(group.facts.enumerated()), id: \.offset) { _, fact in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
                             Text(fact.label)
                                 .font(Theme.Font.body)
                                 .foregroundColor(Theme.textSecondary)
                                 .lineLimit(1)
-                                .frame(width: 70, alignment: .leading)
+                                .frame(width: labelWidth, alignment: .leading)
                             value(fact).frame(maxWidth: .infinity, alignment: .leading)
                             if let place = fact.revealLabel {
                                 Button { onReveal(fact.value) } label: {
