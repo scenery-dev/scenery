@@ -68,6 +68,33 @@ struct PageHeader<Actions: View>: View {
     }
 }
 
+/// The notices above a table. The page's top inset (and a gap before the table) is added only while something is
+/// showing, so a table with no notice keeps its header at the top; `body` is measured, not guessed, because a notice
+/// can come from many places (progress line, banners, summaries, the Teams line).
+struct NoticeBlock<Content: View>: View {
+    static var topInset: CGFloat { 12 }
+    private let content: Content
+    @State private var height: CGFloat = 0
+
+    init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { content }
+            .padding(.horizontal, Theme.Metric.pagePadding)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: NoticeHeightKey.self, value: proxy.size.height)
+            })
+            .onPreferenceChange(NoticeHeightKey.self) { height = $0 }
+            .padding(.top, height > 0 ? Self.topInset : 0)
+            .padding(.bottom, height > 0 ? 8 : 0)
+    }
+}
+
+private struct NoticeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 /// The progress line of a page with no header of its own (the title is in the window's title bar). Shown with the
 /// same delay as `PageHeader`'s, so a quick Remove or Undo does not flash it; nothing when no run is going.
 struct BusyLine: View {

@@ -169,10 +169,7 @@ struct ResultsView: View {
                                            anyRemovedRow: list.contains { $0.isRemoved })
         let rows = sorted(Self.tableRows(list, teamsMode: model.isTeamsMode))
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                listNotices
-            }
-            .padding(.horizontal, Theme.Metric.pagePadding)
+            NoticeBlock { listNotices }
             ToolTable(columns: columns, rows: rows, selection: $model.selection, sort: $sort,
                       onOpen: { ids in if let id = ids.first { model.showDetail(id) } },
                       onDelete: { Task { if await !model.removeSelected() { NSSound.beep() } } },
@@ -250,8 +247,7 @@ struct ResultsView: View {
                                                      withMenu: Set(model.listedRowIDs)))
         let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { actionNeededNotices }
-                .padding(.horizontal, Theme.Metric.pagePadding)
+            NoticeBlock { actionNeededNotices }
             ToolTable(columns: ToolColumns.actionNeeded(teamsMode: model.isTeamsMode), rows: rows,
                       selection: $model.selection, sort: $sort,
                       onOpen: { ids in if let id = ids.first { model.showDetail(id) } },

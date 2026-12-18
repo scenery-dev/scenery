@@ -77,20 +77,24 @@ struct ToolTable: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        Self.removeScrollPocket(from: scroll)
+        #if DEBUG
+        if SnapshotRenderer.isDrawing { Self.removeScrollPocket(from: scroll) }
+        #endif
         context.coordinator.update(self)
         return scroll
     }
 
-    /// macOS 26 gives a scroll view that has a vertical scroller and a header a "scroll pocket" (a glass blur over
-    /// the header). The table draws its own opaque header with a hairline, so it needs no pocket, and the pocket
-    /// stops AppKit from drawing the window's contents off-screen (`cacheDisplay`, so also the snapshots) whenever
-    /// SwiftUI content such as a notice shares the hosting view with the table: the whole page came out blank.
-    /// Older systems have no such property, so nothing happens there.
+    #if DEBUG
+    /// Snapshot tool only. On macOS 26 a scroll view with a vertical scroller and a header gets a "scroll pocket"
+    /// (a glass blur over the header), and with SwiftUI content such as a notice in the same hosting view the
+    /// off-screen `cacheDisplay` the snapshot tool uses then draws only the header (the running app composites it
+    /// correctly). So the pocket is removed while snapshots are drawn and never in a normal launch. The property is
+    /// not in the SDK headers, hence KVC behind `responds(to:)`; release builds do not contain this at all.
     static func removeScrollPocket(from scroll: NSScrollView) {
         let setter = NSSelectorFromString("setAllowedPocketEdges:")
         if scroll.responds(to: setter) { scroll.setValue(0, forKey: "allowedPocketEdges") }
     }
+    #endif
 
     /// The configured table (also what the tests drive without a window).
     static func makeTable(coordinator: ToolTableCoordinator) -> ToolNSTableView {

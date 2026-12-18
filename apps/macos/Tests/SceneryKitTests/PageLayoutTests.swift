@@ -44,6 +44,7 @@ struct PageLayoutTests {
     }
 
     private func host(_ model: AppModel) async -> Hosted {
+        SnapshotRenderer.isDrawing = true  // what the snapshot tool sets: the table drops its scroll pocket
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered,
                               defer: false)
         window.isReleasedWhenClosed = false
@@ -71,10 +72,18 @@ struct PageLayoutTests {
         return n
     }
 
+    /// The colour of the point `(x, y)` (view coordinates) after drawing.
+    private func pixel(_ view: NSView, x: CGFloat, y: CGFloat) -> NSColor? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        return rep.colorAt(x: Int(x * scale), y: Int(y * scale))
+    }
+
     /// Lays the page out and checks it, then draws it and checks the sidebar and the rows have ink.
     private func check(_ model: AppModel, noticeHeight: CGFloat = 20, sourceLocation: SourceLocation = #_sourceLocation) async {
         let hosted = await host(model)
-        defer { hosted.window.contentView = nil }
+        defer { hosted.window.contentView = nil; SnapshotRenderer.isDrawing = false }
         let views = all(hosted.hosting)
         let sidebar = views.compactMap { $0 as? SidebarNSTableView }.first
         let table = views.compactMap { $0 as? ToolNSTableView }.first
@@ -96,6 +105,14 @@ struct PageLayoutTests {
         #expect(sidebarInk > 200, "the sidebar draws (ink \(sidebarInk))", sourceLocation: sourceLocation)
         #expect(rowsInk > 50, "the rows draw (ink \(rowsInk))", sourceLocation: sourceLocation)
         #expect(noticeInk > 50, "the notice draws (ink \(noticeInk))", sourceLocation: sourceLocation)
+        // The notice does not touch the top edge: page-colour above it, its own fill a little lower.
+        let x = frame.minX + frame.width * 0.6
+        let top = pixel(hosted.hosting, x: x, y: 3)
+        let inside = pixel(hosted.hosting, x: x, y: NoticeBlock<EmptyView>.topInset + 6)
+        #expect((top?.redComponent ?? 0) > 0.97, "clear space above the notice: \(String(describing: top))",
+                sourceLocation: sourceLocation)
+        #expect((inside?.redComponent ?? 1) < 0.97, "the notice starts about \(NoticeBlock<EmptyView>.topInset) pt down: \(String(describing: inside))",
+                sourceLocation: sourceLocation)
     }
 
     @Test func freeArchiveWithANoticeDraws() async throws {
@@ -144,6 +161,8 @@ struct PageLayoutTests {
             ToolTableRow(id: "r\(i)", cells: ["name": .name("tool \(i)", symbol: "sparkles")], accessibilityLabel: "t",
                          moreLabel: "m", name: "tool \(i)")
         }
+        SnapshotRenderer.isDrawing = true
+        defer { SnapshotRenderer.isDrawing = false }
         let root = AnyView(VStack(alignment: .leading, spacing: 0) {
             Text("A notice above the table").padding(12)
             ToolTable(columns: ToolColumns.archive(), rows: rows, selection: selection, sort: sort, onOpen: { _ in },
@@ -164,5 +183,36 @@ struct PageLayoutTests {
         let rowsInk = ink(hosting, NSRect(x: 0, y: 70, width: 800, height: 110))
         #expect(noticeInk > 50, "the notice draws (ink \(noticeInk))")
         #expect(rowsInk > 100, "the rows draw (ink \(rowsInk))")
+    }
+
+    /// A normal launch leaves the table's scroll view as the system makes it (no pocket removal); only the
+    /// snapshot tool's drawing switch does it.
+    @Test func theTableIsUntouchedOutsideSnapshotDrawing() async {
+        final class Box { var selection: Set<String> = []; var sort: TableSort = ("name", true) }
+        let setter = NSSelectorFromString("setAllowedPocketEdges:")
+        let reference = NSScrollView()
+        guard reference.responds(to: setter) else { return }  // an older system has nothing to leave alone
+        for drawing in [false, true] {
+            SnapshotRenderer.isDrawing = drawing
+            defer { SnapshotRenderer.isDrawing = false }
+            let box = Box()
+            let view = ToolTable(columns: ToolColumns.archive(), rows: [],
+                                 selection: Binding(get: { box.selection }, set: { box.selection = $0 }),
+                                 sort: Binding(get: { box.sort }, set: { box.sort = $0 }), onOpen: { _ in },
+                                 onDelete: {}, menu: { _ in [] }, onPerform: { _, _ in })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let hosting = NSHostingView(rootView: view.frame(width: 400, height: 200))
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            defer { window.contentView = nil }
+            guard let scroll = all(hosting).compactMap({ $0 as? NSScrollView }).first else {
+                Issue.record("no scroll view"); continue
+            }
+            let edges = scroll.value(forKey: "allowedPocketEdges") as? Int
+            let normal = reference.value(forKey: "allowedPocketEdges") as? Int
+            if drawing { #expect(edges == 0) } else { #expect(edges == normal, "left as the system makes it: \(String(describing: edges))") }
+        }
     }
 }

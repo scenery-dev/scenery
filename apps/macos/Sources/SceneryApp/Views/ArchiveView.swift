@@ -18,9 +18,13 @@ struct ArchiveView: View {
         let showsTable = model.archiveError == nil && model.archive != nil && !list.isEmpty
         let showsEmpty = model.archiveError == nil && model.archive != nil && list.isEmpty
         VStack(alignment: .leading, spacing: showsTable ? 0 : Theme.Metric.gapLarge) {
-            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { notices }
-                .padding(.horizontal, Theme.Metric.pagePadding)
-                .padding(.top, showsTable ? 0 : Theme.Metric.pagePadding)
+            if showsTable {
+                NoticeBlock { notices }
+            } else {
+                VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { notices }
+                    .padding(.horizontal, Theme.Metric.pagePadding)
+                    .padding(.top, Theme.Metric.pagePadding)
+            }
             if showsTable {
                 table(list, busy: busy)
             } else if showsEmpty {
