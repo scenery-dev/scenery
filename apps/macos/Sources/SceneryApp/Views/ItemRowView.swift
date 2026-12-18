@@ -12,7 +12,7 @@ struct EmptyStateCard: View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 30))
-                .foregroundColor(Theme.textMuted)
+                .foregroundColor(Theme.textSecondary)
                 .accessibilityHidden(true)
             Text(line)
                 .font(Theme.Font.body)
@@ -20,13 +20,13 @@ struct EmptyStateCard: View {
                 .multilineTextAlignment(.center)
             if let hint {
                 Text(hint)
-                    .font(Theme.Font.meta)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
             }
         }
         .padding(.vertical, 40)
         .frame(maxWidth: .infinity)
-        .scnCard()
+        .padding(EdgeInsets(top: Theme.Metric.cardVertical, leading: Theme.Metric.cardHorizontal, bottom: Theme.Metric.cardVertical, trailing: Theme.Metric.cardHorizontal))
         .accessibilityElement(children: .combine)
     }
 }

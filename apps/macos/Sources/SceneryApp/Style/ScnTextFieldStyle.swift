@@ -18,14 +18,14 @@ struct ScnTextFieldStyle: TextFieldStyle {
             content
                 .textFieldStyle(.plain)
                 .focused($focused)
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)
-                .background(shape.fill(Theme.background))
-                .overlay(shape.stroke(focused ? Theme.accent : (contrast == .increased ? Theme.textMuted : Theme.border),
-                                      lineWidth: Theme.Metric.borderWidth))
+                .background(shape.fill(Theme.surface))
+                .overlay(shape.stroke(focused ? Theme.accent : (contrast == .increased ? Theme.textSecondary : Theme.hairline),
+                                      lineWidth: Theme.Metric.hairline))
                 .opacity(isEnabled ? 1 : Theme.Metric.disabledOpacity)
         }
     }

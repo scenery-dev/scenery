@@ -7,7 +7,7 @@ import SwiftUI
 struct ScnButtonStyle: ButtonStyle {
     enum Variant: Equatable {
         case primary, secondary, danger, ghost
-        /// Row action: the status pill's shape and size (`ChipView`), text in the given colour on a
+        /// Row action: a pill's shape (height 24, capsule), text in the given colour on a
         /// tint of it that deepens on hover and press; a hairline border only under Increase Contrast.
         case pill(Color)
     }
@@ -40,7 +40,7 @@ struct ScnButtonStyle: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: isPill ? Theme.Metric.pillRadius : Theme.Metric.control,
                                          style: isPill ? .continuous : .circular)
             configuration.label
-                .font(isPill ? Theme.Font.pill.weight(.semibold) : (size == .md ? Theme.Font.buttonMd : Theme.Font.buttonSm))
+                .font(isPill ? Theme.Font.body.weight(.semibold) : (size == .md ? Theme.Font.body : Theme.Font.body))
                 .foregroundColor(foreground(hover: hover))
                 .padding(.vertical, vertical)
                 .padding(.horizontal, horizontal)
@@ -63,10 +63,10 @@ struct ScnButtonStyle: ButtonStyle {
 
         private func foreground(hover: Bool) -> Color {
             switch variant {
-            case .primary: return Theme.textOnAccent
+            case .primary: return Theme.onAccent
             case .secondary: return hover ? Theme.accent : Theme.text
-            case .danger: return Theme.red
-            case .ghost: return hover ? Theme.text : Theme.textMuted
+            case .danger: return Theme.danger
+            case .ghost: return hover ? Theme.text : Theme.textSecondary
             case .pill(let color): return color
             }
         }
@@ -74,8 +74,8 @@ struct ScnButtonStyle: ButtonStyle {
         private func fill(hover: Bool, pressed: Bool) -> Color {
             switch variant {
             case .primary: return Theme.accent
-            case .danger: return hover ? Theme.redDim : .clear
-            case .ghost: return hover ? Theme.accentWash : .clear
+            case .danger: return hover ? Theme.removeBackground : .clear
+            case .ghost: return hover ? Theme.accentTint : .clear
             case .secondary: return .clear
             case .pill(let color):
                 guard isEnabled else { return color.opacity(0.12) }
@@ -87,14 +87,14 @@ struct ScnButtonStyle: ButtonStyle {
             switch variant {
             case .primary: return Theme.accent
             case .secondary: return hover ? Theme.accent : border
-            case .danger: return Theme.red
+            case .danger: return Theme.danger
             case .ghost: return .clear
             case .pill(let color): return contrast == .increased ? color : .clear
             }
         }
 
         /// Increase Contrast: borders use the muted text colour.
-        private var border: Color { contrast == .increased ? Theme.textMuted : Theme.border }
+        private var border: Color { contrast == .increased ? Theme.textSecondary : Theme.hairline }
     }
 }
 

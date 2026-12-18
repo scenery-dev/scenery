@@ -83,8 +83,6 @@ public final class AppModel: ObservableObject {
     }
     /// How many tools need the user: the sidebar row's count and the menu's N.
     public var needsYouCount: Int { actionNeededRows.count }
-    /// The tint of that count's badge in the sidebar (`ActionNeeded.badge`); nil when the list is empty.
-    public var needsYouBadge: RowMark? { ActionNeeded.badge(actionNeededRows) }
     /// When the runner last synced (Teams mode), as `scenery sync attention` reports it; the menu bar model reads it and
     /// hands it here, so the menu's "Synced 2 minutes ago" and the window subtitle share one value. Nil until known.
     @Published public private(set) var lastSync: Date?
@@ -98,8 +96,7 @@ public final class AppModel: ObservableObject {
     /// "Removed", until Undo or until the user leaves the page).
     public var categoryCounts: [SidebarCategory: Int] {
         guard let inventory = saved?.snapshot.inventory else { return [:] }
-        var counts = ResultsSections.categoryCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                                    unmanageable: unmanageableIDs)
+        var counts = ResultsSections.categoryCounts(inventory)
         let live = listedToolKeys
         for removed in removedRows where !live.contains(removed.toolKey) {
             counts[.all, default: 0] += 1
@@ -112,8 +109,7 @@ public final class AppModel: ObservableObject {
     /// The counts line: what All tools lists, with the tools removed on this page.
     public var displayCounts: Counts? {
         guard let inventory = saved?.snapshot.inventory else { return nil }
-        let base = ResultsSections.displayCounts(inventory, teamsMode: isTeamsMode, managementAllowed: managementAllowed,
-                                                 unmanageable: unmanageableIDs)
+        let base = ResultsSections.displayCounts(inventory)
         let live = listedToolKeys
         let removed = removedRows.filter { !live.contains($0.toolKey) }
         func n(_ kind: ItemKind) -> Int { removed.filter { $0.kind == kind }.count }
@@ -442,8 +438,8 @@ public final class AppModel: ObservableObject {
     /// Waiting for the user's yes to "Restore original setup".
     public var pendingRestore: Bool { shown == .restoreConfirm }
 
-    /// Waiting for the user's yes to Restore on the Status screen.
-    public var pendingStatusRestore: Bool { shown == .statusRestoreConfirm }
+    /// Waiting for the user's yes to Restore with a full runner.
+    public var pendingFullRunnerRestore: Bool { shown == .statusRestoreConfirm }
 
     /// Names the registry when it is not production (Enable screen, lead form).
     public var registryNotice: String? {
@@ -587,7 +583,7 @@ public final class AppModel: ObservableObject {
     /// Turns start at login on (the lifecycle policy, on a Teams Mac that is not registered yet).
     public func turnLoginItemOn() { loginItem.set(true) }
 
-    /// The runner version this app bundles (the app and its helper share it), for the Status screen.
+    /// The runner version this app bundles (the app and its helper share it), for the Settings runner pane.
     public var bundledRunnerVersion: String { appVersion }
 
     /// The results table is on screen (not Welcome, not another screen). The
@@ -614,7 +610,7 @@ public final class AppModel: ObservableObject {
     /// "Enable sync with Scenery" (otherwise the Status button).
     public var enableVisible: Bool { handover != nil && managementAllowed }
 
-    public var restoreOnStatusVisible: Bool { LaunchRouter.restoreOnStatusVisible(status) }
+    public var restoreOnFullRunnerVisible: Bool { LaunchRouter.restoreOnFullRunnerVisible(status) }
 
     /// The basic check's scope line closes the results page in free mode; Teams has the full scan, so it is dropped.
     public var basicCheckFooterVisible: Bool { !isTeamsMode }
@@ -721,7 +717,7 @@ public final class AppModel: ObservableObject {
         let rows = ResultsSections.rows(inventory, category: sidebarSelection == .needsYou ? .all : sidebarSelection,
                                         managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
                                         unmanageable: unmanageableIDs, market: pluginMarketIndex,
-                                        teamsMode: isTeamsMode, attention: syncAttention)
+                                        teamsMode: isTeamsMode)
         guard sidebarSelection == .needsYou else { return rows }
         let waiting = Set(actionNeededRows.map(\.id))
         return rows.filter { waiting.contains($0.id) }
@@ -1777,8 +1773,8 @@ public final class AppModel: ObservableObject {
         case (.removeConfirm, .cancel): cancelRemove()
         case (.restoreConfirm, .confirm): await confirmPendingRestore()
         case (.restoreConfirm, .cancel): cancelRestore()
-        case (.statusRestoreConfirm, .confirm): await runStatusRestore()
-        case (.statusRestoreConfirm, .cancel): cancelStatusRestore()
+        case (.statusRestoreConfirm, .confirm): await runFullRunnerRestore()
+        case (.statusRestoreConfirm, .cancel): cancelFullRunnerRestore()
         case (.restartRunnerConfirm, .confirm): await restartRunner()
         case (.restartRunnerConfirm, .cancel): cancelRestart()
         case (.signOutConfirm, .confirm): await signOut()
@@ -1997,21 +1993,21 @@ public final class AppModel: ObservableObject {
         route = saved == nil ? .welcome : .results
     }
 
-    // MARK: Restore on the Status screen
+    // MARK: Restore when a full runner is installed
 
-    public func requestStatusRestore() {
-        guard !isBusy, restoreOnStatusVisible else { return }
+    public func requestFullRunnerRestore() {
+        guard !isBusy, restoreOnFullRunnerVisible else { return }
         presentations.present(.statusRestoreConfirm)
     }
 
-    public func cancelStatusRestore() { presentations.dismiss(.statusRestoreConfirm) }
+    public func cancelFullRunnerRestore() { presentations.dismiss(.statusRestoreConfirm) }
 
     /// `scenery uninstall --yes` (never `local restore`, which refuses here).
     /// Its plain output and exit code are shown; exit 0 deletes the saved
     /// scan and the app state.
-    public func runStatusRestore() async {
+    public func runFullRunnerRestore() async {
         presentations.dismiss(.statusRestoreConfirm)
-        guard let handover, !isBusy, restoreOnStatusVisible else { return }
+        guard let handover, !isBusy, restoreOnFullRunnerVisible else { return }
         // Asked for from Settings: the restore has a page of its own in the main window while it runs, and what
         // the runner printed shows on it. A failure to run it returns to where the user was.
         let routeBefore = route

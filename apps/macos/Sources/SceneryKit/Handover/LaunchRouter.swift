@@ -31,7 +31,7 @@ public enum LaunchRouter {
 
     /// "Restore original setup" on Status: hidden for a pkg install (where
     /// `scenery uninstall` always refuses: IT removes it) and when MDM manages Scenery.
-    public static func restoreOnStatusVisible(_ status: RunnerStatus?) -> Bool {
+    public static func restoreOnFullRunnerVisible(_ status: RunnerStatus?) -> Bool {
         status?.mdmManaged != true && status?.installKind != .pkg
     }
 }

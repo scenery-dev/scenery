@@ -75,7 +75,7 @@ struct DetailHeader<Mark: View, Actions: View>: View {
                         .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 10 }
                 }
                 Text(name)
-                    .font(Theme.Font.pageTitle)
+                    .font(Theme.Font.title)
                     .kerning(Theme.Metric.pageTitleTracking)
                     .foregroundColor(Theme.text)
                     .lineLimit(2)
@@ -86,8 +86,8 @@ struct DetailHeader<Mark: View, Actions: View>: View {
             }
             if !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, indent)
                     .help(subtitleHelp ?? "")
@@ -96,8 +96,8 @@ struct DetailHeader<Mark: View, Actions: View>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(notes, id: \.self) { note in
                         Text(note)
-                            .font(Theme.Font.meta)
-                            .foregroundColor(Theme.textMuted)
+                            .font(Theme.Font.body)
+                            .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -141,17 +141,6 @@ struct DetailSection<Content: View>: View {
     }
 }
 
-/// A group of label and value rows in a card, like an inspector's form.
-struct DetailForm<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) { content() }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scnCard(padding: EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-    }
-}
-
 /// One row of a form: the label in the muted colour (sentence case), then the value, aligned on the first line.
 struct DetailFieldRow<Content: View>: View {
     let label: String
@@ -160,8 +149,8 @@ struct DetailFieldRow<Content: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
-                .font(Theme.Font.meta)
-                .foregroundColor(Theme.textMuted)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
                 .frame(width: DetailMetric.labelWidth, alignment: .leading)
             content().frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -180,21 +169,21 @@ struct FindingRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
                 Text(finding.what)
-                    .font(Theme.Font.small.weight(.medium))
+                    .font(Theme.Font.body.weight(.medium))
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                (Text(finding.severityTitle).font(Theme.Font.meta)
-                    + Text(finding.whereLine.isEmpty ? "" : "  ·  ").font(Theme.Font.meta)
+                (Text(finding.severityTitle).font(Theme.Font.body)
+                    + Text(finding.whereLine.isEmpty ? "" : "  ·  ").font(Theme.Font.body)
                     + Text(finding.whereLine).font(Theme.Font.mono))
-                    .foregroundColor(Theme.textMuted)
+                    .foregroundColor(Theme.textSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Copy.text(.detailHowToFix))
-                        .font(Theme.Font.meta.weight(.semibold))
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body.weight(.semibold))
+                        .foregroundColor(Theme.textSecondary)
                     Text(finding.remediation)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -221,8 +210,8 @@ struct DetailQuietLine: View {
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
             }
             Text(text)
-                .font(Theme.Font.small)
-                .foregroundColor(Theme.textMuted)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

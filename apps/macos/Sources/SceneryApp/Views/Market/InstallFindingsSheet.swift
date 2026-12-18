@@ -13,10 +13,10 @@ struct InstallFindingsSheet: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                if index > 0 { Divider().background(Theme.borderSubtle) }
+                if index > 0 { Divider().background(Theme.hairline) }
                 VStack(alignment: .leading, spacing: 10) {
                     if items.count > 1 {
-                        Text(item.name).font(Theme.Font.buttonMd).foregroundColor(Theme.text)
+                        Text(item.name).font(Theme.Font.body).foregroundColor(Theme.text)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     ForEach(Array(DetailPresenter.detailFindings(item.check).enumerated()), id: \.offset) { _, finding in
@@ -53,8 +53,8 @@ struct InstallFindingsSheet: View {
 
 private extension View {
     func panel(_ contrast: ColorSchemeContrast) -> some View {
-        background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.background))
+        background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
-                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.borderWidth))
+                .stroke(contrast.scnBorder, lineWidth: Theme.Metric.hairline))
     }
 }

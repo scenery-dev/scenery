@@ -323,6 +323,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             item.target = self
             item.isEnabled = entry.enabled
             item.toolTip = entry.disabledReason
+            if entry.action == .row(.openInPortal) { item.image = ExternalLinkArrow.image }
             item.representedObject = MenuPick(action: entry.action, ids: ids)
             if entry.destructive {
                 item.attributedTitle = NSAttributedString(

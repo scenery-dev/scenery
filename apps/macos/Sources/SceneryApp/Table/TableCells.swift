@@ -156,6 +156,12 @@ final class StatusCellView: NSTableCellView {
     }
 }
 
+/// The small arrow that marks an item which opens a page outside the app (the portal, GitHub).
+enum ExternalLinkArrow {
+    static let image: NSImage? = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .medium))
+}
+
 /// The action column: at most one small visible button, then the quiet "..." (muted on every row).
 final class ActionsCellView: NSTableCellView {
     private let stack = NSStackView()
@@ -204,6 +210,10 @@ final class ActionsCellView: NSTableCellView {
         button.isHidden = spec == nil
         if let spec {
             button.title = spec.title
+            // A link out of the app: the arrow is an image, not a character in the title.
+            let linksOut = spec.action == .row(.openInPortal)
+            button.image = linksOut ? ExternalLinkArrow.image : nil
+            button.imagePosition = linksOut ? .imageTrailing : .noImage
             button.isEnabled = spec.enabled
             button.setAccessibilityLabel(spec.accessibilityLabel)
         }

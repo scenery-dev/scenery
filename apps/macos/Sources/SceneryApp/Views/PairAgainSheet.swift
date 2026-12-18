@@ -29,7 +29,7 @@ struct PairAgainSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(Copy.text(.pairSheetTitle))
             Text(Copy.text(.pairSheetBody))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             if let onOpenPortal {
@@ -40,7 +40,7 @@ struct PairAgainSheet: View {
                     }
                 }
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                    .accessibilityHint(Copy.text(.opensInBrowser))
+                .accessibilityHint(Copy.text(.opensInBrowser))
             }
             VStack(alignment: .leading, spacing: 4) {
                 ScnFieldLabel(Copy.text(.pairSheetField))
@@ -56,18 +56,18 @@ struct PairAgainSheet: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(Copy.text(.runnerPairing))
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
                 }
             }
             if let error, !progress {
                 Text(error)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .critical)
+                    .scnNotice()
             }
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()

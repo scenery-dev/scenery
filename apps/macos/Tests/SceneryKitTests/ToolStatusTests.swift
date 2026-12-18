@@ -144,9 +144,9 @@ struct ToolStatusTests {
         #expect(rows.count == 6)
         // The protected official plugin (github@claude-plugins-official) is not listed; the github MCP server is.
         #expect(rows.filter { $0.name == "github" }.map(\.kindLabel) == ["MCP server"])
-        let counts = ResultsSections.displayCounts(inv, managementAllowed: true)
+        let counts = ResultsSections.displayCounts(inv)
         #expect(counts.skills == 3 && counts.mcpServers == 1 && counts.plugins == 2)
-        #expect(ResultsSections.categoryCounts(inv, managementAllowed: true)[.all] == 6)
+        #expect(ResultsSections.categoryCounts(inv)[.all] == 6)
         let status = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0.status) })
         #expect(status["fetcher"] == word("Installed", .ok))
         #expect(status["notes"] == word("Held", .cue))
@@ -206,6 +206,6 @@ struct ToolStatusTests {
         #expect(status["mine"] == word("Installed", .ok))
         #expect(status["linked"] == word("Local", .idle))
         #expect(status["notes"] == word("Held", .cue))
-        #expect(ResultsSections.categoryCounts(inv, teamsMode: true)[.all] == rows.count)
+        #expect(ResultsSections.categoryCounts(inv)[.all] == rows.count)
     }
 }

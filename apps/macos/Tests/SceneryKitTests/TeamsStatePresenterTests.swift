@@ -52,10 +52,8 @@ struct TeamsStatePresenterTests {
     @Test func detail_shows_the_reason_beside_the_chip() {
         let held = DetailPresenter.make(teamsItem(.held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
         #expect(held.mark == .warning)
-        #expect(held.stateReason == "Copies differ")
         let synced = DetailPresenter.make(teamsItem(.synced), managementAllowed: false, teamsMode: true)
         #expect(synced.mark == .online)
-        #expect(synced.stateReason == nil)
     }
 
     @Test func no_sync_and_unknown_state_give_no_chip() {
@@ -171,15 +169,6 @@ struct TeamsStatePresenterTests {
         let other = DetailPresenter.make(teamsItem(.failed, reason: "upload_failed"), managementAllowed: false,
                                          teamsMode: true)
         #expect(other.holdLines.isEmpty)
-    }
-
-    @Test func state_row_is_omitted_in_teams_mode_only_when_there_is_no_state() {
-        let withState = DetailPresenter.make(teamsItem(.held, reason: "x"), managementAllowed: false, teamsMode: true)
-        #expect(withState.stateRowVisible)
-        let none = DetailPresenter.make(makeItem(kind: .mcp, name: "g"), managementAllowed: false, teamsMode: true)
-        #expect(!none.stateRowVisible)
-        let free = DetailPresenter.make(makeItem(kind: .plugin, name: "p@m", enabled: true), managementAllowed: false)
-        #expect(free.stateRowVisible)
     }
 
     @Test func hold_lines_are_not_offered_when_the_state_is_unreadable() {

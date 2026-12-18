@@ -57,7 +57,7 @@ struct ScnCardScreen<Content: View>: View {
                     Spacer(minLength: 0)
                     content
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .scnCard(padding: EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24))
+                        .padding(EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24))
                         .frame(maxWidth: maxWidth)
                     Spacer(minLength: 0)
                 }
@@ -66,6 +66,6 @@ struct ScnCardScreen<Content: View>: View {
                 .frame(minHeight: geo.size.height)
             }
         }
-        .background(Theme.background)
+        .background(Theme.surface)
     }
 }

@@ -20,13 +20,13 @@ struct RunnerPane: View {
                         .disabled(busy)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .info)
+                .scnNotice()
             }
             if let notice = outdatedNotice {
                 Text(notice).font(Theme.Font.caption).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .info)
+                    .scnNotice()
             }
             if section.state != nil || !section.rows.isEmpty || section.restartVisible || section.brewRestartCommand != nil {
                 FormGroup {

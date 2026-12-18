@@ -140,12 +140,8 @@ struct SettingsSidebarTests {
     // MARK: Item page note
 
     @Test func detail_note_says_what_scenery_did() {
-        let bad = [makeFinding("runs a dangerous command", severity: .critical)]
         let managed = makeItem(client: "shared", name: "a", state: .managed)
         #expect(DetailPresenter.make(managed, managementAllowed: true).sceneryNote == Copy.text(.detailNoteManaged))
-        let off = makeItem(client: "shared", name: "b", state: .disabled, status: .findings, worst: .critical, findings: bad)
-        // Turned off earlier with a finding: the state says so ("Turned off earlier"); the note says it is managed.
-        #expect(DetailPresenter.make(off, managementAllowed: true).stateWords == Copy.text(.detailStateTurnedOffEarlier))
         let waiting = makeItem(name: "c", state: .unmanaged)
         #expect(DetailPresenter.make(waiting, managementAllowed: true).sceneryNote == Copy.text(.detailNoteNeedsChoice))
         let mcp = makeItem(kind: .mcp, name: "gh")

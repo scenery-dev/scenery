@@ -152,7 +152,6 @@ struct DuplicatePresentationTests {
         let row = try notesRow(try teamsInventory(synced: true, strayReason: "secrets_detected"))
         #expect(!row.actions.contains(.removeDuplicate) && !row.actions.contains(.compareCopy))
         let detail = try notesDetail(try teamsInventory(synced: true, strayReason: "secrets_detected"))
-        #expect(detail.stateReason == "Contains a secret")
         #expect(detail.mark == .warning)
         #expect(detail.holdLines == ["Remove the secret from the skill, then refresh."])
     }
@@ -170,7 +169,6 @@ struct DuplicatePresentationTests {
 
     @Test func the_page_of_a_published_duplicate_says_why_and_where() throws {
         let d = try notesDetail(try teamsInventory(synced: true))
-        #expect(d.stateReason == "Duplicate: another copy of this skill is already published.")
         #expect(d.holdLines == [
             "This copy is not in use: ~/.claude/skills/notes. Remove duplicate moves it to your backups. "
                 + "To keep its changes instead, compare it with the published copy."])
@@ -179,7 +177,6 @@ struct DuplicatePresentationTests {
 
     @Test func the_page_of_a_plain_pair_names_both_copies() throws {
         let d = try notesDetail(try teamsInventory())
-        #expect(d.stateReason == "Duplicate: two copies of this skill differ.")
         #expect(d.holdLines == [
             "Neither copy is in use until you choose: ~/.claude/skills/notes and ~/.agents/skills/notes. "
                 + "Choose the copy to keep, or compare them first."])

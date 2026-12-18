@@ -19,7 +19,7 @@ struct WelcomeView: View {
         block
             .frame(maxWidth: WelcomeWindowSizing.welcomeSize.width)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .background(Theme.background)
+            .background(Theme.surface)
     }
 
     private var block: some View {

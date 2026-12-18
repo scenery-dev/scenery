@@ -783,10 +783,9 @@ struct MenuBarModelTests {
         let expected = ["notes"]
         #expect(app.needsYouCount == expected.count)
         #expect(menu.items.map(\.title) == ["Action needed: \(expected.count)"])
-        let rows = ResultsSections.rows(inventory, category: .needsYou, managementAllowed: false,
-                                        teamsMode: true, attention: app.syncAttention)
+        let rows = ResultsSections.rows(inventory, category: .all, managementAllowed: false, teamsMode: true)
         #expect(Set(rows.map(\.name)).isSuperset(of: ["notes", "parked"]))
-        #expect(rows.first { $0.name == "notes" }?.ids == ["skill:claude-code:notes", "skill:shared:notes"],
+        #expect(app.actionNeededRows.first { $0.name == "notes" }?.ids == ["skill:claude-code:notes", "skill:shared:notes"],
                 "every copy stays in the row")
         // The Action needed list shows the same tools, each with its why and one button; critical first.
         #expect(app.actionNeededRows.map(\.name) == expected)
@@ -1011,8 +1010,8 @@ struct MenuBarModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", scan: true)
         defer { cleanUp(r.folder) }
         await r.app.start()
-        #expect(r.app.restoreOnStatusVisible)
-        await r.app.runStatusRestore()
+        #expect(r.app.restoreOnFullRunnerVisible)
+        await r.app.runFullRunnerRestore()
         #expect(r.loginItem.calls == [false])
     }
 

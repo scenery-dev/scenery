@@ -310,7 +310,7 @@ extension AppModel {
     /// full one for a runner on this Mac (`scenery uninstall --yes`, formerly on Status), a note when IT
     /// manages Scenery here, or nothing.
     public var settingsRestore: SettingsRestore {
-        if restoreOnStatusVisible && (status?.hasRunner == true || handedOver) { return .full }
+        if restoreOnFullRunnerVisible && (status?.hasRunner == true || handedOver) { return .full }
         if status?.hasRunner == true { return .managedByIT }
         return restoreAvailable ? .free : .none
     }
@@ -320,7 +320,7 @@ extension AppModel {
     public func requestSettingsRestore() {
         switch settingsRestore {
         case .free: requestRestore()
-        case .full: requestStatusRestore()
+        case .full: requestFullRunnerRestore()
         case .managedByIT, .none: break
         }
     }

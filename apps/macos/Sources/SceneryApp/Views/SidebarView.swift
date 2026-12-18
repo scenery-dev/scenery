@@ -42,7 +42,7 @@ struct SidebarView: View {
         else { return [] }
         var entries: [SidebarMenuEntry] = []
         if source.webURL != nil {
-            entries.append(SidebarMenuEntry(title: Copy.text(.viewOnGitHub)) { ExternalLinks.openRepository(source) })
+            entries.append(SidebarMenuEntry(title: Copy.text(.viewOnGitHub), linksOut: true) { ExternalLinks.openRepository(source) })
         }
         entries.append(SidebarMenuEntry(title: Copy.text(.refreshRepository), enabled: !model.isBusy) {
             Task { await model.refreshRepository(id) }

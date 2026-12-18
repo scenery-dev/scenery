@@ -66,13 +66,6 @@ public struct ActionNeededRow: Equatable, Identifiable {
 /// - Teams: the tools whose Status is Held (held by Scenery, or refused by the security check), each once.
 /// - Free: a tool with a check finding, skills whose copies differ, skills found and not added yet.
 public enum ActionNeeded {
-    /// The tint of the sidebar count's badge: critical when any row is critical, a warning otherwise, none when
-    /// nothing needs the user.
-    public static func badge(_ rows: [ActionNeededRow]) -> RowMark? {
-        if rows.isEmpty { return nil }
-        return rows.contains { $0.why.tone == .bad } ? .critical : .warning
-    }
-
     public static func rows(_ inventory: Inventory, teamsMode: Bool, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
                             market: [String: PluginMarketState] = [:], attention: [SyncAttentionItem] = [],

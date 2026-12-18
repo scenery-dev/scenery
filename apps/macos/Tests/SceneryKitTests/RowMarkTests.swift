@@ -17,21 +17,7 @@ private func inv(_ items: [InventoryItem]) -> Inventory {
 private let critical = [makeFinding("sends data to an unknown server", severity: .critical)]
 private let high = [makeFinding("reads your shell history", severity: .high)]
 
-private func actionRow(_ tone: StatusTone) -> ActionNeededRow {
-    ActionNeededRow(id: "\(tone)", ids: ["\(tone)"], name: "n", kindLabel: "Skill", button: .details,
-                    why: StatusWord(word: "w", tone: tone), status: ToolStatus.empty, check: CheckWord.make(.none))
-}
-
 struct RowMarkTests {
-    // MARK: The sidebar badge
-
-    @Test func the_action_needed_badge_takes_the_worst_row() {
-        #expect(ActionNeeded.badge([]) == nil)
-        #expect(ActionNeeded.badge([actionRow(.cue), actionRow(.cue)]) == .warning)
-        #expect(ActionNeeded.badge([actionRow(.cue)]) == .warning)
-        #expect(ActionNeeded.badge([actionRow(.cue), actionRow(.bad)]) == .critical)
-    }
-
     // MARK: The mapping
 
     @Test func every_sync_state_has_its_mark_in_teams_mode() {
@@ -160,15 +146,15 @@ struct RowMarkTests {
         let all = ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true)
         #expect(all.map(\.name) == ["ok", "old-deploy"])
         #expect(all.last?.status.word == "Revoked")
-        #expect(ResultsSections.categoryCounts(i, teamsMode: true)[.all] == 2)
-        #expect(ResultsSections.displayCounts(i, teamsMode: true).skills == 2)
+        #expect(ResultsSections.categoryCounts(i)[.all] == 2)
+        #expect(ResultsSections.displayCounts(i).skills == 2)
         // Revoked does not wait on the user: not in Action needed, not in the count, even when sync attention lists it.
         #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).isEmpty)
         let attention = [SyncAttentionItem(id: i.items[1].id, kind: .skill, name: "old-deploy", state: .blocked)]
         #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention).isEmpty)
         // Its page says so and offers no Remove.
         let page = DetailPresenter.make(i.items[1], managementAllowed: false, teamsMode: true)
-        #expect(page.stateWords == Copy.text(.detailBlockedNote) && !page.actions.contains(.remove))
+        #expect(!page.actions.contains(.remove))
     }
 
     @Test func teams_action_needed_is_only_what_is_held() {
@@ -199,7 +185,7 @@ struct RowMarkTests {
         for teams in [false, true] {
             let rows = ResultsSections.rows(i, category: .all, managementAllowed: !teams, teamsMode: teams)
             #expect(rows.map(\.name) == ["off@m", "on@m", "was@m"], "teams \(teams)")
-            #expect(ResultsSections.categoryCounts(i, teamsMode: teams, managementAllowed: !teams)[.plugins] == 3)
+            #expect(ResultsSections.categoryCounts(i)[.plugins] == 3)
             if !teams { #expect(rows.map(\.status.word) == ["Turned off", "Installed", "Turned off"]) }
         }
         // Free mode: Remove (the runner keeps it in the Archive), no "cannot remove" note.
@@ -244,7 +230,7 @@ struct RowMarkTests {
         // All tools lists every tool, the found and turned-off ones too.
         let all = ResultsSections.rows(i, category: .all, managementAllowed: true).map(\.name)
         #expect(all == ["clean", "fetcher", "notes", "old", "summarize", "shy@m", "github"])
-        #expect(ResultsSections.categoryCounts(i, managementAllowed: true)[.all] == 7)
+        #expect(ResultsSections.categoryCounts(i)[.all] == 7)
         // A conflict the last run left alone reads Choose a copy even when the hashes are unknown.
         let same = inv([makeItem(id: "skill:claude-code:x", name: "x", state: .unmanaged)])
         #expect(ActionNeeded.rows(same, teamsMode: false, managementAllowed: true).first?.button == .addToScenery)
@@ -297,6 +283,5 @@ struct RowMarkTests {
         let found = try #require(m.actionNeededRows.first { $0.button == .addToScenery || $0.button == .chooseCopy })
         m.showDetail(found.id)
         #expect(m.detail?.actions.contains(.manage) == true)
-        #expect(m.detail?.stateWords == Copy.text(.markFoundHelp))
     }
 }

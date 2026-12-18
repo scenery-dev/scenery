@@ -45,10 +45,8 @@ public enum SidebarCategory: CaseIterable, Equatable, Hashable {
 
 extension ResultsSections {
     /// The inventory narrowed to one category. `.all` returns it unchanged.
-    public static func filtered(_ inventory: Inventory, by category: SidebarCategory,
-                                attention: [SyncAttentionItem] = []) -> Inventory {
+    public static func filtered(_ inventory: Inventory, by category: SidebarCategory) -> Inventory {
         guard category != .all else { return inventory }
-        if category == .needsYou { return NeedsYou.filtered(inventory, attention: attention) }
         return Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
                          scannedAt: inventory.scannedAt,
                          items: inventory.items.filter { category.includes($0.kind) },
@@ -56,8 +54,7 @@ extension ResultsSections {
     }
 
     /// The count beside each kind row: the tools listed under it (`listed`).
-    public static func categoryCounts(_ full: Inventory, teamsMode: Bool = false, managementAllowed: Bool = false,
-                                      unmanageable: Set<String> = []) -> [SidebarCategory: Int] {
+    public static func categoryCounts(_ full: Inventory) -> [SidebarCategory: Int] {
         let inventory = listed(full)
         return Dictionary(uniqueKeysWithValues: SidebarCategory.allCases.map { category in
             (category, groups(filtered(inventory, by: category).items).count)

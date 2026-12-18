@@ -12,18 +12,18 @@ struct RestoreReportView: View {
         ScnCardScreen(maxWidth: 640) {
         VStack(alignment: .leading, spacing: 16) {
             Text(title)
-                .font(Theme.Font.pageTitle)
+                .font(Theme.Font.title)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             PageBanners(model: model)
             Text(RestoreReportBuilder.body(report))
                 .font(Theme.Font.body)
-                .foregroundColor(Theme.textMuted)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             // The card screen scrolls as a whole when the report is long.
             VStack(alignment: .leading, spacing: 16) {
                 if !report.setAside.isEmpty { setAsideBlock }
-                if !report.failures.isEmpty { noticeList(report.failures, color: Theme.red) }
+                if !report.failures.isEmpty { noticeList(report.failures, color: Theme.danger) }
                 if !report.lines.isEmpty { noticeList(report.lines, color: Theme.text) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -53,7 +53,7 @@ struct RestoreReportView: View {
     private var setAsideBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Copy.text(.restoreSetAsideIntro))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(report.setAside, id: \.self) { path in
@@ -69,7 +69,7 @@ struct RestoreReportView: View {
                         Button(Copy.text(.showInFinder)) { ExternalLinks.revealInFinder(url) }
                             .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     case .missing:
-                        Text(Copy.text(.restoreNotThere)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                        Text(Copy.text(.restoreNotThere)).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
                     case .none:
                         EmptyView()
                     }
@@ -77,7 +77,7 @@ struct RestoreReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .info)
+        .scnNotice()
     }
 
     private func noticeList(_ notices: [ItemNotice], color: Color) -> some View {
@@ -85,7 +85,7 @@ struct RestoreReportView: View {
             ForEach(Array(notices.enumerated()), id: \.offset) { _, n in
                 VStack(alignment: .leading, spacing: 2) {
                     if !n.id.isEmpty {
-                        Text(ActionSummarizer.displayName(n.id)).font(Theme.Font.small).foregroundColor(Theme.text)
+                        Text(ActionSummarizer.displayName(n.id)).font(Theme.Font.body).foregroundColor(Theme.text)
                     }
                     Text(n.text).font(Theme.Font.mono).foregroundColor(color)
                         .fixedSize(horizontal: false, vertical: true)

@@ -51,8 +51,8 @@ struct PageHeader<Actions: View>: View {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(busyText)
-                            .font(Theme.Font.small)
-                            .foregroundColor(Theme.textMuted)
+                            .font(Theme.Font.body)
+                            .foregroundColor(Theme.textSecondary)
                             .lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
@@ -108,8 +108,8 @@ struct BusyLine: View {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text(text)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
@@ -144,7 +144,7 @@ struct PageBanners: View {
         if let notice = model.launchNotice {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(notice)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -152,17 +152,17 @@ struct PageBanners: View {
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .info)
+            .scnNotice()
         }
         if model.syncNoticeVisible, let notice = model.syncNotice {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(notice.text)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                     if let detail = notice.detail {
                         Text(detail)
-                            .font(Theme.Font.small)
+                            .font(Theme.Font.body)
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
@@ -174,12 +174,12 @@ struct PageBanners: View {
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .warning)
+            .scnNotice()
         }
         if let notice = model.signInNotice {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(notice.text)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -189,12 +189,12 @@ struct PageBanners: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .warning)
+            .scnNotice()
         } else if let notice = model.runnerListNotice {
             // One typed line and one button: the runner facts the Status page used to carry.
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(notice.text)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -202,7 +202,7 @@ struct PageBanners: View {
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: notice.needsAction ? .warning : .info)
+            .scnNotice()
         }
     }
 }
@@ -225,6 +225,25 @@ struct PageScreen<Content: View>: View {
                 .frame(width: geo.size.width, alignment: .topLeading)
             }
         }
-        .background(Theme.background)
+        .background(Theme.surface)
     }
+}
+
+extension ColorSchemeContrast {
+    /// Increase Contrast: borders use the muted text colour.
+    var scnBorder: Color { self == .increased ? Theme.textSecondary : Theme.hairline }
+}
+
+private struct ScnNotice: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, Theme.Metric.gapMedium)
+            .padding(.horizontal, Theme.Metric.gapLarge)
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.card).fill(Theme.raised))
+    }
+}
+
+extension View {
+    /// A notice: the raised fill, no border.
+    func scnNotice() -> some View { modifier(ScnNotice()) }
 }

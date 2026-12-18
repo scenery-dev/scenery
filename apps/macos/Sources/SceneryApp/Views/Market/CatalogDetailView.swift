@@ -71,7 +71,7 @@ struct CatalogDetailView<Banners: View>: View {
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .info)
+            .scnNotice()
     }
 
     /// A skill installed with a plugin is managed there: its page says so and goes back to the plugin.
@@ -86,7 +86,7 @@ struct CatalogDetailView<Banners: View>: View {
                 .disabled(isBusy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .info)
+        .scnNotice()
     }
 
     // MARK: Main column
@@ -160,7 +160,7 @@ struct CatalogDetailView<Banners: View>: View {
                     .disabled(isBusy)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .critical)
+            .scnNotice()
         }
     }
 

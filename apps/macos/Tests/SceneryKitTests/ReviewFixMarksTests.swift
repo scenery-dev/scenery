@@ -21,12 +21,12 @@ struct ReviewFixMarksTests {
         let free = inv([makeItem(id: "skill:shared:old", client: "shared", name: "old", state: .disabled),
                         makeItem(id: "skill:shared:on", client: "shared", name: "on", state: .managed)])
         #expect(ResultsSections.rows(free, category: .all, managementAllowed: true).map(\.name) == ["old", "on"])
-        #expect(ResultsSections.categoryCounts(free, managementAllowed: true)[.all] == 2)
+        #expect(ResultsSections.categoryCounts(free)[.all] == 2)
         #expect(ActionNeeded.rows(free, teamsMode: false, managementAllowed: true).isEmpty)
 
         let t = inv([teams("off", .turnedOff, itemState: .disabled), teams("on", .synced)])
         #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off", "on"])
-        #expect(ResultsSections.displayCounts(t, teamsMode: true).skills == 2)
+        #expect(ResultsSections.displayCounts(t).skills == 2)
         // Teams: Turned off (idle) does not wait on the user, even when sync attention lists it.
         let off = SyncAttentionItem(id: t.items[0].id, kind: .skill, name: "off", state: .turnedOff)
         #expect(ActionNeeded.rows(t, teamsMode: true, managementAllowed: false, attention: [off]).isEmpty)

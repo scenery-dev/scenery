@@ -26,7 +26,7 @@ struct LaunchRouterTests {
         #expect(LaunchRouter.route(status: s, saved: try savedScan(), teamsMode: true) == .results)
         #expect(!LaunchRouter.enableVisible(s))
         #expect(!LaunchRouter.managementAllowed(s))
-        #expect(LaunchRouter.restoreOnStatusVisible(s))
+        #expect(LaunchRouter.restoreOnFullRunnerVisible(s))
         // An agent with no state.db yet (fresh install) still counts.
         let fresh = makeStatus(presence: .none, installKind: .userAgent)
         #expect(LaunchRouter.route(status: fresh, saved: nil, teamsMode: true) == .results)
@@ -36,7 +36,7 @@ struct LaunchRouterTests {
     @Test func pkg_mdm_hides_restore() throws {
         let s = try pkgMdmStatus()
         #expect(LaunchRouter.route(status: s, saved: nil, teamsMode: true) == .results)
-        #expect(!LaunchRouter.restoreOnStatusVisible(s))
+        #expect(!LaunchRouter.restoreOnFullRunnerVisible(s))
         #expect(!LaunchRouter.enableVisible(s))
     }
 
@@ -44,7 +44,7 @@ struct LaunchRouterTests {
         let s = makeStatus(presence: .fullRunner, installKind: .brew)
         #expect(!LaunchRouter.managementAllowed(s))
         #expect(!LaunchRouter.enableVisible(s))
-        #expect(LaunchRouter.restoreOnStatusVisible(s))
+        #expect(LaunchRouter.restoreOnFullRunnerVisible(s))
         // Presence alone (an unknown install kind) also counts.
         #expect(!LaunchRouter.managementAllowed(makeStatus(presence: .fullRunner)))
     }
@@ -208,7 +208,6 @@ struct HandoverAppModelTests {
         let mcp = "mcp:claude-code:github"
         m.showDetail(mcp)
         #expect(m.detail?.actions.contains(.teamsFeature) == false)
-        #expect(m.detail?.stateWords.isEmpty == true)
         await m.perform(.teamsFeature, on: [mcp])
         #expect(m.presentations.current == nil)
     }
@@ -242,7 +241,6 @@ struct HandoverAppModelTests {
         #expect(teams.isTeamsMode)
         #expect(!teams.basicCheckFooterVisible)
         teams.showDetail("skill:shared:mine")
-        #expect(teams.detail?.scopeNote == "")
         let folder2 = tempFolder()
         defer { cleanUp(folder2) }
         try saveScan(folder2)
@@ -250,7 +248,6 @@ struct HandoverAppModelTests {
         await free.start()
         #expect(free.basicCheckFooterVisible)
         free.showDetail("skill:claude-code:notes")
-        #expect(free.detail?.scopeNote == Copy.text(.basicCheckScope))
     }
 
     @Test func teams_attention_line_says_choose_a_copy() {
@@ -382,7 +379,7 @@ struct HandoverAppModelTests {
         let held = ResultsSections.copies(of: "skill:shared:notes", in: inv)
         let d = try #require(DetailPresenter.make(copies: held, managementAllowed: false, teamsMode: true,
                                                   syncUnavailable: true))
-        #expect(d.holdLines.isEmpty && !d.stateRowVisible)
+        #expect(d.holdLines.isEmpty)
         let folder = tempFolder()
         defer { cleanUp(folder) }
         _ = try ScanStore(folder: folder).save(InventorySnapshot(inventory: inv, raw: data))
@@ -391,7 +388,7 @@ struct HandoverAppModelTests {
         await m.start()
         #expect(m.syncUnavailableNoticeVisible)
         m.showDetail("skill:shared:notes")
-        #expect(m.detail?.holdLines.isEmpty == true && m.detail?.stateRowVisible == false)
+        #expect(m.detail?.holdLines.isEmpty == true)
         #expect(m.syncUnavailableNoticeVisible)
     }
 
@@ -436,8 +433,8 @@ struct HandoverAppModelTests {
         let runner = try FakeRunnerClient()
         let m = model(runner, h, folder)
         await m.start()
-        #expect(m.restoreOnStatusVisible)
-        await m.runStatusRestore()
+        #expect(m.restoreOnFullRunnerVisible)
+        await m.runFullRunnerRestore()
         #expect(h.calls.contains(.fullUninstall))
         #expect(runner.calls.isEmpty, "never local restore")
         #expect(m.uninstallOutcome?.exitCode == 0)
@@ -461,7 +458,7 @@ struct HandoverAppModelTests {
         h.uninstallResult = .success(output(1, stdout: "partial", stderr: "boom"))
         let m = model(try FakeRunnerClient(), h, folder)
         await m.start()
-        await m.runStatusRestore()
+        await m.runFullRunnerRestore()
         #expect(m.uninstallOutcome?.exitCode == 1)
         #expect(m.uninstallOutcome?.text.contains("boom") == true)
         #expect(ScanStore(folder: folder).load() != nil)
@@ -473,8 +470,8 @@ struct HandoverAppModelTests {
         let h = FakeHandoverClient(status: .success(try pkgMdmStatus()))
         let m = model(try FakeRunnerClient(), h, folder)
         await m.start()
-        #expect(!m.restoreOnStatusVisible)
-        await m.runStatusRestore()
+        #expect(!m.restoreOnFullRunnerVisible)
+        await m.runFullRunnerRestore()
         #expect(!h.calls.contains(.fullUninstall))
     }
 }
@@ -486,14 +483,11 @@ struct StatusPresentationTests {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"), now: now)
         #expect(p.account == "Signed in as ada@example.com · Example Co")
         #expect(p.notice == nil)
-        #expect(p.managed == "Looked after by Scenery: 1 skill · 0 plugins · 1 MCP server")
-        #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/restore-backups")
     }
 
     @Test func signed_in_without_a_name() throws {
         let p = StatusPresentation.make(try pkgMdmStatus(), now: now)
         #expect(p.account == "Signed in")
-        #expect(p.backups == nil)
         let brew = StatusPresentation.make(try Fixtures.status("status-brew-old-daemon.json"), now: now)
         #expect(brew.account == "Signed in")
         let userOnly = StatusPresentation.make(makeStatus(presence: .fullRunner, signedIn: true, user: "a@b.co"), now: now)
@@ -504,7 +498,6 @@ struct StatusPresentationTests {
     @Test func unknown_values_are_not_shown() throws {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-not-signed-in.json"), now: now)
         #expect(p.account == "Not signed in")
-        #expect(p.backups == nil)
     }
 
     @Test func old_daemon_notice() throws {
@@ -514,7 +507,6 @@ struct StatusPresentationTests {
         #expect(p.notice == Copy.text(.statusRunnerVersionUnknown))
         #expect(!(p.notice ?? "").contains("on this Mac is older than this app"))
         let free = StatusPresentation.make(try Fixtures.status("status-free-mode.json"), now: now)
-        #expect(free.managed == "Looked after by Scenery: 3 skills · 0 plugins · 0 MCP servers")
         let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.9.0", now: now).notice == nil)
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.10.0", now: now).notice
@@ -535,7 +527,6 @@ struct StatusPresentationTests {
         let p = StatusPresentation.make(s, bundledRunnerVersion: "2.9.0", now: now)
         #expect(p.account == "Scenery is set up on this Mac (installed with Homebrew).")
         #expect(p.notice == nil, "a guessed status says nothing about the daemon's version")
-        #expect(p.managed == nil && p.backups == nil)
     }
 }
 

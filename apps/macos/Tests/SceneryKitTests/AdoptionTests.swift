@@ -220,7 +220,6 @@ struct AdoptionTests {
         #expect(m.detailScrollsToCheck)  // Review finding opens the page at the basic check
         let detail = try #require(m.detail)
         #expect(detail.actions.contains(.turnOn) && detail.actions.contains(.remove))
-        #expect(detail.stateWords == "Turned off earlier")
         await m.perform(.turnOn, on: detail.ids)
         #expect(m.presentations.current == nil)
         #expect(runner.calls == [.inventory, .enable(["skill:shared:a"]), .inventory])

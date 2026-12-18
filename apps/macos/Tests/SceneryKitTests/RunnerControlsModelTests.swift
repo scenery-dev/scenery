@@ -364,7 +364,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false, completed: true))
         defer { cleanUp(r.folder) }
         await r.model.start()
-        await r.model.runStatusRestore()
+        await r.model.runFullRunnerRestore()
         #expect(r.records.load() == nil)
         let (h, m) = try r.relaunch(status: "status-user-agent-not-signed-in.json")
         await m.start()

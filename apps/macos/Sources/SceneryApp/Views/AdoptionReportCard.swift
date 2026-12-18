@@ -10,12 +10,12 @@ struct AdoptionReportCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(message)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(Copy.text(.openSettings)) { model.openSettings() }
                         .buttonStyle(.link)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                     Spacer(minLength: 12)
                     Button(Copy.text(.dismiss)) { model.dismissAdoptionReport() }
                         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
@@ -27,7 +27,7 @@ struct AdoptionReportCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .info)
+            .scnNotice()
         }
     }
 }

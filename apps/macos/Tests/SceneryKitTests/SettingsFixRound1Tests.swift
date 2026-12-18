@@ -33,7 +33,7 @@ struct SettingsFixRound1Tests {
         h.uninstallDelay = 400_000_000
         let m = try model(try Fixtures.status("status-user-agent-signed-in.json"), folder, handover: h, scan: true)
         await m.start()
-        let run = Task { await m.runStatusRestore() }
+        let run = Task { await m.runFullRunnerRestore() }
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(m.route == .uninstallOutcome && m.restoreRunning && m.isBusy)
         #expect(m.windowTitle == "Restore original setup")
@@ -47,7 +47,7 @@ struct SettingsFixRound1Tests {
         h.uninstallResult = .failure(.launchFailed("boom"))
         let m = try model(try Fixtures.status("status-user-agent-signed-in.json"), folder, handover: h, scan: true)
         await m.start()
-        await m.runStatusRestore()
+        await m.runFullRunnerRestore()
         #expect(m.route == .results && m.uninstallOutcome == nil && !m.restoreRunning)
         #expect(m.error == .launchFailed("boom"))
         #expect(m.saved != nil)
@@ -60,7 +60,7 @@ struct SettingsFixRound1Tests {
         let m = try model(try Fixtures.status("status-user-agent-signed-in.json"), folder, handover: h)
         await m.start()
         m.route = .welcome
-        await m.runStatusRestore()
+        await m.runFullRunnerRestore()
         #expect(m.route == .welcome && m.error == .launchFailed("boom"))
     }
 

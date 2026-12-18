@@ -70,20 +70,14 @@ public struct DetailPresentation: Equatable, Identifiable {
     /// Highest severity first within a group, the runner's order within a severity.
     public let findingGroups: [DetailFindingGroup]
     public var findings: [DetailFinding] { findingGroups.flatMap(\.findings) }
-    /// What to do after reading the findings; empty when the tool did not fail.
-    public let nextSteps: String
     /// Why the item was not fully checked, or not checked at all; nil when it was.
     public let notFullyCheckedNote: String?
-    /// The basic check's scope disclaimer.
-    public let scopeNote: String
     public let actions: [RowAction]
     public let moreActions: [RowAction]
     /// "Installed from owner/repo (0123456)" for a skill installed from the Marketplace; nil otherwise.
     public let sourceLine: String?
     /// An installed market plugin: one line per AI client it is installed in (instead of `installedIn`). Empty otherwise.
     public let clientLines: [ClientLine]
-    /// A turned-off plugin with an update or clients waiting: "Turn it on to update." (Update and Finish install are not offered.)
-    public let turnOnNote: String?
     /// An installed market plugin's contents (all five counts). Empty otherwise.
     public let parts: [LabelledCount]
     /// The names of the MCP servers the plugin bundles (the inventory has no commands for them).
@@ -92,15 +86,9 @@ public struct DetailPresentation: Equatable, Identifiable {
     public let sceneryNote: String?
     /// Teams mode, a held skill: one line per hold reason saying what clears it. Empty otherwise.
     public var holdLines: [String] = []
-    /// Teams mode: why the tool is only local ("Copies differ", "Waiting for IT review"); nil when nothing to add.
-    public var stateReason: String? = nil
-    /// False in Teams mode when the tool has no mark (no state to show): the page then has no State row.
-    public var stateRowVisible = true
     /// The list row's mark and its tooltip, shown by the title too.
     public var mark: RowMark = .none
     public var markHelp: String = ""
-    /// The state in words ("On", "Turned off earlier", "Online: managed through the Scenery portal").
-    public var stateWords: String = ""
     /// Why the page offers no Remove, when the tool is on this Mac but Scenery cannot remove it; nil otherwise.
     public var removalNote: String? = nil
     /// The names of the skills a plugin bundles (they are not separate tools). Empty otherwise.
@@ -212,20 +200,14 @@ public enum DetailPresenter {
         var page = DetailPresentation(
             id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
-            nextSteps: failing ? Copy.text(.detailNextSteps) : "",
-            notFullyCheckedNote: note, scopeNote: teamsMode ? "" : Copy.text(.basicCheckScope),
+            notFullyCheckedNote: note,
             actions: row.actions, moreActions: row.moreActions,
             sourceLine: sourceLine(items),
             clientLines: plugin?.clients.map(PluginCardPresenter.installedLines) ?? [],
-            turnOnNote: turnOn,
             parts: plugin?.parts.map(partCounts) ?? [], mcpServers: plugin?.parts?.mcpServers ?? [],
             sceneryNote: scenery,
             holdLines: duplicate.map { duplicateLines($0, items) } ?? (teamsState ? TeamsStatePresenter.holdLines(items) : []),
-            stateReason: duplicate.map { Copy.text($0.publishedID == nil ? .duplicateReasonPair : .duplicateReasonPublished) }
-                ?? (teamsState && !items.contains { $0.sync?.state == .blocked } ? TeamsStatePresenter.reason(row.sync) : nil),
-            stateRowVisible: !(teamsMode && row.mark == .none),
             mark: row.mark, markHelp: row.markHelp,
-            stateWords: stateWords(items, row: row, teamsMode: teamsState),
             removalNote: removal,
             skillNames: plugin?.parts?.skills ?? [],
             headline: head,
@@ -278,22 +260,6 @@ public enum DetailPresenter {
             return row.mark == .warning ? Copy.text(.detailHeadCopiesDiffer) : Copy.text(.detailStateOn)
         }
         if row.actions.contains(.teamsFeature) { return Copy.text(.markTeamsFeature) }
-        return Copy.text(.detailStateOn)
-    }
-
-    /// The state in words: Teams from the mark (blocked says so); free mode "On", "Turned off earlier", found and
-    /// not added yet, or the Teams lock.
-    private static func stateWords(_ items: [InventoryItem], row: RowPresentation, teamsMode: Bool) -> String {
-        if teamsMode {
-            if items.contains(where: { $0.sync?.state == .blocked }) { return Copy.text(.detailBlockedNote) }
-            return row.mark.help
-        }
-        if items.contains(where: { $0.state == .disabled }) { return Copy.text(.detailStateTurnedOffEarlier) }
-        if row.actions.contains(.manage) {
-            if !items.contains(where: { $0.state == .managed }) { return Copy.text(.markFoundHelp) }
-            return row.mark == .warning ? Copy.text(.actionWhyCopyDiffers) : Copy.text(.detailStateOn)
-        }
-        if row.actions.contains(.teamsFeature) { return Copy.text(.markTeamsFeatureHelp) }
         return Copy.text(.detailStateOn)
     }
 

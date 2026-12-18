@@ -10,8 +10,8 @@ struct AddBackRefusedSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             ScnDialogTitle(refusal.title)
             Text(refusal.message)
-                .font(Theme.Font.small)
-                .foregroundColor(Theme.textMuted)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

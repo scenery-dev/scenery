@@ -19,7 +19,7 @@ struct SetupAttentionLines: View {
                     Button(n == 1 ? Copy.text(.attentionWithFindingsOne) : Copy.format(.attentionWithFindingsMany, n),
                            action: onActionNeeded)
                         .buttonStyle(.link)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                         .accessibilityAddTraits(.isLink)
                 }
             }
@@ -30,19 +30,19 @@ struct SetupAttentionLines: View {
         if !tools.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
                 Text(Copy.text(label))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(tools.prefix(SetupAttention.shown)) { tool in
                     Button(tool.name) { onOpen(tool.id) }
                         .buttonStyle(.link)
-                        .font(Theme.Font.small)
+                        .font(Theme.Font.body)
                         .accessibilityAddTraits(.isLink)
                 }
                 if tools.count > SetupAttention.shown {
                     Text(Copy.format(.attentionMore, tools.count - SetupAttention.shown))
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
                 }
             }
         }

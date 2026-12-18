@@ -152,7 +152,7 @@ struct RunnerWorkNotices: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
-                .scnNotice(tone: .info)
+                .scnNotice()
         }
     }
 

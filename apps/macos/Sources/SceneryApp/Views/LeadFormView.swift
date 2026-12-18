@@ -25,17 +25,17 @@ struct LeadFormView: View {
             }
             if showErrors, let errors = flow?.form.errors, !errors.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(errors, id: \.self) { Text($0).font(Theme.Font.small).foregroundColor(Theme.text) }
+                    ForEach(errors, id: \.self) { Text($0).font(Theme.Font.body).foregroundColor(Theme.text) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .critical)
+                .scnNotice()
             }
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
+                Text(notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
             Text(Copy.text(.leadSmallPrint))
-                .font(Theme.Font.note)
-                .foregroundColor(Theme.textMuted)
+                .font(Theme.Font.caption)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()

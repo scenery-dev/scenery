@@ -369,7 +369,7 @@ struct EnableLaunchRecoveryTests {
 }
 
 @MainActor
-struct StatusRestoreFailureTests {
+struct FullRunnerRestoreFailureTests {
     @Test func non_zero_exit_rechecks_status_rescans_and_explains() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -381,7 +381,7 @@ struct StatusRestoreFailureTests {
         let m = AppModel(runner: runner, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          handover: h, bundleURL: bundle, home: URL(fileURLWithPath: "/Users/ada"))
         await m.start()
-        await m.runStatusRestore()
+        await m.runFullRunnerRestore()
         #expect(h.calls.filter { $0 == .status }.count == 2)
         #expect(runner.calls == [.inventory])
         #expect(m.actionMessage == "Restore original setup did not finish. The list is updated.")
@@ -394,8 +394,8 @@ struct StatusRestoreFailureTests {
 struct PkgStatusTests {
     @Test func pkg_without_mdm_hides_restore() {
         let s = makeStatus(presence: .fullRunner, installKind: .pkg, mdm: false)
-        #expect(!LaunchRouter.restoreOnStatusVisible(s))
-        #expect(LaunchRouter.restoreOnStatusVisible(makeStatus(presence: .fullRunner, installKind: .userAgent)))
+        #expect(!LaunchRouter.restoreOnFullRunnerVisible(s))
+        #expect(LaunchRouter.restoreOnFullRunnerVisible(makeStatus(presence: .fullRunner, installKind: .userAgent)))
         #expect(Copy.text(.statusManagedByIT) == "IT controls Scenery on this Mac. To remove it, ask IT.")
         #expect(Copy.text(.statusRestoreConfirmBody).contains("data folder"))
     }

@@ -95,26 +95,6 @@ public enum Theme {
         public static let addWord = t(0x2C7A2F, 0.24, 0x79CF5F, 0.26)
         public static let removeWord = t(0xC4312C, 0.22, 0xF0666A, 0.28)
 
-        // Deprecated aliases, removed in Task 15.
-        public static let background = surface
-        public static let chrome = sidebar
-        public static let card = surface
-        public static let border = hairline
-        public static let borderSubtle = hairline
-        public static let accentDim = accentTint
-        public static let sidebarSelected = accentTint
-        public static let accentWash = accentTint
-        public static let green = positive
-        public static let greenDim = addBackground
-        public static let red = danger
-        public static let redDim = removeBackground
-        public static let orange = cue
-        public static let orangeText = cueText
-        public static let textMuted = textSecondary
-        public static let textFaint = textTertiary
-        public static let textOnAccent = onAccent
-        public static let theadBackground = raised
-        public static let sectionHeaderBackground = raised
     }
 
     // Surfaces
@@ -155,27 +135,6 @@ public enum Theme {
     public static let addWord = Tokens.addWord.color
     public static let removeWord = Tokens.removeWord.color
 
-    // Deprecated aliases, removed in Task 15.
-    public static let background = Tokens.background.color
-    public static let chrome = Tokens.chrome.color
-    public static let card = Tokens.card.color
-    public static let border = Tokens.border.color
-    public static let borderSubtle = Tokens.borderSubtle.color
-    public static let accentDim = Tokens.accentDim.color
-    public static let sidebarSelected = Tokens.sidebarSelected.color
-    public static let accentWash = Tokens.accentWash.color
-    public static let green = Tokens.green.color
-    public static let greenDim = Tokens.greenDim.color
-    public static let red = Tokens.red.color
-    public static let redDim = Tokens.redDim.color
-    public static let orange = Tokens.orange.color
-    public static let orangeText = Tokens.orangeText.color
-    public static let orangeDim = Tokens.cue.color.opacity(0.12)
-    public static let textMuted = Tokens.textMuted.color
-    public static let textFaint = Tokens.textFaint.color
-    public static let textOnAccent = Tokens.textOnAccent.color
-    public static let theadBackground = Tokens.theadBackground.color
-    public static let sectionHeaderBackground = Tokens.sectionHeaderBackground.color
 
     /// The portal's type scale on the system font: sizes 11, 13, 15, 22; regular and medium only.
     /// SF Mono only for paths, commands and ids.
@@ -195,30 +154,6 @@ public enum Theme {
             (12, .regular),
         ]
 
-        // Old names, mapped onto the scale until Task 15 removes them.
-        public static let micro = captionMedium
-        public static let meta = body
-        public static let small = body
-        public static let pill = body
-        public static let buttonSm = body
-        public static let buttonMd = body
-        public static let note = caption
-        public static let sectionTitle = heading
-        public static let dialogTitle = heading
-        public static let pageTitle = title
-        public static let stat = title
-        public static let pillSymbol = SwiftUI.Font.system(size: 11, weight: .medium)
-    }
-
-    /// SF Symbols that carry a status's meaning in its pill (all on macOS 11+).
-    public enum Symbol {
-        public static let critical = "xmark.octagon.fill"
-        public static let warning = "exclamationmark.triangle.fill"
-        public static let installed = "checkmark"
-        /// A removed row's state ("Removed").
-        public static let removed = "trash"
-        /// An Archive row just added back ("Added back").
-        public static let addedBack = "arrow.uturn.backward"
     }
 
     public enum Metric {
@@ -232,16 +167,10 @@ public enum Theme {
         /// Half the height: a capsule on one line, a rounded rectangle when a label wraps.
         public static let pillRadius: CGFloat = 12
         public static let pillHorizontal: CGFloat = 10
-        public static let pillSymbolSpacing: CGFloat = 4
-        /// The leading dot of a pill that has no symbol.
-        public static let pillDot: CGFloat = 6
 
         // Borders
-        /// Cards, tables, inputs and sheets.
         /// Table-header, grouped-row and diff dividers.
         public static let hairline: CGFloat = 1
-        /// Alias of `hairline` until Task 15.
-        public static let borderWidth: CGFloat = hairline
 
         // Spacing
         public static let pagePadding: CGFloat = 32
@@ -255,7 +184,6 @@ public enum Theme {
         public static let headerBottom: CGFloat = 24
 
         // Type
-        public static let wordmarkTracking: CGFloat = -0.3
         public static let pageTitleTracking: CGFloat = 0
 
         // Rows and groups
@@ -272,37 +200,6 @@ public enum Theme {
         public static let buttonHeightMd: CGFloat = 36
         public static let buttonHeightSm: CGFloat = 30
         public static let disabledOpacity: Double = 0.5
-    }
-}
-
-/// One chip tone's colours: a soft pastel fill and a deeper shade of the same hue for the leading mark
-/// (and the border under Increase Contrast). Chip text is not tone-coloured: it is `Theme.text`.
-public struct ChipShade: Equatable {
-    public let fill: ThemeToken
-    public let mark: ThemeToken
-
-    public init(fill: ThemeToken, mark: ThemeToken) {
-        self.fill = fill
-        self.mark = mark
-    }
-}
-
-extension Theme {
-    /// The chip palette, light and dark, built from the portal tokens: one raised fill, one mark colour per
-    /// state. Text on the fill is at least 4.5:1 (checked by `ThemeTests`).
-    public enum ChipTokens {
-        /// Installed from a catalog.
-        public static let installed = ChipShade(fill: Tokens.raised, mark: Tokens.positive)
-        /// An update is available.
-        public static let update = ChipShade(fill: Tokens.raised, mark: Tokens.accent)
-        /// A neutral label or an informational notice.
-        public static let info = ChipShade(fill: Tokens.raised, mark: Tokens.busy)
-        /// Cannot be installed here.
-        public static let unavailable = ChipShade(fill: Tokens.raised, mark: Tokens.idle)
-        /// The most urgent.
-        public static let critical = ChipShade(fill: Tokens.raised, mark: Tokens.danger)
-        /// Needs a look.
-        public static let warning = ChipShade(fill: Tokens.raised, mark: Tokens.cueText)
     }
 }
 
@@ -331,59 +228,6 @@ extension Theme {
             case .teamsFeature: return teamsFeature
             case .none: return nil
             }
-        }
-    }
-}
-
-/// What a chip (or notice) is for: one tone per distinct state, named for what it means. Each has its
-/// own hue, so no two states look the same; the label always stays, colour never carries state alone.
-public enum ChipTone: Equatable, CaseIterable {
-    /// Catalog: installed.
-    case installed
-    /// Catalog: an update is available.
-    case update
-    /// Neutral label (kind, "Skill") and informational notices.
-    case info
-    /// Catalog: cannot be installed here (not supported, name in use, contents only).
-    case unavailable
-    /// Check: critical, and error notices.
-    case critical
-    /// Check: warning, and caution notices.
-    case warning
-
-    public var shade: ChipShade {
-        switch self {
-        case .installed: return Theme.ChipTokens.installed
-        case .update: return Theme.ChipTokens.update
-        case .info: return Theme.ChipTokens.info
-        case .unavailable: return Theme.ChipTokens.unavailable
-        case .critical: return Theme.ChipTokens.critical
-        case .warning: return Theme.ChipTokens.warning
-        }
-    }
-
-    /// The soft pastel fill.
-    public var fill: Color { shade.fill.color }
-
-    /// The deeper shade of the hue: the leading mark, an icon, and the border under Increase Contrast.
-    public var mark: Color { shade.mark.color }
-
-    /// Critical is the warm rose, a warning amber. "No findings" and "not checked" are
-    /// neutral, never a colour that claims the tool is fine.
-    public init(for tone: CheckTone) {
-        switch tone {
-        case .critical: self = .critical
-        case .warning: self = .warning
-        case .neutral, .muted: self = .info
-        }
-    }
-
-    /// A failing check is critical or a warning; no findings and "not checked" are neutral.
-    public init(for verdict: CheckVerdict) {
-        switch verdict {
-        case .fail(.critical): self = .critical
-        case .fail(.warning): self = .warning
-        case .none, .notChecked: self = .info
         }
     }
 }

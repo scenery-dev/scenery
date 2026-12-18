@@ -44,11 +44,11 @@ struct CatalogView: View {
         }
         if source.truncated {
             Text(Copy.format(.catalogTruncated, source.skillsFound))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .warning)
+                .scnNotice()
         }
     }
 
@@ -56,7 +56,7 @@ struct CatalogView: View {
     private var empty: some View {
         VStack(spacing: 4) {
             Text(Copy.text(.catalogEmpty)).font(.system(size: 13)).foregroundColor(Theme.textSecondary)
-            Text(Copy.text(.catalogEmptyHint)).font(.system(size: 11)).foregroundColor(Theme.textMuted)
+            Text(Copy.text(.catalogEmptyHint)).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

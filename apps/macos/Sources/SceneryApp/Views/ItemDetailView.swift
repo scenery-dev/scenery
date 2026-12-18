@@ -62,7 +62,7 @@ struct ItemDetailView<Banners: View>: View {
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: .warning)
+            .scnNotice()
     }
 
     // MARK: Header

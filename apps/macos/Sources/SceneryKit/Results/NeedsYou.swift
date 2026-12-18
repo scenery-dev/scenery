@@ -1,7 +1,7 @@
 import Foundation
 
-/// Which tools need the user. ONE definition, used by the menu bar's "Action needed (N)", the sidebar row's count and
-/// the filter behind that row.
+/// Which tools need the user, by the ids in `scenery sync attention` (`ActionNeeded` builds the Action needed list
+/// from it).
 ///
 /// Source of truth: the ids in `scenery sync attention`. The inventory alone cannot decide it: a skill that is
 /// `turned_off` looks the same whether the user or the check turned it off (the runner tells them apart from
@@ -27,14 +27,5 @@ public enum NeedsYou {
     /// How many tools need the user: the number in the menu and beside the sidebar row.
     public static func count(_ attention: [SyncAttentionItem], in inventory: Inventory?) -> Int {
         toolKeys(attention, in: inventory).count
-    }
-
-    /// The inventory narrowed to the tools that need the user (every copy of each stays, so rows merge as in All).
-    public static func filtered(_ inventory: Inventory, attention: [SyncAttentionItem]) -> Inventory {
-        let keys = toolKeys(attention, in: inventory)
-        return Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
-                         scannedAt: inventory.scannedAt,
-                         items: inventory.items.filter { keys.contains(ResultsSections.toolKey($0)) },
-                         syncUnavailable: inventory.syncUnavailable)
     }
 }

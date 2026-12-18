@@ -30,17 +30,17 @@ struct UninstallOutcomeView: View {
                         .keyboardShortcut(.defaultAction)
                 }
                 PageBanners(model: model)
-                if let message = model.actionMessage { notice(message, tone: .warning) }
+                if let message = model.actionMessage { notice(message) }
             }
             uninstallBlock(outcome)
         }
     }
 
-    private func notice(_ text: String, tone: ChipTone) -> some View {
-        Text(text).font(Theme.Font.small).foregroundColor(Theme.text)
+    private func notice(_ text: String) -> some View {
+        Text(text).font(Theme.Font.body).foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: tone)
+            .scnNotice()
     }
 
     private func uninstallBlock(_ outcome: UninstallOutcome) -> some View {
@@ -55,16 +55,16 @@ struct UninstallOutcomeView: View {
             if !summary.problems.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(summary.problems, id: \.self) { line in
-                        Text(line).font(Theme.Font.small).foregroundColor(Theme.text)
+                        Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .warning)
+                .scnNotice()
             }
             if !summary.setAside.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(Copy.text(.uninstallSetAsideIntro)).font(Theme.Font.small).foregroundColor(Theme.text)
+                    Text(Copy.text(.uninstallSetAsideIntro)).font(Theme.Font.body).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(summary.setAside, id: \.self) { path in
                         Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
@@ -72,7 +72,7 @@ struct UninstallOutcomeView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .info)
+                .scnNotice()
             }
             HStack(spacing: 8) {
                 Button(Copy.text(detailsOpen ? .uninstallHideDetails : .uninstallShowDetails)) { detailsOpen.toggle() }
@@ -97,7 +97,7 @@ struct UninstallOutcomeView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Copy.format(.statusExitCode, Int(outcome.exitCode)))
                 .font(Theme.Font.mono)
-                .foregroundColor(outcome.exitCode == 0 ? Theme.textMuted : Theme.red)
+                .foregroundColor(outcome.exitCode == 0 ? Theme.textSecondary : Theme.danger)
                 .textSelection(.enabled)
             ScrollView {
                 Text(outcome.text)
@@ -108,7 +108,7 @@ struct UninstallOutcomeView: View {
             }
             .frame(maxHeight: 220)
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.theadBackground))
+            .background(RoundedRectangle(cornerRadius: Theme.Metric.input).fill(Theme.raised))
             .overlay(RoundedRectangle(cornerRadius: Theme.Metric.input)
                 .stroke(contrast.scnBorder, lineWidth: Theme.Metric.hairline))
         }

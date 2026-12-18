@@ -18,6 +18,8 @@ struct SidebarRowData: Equatable {
 struct SidebarMenuEntry {
     let title: String
     var enabled = true
+    /// Opens a page outside the app: the item shows the external-link arrow.
+    var linksOut = false
     let perform: () -> Void
 }
 
@@ -198,6 +200,7 @@ final class SidebarListCoordinator: NSObject, NSTableViewDataSource, NSTableView
             let menuItem = NSMenuItem(title: entry.title, action: #selector(pick(_:)), keyEquivalent: "")
             menuItem.target = self
             menuItem.isEnabled = entry.enabled
+            if entry.linksOut { menuItem.image = ExternalLinkArrow.image }
             menuItem.representedObject = Box(entry.perform)
             menu.addItem(menuItem)
         }

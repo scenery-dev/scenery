@@ -85,11 +85,9 @@ struct SidebarListTests {
         let box = Box()
         let (coordinator, table) = make(box)
         defer { withExtendedLifetime(coordinator) {} }
-        let add = try #require(rows().firstIndex { $0.item == .addRepository })
         coordinator.choose(.addRepository)  // what mouseDown calls after the click
         #expect(box.chosen == [.addRepository])
         #expect(table.selectedRow == rows().firstIndex { $0.item == .category(.all) })
-        _ = add
     }
 
     @Test func rowsHaveOneAccessibilityLabelOnTheRowView() throws {

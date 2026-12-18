@@ -28,18 +28,18 @@ private struct ClientLineRow: View {
             // The same neutral symbol for every client: no brand marks.
             Image(systemName: PluginCardPresenter.clientSymbol)
                 .font(.system(size: 13))
-                .foregroundColor(Theme.textMuted)
+                .foregroundColor(Theme.textSecondary)
                 .frame(width: 18)
                 .accessibilityHidden(true)
             Text(line.title)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundColor(line.muted ? Theme.textMuted : Theme.text)
+                .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .frame(width: 104, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 Text(line.status)
-                    .font(Theme.Font.small)
-                    .foregroundColor(line.muted ? Theme.textMuted : Theme.text)
+                    .font(Theme.Font.body)
+                    .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 // Warnings first (what would run), then what was written, then what was left out.
                 ForEach(Array(line.disclosures.enumerated()), id: \.offset) { _, disclosure in
@@ -48,8 +48,8 @@ private struct ClientLineRow: View {
                 deliveredBlock
                 ForEach(Array(line.detail.enumerated()), id: \.offset) { _, text in
                     Text(text)
-                        .font(Theme.Font.meta)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -73,7 +73,7 @@ extension ClientLineRow {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(part.headline)
-                            .font(Theme.Font.meta)
+                            .font(Theme.Font.body)
                             .foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                         if let path = part.path {
@@ -89,7 +89,7 @@ extension ClientLineRow {
                         }
                         ForEach(Array(part.losses.enumerated()), id: \.offset) { _, loss in
                             Text(loss)
-                                .font(Theme.Font.meta)
+                                .font(Theme.Font.body)
                                 .foregroundColor(Theme.text)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.leading, 12)
@@ -106,7 +106,7 @@ extension ClientLineRow {
                                 .font(.system(size: 9, weight: .semibold))
                                 .accessibilityHidden(true)
                             Text(showAll ? Copy.text(.partsShowFewer) : Copy.format(.partsShowAll, parts.count))
-                                .font(Theme.Font.meta.weight(.medium))
+                                .font(Theme.Font.body.weight(.medium))
                         }
                         .foregroundColor(Theme.accent)
                     }
@@ -128,10 +128,10 @@ private struct DisclosureView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "exclamationmark.circle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Theme.orangeText)
+                    .foregroundColor(Theme.cueText)
                     .accessibilityHidden(true)
                 Text(disclosure.headline)
-                    .font(Theme.Font.meta)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }

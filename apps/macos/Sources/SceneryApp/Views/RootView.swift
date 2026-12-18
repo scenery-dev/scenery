@@ -12,7 +12,7 @@ struct RootView: View {
         }
         // Welcome is as tall as its own block (the window is sized to it); the other screens keep 400.
         .frame(minWidth: 560, minHeight: model.preferredContentSize == nil ? 400 : 0)
-        .background(Theme.background)
+        .background(Theme.surface)
         // Every sheet (confirmations too), on a view that stays while screens change.
         .modifier(PresentationHost(model: model))
     }
@@ -22,7 +22,7 @@ struct RootView: View {
             VStack(spacing: 12) {
                 Spacer()
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.checkingThisMac)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                Text(Copy.text(.checkingThisMac)).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
                 Spacer()
             }
             .frame(maxWidth: .infinity)

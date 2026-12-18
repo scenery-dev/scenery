@@ -11,14 +11,14 @@ struct EnableSyncView: View {
         ScnCardScreen {
         VStack(alignment: .leading, spacing: 16) {
             Text(Copy.text(.enableSync))
-                .font(Theme.Font.pageTitle)
+                .font(Theme.Font.title)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             PageBanners(model: model)
             if let inventory = model.saved?.snapshot.inventory {
                 Text(ResultsModel.countsLine(ResultsSections.displayCounts(inventory)))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
             }
             VStack(alignment: .leading, spacing: 14) {
                 step("person.crop.circle", .enableStep1, .enableLine1)
@@ -28,8 +28,8 @@ struct EnableSyncView: View {
             }
             HStack(spacing: 12) {
                 Text(Copy.text(.enableForTeams))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(Copy.text(.requestDemo)) { model.requestDemoFromEnable() }
@@ -38,9 +38,9 @@ struct EnableSyncView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sectionHeaderBackground))
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.Font.meta).foregroundColor(Theme.textMuted)
+                Text(notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
             outcome
             HStack {
@@ -73,8 +73,8 @@ struct EnableSyncView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Copy.text(title)).font(Theme.Font.body.weight(.semibold)).foregroundColor(Theme.text)
                 Text(Copy.text(detail))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.body)
+                    .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -91,22 +91,22 @@ struct EnableSyncView: View {
         case .waitingForBrowser:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.textMuted)
+                Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
         case .failed(let text):
             Text(text)
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .critical)
+                .scnNotice()
         case .cancelled:
             Text(enable.failureText ?? Copy.text(.enableSignInFailed))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .critical)
+                .scnNotice()
         case .explaining, .done:
             EmptyView()
         }

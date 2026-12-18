@@ -364,6 +364,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
         if source.webURL != nil {
             let open = NSMenuItem(title: Copy.text(.viewOnGitHub), action: #selector(openOnGitHub), keyEquivalent: "")
             open.target = self
+            open.image = ExternalLinkArrow.image
             menu.addItem(open)
             menu.addItem(.separator())
         }

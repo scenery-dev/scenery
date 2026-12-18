@@ -141,11 +141,11 @@ struct ResultsView: View {
         removeNotice
         if model.syncUnavailableNoticeVisible {
             Text(Copy.text(.syncStateUnavailable))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice(tone: .warning)
+                .scnNotice()
         }
         AdoptionReportCard(model: model)
     }
@@ -411,8 +411,8 @@ struct ResultsView: View {
         Group {
             if saveFailed {
                 Text(Copy.text(.saveFailedNote))
-                    .font(Theme.Font.note)
-                    .foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.caption)
+                    .foregroundColor(Theme.textSecondary)
             }
         }
     }

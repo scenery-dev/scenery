@@ -329,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.tag = 100
             item.isEnabled = entry.enabled
             item.representedObject = ToolMenuPick(entry.action)
+            if entry.action == .row(.openInPortal) { item.image = ExternalLinkArrow.image }
             menu.insertItem(item, at: at)
             at += 1
         }

@@ -37,10 +37,10 @@ struct FinalFixAppTests {
 
     @Test func detail_of_a_turned_off_plugin_says_to_turn_it_on() throws {
         let off = try #require(DetailPresenter.make(copies: [try pluginItem(state: .disabled)], managementAllowed: true, market: both))
-        #expect(off.turnOnNote == "Turn it on to update.")
+        #expect(off.notes.contains("Turn it on to update."))
         #expect(!off.actions.contains(.update))
         let on = try #require(DetailPresenter.make(copies: [try pluginItem()], managementAllowed: true, market: both))
-        #expect(on.turnOnNote == nil)
+        #expect(!on.notes.contains("Turn it on to update."))
     }
 
     @Test func the_catalog_card_of_a_turned_off_plugin_has_no_update_or_finish_install() throws {

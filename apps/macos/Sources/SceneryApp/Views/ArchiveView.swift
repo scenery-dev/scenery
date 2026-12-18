@@ -161,7 +161,7 @@ struct ArchiveView: View {
     private var portalLine: some View {
         HStack(alignment: .center, spacing: 12) {
             Text(Copy.text(.archiveTeamsLine))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -176,13 +176,13 @@ struct ArchiveView: View {
             .accessibilityHint(Copy.text(.opensInBrowser))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .info)
+        .scnNotice()
     }
 
     private var loadFailed: some View {
         HStack(alignment: .center, spacing: 12) {
             Text(Copy.text(.archiveLoadFailed))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -191,6 +191,6 @@ struct ArchiveView: View {
                 .disabled(model.archiveLoading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .warning)
+        .scnNotice()
     }
 }

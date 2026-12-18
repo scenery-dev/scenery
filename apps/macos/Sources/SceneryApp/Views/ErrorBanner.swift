@@ -11,7 +11,7 @@ struct ErrorBanner: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(message ?? Copy.message(for: error))
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -22,6 +22,6 @@ struct ErrorBanner: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .critical)
+        .scnNotice()
     }
 }

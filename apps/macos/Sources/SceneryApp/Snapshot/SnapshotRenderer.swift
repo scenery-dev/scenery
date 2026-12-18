@@ -841,9 +841,6 @@ enum SnapshotRenderer {
     private static func marketScenarios(_ c: Context, _ root: @escaping (AppModel) -> AnyView) -> [Scenario] {
         let fetcher = item("skill", "skills/fetcher")
         return [
-            Scenario(name: "results-sidebar-marketplace") {
-                root(try await c.marketModel(try mixedCatalog(c, second: true), open: "acme-labs/agent-skills"))
-            },
             Scenario(name: "results-no-repository") {
                 let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
                 return root(try await c.marketModel(none))
@@ -1160,7 +1157,6 @@ enum SnapshotRenderer {
                 return AnyView(SidebarList(rows: rows, selected: .category(.all), onSelect: { _ in }, menu: { _ in [] },
                                            opaque: true).frame(width: WindowShell.sidebarWidth, height: 420))
             },
-            Scenario(name: "chip-gallery", fit: true) { AnyView(ChipGallery()) },
             Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
             Scenario(name: "welcome", size: CGSize(width: 600, height: 380)) { root(try await c.model(inventory: nil, status: "status-none.json")) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
@@ -1696,13 +1692,13 @@ enum SnapshotRenderer {
                 await m.signInForSync()
                 return root(m)
             },
-            Scenario(name: "status-uninstall-output") {
+            Scenario(name: "uninstall-output") {
                 let m = try await c.model(status: "status-user-agent-signed-in.json") {
                     var h = $0
                     h.uninstallOutput = "Scenery uninstall plan:\n  • 2 of your own tool(s) will be kept in place, just unregistered.\n  • The scenery entry will be stripped from 2 AI client config(s).\n  • The background service will be stopped and removed.\n  restored  skill:shared:notes  put back\n  restored  skill:shared:pdf-tools  put back\n  restored  ledger:claude-code  put back\n\nDone. Scenery removed.\n\nRestart your AI client(s) to apply the change."
                     return h
                 }
-                await m.runStatusRestore()
+                await m.runFullRunnerRestore()
                 return root(m)
             },
             Scenario(name: "enable-sync") {
@@ -1730,12 +1726,12 @@ enum SnapshotRenderer {
                     outcome: LeadOutcome(reportURL: URL(fileURLWithPath: "/Users/you/Downloads/Scenery-report.html"),
                                          reportFailed: false), onClose: {}))
             },
-            Scenario(name: "sheet-conflict", fit: true) {
+            Scenario(name: "sheet-copy-choice", fit: true) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .loading))
             },
-            Scenario(name: "sheet-choose-copy", fit: true) {
+            Scenario(name: "sheet-copy-choice-choose", fit: true) {
                 let items = try inventory("inventory-teams.json").items
                 let when = Date(timeIntervalSince1970: 1_765_000_000)
                 guard let choice = ChooseCopyPresentation.make(
@@ -1743,7 +1739,7 @@ enum SnapshotRenderer {
                     modified: { $0.client == "shared" ? when : nil }) else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.chooseSheet(choice, diff: .loading))
             },
-            Scenario(name: "sheet-choose-copy-mixed", fit: true) {
+            Scenario(name: "sheet-copy-choice-choose-mixed", fit: true) {
                 // The user's own synced copy beside a differing stray folder: only the synced copy can be kept.
                 let when = Date(timeIntervalSince1970: 1_765_000_000)
                 let choice = ChooseCopyPresentation(name: "notes", copies: [
@@ -1754,7 +1750,7 @@ enum SnapshotRenderer {
                 ])
                 return sheet(Self.chooseSheet(choice, diff: .loading))
             },
-            Scenario(name: "sheet-choose-copy-diff", fit: true) {
+            Scenario(name: "sheet-copy-choice-choose-diff", fit: true) {
                 // Teams: two copies, the first file of the diff open under the list.
                 let items = try inventory("inventory-teams.json").items
                 let when = Date(timeIntervalSince1970: 1_765_000_000)
@@ -1765,7 +1761,7 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.chooseSheet(choice, diff: .ready(diff)))
             },
-            Scenario(name: "sheet-choose-copy-diff-three", fit: true) {
+            Scenario(name: "sheet-copy-choice-choose-diff-three", fit: true) {
                 // Three copies: the first against a menu of the others.
                 let when = Date(timeIntervalSince1970: 1_765_000_000)
                 let choice = ChooseCopyPresentation(name: "notes", copies: [
@@ -1777,14 +1773,14 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.chooseSheet(choice, diff: .ready(diff)))
             },
-            Scenario(name: "sheet-choose-copy-diff-unavailable", fit: true) {
+            Scenario(name: "sheet-copy-choice-choose-diff-unavailable", fit: true) {
                 let items = try inventory("inventory-teams.json").items
                 guard let choice = ChooseCopyPresentation.make(
                     ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items, modified: { _ in nil })
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.chooseSheet(choice, diff: .unavailable))
             },
-            Scenario(name: "sheet-conflict-diff", fit: true) {
+            Scenario(name: "sheet-copy-choice-diff", fit: true) {
                 // Free mode: the copies `local compare` found different.
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
@@ -1793,7 +1789,7 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
-            Scenario(name: "sheet-conflict-diff-onlyone", fit: true) {
+            Scenario(name: "sheet-copy-choice-diff-onlyone", fit: true) {
                 // Free mode: a file that is in one copy only, the other column says so.
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
@@ -1801,14 +1797,14 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
-            Scenario(name: "sheet-conflict-diff-min", size: CGSize(width: 900, height: 560)) {
+            Scenario(name: "sheet-copy-choice-diff-min", size: CGSize(width: 900, height: 560)) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 guard let diff = CopyDiffPresentation.make(try longCompare(), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
-            Scenario(name: "sheet-conflict-managed", fit: true) {
+            Scenario(name: "sheet-copy-choice-managed", fit: true) {
                 // Free mode: a different copy of a skill Scenery already manages (the managed copy is in use now).
                 let report = try decode(LocalReport.self, "local-manage-conflict-managed.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
@@ -1817,7 +1813,7 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-stray.json"), diff: .ready(diff)))
             },
-            Scenario(name: "sheet-conflict-loading", fit: true) {
+            Scenario(name: "sheet-copy-choice-loading", fit: true) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .loading))
@@ -1870,21 +1866,21 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
-            Scenario(name: "sheet-compare", fit: true) {
+            Scenario(name: "sheet-copy-choice-compare", fit: true) {
                 guard var p = ComparePresentation.make(try decode(SyncCompareReport.self, "sync-compare.json"))
                 else { throw CocoaError(.fileReadUnknown) }
                 p.canRemoveDuplicate = true
                 p.canUse = true
                 return sheet(Self.compareSheet(p))
             },
-            Scenario(name: "sheet-compare-long", fit: true) {
+            Scenario(name: "sheet-copy-choice-compare-long", fit: true) {
                 // A longer file: two hunks, a CRLF line, a missing final newline, and an unchanged-files fold.
                 guard var p = ComparePresentation.make(try longCompare()) else { throw CocoaError(.fileReadUnknown) }
                 p.canRemoveDuplicate = true
                 p.canUse = true
                 return sheet(Self.compareSheet(p))
             },
-            Scenario(name: "sheet-compare-binary", fit: true) {
+            Scenario(name: "sheet-copy-choice-compare-binary", fit: true) {
                 guard let p = ComparePresentation.make(try decode(SyncCompareReport.self, "sync-compare.json"))
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(Self.compareSheet(p))
@@ -1908,38 +1904,6 @@ enum SnapshotRenderer {
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
         ]
-    }
-}
-
-/// Every chip tone with its real label, in a grid: the scene reviewed when the palette changes.
-private struct ChipGallery: View {
-    private let chips: [(String, ChipTone, String?)] = [
-        (Copy.text(.catalogInstalled), .installed, Theme.Symbol.installed),
-        (Copy.text(.pluginUpdate), .update, nil),
-        (Copy.text(.catalogKindSkill), .info, nil),
-        (Copy.text(.catalogNotSupported), .unavailable, nil),
-        (Copy.text(.checkChipCritical), .critical, Theme.Symbol.critical),
-        (Copy.text(.checkChipWarning), .warning, Theme.Symbol.warning),
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
-                HStack(spacing: 16) {
-                    Text(String(describing: chip.1)).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
-                        .frame(width: 110, alignment: .leading)
-                    ChipView(text: chip.0, tone: chip.1, symbol: chip.2)
-                        .frame(width: 210, alignment: .leading)
-                    Text(verbatim: "Row").font(Theme.Font.small).foregroundColor(Theme.text)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .frame(width: 520, alignment: .leading)
-                .background(Theme.card)
-                .overlay(Rectangle().fill(Theme.border).frame(height: 1), alignment: .bottom)
-            }
-        }
-        .padding(24)
-        .background(Theme.background)
     }
 }
 

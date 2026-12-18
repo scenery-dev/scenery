@@ -10,7 +10,7 @@ public enum CopyKey: String, CaseIterable {
     case menuView, menuRefresh, menuShowSidebar, menuHideSidebar
 
     // Window shell
-    case brandName, sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
+    case sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
     case columnName, moreActions, moreActionsFor
     case columnKind, columnWhere, columnStatus, columnCheck, columnWhy, columnRemoved, columnDescription
     case rowMenuOpen, rowMenuOpenInPortal, rowMenuRemoveOne, rowMenuRemoveMany, menuTool, menuAbout
@@ -18,12 +18,12 @@ public enum CopyKey: String, CaseIterable {
     // List marks and Action needed
     case markOnline, markLocal, markSyncing, markWarning, markCritical, markTeamsFeature
     case markOnlineHelp, markLocalHelp, markSyncingHelp, markWarningHelp, markCriticalHelp, markTeamsFeatureHelp
-    case markHelpWithReason, markFoundHelp, detailStateOn, detailStateTurnedOffEarlier
+    case markHelpWithReason, detailStateOn, detailStateTurnedOffEarlier
     case actionNeededEmpty
     case actionWhyFinding, actionWhyCopyDiffers, actionWhyRefusedByCheck
     case actionChooseCopy, actionCompare, actionReviewFinding, rowButtonNamed
     case attentionWithFindingsOne, attentionWithFindingsMany, setupFindingsOne, setupFindingsMany
-    case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled, detailBlockedNote
+    case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled
     case detailClaudePluginRestart
     // Archive
     case sidebarArchive, archiveEmpty, archiveTeamsLine
@@ -42,10 +42,10 @@ public enum CopyKey: String, CaseIterable {
     case basicCheckScope, saveFailedNote
     case clientShared
     case kindSkill, kindPlugin, kindMcp, kindUnknown
-    case checkChipCritical, checkChipWarning, checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
+    case checkNoIndicators, checkIncomplete, checkNotChecked, checkFinding, checkMore, checkIncompleteSuffix
     case failedCheckLabel
     case back, detailInstalledIn, detailNotManagedClient, detailCheck, detailHowToFix
-    case detailNoFindings, detailSkippedFiles, detailNotChecked, detailNextSteps
+    case detailNoFindings, detailSkippedFiles, detailNotChecked
     case findingWhat, findingReason, findingReasonNoLocation, findingRemediationFallback
     case selectAll
     case emptyInventory
@@ -59,7 +59,7 @@ public enum CopyKey: String, CaseIterable {
     case syncChipPortal, syncChipLocal, syncChipDisabled
     // Duplicates (Teams mode): the recommended action, the menu beside it, the reason, Use this copy and Compare
     case removeDuplicate, compareCopy, useCopy, listAnd, listComma
-    case duplicateReasonPublished, duplicateReasonPair, duplicateFixPublished, duplicateFixCatalog, duplicateFixPair
+    case duplicateFixPublished, duplicateFixCatalog, duplicateFixPair
     case useCopyTitle, useCopyBodyOwn, useCopyBodyCatalog, useCopyConfirm, useCopyBackupsIntro
     case compareTitle, compareThisCopy, comparePublishedCopy, compareOtherCopy, compareWith
     case compareChanged, compareOnlyHere, compareOnlyPublished, compareOnlyOther, compareUnchangedOne, compareUnchangedMany
@@ -145,7 +145,6 @@ public enum CopyKey: String, CaseIterable {
     case settingsBackupsLabel, settingsRestoreLabel
     case windowTitleWelcome, windowTitleEnable, windowTitleRestore
     case toolbarRefreshLabel, toolbarRepositoryMenu
-    case statusManagedCounts
     case requestDemo, enableSync, close
 
     // Restore original setup
@@ -167,8 +166,8 @@ public enum CopyKey: String, CaseIterable {
     case enableMoveToApplications, enableStatusFailed, enableInstallFailed
     case enableSignInFailed, enableSignInFailedKept, enableRemoveFailed
     case statusNotSignedIn, statusSignedIn, statusSignedInAs, statusSignedInAsOrg
-    case statusManaging, statusRunnerOutdated, statusRunnerVersionUnknown
-    case statusBackups, statusInstalled, statusInstalledBrew, statusInstalledPkg
+    case statusRunnerOutdated, statusRunnerVersionUnknown
+    case statusInstalled, statusInstalledBrew, statusInstalledPkg
     case statusRestoreConfirmBody, statusExitCode
     case enableRecordFailed, enableLeftoverRemoved, enableLeftoverNotRemoved, enableLeftoverNothing, signedOutElsewhereRemoved, signedOutElsewhereNothing, enableSignInFailedNothing, checkingThisMac
     case statusManagedByIT, registryNotice, statusRestoreFailed
@@ -271,7 +270,6 @@ public enum Copy {
         case .menuRefresh: return "Refresh"
         case .menuShowSidebar: return "Show sidebar"
         case .menuHideSidebar: return "Hide sidebar"
-        case .brandName: return "Scenery"
         case .sidebarAll: return "All tools"
         case .sidebarNeedsYou: return "Action needed"
         case .sidebarSkills: return "Skills"
@@ -289,7 +287,7 @@ public enum Copy {
         case .columnRemoved: return "Removed"
         case .columnDescription: return "Description"
         case .rowMenuOpen: return "Open"
-        case .rowMenuOpenInPortal: return "Open in portal \u{2197}"
+        case .rowMenuOpenInPortal: return "Open in portal"
         case .rowMenuRemoveOne: return "Remove 1 tool"
         case .rowMenuRemoveMany: return "Remove %d tools"
         case .menuTool: return "Tool"
@@ -312,7 +310,6 @@ public enum Copy {
         case .markCriticalHelp: return "Critical: a serious finding or a block"
         case .markTeamsFeatureHelp: return "Listed only: the free app lists MCP servers but does not run them"
         case .markHelpWithReason: return "%@: %@"
-        case .markFoundHelp: return "Found on this Mac, not added yet"
         case .detailStateOn: return "Installed"
         case .detailStateTurnedOffEarlier: return "Turned off earlier"
         case .actionNeededEmpty: return "Nothing needs you right now"
@@ -331,7 +328,6 @@ public enum Copy {
         case .detailClaudePluginRestart: return "Claude Code notices a removed or added-back plugin after it restarts."
         case .detailNotRemovableNotInstalled: return "Scenery did not install this, so it cannot remove it."
         case .detailNotRemovableClient: return "Scenery does not look after this client's folder yet, so it cannot remove this copy."
-        case .detailBlockedNote: return "Your company blocked this tool. It is not in your AI clients."
         case .sidebarArchive: return "Archive"
         case .archiveEmpty: return "Nothing has been removed from this Mac"
         case .archiveTeamsLine: return "Skills that are in the Scenery portal are not listed here. Add them again from the portal."
@@ -384,8 +380,6 @@ public enum Copy {
         case .kindPlugin: return "Plugin"
         case .kindMcp: return "MCP server"
         case .kindUnknown: return "other"
-        case .checkChipCritical: return "Critical"
-        case .checkChipWarning: return "Warning"
         case .checkNoIndicators: return "Basic check: no known indicators"
         case .checkIncomplete: return "Not fully checked"
         case .checkNotChecked: return "Not checked"
@@ -401,8 +395,6 @@ public enum Copy {
         case .detailSkippedFiles: return "Not fully checked: %d of %d files were skipped."
         case .detailNotChecked: return "The basic check did not run on this item."
         case .failedCheckLabel: return "Failed the basic check"
-        case .detailNextSteps:
-            return "Review the file at that location. If you do not trust this tool, remove it. If you have fixed it, Refresh checks it again."
         case .findingWhat: return "%@."
         case .findingReason: return "Rule %@ matched at %@."
         case .findingReasonNoLocation: return "Rule %@ matched."
@@ -436,8 +428,6 @@ public enum Copy {
         case .useCopy: return "Use this copy instead…"
         case .listAnd: return " and "
         case .listComma: return ", "
-        case .duplicateReasonPublished: return "Duplicate: another copy of this skill is already published."
-        case .duplicateReasonPair: return "Duplicate: two copies of this skill differ."
         case .duplicateFixPublished:
             return "This copy is not in use: %@. Remove duplicate moves it to your backups. To keep its changes instead, compare it with the published copy."
         case .duplicateFixCatalog:
@@ -774,7 +764,6 @@ public enum Copy {
         case .windowTitleRestore: return "Restore original setup"
         case .toolbarRefreshLabel: return "Refresh"
         case .toolbarRepositoryMenu: return "Repository actions"
-        case .statusManagedCounts: return "%@ · %@ · %@"
         case .removeConfirmButton: return "Remove"
         case .removeConfirmOneTeams:
             return "It disappears from every AI client here. You can add it again from the Scenery portal."
@@ -879,12 +868,10 @@ public enum Copy {
         case .statusSignedIn: return "Signed in"
         case .statusSignedInAs: return "Signed in as %@"
         case .statusSignedInAsOrg: return "Signed in as %@ · %@"
-        case .statusManaging: return "Looked after by Scenery: %@ · %@ · %@"
         case .statusRunnerOutdated:
             return "The Scenery runner on this Mac is older than this app: update it to change your AI tools here."
         case .statusRunnerVersionUnknown:
             return "The Scenery runner on this Mac has not reported its version: start or update it to change your AI tools here."
-        case .statusBackups: return "Backups: %@"
         case .statusInstalled: return "Scenery is set up on this Mac."
         case .statusInstalledBrew: return "Scenery is set up on this Mac (installed with Homebrew)."
         case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."

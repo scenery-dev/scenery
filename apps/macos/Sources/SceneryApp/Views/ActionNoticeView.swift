@@ -10,12 +10,11 @@ struct ActionNoticeView: View {
     var body: some View {
         let lines = (summary.map(ActionSummarizer.lines) ?? []) + (message.map { [$0] } ?? [])
         if !lines.isEmpty {
-            let hasFailures = !(summary?.failures.isEmpty ?? true)
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line)
-                            .font(Theme.Font.small)
+                            .font(Theme.Font.body)
                             .foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -25,7 +24,7 @@ struct ActionNoticeView: View {
                     .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice(tone: hasFailures ? .warning : .info)
+            .scnNotice()
         }
     }
 }
@@ -42,7 +41,7 @@ struct RemoveNoticeView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(notice.text)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 switch notice.link {
@@ -67,7 +66,7 @@ struct RemoveNoticeView: View {
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .info)
+        .scnNotice()
     }
 }
 
@@ -79,7 +78,7 @@ struct PlainNoticeView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Text(text)
-                .font(Theme.Font.small)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -87,6 +86,6 @@ struct PlainNoticeView: View {
                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .info)
+        .scnNotice()
     }
 }

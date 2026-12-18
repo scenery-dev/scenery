@@ -36,8 +36,8 @@ struct AddRepositorySheet: View {
                     .accessibilityLabel(Copy.text(.addRepositoryField))
             }
             Text(Copy.text(.addRepositoryHint))
-                .font(Theme.Font.meta)
-                .foregroundColor(Theme.textMuted)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -46,11 +46,11 @@ struct AddRepositorySheet: View {
                         HStack(spacing: Theme.Metric.gapSmall) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(suggestion.id)
-                                    .font(Theme.Font.small)
+                                    .font(Theme.Font.body)
                                     .foregroundColor(Theme.text)
                                 Text(suggestion.description)
-                                    .font(Theme.Font.meta)
-                                    .foregroundColor(Theme.textMuted)
+                                    .font(Theme.Font.body)
+                                    .foregroundColor(Theme.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: Theme.Metric.gapSmall)
@@ -66,19 +66,19 @@ struct AddRepositorySheet: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(progress)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
             if let error, !busy {
                 Text(error)
-                    .font(Theme.Font.small)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .critical)
+                    .scnNotice()
             }
             HStack(spacing: Theme.Metric.gapSmall) {
                 Spacer()

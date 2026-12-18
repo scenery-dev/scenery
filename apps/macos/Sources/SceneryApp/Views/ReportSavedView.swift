@@ -11,9 +11,9 @@ struct ReportSavedView: View {
             ScnDialogTitle(Copy.text(.leadThanks))
             if let url = outcome.reportURL {
                 Text(Copy.text(.reportSavedTitle)).font(Theme.Font.body).foregroundColor(Theme.text)
-                Text(Copy.text(.reportSavedBody)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                Text(Copy.text(.reportSavedBody)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(url.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                Text(url.path).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
                     .lineLimit(1).truncationMode(.middle)
                     .help(url.path).textSelection(.enabled)
                 HStack(spacing: Theme.Metric.gapSmall) {
@@ -24,9 +24,9 @@ struct ReportSavedView: View {
                     SharePicker(file: url).fixedSize()
                 }
             } else if outcome.reportFailed {
-                Text(Copy.text(.reportSaveFailed)).font(Theme.Font.small).foregroundColor(Theme.text)
+                Text(Copy.text(.reportSaveFailed)).font(Theme.Font.body).foregroundColor(Theme.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .critical)
+                    .scnNotice()
             }
             HStack {
                 Button { ExternalLinks.openScenerySite() } label: {

@@ -34,11 +34,11 @@ struct FileContentView: View {
     static func message(_ text: String?, _ details: [String]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let text {
-                Text(text).font(Theme.Font.small).foregroundColor(Theme.text)
+                Text(text).font(Theme.Font.body).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(details, id: \.self) { line in
-                Text(line).font(Theme.Font.mono).foregroundColor(Theme.textMuted).textSelection(.enabled)
+                Text(line).font(Theme.Font.mono).foregroundColor(Theme.textSecondary).textSelection(.enabled)
             }
         }
         .padding(16)

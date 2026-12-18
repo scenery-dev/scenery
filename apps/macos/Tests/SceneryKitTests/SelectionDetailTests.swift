@@ -214,9 +214,7 @@ struct DetailAndHiddenTests {
         #expect(f.what == "Downloads content and pipes it to a shell or interpreter.")
         #expect(f.reason == "Rule skill.download_and_execute matched at SKILL.md:5.")
         #expect(f.remediation.hasPrefix("Remove the command that downloads and runs a script"))
-        #expect(d.nextSteps == Copy.text(.detailNextSteps))
         #expect(d.notFullyCheckedNote == nil)
-        #expect(d.scopeNote == Copy.text(.basicCheckScope))
         #expect(d.moreActions == [.details, .manage])
     }
 
@@ -224,8 +222,7 @@ struct DetailAndHiddenTests {
         let item = try #require(try Fixtures.inventory("inventory-managed.json").items.first { $0.id == "skill:shared:notes" })
         let d = DetailPresenter.make(item, managementAllowed: true)
         #expect(d.verdict == .none && d.findings.isEmpty && d.notFullyCheckedNote == nil)
-        #expect(!d.failing && d.nextSteps.isEmpty)
-        #expect(d.stateWords == Copy.text(.detailStateOn))
+        #expect(!d.failing)
         #expect(d.moreActions == [.details, .remove])
     }
 
@@ -286,7 +283,7 @@ struct DetailAndHiddenTests {
         #expect(ResultsSections.rows(inv, category: .plugins, managementAllowed: true).map(\.id) == [acme, userOff])
         // Free mode lists the skills not added yet too.
         #expect(ResultsSections.rows(inv, category: .skills, managementAllowed: true).count == 3)
-        #expect(ResultsSections.categoryCounts(inv, managementAllowed: true)[.skills] == 3)
+        #expect(ResultsSections.categoryCounts(inv)[.skills] == 3)
     }
 
     @Test func the_report_and_lead_totals_leave_protected_items_out() throws {
@@ -350,9 +347,6 @@ struct StateControlTests {
         #expect(CheckVerdict(.warning) == .fail(.warning))
         #expect(CheckVerdict(.critical) == .fail(.critical))
         #expect(CheckVerdict(.muted) == .notChecked)
-        #expect(ChipTone(for: CheckVerdict.fail(.critical)) == .critical)
-        #expect(ChipTone(for: CheckVerdict.fail(.warning)) == .warning)
-        #expect(ChipTone(for: CheckVerdict.none) == .info && ChipTone(for: CheckVerdict.notChecked) == .info)
         let f = [makeFinding("x", severity: .high)]
         let cases: [(CheckStatus, [Finding], CheckVerdict)] = [
             (.noKnownIndicators, [], .none), (.findings, f, .fail(.warning)),

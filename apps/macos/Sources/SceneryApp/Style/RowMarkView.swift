@@ -49,8 +49,8 @@ private struct MarkShape: View {
                         Triangle().fill(colour)
                             .overlay(Triangle().stroke(colour, style: StrokeStyle(lineWidth: 1.2 * s, lineJoin: .round)))
                         VStack(spacing: 1.2 * s) {
-                            Capsule().fill(Theme.card).frame(width: 1.5 * s, height: 3.8 * s)
-                            Circle().fill(Theme.card).frame(width: 1.7 * s, height: 1.7 * s)
+                            Capsule().fill(Theme.surface).frame(width: 1.5 * s, height: 3.8 * s)
+                            Circle().fill(Theme.surface).frame(width: 1.7 * s, height: 1.7 * s)
                         }
                         .offset(y: 1.6 * s)
                     }
@@ -58,7 +58,7 @@ private struct MarkShape: View {
                 case .critical:
                     ZStack {
                         Circle().fill(colour)
-                        Cross().stroke(Theme.card, style: StrokeStyle(lineWidth: 1.5 * s, lineCap: .round))
+                        Cross().stroke(Theme.surface, style: StrokeStyle(lineWidth: 1.5 * s, lineCap: .round))
                             .frame(width: 4.6 * s, height: 4.6 * s)
                     }
                     .frame(width: 12 * s, height: 12 * s)

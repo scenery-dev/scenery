@@ -85,12 +85,11 @@ public enum ResultsSections {
     }
 
     /// The same, for what the app lists under one kind category (`listed`: every tool except the protected ones).
-    /// Action needed has its own rows (`ActionNeeded.rows`).
+    /// Action needed has its own rows (`ActionNeeded.rows`); this never takes `.needsYou`.
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
-                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false,
-                            attention: [SyncAttentionItem] = []) -> [RowPresentation] {
-        rows(filtered(visible(inventory), by: category, attention: attention), managementAllowed: managementAllowed,
+                            market: [String: PluginMarketState] = [:], teamsMode: Bool = false) -> [RowPresentation] {
+        rows(filtered(visible(inventory), by: category), managementAllowed: managementAllowed,
              actionsAllowed: actionsAllowed, unmanageable: unmanageable, market: market, teamsMode: teamsMode)
     }
 
@@ -166,8 +165,7 @@ public enum ResultsSections {
     }
 
     /// The counts line's numbers for what the table lists.
-    public static func displayCounts(_ inventory: Inventory, teamsMode: Bool = false, managementAllowed: Bool = false,
-                                     unmanageable: Set<String> = []) -> Counts {
+    public static func displayCounts(_ inventory: Inventory) -> Counts {
         counts(listed(inventory))
     }
 
