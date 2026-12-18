@@ -150,6 +150,8 @@ final class StatusCellView: NSTableCellView {
         dot.isHidden = plain
         leading.constant = plain ? 8 : 20
         setAccessibilityLabel(status.word)
+        // A long word (a Why with its finding) truncates in the cell; the whole of it is the tooltip.
+        toolTip = status.word
     }
 }
 

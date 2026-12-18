@@ -25,10 +25,21 @@ struct ToolColumnsTests {
     @Test func otherLists() {
         #expect(pairs(ToolColumns.actionNeeded(teamsMode: false)) == ["name:200", "kind:110", "why:flex", "actions:170"])
         #expect(pairs(ToolColumns.actionNeeded(teamsMode: true))
-            == ["name:flex", "kind:110", "status:110", "why:170", "actions:170"])
+            == ["name:flex", "kind:96", "status:80", "why:170", "actions:144"])
         #expect(pairs(ToolColumns.archive()) == ["name:flex", "kind:130", "removed:160", "actions:112"])
         #expect(pairs(ToolColumns.catalog())
             == ["name:150", "kind:128", "description:flex", "check:108", "status:116", "actions:104"])
+    }
+
+    /// Name keeps at least 160 pt in Action needed at the 900 pt minimum window (Teams: the flexible column; free: its
+    /// fixed 200 pt, with 160 pt left for Why).
+    @Test func actionNeededMinimumWidthFits() {
+        let content: CGFloat = 900 - 210 - 16
+        let teams = ToolColumns.actionNeeded(teamsMode: true)
+        #expect(content - teams.compactMap(\.width).reduce(0, +) >= 160)
+        let free = ToolColumns.actionNeeded(teamsMode: false)
+        #expect((free.first?.width ?? 0) >= 160)
+        #expect(content - free.compactMap(\.width).reduce(0, +) >= 160)
     }
 
     @Test func minimumWidthFits() {

@@ -522,10 +522,10 @@ struct MenuBarModelTests {
         #expect(Set(rows.map(\.name)).isSuperset(of: ["notes", "parked"]))
         #expect(rows.first { $0.name == "notes" }?.ids == ["skill:claude-code:notes", "skill:shared:notes"],
                 "every copy stays in the row")
-        // The Action needed list shows the same tools, each with its mark, why and one button; critical first.
+        // The Action needed list shows the same tools, each with its why and one button; critical first.
         #expect(app.actionNeededRows.map(\.name) == expected)
         #expect(!app.actionNeededRows.contains { blocked.contains($0.name) || $0.name == "parked" })
-        #expect(app.actionNeededRows.filter { !blocked.contains($0.name) }.allSatisfy { $0.mark == .warning && $0.button != nil })
+        #expect(app.actionNeededRows.filter { !blocked.contains($0.name) }.allSatisfy { $0.why.tone == .cue && $0.button != nil })
         // The runner lists nothing any more, but the marks still show alerts: the list agrees with the marks.
         app.selectSidebar(.category(.needsYou))
         #expect(app.sidebarSelection == .needsYou)

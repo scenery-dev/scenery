@@ -40,7 +40,7 @@ struct SelectionTests {
         #expect(!removable.contains(github))
     }
 
-    @Test func select_all_rows_follows_the_sidebar_filter_and_action_needed_has_no_rows() async throws {
+    @Test func select_all_rows_follows_the_sidebar_filter_and_action_needed_lists_what_waits() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         m.sidebarSelection = .skills
@@ -50,7 +50,8 @@ struct SelectionTests {
         #expect(m.selection.isEmpty)  // pruned to what is listed
         m.sidebarSelection = .needsYou
         m.selectAllRows()
-        #expect(m.selection.isEmpty && m.listedRowIDs.isEmpty)
+        // Action needed is a table too: Select All takes the tools that wait, and only those.
+        #expect(Set(m.listedRowIDs) == Set(m.actionNeededRows.map(\.id)) && Set(m.selection) == Set(m.listedRowIDs))
     }
 
     @Test func scan_clears_and_refresh_prunes_the_selection() async throws {
@@ -380,8 +381,8 @@ struct StateControlTests {
         let banned = try! NSRegularExpression(pattern: #"\b(Enable|Disable|Disabled|Manage)\b"#)
         let toolKeys: [CopyKey] = [.manage, .enable, .remove, .details, .actionChooseCopy, .actionCompare,
                                    .markOnline, .markLocal, .markSyncing, .markWarning, .markCritical, .markTeamsFeature,
-                                   .detailStateOn, .detailStateTurnedOffEarlier, .actionWhyTurnedOffEarlier,
-                                   .actionWhyFound, .actionWhyBlocked, .stateOff, .syncChipDisabled]
+                                   .detailStateOn, .detailStateTurnedOffEarlier, .actionReviewFinding,
+                                   .stateOff, .syncChipDisabled]
         for key in toolKeys {
             let t = Copy.text(key)
             #expect(banned.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) == nil, "\(key): \(t)")

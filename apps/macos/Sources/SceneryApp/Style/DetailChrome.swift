@@ -5,6 +5,8 @@ import SwiftUI
 /// The detail pages' measures: a reading column (text never stretches across a wide window), the label
 /// column of their forms, and the room the title keeps before the actions move under it.
 enum DetailMetric {
+    /// The scroll anchor of the basic check section (Review finding scrolls to it).
+    static let checkAnchor = "basic-check"
     /// The page's widest column: about 90 characters of body text.
     static let column: CGFloat = 720
     static let labelWidth: CGFloat = 112

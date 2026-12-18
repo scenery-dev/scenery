@@ -14,10 +14,15 @@ struct ResultsView: View {
         GeometryReader { geo in
             if showsToolTable {
                 toolTablePage(model.listedRows, width: geo.size.width)
+            } else if showsActionNeededTable {
+                actionNeededPage(model.actionNeededRows, width: geo.size.width)
+            } else if showsActionNeededEmpty {
+                actionNeededEmptyPage(width: geo.size.width)
             } else {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             // Lists read in a capped column, leading-aligned like the detail page.
             let listWidth = min(contentWidth, PageMetric.listColumn)
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
                     if model.marketplacePageShowing {
@@ -57,8 +62,6 @@ struct ResultsView: View {
                             useCopyNotice
                             removeNotice
                         }
-                    } else if model.sidebarSelection == .needsYou {
-                        actionNeeded(listWidth)
                     } else if model.sidebarSelection == .archive {
                         ArchiveView(model: model, width: listWidth)
                     } else {
@@ -68,18 +71,43 @@ struct ResultsView: View {
                 .padding(Theme.Metric.pagePadding)
                 .frame(width: geo.size.width, alignment: .topLeading)
             }
+            // Review finding on Action needed opens the page at its basic check.
+            .onAppear { scrollToCheckIfAsked(proxy) }
+            .onChange(of: model.detailItemID) { _ in scrollToCheckIfAsked(proxy) }
+            }
             }
         }
     }
 
+    private func scrollToCheckIfAsked(_ proxy: ScrollViewProxy) {
+        guard model.detailScrollsToCheck, model.detail != nil else { return }
+        // After the page has laid out; asked for once.
+        DispatchQueue.main.async {
+            proxy.scrollTo(DetailMetric.checkAnchor, anchor: .top)
+            model.detailScrollsToCheck = false
+        }
+    }
+
+    /// Any page that takes the place of the sidebar's list.
+    private var otherPageShowing: Bool {
+        model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
+            || (model.catalogShowing && model.currentSource != nil) || model.detail != nil
+    }
+
     /// All tools and the kind lists show the native table (when there are rows to list).
     private var showsToolTable: Bool {
-        let other = model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
-            || (model.catalogShowing && model.currentSource != nil) || model.detail != nil
-            || model.sidebarSelection == .needsYou || model.sidebarSelection == .archive
+        let other = otherPageShowing || model.sidebarSelection == .needsYou || model.sidebarSelection == .archive
         guard !other, model.saved != nil else { return false }
         return !model.listRows(model.listedRows).isEmpty
     }
+
+    private var onActionNeeded: Bool { !otherPageShowing && model.sidebarSelection == .needsYou }
+
+    /// Action needed with rows is the same native table.
+    private var showsActionNeededTable: Bool { onActionNeeded && !model.actionNeededRows.isEmpty }
+
+    /// Action needed with nothing in it.
+    private var showsActionNeededEmpty: Bool { onActionNeeded && model.actionNeededRows.isEmpty }
 
     /// The progress line beside a page's title while a run is going.
     private var busyText: String? { isBusy ? (model.progress ?? Copy.text(.scanning)) : nil }
@@ -198,30 +226,101 @@ struct ResultsView: View {
         }
     }
 
-    /// Action needed: the title, how many tools, the notices, then one row per tool (or a calm empty state).
-    @ViewBuilder private func actionNeeded(_ width: CGFloat) -> some View {
-        let rows = model.actionNeededRows
-        VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            PageHeader(title: Copy.text(.actionNeededTitle),
-                       subtitle: rows.count == 1 ? Copy.text(.actionNeededCountOne)
-                           : Copy.format(.actionNeededCountMany, rows.count),
-                       width: width, busyText: busyText)
-            PageBanners(model: model)
-            if model.lastSummary != nil || model.actionMessage != nil {
-                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-            }
-            useCopyNotice
-            removeNotice
-            if rows.isEmpty {
-                EmptyStateCard(symbol: "tray", line: Copy.text(.actionNeededEmpty), hint: nil)
-            } else {
-                ActionNeededTable(rows: rows, showsCheck: !model.isTeamsMode, width: width, isBusy: isBusy,
-                                  onOpen: { row in if let id = row.ids.first { model.showDetail(id) } }) { row in
-                    Task { await model.performActionNeeded(row) }
-                }
-            }
+    /// Action needed: the notices, then the table, one row per tool that waits on the user (the title and the count
+    /// are in the window's title bar).
+    private func actionNeededPage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
+        let margin: CGFloat = 8
+        let rows = sorted(Self.actionNeededTableRows(live, teamsMode: model.isTeamsMode, busy: isBusy))
+        let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { actionNeededNotices }
+                .padding(.horizontal, Theme.Metric.pagePadding)
+            ToolTable(columns: ToolColumns.actionNeeded(teamsMode: model.isTeamsMode), rows: rows,
+                      selection: $model.selection, sort: $sort,
+                      onOpen: { ids in if let id = ids.first { model.showDetail(id) } },
+                      onDelete: { Task { if await !model.removeSelected() { NSSound.beep() } } },
+                      menu: { ids in model.menuEntries(for: ids) },
+                      onPerform: { action, ids in
+                          // The row's own button is the fix; every other entry is the row menu's.
+                          if ids.count == 1, let row = ids.first.flatMap({ byID[$0] }), let button = row.button,
+                             Self.menuAction(button) == action {
+                              Task { await model.performActionNeeded(row) }
+                          } else {
+                              Task { await model.performRowAction(action, ids: ids) }
+                          }
+                      },
+                      accessibilityTitle: model.windowTitle)
+                .padding(.horizontal, margin)
         }
         .frame(width: width, alignment: .leading)
+    }
+
+    /// Nothing waits: one quiet centred line, no illustration and no button.
+    private func actionNeededEmptyPage(width: CGFloat) -> some View {
+        VStack(spacing: Theme.Metric.gapLarge) {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { actionNeededNotices }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.Metric.pagePadding)
+            Spacer(minLength: 0)
+            Text(Copy.text(.actionNeededEmpty))
+                .font(.system(size: 13))
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, Theme.Metric.pagePadding)
+        .frame(width: width)
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var actionNeededNotices: some View {
+        BusyLine(text: busyText)
+        PageBanners(model: model)
+        if model.lastSummary != nil || model.actionMessage != nil {
+            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
+        }
+        useCopyNotice
+        removeNotice
+    }
+
+    /// The row menu action that stands for a row's visible button.
+    static func menuAction(_ button: ActionNeededButton) -> RowMenuAction {
+        switch button {
+        case .details, .reviewFinding: return .row(.details)
+        case .addToScenery: return .row(.manage)
+        case .chooseCopy: return .row(.chooseCopy)
+        case .compare: return .row(.compareCopy)
+        }
+    }
+
+    /// Action needed's table rows: name, kind, (Teams: Status), Why, and the fix as the row's button.
+    static func actionNeededTableRows(_ list: [ActionNeededRow], teamsMode: Bool, busy: Bool) -> [ToolTableRow] {
+        list.map { row in
+            var cells: [String: TableCellValue] = [
+                "name": .name(row.name, symbol: symbol(row.kindLabel)),
+                "kind": .text(row.kindLabel, secondary: true, truncation: .byTruncatingTail),
+                "why": .status(row.why),
+            ]
+            if teamsMode { cells["status"] = .status(row.status) }
+            let announcement = [row.name, row.kindLabel, teamsMode ? row.status.word : "", row.why.word]
+                .filter { !$0.isEmpty }.joined(separator: ", ")
+            // Opening a page runs nothing, so those buttons work while busy.
+            let button = row.button.map { b in
+                RowButton(title: b.title, accessibilityLabel: Copy.format(.rowButtonNamed, b.title, row.name),
+                          action: menuAction(b), enabled: !busy || b == .details || b == .reviewFinding)
+            }
+            return ToolTableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
+                                moreLabel: Copy.format(.moreActionsFor, row.name), button: button, name: row.name)
+        }
+    }
+
+    private static func symbol(_ kindLabel: String) -> String {
+        switch kindLabel {
+        case Copy.text(.kindSkill): return "sparkles"
+        case Copy.text(.kindMcp): return "server.rack"
+        case Copy.text(.kindPlugin): return "puzzlepiece.extension"
+        default: return "questionmark.square"
+        }
     }
 
     /// The empty list (no tool of this kind, or nothing on this Mac).

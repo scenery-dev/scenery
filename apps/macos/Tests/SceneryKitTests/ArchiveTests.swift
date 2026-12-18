@@ -381,12 +381,13 @@ struct ArchiveTests {
                                            reason: "scan_rejected"),
                          SyncAttentionItem(id: "skill:shared:retry", kind: .skill, name: "retry", state: .failed)]
         let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention)
-        #expect(rows.map(\.name) == ["b", "gone", "a"])
+        // All are cue (Held): the list's own order, then the one the scan does not list yet.
+        #expect(rows.map(\.name) == ["a", "b", "gone"])
         #expect(Set(rows.map(\.id)).count == rows.count, "each once")
         // A plugin switched off in the client is not listed anywhere, whatever its mark.
         #expect(!rows.contains { $0.name == "off@m" })
         // With nothing from the runner, the statuses alone decide.
-        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).map(\.name) == ["b", "a"])
+        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).map(\.name) == ["a", "b"])
     }
 
     @Test func teams_action_needed_count_follows_the_union() async throws {

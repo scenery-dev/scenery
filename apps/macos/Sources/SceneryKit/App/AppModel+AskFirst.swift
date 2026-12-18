@@ -32,7 +32,7 @@ extension AppModel {
         guard !isBusy else { return }
         let rows = itemRowsByID
         let eligible = ids.filter { rows[$0]?.actions.contains(.manage) == true }
-        let differ = actionNeededRows.contains { $0.button == .chooseCopy && !Set($0.ids).isDisjoint(with: eligible) }
+        let differ = actionNeededRows.contains { $0.copiesDiffer && !Set($0.ids).isDisjoint(with: eligible) }
         if eligible.isEmpty || differ {
             await perform(.manage, on: ids)
         } else {

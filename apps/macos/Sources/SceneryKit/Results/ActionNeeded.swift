@@ -1,12 +1,14 @@
 import Foundation
 
-/// The one button an Action needed row offers.
+/// The one button an Action needed row offers: the fix itself, or the tool's page when there is no direct fix.
 public enum ActionNeededButton: Equatable {
-    /// Opens the tool's page (findings, how to fix, Turn on, Remove).
+    /// Opens the tool's page (Teams: a hold with no direct fix).
     case details
+    /// Free mode: a tool with a check finding; opens its page scrolled to the basic check.
+    case reviewFinding
     /// Free mode: a found skill Scenery has not added (`local manage`).
     case addToScenery
-    /// Free mode: a found skill whose copies differ; runs the same manage, which opens the choose-a-copy sheet.
+    /// A skill whose copies differ; opens the choose-a-copy sheet.
     case chooseCopy
     /// Teams mode: a held duplicate; opens the compare sheet.
     case compare
@@ -14,6 +16,7 @@ public enum ActionNeededButton: Equatable {
     public var title: String {
         switch self {
         case .details: return Copy.text(.details)
+        case .reviewFinding: return Copy.text(.actionReviewFinding)
         case .addToScenery: return Copy.text(.manageEllipsis)
         case .chooseCopy: return Copy.text(.actionChooseCopy)
         case .compare: return Copy.text(.actionCompare)
@@ -21,51 +24,50 @@ public enum ActionNeededButton: Equatable {
     }
 }
 
-/// One row of Action needed: mark, name, kind, one line saying why, one button.
+/// One row of Action needed: name, kind, one typed Why, one button.
 public struct ActionNeededRow: Equatable, Identifiable {
     public let id: String
     /// Every copy of the tool (the button acts on all of them).
     public let ids: [String]
     public let name: String
     public let kindLabel: String
-    public let mark: RowMark
-    public let markHelp: String
-    /// One short sentence.
-    public let reason: String
     /// Nil only for a Teams item the last scan does not list (nothing to open yet).
     public let button: ActionNeededButton?
+    /// Why it waits: a typed word, never a sentence with a full stop. Always the one the button fixes.
+    public let why: StatusWord
     /// The typed Status and Check words (the row's own, `RowPresentation.status` and `.check`).
     public let status: StatusWord
     public let check: StatusWord
+    /// Free mode: the copies differ and none is added yet, so Add to Scenery opens the choose-a-copy sheet. True
+    /// also when a finding is the row's Why.
+    public let copiesDiffer: Bool
 
-    public init(id: String, ids: [String], name: String, kindLabel: String, mark: RowMark, markHelp: String,
-                reason: String, button: ActionNeededButton?, status: StatusWord, check: StatusWord) {
+    public init(id: String, ids: [String], name: String, kindLabel: String, button: ActionNeededButton?,
+                why: StatusWord, status: StatusWord, check: StatusWord, copiesDiffer: Bool = false) {
         self.id = id
         self.ids = ids
         self.name = name
         self.kindLabel = kindLabel
-        self.mark = mark
-        self.markHelp = markHelp
-        self.reason = reason
         self.button = button
+        self.why = why
         self.status = status
         self.check = check
+        self.copiesDiffer = copiesDiffer
     }
 }
 
 /// What waits for the user, in both modes. ONE definition: the sidebar row's count, the menu bar's number and the
-/// Action needed list all come from `rows`.
+/// Action needed list all come from `rows`. Only what is stuck until this person acts; Turned off, Revoked and
+/// Rejected are statuses in All tools, not rows.
 ///
-/// - Teams: what `scenery sync attention` lists (`NeedsYou`), plus every tool IT blocked (it is not in All tools), plus
-///   every listed tool whose mark is a warning or critical; each tool once.
-/// - Free: skills found and not added yet (copies differ, or found since the last Refresh), tools turned off earlier
-///   (before the app stopped turning failing tools off), and tools with a check finding.
+/// - Teams: the tools whose Status is Held (held by Scenery, or refused by the security check), each once.
+/// - Free: a tool with a check finding, skills whose copies differ, skills found and not added yet.
 public enum ActionNeeded {
     /// The tint of the sidebar count's badge: critical when any row is critical, a warning otherwise, none when
     /// nothing needs the user.
     public static func badge(_ rows: [ActionNeededRow]) -> RowMark? {
         if rows.isEmpty { return nil }
-        return rows.contains { $0.mark == .critical } ? .critical : .warning
+        return rows.contains { $0.why.tone == .bad } ? .critical : .warning
     }
 
     public static func rows(_ inventory: Inventory, teamsMode: Bool, managementAllowed: Bool,
@@ -78,10 +80,10 @@ public enum ActionNeeded {
                         attention: attention)
             : freeRows(visible, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                        unmanageable: unmanageable, market: market, conflicted: conflicted)
-        // Critical first, then warnings, then the rest; the list's own order within each.
+        // Critical first, then the rest; the list's own order within each.
+        func rank(_ row: ActionNeededRow) -> Int { row.why.tone == .bad ? 1 : 0 }
         return out.enumerated().sorted { a, b in
-            a.element.mark.severity != b.element.mark.severity
-                ? a.element.mark.severity > b.element.mark.severity : a.offset < b.offset
+            rank(a.element) != rank(b.element) ? rank(a.element) > rank(b.element) : a.offset < b.offset
         }.map(\.element)
     }
 
@@ -113,14 +115,18 @@ public enum ActionNeeded {
             let sync = listed.map { ItemSync(state: $0.state, reason: $0.reason, own: false) } ?? row.sync
             let status = listed != nil ? ToolStatus.teams(sync) : row.status
             guard status.word == held else { continue }
-            var mark = RowMark.teams(sync)
-            if !mark.isAlert { mark = .warning }
-            out.append(ActionNeededRow(
-                id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, mark: mark,
-                markHelp: RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)),
-                reason: sentence(TeamsStatePresenter.reason(sync)),
-                button: row.actions.contains(.compareCopy) ? .compare : .details,
-                status: status, check: row.check))
+            let why = teamsWhy(sync)
+            // The button is the fix itself, and it always matches the Why: Choose a copy only for copies that differ.
+            let button: ActionNeededButton
+            if why.word == copiesDiffer, row.actions.contains(.chooseCopy) {
+                button = .chooseCopy
+            } else if row.actions.contains(.compareCopy) {
+                button = .compare
+            } else {
+                button = .details
+            }
+            out.append(ActionNeededRow(id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel,
+                                       button: button, why: why, status: status, check: row.check))
         }
         // An attention item the scan does not list yet still counts; there is no page to open for it.
         let listedKeys = Set(items.map(ResultsSections.toolKey))
@@ -132,16 +138,33 @@ public enum ActionNeeded {
             let sync = ItemSync(state: item.state, reason: item.reason, own: false)
             let status = ToolStatus.teams(sync)
             guard status.word == held else { continue }
-            var mark = RowMark.teams(sync)
-            if !mark.isAlert { mark = .warning }
             out.append(ActionNeededRow(
-                id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), mark: mark,
-                markHelp: RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)),
-                reason: sentence(TeamsStatePresenter.reason(sync)),
-                button: nil, status: status, check: CheckWord.make(.notChecked)))
+                id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), button: nil,
+                why: teamsWhy(sync), status: status, check: CheckWord.make(.notChecked)))
         }
         return out
     }
+
+    private static var copiesDiffer: String { raised(Copy.text(.holdWhyCopiesDiffer)) }
+
+    /// Why a Teams tool is held, as one cue word group (no full stop).
+    static func teamsWhy(_ sync: ItemSync?) -> StatusWord {
+        let reason = sync?.reason ?? ""
+        let words: String
+        switch reason {
+        case "slug_collision": words = Copy.text(.holdWhyCopiesDiffer)
+        case "duplicate_slug": words = Copy.text(.holdWhyDuplicate)
+        case "secrets_detected": words = Copy.text(.holdWhySecret)
+        case "contains_symlink", "pack_refused": words = Copy.text(.holdWhyLink)
+        case "scan_rejected": words = Copy.text(.actionWhyRefusedByCheck)
+        case "unreadable": words = Copy.text(.holdWhyUnreadable)
+        case _ where reason.hasPrefix("suspicious"): words = Copy.text(.holdWhySuspicious)
+        default: words = Copy.text(.holdWhyOther)
+        }
+        return StatusWord(word: raised(words), tone: .cue)
+    }
+
+    private static func raised(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }
 
     private static func freeRows(_ visible: Inventory, managementAllowed: Bool, actionsAllowed: Bool,
                                  unmanageable: Set<String>, market: [String: PluginMarketState],
@@ -157,56 +180,36 @@ public enum ActionNeeded {
                 ResultsSections.isNotAddedYet($0, managementAllowed: managementAllowed, unmanageable: unmanageable)
             }
             // A skill Scenery already manages: an unmanaged copy with the same content is no problem; a different
-            // one is a warning, not "not added yet".
+            // one is a copy that differs, not "not added yet".
             let managed = items.filter { $0.kind == .skill && $0.state == .managed && !$0.protected }
-            let copyDiffers = !managed.isEmpty
-            if copyDiffers {
+            let managedBeside = !managed.isEmpty
+            if managedBeside {
                 notAdded = ResultsSections.differingCopies(items, managed: managed, managementAllowed: managementAllowed,
                                                            unmanageable: unmanageable)
             }
-            func make(_ mark: RowMark, _ help: String, _ reason: String, _ button: ActionNeededButton) -> ActionNeededRow {
-                ActionNeededRow(id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, mark: mark,
-                                markHelp: help, reason: reason, button: button, status: row.status, check: row.check)
+            let waiting = !notAdded.isEmpty && row.actions.contains(.manage)
+            let hashes = Set(items.filter { $0.kind == .skill }.compactMap(\.contentHash))
+            let differ = waiting && (managedBeside || hashes.count > 1 || items.contains { conflicted.contains($0.id) })
+            func make(_ why: StatusWord, _ button: ActionNeededButton) -> ActionNeededRow {
+                ActionNeededRow(id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, button: button,
+                                why: why, status: row.status, check: row.check, copiesDiffer: differ)
             }
-            if copyDiffers, !notAdded.isEmpty, row.actions.contains(.manage) {
-                let help = RowMark.help(.warning, reason: Copy.text(.actionWhyCopyDiffers))
-                out.append(make(row.mark.isAlert ? row.mark : .warning, row.mark.isAlert ? row.markHelp : help,
-                                row.failing ? findingReason(items) : Copy.text(.actionWhyCopyDiffers), .chooseCopy))
-            } else if !notAdded.isEmpty, row.actions.contains(.manage) {
-                let hashes = Set(items.filter { $0.kind == .skill }.compactMap(\.contentHash))
-                let differ = hashes.count > 1 || items.contains { conflicted.contains($0.id) }
-                let mark = row.mark.isAlert ? row.mark : .local
-                // A finding is named; a plain not-added skill says it was found.
-                out.append(make(mark, row.mark.isAlert ? row.markHelp : Copy.text(.markFoundHelp),
-                                row.failing ? findingReason(items) : Copy.text(.actionWhyFound),
-                                differ ? .chooseCopy : .addToScenery))
-            } else if items.contains(where: { $0.state == .disabled }) {
-                out.append(make(row.mark.isAlert ? row.mark : .warning, row.markHelp,
-                                Copy.text(.actionWhyTurnedOffEarlier), .details))
-            } else if items.contains(where: ResultsSections.isSwitchedOffSceneryPlugin) {
-                out.append(make(row.mark.isAlert ? row.mark : .warning, row.markHelp,
-                                Copy.text(.actionWhySwitchedOff), .details))
-            } else if row.failing {
-                out.append(make(row.mark, row.markHelp, findingReason(items), .details))
+            // A tool with a check finding: the finding is the reason, reviewing it is the fix.
+            if case .fail(let severity) = row.verdict {
+                let word = CheckWord.make(row.verdict).word
+                let message = items.lazy.compactMap { DetailPresenter.detailFindings($0.check).first?.message }.first
+                let text = message.map { Copy.format(.actionWhyFinding, word, trimmedSentence($0)) } ?? word
+                out.append(make(StatusWord(word: text, tone: severity == .critical ? .bad : .cue), .reviewFinding))
+            } else if differ {
+                out.append(make(StatusWord(word: copiesDiffer, tone: .cue), .chooseCopy))
+            } else if waiting {
+                out.append(make(StatusWord(word: Copy.text(.statusNotAddedWord), tone: .cue), .addToScenery))
             }
         }
         return out
     }
 
-    /// "Failed the check: <first finding>." for a tool whose mark is an alert because of a finding.
-    private static func findingReason(_ items: [InventoryItem]) -> String {
-        let message = items.lazy.compactMap { DetailPresenter.detailFindings($0.check).first?.message }.first
-        return message.map { Copy.format(.actionWhyFinding, trimmedSentence($0)) } ?? Copy.text(.actionWhyFindingPlain)
-    }
-
-    /// A reason word group as a sentence: first letter raised, a full stop at the end.
-    static func sentence(_ words: String?) -> String {
-        guard let words, !words.isEmpty else { return Copy.text(.actionWhyOther) }
-        let raised = words.prefix(1).uppercased() + words.dropFirst()
-        return raised.hasSuffix(".") ? raised : raised + "."
-    }
-
-    /// A finding message inside "Failed the check: … ." : first letter lowered, no full stop of its own.
+    /// A finding message after "Critical finding: ": first letter lowered, no full stop of its own.
     static func trimmedSentence(_ message: String) -> String {
         var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         while text.hasSuffix(".") { text.removeLast() }

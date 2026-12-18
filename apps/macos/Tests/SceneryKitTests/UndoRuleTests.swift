@@ -54,12 +54,12 @@ struct UndoRuleTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-unmanaged.json", local: "local-manage-keep.json")
         let m = await freeModel(f, folder)
-        let id = "skill:claude-code:fetcher"
+        let id = "skill:claude-code:pdf-tools"
         await m.request(.manage, on: [id])
         #expect(current(m) == .manageConfirm([id]))
         #expect(!f.calls.contains(where: isManage), "nothing runs before the answer")
         let c = try #require(m.confirmation(for: .manageConfirm([id])))
-        #expect(c.title == "Add fetcher to Scenery?")
+        #expect(c.title == "Add pdf-tools to Scenery?")
         #expect(c.message.contains("only Restore original setup in Settings puts it back"))
         #expect(c.confirmLabel == "Add to Scenery" && !c.isDestructive && c.defaultChoice == .cancel)
         await m.answer(.cancel, to: .manageConfirm([id]))

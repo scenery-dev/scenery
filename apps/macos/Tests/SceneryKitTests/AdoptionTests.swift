@@ -121,8 +121,8 @@ struct AdoptionTests {
         #expect(m.adoptionNotice == "Scenery now manages 2 skills. The originals are backed up. 1 has findings.")
         // Action needed lists it with its finding; All tools lists it too, on, with the critical mark.
         let needed = m.actionNeededRows
-        #expect(needed.map(\.name) == ["a"] && needed.first?.mark == .critical && needed.first?.button == .details)
-        #expect(needed.first?.reason == "Failed the check: runs a dangerous command.")
+        #expect(needed.map(\.name) == ["a"] && needed.first?.button == .reviewFinding)
+        #expect(needed.first?.why == StatusWord(word: "Critical finding: runs a dangerous command", tone: .bad))
         let saved = try #require(m.saved)
         let a = ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true)
             .first { $0.name == "a" }
@@ -186,7 +186,7 @@ struct AdoptionTests {
         #expect(ResultsSections.rows(saved.snapshot.inventory, category: .all, managementAllowed: true)
             .map(\.status.word) == ["Held"])
         #expect(m.actionNeededRows.map(\.name) == ["n"] && m.actionNeededRows.first?.button == .chooseCopy)
-        #expect(m.actionNeededRows.first?.reason == "Found on this Mac, not added yet.")
+        #expect(m.actionNeededRows.first?.why.word == "Copies differ")
         m.selectSidebar(.category(.archive))
         m.reviewTool(try #require(m.setupAttention?.needsChoice.first?.id))
         #expect(m.detail != nil)
@@ -206,7 +206,8 @@ struct AdoptionTests {
         #expect(Set(m.actionNeededRows.map(\.name)) == ["a", "p@m"])
     }
 
-    @Test func a_tool_turned_off_earlier_is_in_action_needed_and_turns_on_without_asking() async throws {
+    /// Turned off is a status, so only its finding keeps this tool in Action needed; its page still turns it on.
+    @Test func a_tool_turned_off_earlier_with_a_finding_is_listed_for_the_finding_and_turns_on_without_asking() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let runner = ScriptedRunner([adopted(aState: .disabled), adopted()], enable: ScriptedRunner.report("enable", [
             ScriptedRunner.result("skill:shared:a", .enabled, "Turned on.")]))
@@ -214,9 +215,9 @@ struct AdoptionTests {
         await m.start()
         await m.scan()
         let row = try #require(m.actionNeededRows.first)
-        #expect(row.name == "a" && row.reason == "Turned off earlier." && row.button == .details)
-        #expect(row.mark == .critical)  // its critical finding is the worse alert
+        #expect(row.name == "a" && row.button == .reviewFinding && row.why.tone == .bad)
         await m.performActionNeeded(row)
+        #expect(m.detailScrollsToCheck)  // Review finding opens the page at the basic check
         let detail = try #require(m.detail)
         #expect(detail.actions.contains(.turnOn) && detail.actions.contains(.remove))
         #expect(detail.stateWords == "Turned off earlier")

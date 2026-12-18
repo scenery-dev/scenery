@@ -20,8 +20,8 @@ public enum CopyKey: String, CaseIterable {
     case markOnlineHelp, markLocalHelp, markSyncingHelp, markWarningHelp, markCriticalHelp, markTeamsFeatureHelp
     case markHelpWithReason, markFoundHelp, detailStateOn, detailStateTurnedOffEarlier
     case actionNeededTitle, actionNeededCountOne, actionNeededCountMany, actionNeededEmpty
-    case actionWhyBlocked, actionWhyFinding, actionWhyFindingPlain, actionWhyFound, actionWhyCopyDiffers, actionWhyTurnedOffEarlier, actionWhySwitchedOff, actionWhyOther
-    case actionChooseCopy, actionCompare
+    case actionWhyFinding, actionWhyCopyDiffers, actionWhyRefusedByCheck
+    case actionChooseCopy, actionCompare, actionReviewFinding, rowButtonNamed
     case attentionWithFindingsOne, attentionWithFindingsMany, setupFindingsOne, setupFindingsMany
     case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled, detailBlockedNote
     case detailClaudePluginRestart
@@ -306,17 +306,14 @@ public enum Copy {
         case .actionNeededTitle: return "Action needed"
         case .actionNeededCountOne: return "1 tool"
         case .actionNeededCountMany: return "%d tools"
-        case .actionNeededEmpty: return "Nothing needs your attention."
-        case .actionWhyBlocked: return "Blocked by your company. It is not in your AI clients."
-        case .actionWhyFinding: return "Failed the check: %@."
-        case .actionWhyFindingPlain: return "Failed the check."
-        case .actionWhyFound: return "Found on this Mac, not added yet."
+        case .actionNeededEmpty: return "Nothing needs you right now"
+        case .actionWhyFinding: return "%@ finding: %@"
         case .actionWhyCopyDiffers: return "Another copy of this skill is different. Choose which one to keep."
-        case .actionWhyTurnedOffEarlier: return "Turned off earlier."
-        case .actionWhySwitchedOff: return "Switched off in Claude Code."
-        case .actionWhyOther: return "Needs a look."
+        case .actionWhyRefusedByCheck: return "Refused by the check"
         case .actionChooseCopy: return "Choose a copy\u{2026}"
-        case .actionCompare: return "Compare"
+        case .actionCompare: return "Compare\u{2026}"
+        case .actionReviewFinding: return "Review finding"
+        case .rowButtonNamed: return "%@, %@"
         case .attentionWithFindingsOne: return "1 tool has findings. See Action needed"
         case .attentionWithFindingsMany: return "%d tools have findings. See Action needed"
         case .setupFindingsOne: return "1 has findings."

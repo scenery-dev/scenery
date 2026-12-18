@@ -787,7 +787,7 @@ struct PluginModelTests {
         await m.adoptAll()
         #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
         let row = try #require(m.actionNeededRows.first { $0.id == riskyRow })
-        #expect(row.mark.isAlert && row.button == .details)
+        #expect(row.why.tone != .none && row.button == .reviewFinding)
     }
 }
 

@@ -103,7 +103,7 @@ struct ToolRowTests {
         #expect(m.menuEntries(for: [listed.id]).last?.title == "Remove")
         // Action needed's button sends the copy that is not added yet (its content is unknown, so it may differ).
         let waiting = try #require(m.actionNeededRows.first { $0.name == "n" })
-        #expect(waiting.button == .chooseCopy && waiting.mark == .warning)
+        #expect(waiting.button == .chooseCopy && waiting.why.word == "Copies differ")
         await m.performActionNeeded(waiting)
         let file = ScanStore(folder: folder).fileURL
         #expect(fake.calls.contains(.manage(file, .ids([c.id]), [])))

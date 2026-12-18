@@ -45,23 +45,15 @@ struct WindowSubtitleTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await freeModel(folder, inventory: try ToolStatusTests.freeNeeded())
         m.sidebarSelection = .needsYou
-        #expect(m.needsYouCount == 3)
-        #expect(m.windowSubtitle == "3 tools wait on you")
+        // fetcher (a finding) and notes (copies differ); pdf-tools is Turned off, a status and no longer a row.
+        #expect(m.needsYouCount == 2)
+        #expect(m.windowSubtitle == "2 tools wait on you")
     }
 
     @Test func actionNeededOne() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        // Only the free-needed inventory's turned-off tool waits: the rest of it is fine.
-        let full = try Fixtures.inventory("inventory-managed.json")
-        let one = Inventory(schema: full.schema, runnerVersion: full.runnerVersion, scannedAt: full.scannedAt,
-                            items: full.items.filter { $0.name != "fetcher" }.map { i in
-                                guard i.name == "pdf-tools" else { return i }
-                                return InventoryItem(id: i.id, kind: i.kind, client: i.client, name: i.name, path: i.path,
-                                                     contentHash: i.contentHash, state: .disabled, enabled: i.enabled,
-                                                     marketplace: i.marketplace, protected: false, paidOnly: false,
-                                                     check: i.check)
-                            })
-        let (m, _) = try await freeModel(folder, inventory: one)
+        // Only fetcher waits (its finding): the rest of the managed inventory is fine.
+        let (m, _) = try await freeModel(folder, inventory: try Fixtures.inventory("inventory-managed.json"))
         m.sidebarSelection = .needsYou
         #expect(m.needsYouCount == 1)
         #expect(m.windowSubtitle == "1 tool waits on you")

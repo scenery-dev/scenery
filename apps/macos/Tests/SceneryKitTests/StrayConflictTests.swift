@@ -31,7 +31,7 @@ struct StrayConflictTests {
         let m = await model(f, folder)
         let row = try #require(notesRow(m))
         #expect(row.button == .chooseCopy)
-        #expect(row.mark == .warning)
+        #expect(row.why.word == "Copies differ")
 
         await m.performActionNeeded(row)
         let group = try #require(m.pendingConflict, "no sheet opened")

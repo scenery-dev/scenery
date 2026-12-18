@@ -16,13 +16,13 @@ private func inv(_ items: [InventoryItem]) -> Inventory {
 }
 
 struct ReviewFixMarksTests {
-    // 1. Turned-off tools are listed as Turned off, and wait in Action needed.
+    // 1. Turned-off tools are listed as Turned off, and are not in Action needed.
     @Test func turned_off_tools_are_listed_in_either_mode() {
         let free = inv([makeItem(id: "skill:shared:old", client: "shared", name: "old", state: .disabled),
                         makeItem(id: "skill:shared:on", client: "shared", name: "on", state: .managed)])
         #expect(ResultsSections.rows(free, category: .all, managementAllowed: true).map(\.name) == ["old", "on"])
         #expect(ResultsSections.categoryCounts(free, managementAllowed: true)[.all] == 2)
-        #expect(ActionNeeded.rows(free, teamsMode: false, managementAllowed: true).map(\.name) == ["old"])
+        #expect(ActionNeeded.rows(free, teamsMode: false, managementAllowed: true).isEmpty)
 
         let t = inv([teams("off", .turnedOff, itemState: .disabled), teams("on", .synced)])
         #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off", "on"])
@@ -53,8 +53,8 @@ struct ReviewFixMarksTests {
         #expect(RemoveNotice.portalPage(for: []) == .home)
     }
 
-    // 3. A Scenery-installed plugin switched off in Claude Code (Teams: Turned off; free: still waits).
-    @Test func a_scenery_plugin_switched_off_is_turned_off_in_teams_and_waits_in_free_mode() {
+    // 3. A Scenery-installed plugin switched off in Claude Code is Turned off, never Action needed.
+    @Test func a_scenery_plugin_switched_off_is_turned_off_in_both_modes_and_waits_nowhere() {
         let plugin = teams("writing", .synced, kind: .plugin, id: "plugin:shared:writing@scenery", enabled: false)
         let own = makeItem(id: "plugin:claude-code:shy@m", kind: .plugin, name: "shy@m", enabled: false)
         let i = inv([plugin, own])
@@ -65,20 +65,20 @@ struct ReviewFixMarksTests {
         #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: []).isEmpty)
         let page = DetailPresenter.make(plugin, managementAllowed: false, teamsMode: true)
         #expect(page.actions.contains(.remove))
-        // Free mode too.
+        // Free mode: Turned off is a status here too, not a row.
         let free = makeItem(id: "plugin:shared:w@scn-o-r", kind: .plugin, client: "shared", name: "w@scn-o-r",
                             state: .managed, enabled: false)
         let fr = ActionNeeded.rows(inv([free]), teamsMode: false, managementAllowed: true)
-        #expect(fr.map(\.reason) == ["Switched off in Claude Code."])
+        #expect(fr.isEmpty)
     }
 
-    // 4. The reason names the finding, also for a not-added skill.
+    // 4. The Why names the finding, also for a not-added skill, and the button reviews it.
     @Test func a_not_added_skill_with_a_finding_names_it() {
         let item = makeItem(id: "skill:claude-code:bad", name: "bad", state: .unmanaged, status: .findings,
                             worst: .critical, findings: [makeFinding("sends data to an unknown server")])
         let rows = ActionNeeded.rows(inv([item]), teamsMode: false, managementAllowed: true)
-        #expect(rows.first?.button == .addToScenery && rows.first?.mark == .critical)
-        #expect(rows.first?.reason == "Failed the check: sends data to an unknown server.")
+        #expect(rows.first?.button == .reviewFinding && rows.first?.why.tone == .bad)
+        #expect(rows.first?.why.word == "Critical finding: sends data to an unknown server")
     }
 
     // 5. The context menu offers what the details page offers.

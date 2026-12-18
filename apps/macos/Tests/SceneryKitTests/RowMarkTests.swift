@@ -17,9 +17,9 @@ private func inv(_ items: [InventoryItem]) -> Inventory {
 private let critical = [makeFinding("sends data to an unknown server", severity: .critical)]
 private let high = [makeFinding("reads your shell history", severity: .high)]
 
-private func actionRow(_ mark: RowMark) -> ActionNeededRow {
-    ActionNeededRow(id: "\(mark)", ids: ["\(mark)"], name: "n", kindLabel: "Skill", mark: mark, markHelp: "", reason: "r",
-                    button: .details, status: ToolStatus.empty, check: CheckWord.make(.none))
+private func actionRow(_ tone: StatusTone) -> ActionNeededRow {
+    ActionNeededRow(id: "\(tone)", ids: ["\(tone)"], name: "n", kindLabel: "Skill", button: .details,
+                    why: StatusWord(word: "w", tone: tone), status: ToolStatus.empty, check: CheckWord.make(.none))
 }
 
 struct RowMarkTests {
@@ -27,9 +27,9 @@ struct RowMarkTests {
 
     @Test func the_action_needed_badge_takes_the_worst_row() {
         #expect(ActionNeeded.badge([]) == nil)
-        #expect(ActionNeeded.badge([actionRow(.warning), actionRow(.local)]) == .warning)
-        #expect(ActionNeeded.badge([actionRow(.local)]) == .warning)
-        #expect(ActionNeeded.badge([actionRow(.warning), actionRow(.critical)]) == .critical)
+        #expect(ActionNeeded.badge([actionRow(.cue), actionRow(.cue)]) == .warning)
+        #expect(ActionNeeded.badge([actionRow(.cue)]) == .warning)
+        #expect(ActionNeeded.badge([actionRow(.cue), actionRow(.bad)]) == .critical)
     }
 
     // MARK: The mapping
@@ -182,11 +182,12 @@ struct RowMarkTests {
                                            reason: "network")]
         let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention)
         // The blocked tool (Revoked) and the retrying one (Syncing) do not wait on the user.
-        // Critical first: the refused sync the scan does not list yet (nothing to open), then the held one.
-        #expect(rows.map(\.name) == ["gone", "a"])
-        #expect(rows[1].reason == "Contains a secret." && rows[1].mark == .warning)
+        // Both are cue; the list's own order stays: the scan's tool first, then the refused sync it does not list yet.
+        #expect(rows.map(\.name) == ["a", "gone"])
+        #expect(rows[0].why == StatusWord(word: "Contains a secret", tone: .cue))
+        #expect(rows[1].why == StatusWord(word: "Refused by the check", tone: .cue))
         #expect(rows.allSatisfy { $0.status.word == "Held" })
-        #expect(rows[0].button == nil)
+        #expect(rows[0].button == .details && rows[1].button == nil)
     }
 
     @Test func plugins_off_in_claude_code_are_listed_as_turned_off_and_claude_codes_own_plugins_are_removable_in_free_mode() {
@@ -210,13 +211,13 @@ struct RowMarkTests {
         #expect(DetailPresenter.make(on, managementAllowed: false, teamsMode: true).removalNote
                 == Copy.text(.detailNotRemovableClaudePlugin))
         #expect(!RowPresenter.make(on, managementAllowed: false).removable)
-        // Free Action needed: only the one turned off earlier, never the one off in Claude Code.
-        #expect(ActionNeeded.rows(i, teamsMode: false, managementAllowed: true).map(\.name) == ["was@m"])
+        // Turned off is a status, never an Action needed row: neither the one turned off earlier nor the one off in Claude Code.
+        #expect(ActionNeeded.rows(i, teamsMode: false, managementAllowed: true).isEmpty)
     }
 
     // MARK: Free-mode Action needed
 
-    @Test func free_action_needed_lists_findings_found_skills_and_tools_turned_off_earlier() {
+    @Test func free_action_needed_lists_findings_and_found_skills_but_not_tools_turned_off_earlier() {
         let i = inv([
             makeItem(id: "skill:shared:clean", client: "shared", name: "clean", state: .managed),
             makeItem(id: "skill:shared:fetcher", client: "shared", name: "fetcher", state: .managed,
@@ -232,14 +233,14 @@ struct RowMarkTests {
             makeItem(id: "plugin:claude-code:shy@m", kind: .plugin, name: "shy@m", enabled: false),
         ])
         let rows = ActionNeeded.rows(i, teamsMode: false, managementAllowed: true)
-        #expect(rows.map(\.name) == ["fetcher", "old", "notes", "summarize"])
+        // "old" (Turned off) is a status, not a row.
+        #expect(rows.map(\.name) == ["fetcher", "notes", "summarize"])
         let by = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0) })
-        #expect(by["fetcher"]?.reason == "Failed the check: sends data to an unknown server." && by["fetcher"]?.button == .details)
-        #expect(by["fetcher"]?.mark == .critical)
-        #expect(by["old"]?.reason == "Turned off earlier." && by["old"]?.mark == .warning && by["old"]?.button == .details)
+        #expect(by["fetcher"]?.why == StatusWord(word: "Critical finding: sends data to an unknown server", tone: .bad)
+                && by["fetcher"]?.button == .reviewFinding)
         #expect(by["notes"]?.button == .chooseCopy && by["notes"]?.ids.count == 2)
-        #expect(by["summarize"]?.button == .addToScenery && by["summarize"]?.reason == "Found on this Mac, not added yet.")
-        #expect(by["summarize"]?.mark == .local && by["summarize"]?.markHelp == Copy.text(.markFoundHelp))
+        #expect(by["notes"]?.why == StatusWord(word: "Copies differ", tone: .cue))
+        #expect(by["summarize"]?.button == .addToScenery && by["summarize"]?.why == StatusWord(word: "Not added", tone: .cue))
         // All tools lists every tool, the found and turned-off ones too.
         let all = ResultsSections.rows(i, category: .all, managementAllowed: true).map(\.name)
         #expect(all == ["clean", "fetcher", "notes", "old", "summarize", "shy@m", "github"])
@@ -268,15 +269,13 @@ struct RowMarkTests {
         #expect(rows.map(\.name) == ["notes", "release-notes"])
         let by = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0) })
         let notes = by["notes"]
-        #expect(notes?.mark == .warning && notes?.button == .chooseCopy && notes?.ids.count == 2)
-        #expect(notes?.reason == "Another copy of this skill is different. Choose which one to keep.")
-        #expect(notes?.markHelp == RowMark.help(.warning, reason: notes?.reason))
+        #expect(notes?.why.word == "Copies differ" && notes?.button == .chooseCopy && notes?.ids.count == 2)
+        // Two found copies that differ: the Why says so, matching the Choose a copy button (it used to say "Found").
         let found = by["release-notes"]
-        #expect(found?.mark == .local && found?.reason == "Found on this Mac, not added yet.")
-        #expect(found?.button == .chooseCopy)
+        #expect(found?.why.word == "Copies differ" && found?.button == .chooseCopy)
         let all = ResultsSections.rows(i, category: .all, managementAllowed: true)
         #expect(all.map(\.name) == ["notes", "release-notes", "same"])
-        #expect(all[0].mark == .warning && all[0].markHelp == notes?.markHelp && all[0].removable)
+        #expect(all[0].mark == .warning && all[0].removable)
         #expect(all[0].status.word == "Held")
         #expect(all[2].mark == .none && all[2].status.word == "Installed")
     }
@@ -291,9 +290,9 @@ struct RowMarkTests {
         await m.scan()
         #expect(!m.isTeamsMode)
         #expect(m.needsYouCount == m.actionNeededRows.count && m.needsYouCount > 0)
-        // The row is always there; selecting it shows the list, with nothing to tick.
+        // The row is always there; selecting it lists the tools that wait, with the same menus and keys.
         m.selectSidebar(.category(.needsYou))
-        #expect(m.sidebarSelection == .needsYou && m.listedRowIDs.isEmpty)
+        #expect(m.sidebarSelection == .needsYou && Set(m.listedRowIDs) == Set(m.actionNeededRows.map(\.id)))
         // Details opens the tool's page, also for a skill not in All tools.
         let found = try #require(m.actionNeededRows.first { $0.button == .addToScenery || $0.button == .chooseCopy })
         m.showDetail(found.id)

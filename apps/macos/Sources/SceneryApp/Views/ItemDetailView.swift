@@ -34,7 +34,7 @@ struct ItemDetailView<Banners: View>: View {
             }
             installedSection
             detailsSection
-            checkSection
+            checkSection.id(DetailMetric.checkAnchor)
         }
         .frame(maxWidth: column, alignment: .leading)
         // Escape returns to the table; zero size and hidden from VoiceOver.

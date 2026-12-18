@@ -39,8 +39,9 @@ public enum ToolColumns {
 
     public static func actionNeeded(teamsMode: Bool) -> [ColumnSpec] {
         if teamsMode {
-            return [col("name", .columnName, nil), col("kind", .columnKind, 110), col("status", .columnStatus, 110),
-                    col("why", .columnWhy, 170), actions(170)]
+            // Only Held rows are listed, so Status is a short word; Name keeps at least 160 pt at the 900 pt window.
+            return [col("name", .columnName, nil), col("kind", .columnKind, 96), col("status", .columnStatus, 80),
+                    col("why", .columnWhy, 170), actions(144)]
         }
         return [col("name", .columnName, 200), col("kind", .columnKind, 110), col("why", .columnWhy, nil), actions(170)]
     }

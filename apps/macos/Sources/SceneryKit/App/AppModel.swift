@@ -124,14 +124,22 @@ public final class AppModel: ObservableObject {
         return Counts(skills: base.skills + n(.skill), plugins: base.plugins + n(.plugin),
                       mcpServers: base.mcpServers + n(.mcp), clients: base.clients)
     }
+    /// Review finding opened a tool's page: it scrolls to the basic check once. Not saved.
+    @Published public var detailScrollsToCheck = false
     /// One button of an Action needed row.
     public func performActionNeeded(_ row: ActionNeededRow) async {
         guard let button = row.button else { return }
         switch button {
         case .details: if let id = row.ids.first { showDetail(id) }
+        case .reviewFinding:
+            if let id = row.ids.first {
+                showDetail(id)
+                if detailItemID == id { detailScrollsToCheck = true }
+            }
         // Add to Scenery cannot be undone for one tool, so it asks; Choose a copy opens its own sheet.
         case .addToScenery: await requestManage(row.ids)
-        case .chooseCopy: await perform(.manage, on: row.ids)
+        // In free mode Add to Scenery opens the sheet when the copies differ; a Teams hold has its own action.
+        case .chooseCopy: await perform(isTeamsMode ? .chooseCopy : .manage, on: row.ids)
         case .compare: await perform(.compareCopy, on: row.ids)
         }
     }
@@ -657,19 +665,22 @@ public final class AppModel: ObservableObject {
 
     // MARK: Selection and row actions
 
-    /// Ids of the rows the tool table lists under the sidebar filter. Action needed and the Archive have no
-    /// selection here.
+    /// Ids of the rows the tool table lists under the sidebar filter. The Archive has no selection here.
     public var listedRowIDs: [String] { visibleRows.map(\.id) }
 
-    /// The rows the tool table lists under the sidebar filter (none on Action needed and the Archive).
+    /// The rows the tool table lists under the sidebar filter: on Action needed the tools that wait on the user
+    /// (their menus and keys are the same ones), none on the Archive.
     public var listedRows: [RowPresentation] { visibleRows }
 
     var visibleRows: [RowPresentation] {
-        guard let inventory = saved?.snapshot.inventory, sidebarSelection != .needsYou, sidebarSelection != .archive
-        else { return [] }
-        return ResultsSections.rows(inventory, category: sidebarSelection, managementAllowed: managementAllowed,
-                                    actionsAllowed: rowActionsAllowed, unmanageable: unmanageableIDs,
-                                    market: pluginMarketIndex, teamsMode: isTeamsMode, attention: syncAttention)
+        guard let inventory = saved?.snapshot.inventory, sidebarSelection != .archive else { return [] }
+        let rows = ResultsSections.rows(inventory, category: sidebarSelection == .needsYou ? .all : sidebarSelection,
+                                        managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
+                                        unmanageable: unmanageableIDs, market: pluginMarketIndex,
+                                        teamsMode: isTeamsMode, attention: syncAttention)
+        guard sidebarSelection == .needsYou else { return rows }
+        let waiting = Set(actionNeededRows.map(\.id))
+        return rows.filter { waiting.contains($0.id) }
     }
 
     /// The selected rows, in list order.
@@ -874,6 +885,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func closeDetail() {
+        detailScrollsToCheck = false
         dismissSummary()
         if returnToInstalledPage() { return }
         detailItemID = nil
