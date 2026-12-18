@@ -9,7 +9,6 @@ struct SidebarRowData: Equatable {
     let symbol: String?
     let count: Int?
     /// Action needed with something waiting: an amber dot beside the number.
-    let cue: Bool
     let tooltip: String?
     let accessibilityLabel: String
 }
@@ -290,15 +289,13 @@ private func sidebarLabel(size: CGFloat, weight: NSFont.Weight = .regular) -> NS
     return label
 }
 
-/// A row: a 14 pt symbol in `accent`, the title at 13 pt, and at the end an optional 8 pt `cue` dot and a 12 pt
+/// A row: a 14 pt symbol in `accent`, the title at 13 pt, and at the end an 12 pt
 /// count in `textSecondary`, right aligned. Laid out by hand.
 final class SidebarRowCellView: NSTableCellView {
     private let icon = NSImageView()
     private let title = sidebarLabel(size: 13)
     private let count = sidebarLabel(size: 12)
-    private let dot = SidebarCueDot()
     private var hasCount = false
-    private var hasCue = false
 
     /// The source list insets its row cells by about 16 pt itself; headers and separators are not inset.
     static let leading: CGFloat = 4
@@ -315,8 +312,7 @@ final class SidebarRowCellView: NSTableCellView {
         count.setContentCompressionResistancePriority(.required, for: .horizontal)
         count.textColor = Theme.Tokens.textSecondary.nsColor
         count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        dot.isHidden = true
-        [icon, title, count, dot].forEach(addSubview)
+        [icon, title, count].forEach(addSubview)
         textField = title
     }
 
@@ -333,13 +329,11 @@ final class SidebarRowCellView: NSTableCellView {
         }
         icon.contentTintColor = isAdd ? Theme.Tokens.textTertiary.nsColor : Theme.Tokens.accent.nsColor
         hasCount = data.count != nil
-        hasCue = data.cue && hasCount
         count.stringValue = data.count.map(String.init) ?? ""
         count.isHidden = !hasCount
-        dot.isHidden = !hasCue
         toolTip = data.tooltip
         setAccessibilityElement(false)
-        [icon, title, count, dot].forEach { $0.setAccessibilityElement(false) }
+        [icon, title, count].forEach { $0.setAccessibilityElement(false) }
         needsLayout = true
     }
 
@@ -354,24 +348,10 @@ final class SidebarRowCellView: NSTableCellView {
             count.frame = NSRect(x: right - width, y: (h - size) / 2, width: width, height: size)
             right -= width
         }
-        if hasCue {
-            right -= 6
-            dot.frame = NSRect(x: right - 8, y: (h - 8) / 2, width: 8, height: 8)
-            right -= 8 + 6
-        } else if hasCount {
-            right -= 6
-        }
+        if hasCount { right -= 6 }
         let textHeight = title.intrinsicContentSize.height
         let x = Self.leading + Self.iconSize + 8
         title.frame = NSRect(x: x, y: (h - textHeight) / 2, width: max(0, right - x), height: textHeight)
-    }
-}
-
-/// The 8 pt amber dot: "waiting on you", never red.
-final class SidebarCueDot: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        Theme.Tokens.cue.nsColor.setFill()
-        NSBezierPath(ovalIn: bounds).fill()
     }
 }
 

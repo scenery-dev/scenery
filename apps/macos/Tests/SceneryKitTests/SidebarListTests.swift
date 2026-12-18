@@ -13,7 +13,7 @@ struct SidebarListTests {
         SidebarItems.items(teamsMode: false, marketplaceVisible: true,
                            repositories: []).map { item in
             SidebarRowData(item: item, title: SidebarItems.title(item), symbol: SidebarItems.symbol(item),
-                           count: nil, cue: false, tooltip: nil, accessibilityLabel: SidebarItems.title(item))
+                           count: nil, tooltip: nil, accessibilityLabel: SidebarItems.title(item))
         }
     }
 

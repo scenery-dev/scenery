@@ -43,6 +43,22 @@ struct ActionNeededBellTests {
         #expect(bell.rows.map(\.row) == [list[1], list[3], list[2], list[0]], "the page's rows, untouched")
     }
 
+    @Test func bellRowsAreThePagesFirstFiveInThePagesOrder() {
+        let names = ["pear", "Apple", "fig", "apple-2", "kiwi", "date", "plum", "Banana", "10-ten", "9-nine"]
+        let list = names.map { row($0) }
+        let page = ActionNeeded.pageOrder(list)
+        let bell = ActionNeededBell(list, teamsMode: true)
+        #expect(bell.rows.map(\.row) == Array(page.prefix(5)))
+        #expect(page.map(\.name) == ["9-nine", "10-ten", "Apple", "apple-2", "Banana", "date", "fig", "kiwi", "pear", "plum"])
+    }
+
+    @Test func buttonsThatOnlyOpenAPageWorkWhileBusy() {
+        let open: [ActionNeededButton] = [.details, .reviewFinding, .openInPortal]
+        let acts: [ActionNeededButton] = [.addToScenery, .chooseCopy, .compare]
+        #expect(open.allSatisfy { $0.worksWhileBusy })
+        #expect(acts.allSatisfy { !$0.worksWhileBusy })
+    }
+
     @Test func dotOnlyInFreeMode() {
         #expect(ActionNeededBell(rows(2), teamsMode: false).rows.allSatisfy { $0.showsDot })
         #expect(ActionNeededBell(rows(2), teamsMode: true).rows.allSatisfy { !$0.showsDot })

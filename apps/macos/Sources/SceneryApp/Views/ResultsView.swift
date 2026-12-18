@@ -255,7 +255,7 @@ struct ResultsView: View {
 
     private func actionNeededTablePage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
         let margin: CGFloat = 8
-        let rows = sorted(Self.actionNeededTableRows(live, teamsMode: model.isTeamsMode, busy: isBusy,
+        let rows = sorted(Self.actionNeededTableRows(ActionNeeded.pageOrder(live), teamsMode: model.isTeamsMode, busy: isBusy,
                                                      withMenu: Set(model.listedRowIDs)))
         let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return VStack(alignment: .leading, spacing: 0) {
@@ -329,7 +329,7 @@ struct ResultsView: View {
             // Opening a page runs nothing, so those buttons work while busy.
             let button = row.button.map { b in
                 RowButton(title: b.title, accessibilityLabel: Copy.format(.rowButtonNamed, b.title, row.name),
-                          action: menuAction(b), enabled: !busy || b == .details || b == .reviewFinding || b == .openInPortal)
+                          action: menuAction(b), enabled: !busy || b.worksWhileBusy)
             }
             return ToolTableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
                                 moreLabel: Copy.format(.moreActionsFor, row.name), button: button,

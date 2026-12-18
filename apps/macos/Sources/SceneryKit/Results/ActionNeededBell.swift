@@ -34,11 +34,7 @@ public struct ActionNeededBell: Equatable {
 
     public init(_ waiting: [ActionNeededRow], teamsMode: Bool) {
         let total = waiting.count
-        // The same order the Action needed page opens in: name, ascending; the presenter's order breaks ties.
-        let ordered = waiting.enumerated().sorted { a, b in
-            let order = a.element.name.localizedStandardCompare(b.element.name)
-            return order == .orderedSame ? a.offset < b.offset : order == .orderedAscending
-        }.map(\.element)
+        let ordered = ActionNeeded.pageOrder(waiting)
         badgeCount = total > 0 ? total : nil
         rows = ordered.prefix(Self.rowLimit).map { BellRow(id: $0.id, row: $0, showsDot: !teamsMode) }
         showAllTitle = total > Self.rowLimit ? Copy.format(.bellShowAll, total) : nil

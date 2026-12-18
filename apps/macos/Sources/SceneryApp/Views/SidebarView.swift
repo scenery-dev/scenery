@@ -21,7 +21,6 @@ struct SidebarView: View {
             if case .repository(let id) = item, id != title { label += ", " + id }
             return SidebarRowData(
                 item: item, title: title, symbol: SidebarItems.symbol(item), count: count,
-                cue: false,
                 tooltip: { if case .repository(let id) = item { return id } else { return nil } }(),
                 accessibilityLabel: label)
         }

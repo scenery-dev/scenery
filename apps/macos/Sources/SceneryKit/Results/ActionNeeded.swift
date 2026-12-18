@@ -15,6 +15,9 @@ public enum ActionNeededButton: Equatable {
     /// Teams mode: a hold with no fix on this Mac, and the tool has a page in the portal.
     case openInPortal
 
+    /// Whether the button still works while a command runs: opening a page runs nothing.
+    public var worksWhileBusy: Bool { self == .details || self == .reviewFinding || self == .openInPortal }
+
     public var title: String {
         switch self {
         case .details: return Copy.text(.details)
@@ -85,6 +88,16 @@ public enum ActionNeeded {
 
     /// Teams: what waits on the user is a tool whose Status is Held (any hold, or a sync the security check refused).
     /// A revoked, rejected, turned-off or syncing tool is in All tools with its word, not here.
+    /// The order the Action needed page lists its rows in when it opens (its default sort: name, ascending), and
+    /// so the order of the toolbar bell's popover. `rows` order breaks ties. The page's own column sort is applied on
+    /// top of this.
+    public static func pageOrder(_ rows: [ActionNeededRow]) -> [ActionNeededRow] {
+        rows.enumerated().sorted { a, b in
+            let order = a.element.name.localizedStandardCompare(b.element.name)
+            return order == .orderedSame ? a.offset < b.offset : order == .orderedAscending
+        }.map(\.element)
+    }
+
     private static func teamsRows(_ visible: Inventory, full: Inventory, actionsAllowed: Bool, market: [String: PluginMarketState],
                                   attention: [SyncAttentionItem]) -> [ActionNeededRow] {
         let held = Copy.text(.statusHeldWord)

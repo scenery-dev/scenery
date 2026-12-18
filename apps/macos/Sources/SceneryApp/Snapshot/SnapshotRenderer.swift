@@ -1187,16 +1187,16 @@ enum SnapshotRenderer {
         }
         return marketScenarios(c, root) + [
             Scenario(name: "sidebar-counts", fit: true) {
-                // One-, two- and three-digit counts, the cue dot and a long repository name: nothing clips.
-                let items: [(SidebarItem, Int?, Bool)] = [
-                    (.category(.all), 128, false), (.category(.skills), 100, false),
-                    (.category(.mcp), 7, false), (.category(.plugins), 0, false), (.separator, nil, false),
-                    (.category(.archive), nil, false), (.sectionHeader("Marketplace"), nil, false),
-                    (.repository(id: "scenery-fixtures/a-very-long-repository-name-here"), 1234, false), (.addRepository, nil, false),
+                // One-, two- and three-digit counts, a long repository name: nothing clips.
+                let items: [(SidebarItem, Int?)] = [
+                    (.category(.all), 128), (.category(.skills), 100),
+                    (.category(.mcp), 7), (.category(.plugins), 0), (.separator, nil),
+                    (.category(.archive), nil), (.sectionHeader("Marketplace"), nil),
+                    (.repository(id: "scenery-fixtures/a-very-long-repository-name-here"), 1234), (.addRepository, nil),
                 ]
-                let rows = items.map { item, count, cue in
+                let rows = items.map { item, count in
                     SidebarRowData(item: item, title: SidebarItems.title(item), symbol: SidebarItems.symbol(item),
-                                   count: count, cue: cue, tooltip: nil, accessibilityLabel: SidebarItems.title(item))
+                                   count: count, tooltip: nil, accessibilityLabel: SidebarItems.title(item))
                 }
                 return AnyView(SidebarList(rows: rows, selected: .category(.all), onSelect: { _ in }, menu: { _ in [] },
                                            opaque: true).frame(width: WindowShell.sidebarWidth, height: 420))

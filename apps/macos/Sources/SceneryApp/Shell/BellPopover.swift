@@ -84,12 +84,16 @@ private struct BellRowView: View {
                 Spacer(minLength: 8)
                 if let button = row.button { fixButton(button) }
             }
-            HStack(spacing: 6) {
-                if row.showsDot { StatusDot(tone: row.why.tone).accessibilityHidden(true) }
+            // At most two lines, then the tail is cut; the whole text is the tooltip. The button stays on the name line.
+            HStack(alignment: .top, spacing: 6) {
+                if row.showsDot { StatusDot(tone: row.why.tone).padding(.top, 4).accessibilityHidden(true) }
                 Text(row.why.word).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.tail)
+                    .lineLimit(2).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
             .padding(.leading, 24)
+            .help(row.why.word)
         }
         .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 8)
         .contentShape(Rectangle())
@@ -101,7 +105,7 @@ private struct BellRowView: View {
     /// Same words, ellipsis and leaves-the-app arrow as the page's button (`ActionNeededButton.title`), and it is
     /// disabled while a command runs unless it only opens a page (as the page's is).
     private func fixButton(_ button: ActionNeededButton) -> some View {
-        let enabled = !busy || button == .details || button == .reviewFinding || button == .openInPortal
+        let enabled = !busy || button.worksWhileBusy
         return Button { fix(row.row) } label: {
             HStack(spacing: 4) {
                 Text(button.title)
@@ -196,6 +200,7 @@ final class BellController: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private let hosting: NSHostingController<BellPopoverView>
     private weak var returnFocus: NSResponder?
+    private var restoresFocus = true
     private(set) lazy var item: NSToolbarItem = makeItem()
 
     init(model: AppModel) {
@@ -262,22 +267,32 @@ final class BellController: NSObject, NSPopoverDelegate {
 
     @objc func toggle() {
         if popover.isShown { close(); return }
-        guard container.window != nil || button.window != nil else { return }
         returnFocus = button.window?.firstResponder
         hosting.view.layoutSubtreeIfNeeded()
         popover.contentSize = NSSize(width: BellPopoverView.width, height: hosting.view.fittingSize.height)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: belowEdge())
     }
 
+    /// The edge of the button that faces down the screen. `NSRectEdge.minY` is the button's own lower edge only in
+    /// an unflipped view; a toolbar item's view can sit in a flipped one, where `.minY` is the top and the popover
+    /// opened above the bell, outside the window. The two edges are compared in window coordinates (unflipped).
+    private func belowEdge() -> NSRectEdge {
+        let low = button.convert(NSPoint(x: 0, y: button.bounds.minY), to: nil).y
+        let high = button.convert(NSPoint(x: 0, y: button.bounds.maxY), to: nil).y
+        return low <= high ? .minY : .maxY
+    }
+
+    /// Closes for a press inside the popover (a fix button, a row, Show all): a sheet or page takes the keyboard.
     func close() {
         guard popover.isShown else { return }
+        restoresFocus = false
         popover.performClose(nil)
     }
 
     func popoverDidClose(_ notification: Notification) {
+        defer { restoresFocus = true; returnFocus = nil }
         // Esc or a click outside: the keyboard goes back to where it was (the button when nothing held it).
-        guard let window = button.window else { return }
+        guard restoresFocus, let window = button.window else { return }
         window.makeFirstResponder(returnFocus ?? button)
-        returnFocus = nil
     }
 }
