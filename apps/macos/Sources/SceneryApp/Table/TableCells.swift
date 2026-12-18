@@ -141,7 +141,7 @@ final class StatusCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ status: StatusWord, dimmed: Bool) {
+    func configure(_ status: StatusWord, dimmed: Bool, help: String? = nil) {
         label.stringValue = status.word
         let plain = status.tone == .none
         label.textColor = dimmed ? TableTone.tertiary : (plain ? TableTone.secondary : TableTone.text)
@@ -150,8 +150,9 @@ final class StatusCellView: NSTableCellView {
         dot.isHidden = plain
         leading.constant = plain ? 8 : 20
         setAccessibilityLabel(status.word)
-        // A long word (a Why with its finding) truncates in the cell; the whole of it is the tooltip.
-        toolTip = status.word
+        // A long word (a Why with its finding) truncates in the cell; the whole of it is the tooltip, or the
+        // row's own help (why a catalog item cannot be installed).
+        toolTip = help ?? status.word
     }
 }
 

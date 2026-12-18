@@ -1,146 +1,131 @@
+import AppKit
 import SceneryKit
 import SwiftUI
 
-/// A linked repository's catalog in place of the installed table: the repository line with Refresh and a
-/// "..." menu, the bulk bar for ticked rows, and the table.
+/// A linked repository's catalog: the notices, then the native table (name, kind, description, check, status,
+/// one small button and "..."). Selecting several rows and Tool > Install installs them together. The repository,
+/// its commit and the download time are in the window's title bar; Refresh repository and the "..." menu (View on
+/// GitHub, Remove repository…) are in the toolbar.
 struct CatalogView: View {
     @ObservedObject var model: AppModel
     let source: MarketSource
     let width: CGFloat
-    @Environment(\.colorSchemeContrast) private var contrast
+    /// Name, ascending, until a header is clicked.
+    @State private var sort: TableSort = (column: "name", ascending: true)
 
     var body: some View {
         let rows = model.catalogRows
-        VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            header
-            PageBanners(model: model)
-            if model.lastSummary != nil || model.actionMessage != nil {
-                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-            }
-            if source.truncated {
-                Text(Copy.format(.catalogTruncated, source.skillsFound))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .warning)
-            }
-            bulkBar
+        VStack(alignment: .leading, spacing: rows.isEmpty ? Theme.Metric.gapLarge : 0) {
             if rows.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "shippingbox")
-                        .font(.system(size: 30))
-                        .foregroundColor(Theme.textMuted)
-                        .accessibilityHidden(true)
-                    Text(Copy.text(.catalogEmpty))
-                        .font(Theme.Font.body)
-                        .foregroundColor(Theme.text)
-                        .multilineTextAlignment(.center)
-                    Text(Copy.text(.catalogEmptyHint))
-                        .font(Theme.Font.meta)
-                        .foregroundColor(Theme.textMuted)
-                }
-                .padding(.vertical, 40)
-                .frame(maxWidth: .infinity)
-                .scnCard()
-                .accessibilityElement(children: .combine)
+                VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { notices }
+                    .padding(.horizontal, Theme.Metric.pagePadding)
+                    .padding(.top, Theme.Metric.pagePadding)
+                Spacer(minLength: 0)
+                empty
+                Spacer(minLength: 0)
             } else {
+                NoticeBlock { notices }
                 table(rows)
             }
         }
         .frame(width: width, alignment: .leading)
+        .frame(maxHeight: rows.isEmpty ? .infinity : nil)
     }
 
-    /// The repository's name, its commit and download date. Refresh, View on GitHub and Remove Repository… are
-    /// in the toolbar (and the View menu, and the sidebar row's context menu).
-    private var header: some View {
-        PageHeader(title: source.id, subtitle: sourceLine, subtitleHelp: source.url, width: width,
-                   busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil)
-    }
-
-    private var sourceLine: String {
-        let repo = Copy.format(.catalogCommitLine, String(source.commit.prefix(7)))
-        guard let date = source.fetchedDate else { return repo }
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return repo + "  ·  " + Copy.format(.catalogFetchedAt, f.string(from: date))
-    }
-
-    @ViewBuilder private var bulkBar: some View {
-        let count = model.marketSelection.count
-        if count > 0 {
-            let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
-            HStack(spacing: 12) {
-                Text(Copy.format(.selectionCount, count))
-                    .font(Theme.Font.buttonMd)
-                    .foregroundColor(Theme.text)
-                Button(model.marketBulkTitle) { Task { await model.installSelection() } }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                    .disabled(model.isBusy)
-                Spacer(minLength: 8)
-                Button(Copy.text(.selectNone)) { model.clearMarketSelection() }
-                    .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
-            }
-            .padding(.vertical, 10)
-            .padding(.horizontal, Theme.Metric.cardHorizontal)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(Theme.card))
-            .overlay(shape.stroke(Theme.accent, lineWidth: Theme.Metric.borderWidth))
+    @ViewBuilder private var notices: some View {
+        BusyLine(text: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil)
+        PageBanners(model: model)
+        if model.lastSummary != nil || model.actionMessage != nil {
+            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
+        }
+        if source.truncated {
+            Text(Copy.format(.catalogTruncated, source.skillsFound))
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .warning)
         }
     }
 
-    private func table(_ rows: [CatalogRow]) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Metric.card)
-        return VStack(spacing: 0) {
-            tableHeader
-            ScnRowDivider()
-            LazyVStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 { ScnRowDivider() }
-                    CatalogRowView(
-                        row: row, selected: model.marketSelection.contains(row.id), isBusy: model.isBusy,
-                        onToggle: { model.toggleMarketSelection(row.id) },
-                        onOpen: { model.showCatalogDetail(row.id) },
-                        onInstall: { Task { await model.install([row.id]) } },
-                        onUpdate: { Task { await model.update([row.id]) } },
-                        onUndo: model.installUndo[row.id] == nil ? nil : { Task { await model.undoInstall(row.id) } })
-                }
-            }
+    /// Nothing Scenery can list: one quiet centred line, like the Archive's.
+    private var empty: some View {
+        VStack(spacing: 4) {
+            Text(Copy.text(.catalogEmpty)).font(.system(size: 13)).foregroundColor(Theme.textSecondary)
+            Text(Copy.text(.catalogEmptyHint)).font(.system(size: 11)).foregroundColor(Theme.textMuted)
         }
-        .frame(width: width)
-        .background(Theme.card)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(contrast == .increased ? Theme.textMuted : Theme.border, lineWidth: Theme.Metric.borderWidth))
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 
-    private var tableHeader: some View {
-        let state = model.marketSelectionState
-        let anySelectable = model.catalogRows.contains(where: \.selectable)
-        return HStack(spacing: TableColumns.gap) {
-            ZStack {
-                if anySelectable {
-                    TriStateCheckbox(state: state, label: Copy.text(state == .all ? .selectNone : .selectAll)) {
-                        if state == .all { model.clearMarketSelection() } else { model.selectAllMarketRows() }
-                    }
-                }
-            }
-            .frame(width: TableColumns.checkbox)
-            .offset(x: 2)
-            Color.clear.frame(width: TableColumns.mark, height: 1)
-            label(.columnName).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            label(.columnState).frame(width: TableColumns.state, alignment: .leading)
-        }
-        .padding(.vertical, Theme.Metric.cellVertical)
-        .padding(.horizontal, TableColumns.inset)
-        .background(Theme.theadBackground)
+    private func table(_ list: [CatalogRow]) -> some View {
+        let margin: CGFloat = 8
+        let tableWidth = width - 2 * margin
+        let wideFixed = ToolColumns.catalog(minimum: false).compactMap(\.width).reduce(0, +)
+        let columns = ToolColumns.catalog(minimum: tableWidth - wideFixed < 200)
+        let rows = Self.sorted(Self.tableRows(list, busy: model.isBusy), sort: sort)
+        return ToolTable(
+            columns: columns, rows: rows, selection: $model.marketSelection, sort: $sort,
+            onOpen: { ids in if let id = ids.first { model.showCatalogDetail(id) } },
+            onDelete: { NSSound.beep() },
+            menu: { ids in model.catalogMenuEntries(for: ids) },
+            onPerform: { action, ids in Task { await model.performCatalogAction(action, ids: ids) } },
+            headerHelp: ["check": Copy.text(.basicCheckScope)],
+            accessibilityTitle: model.windowTitle)
+            .padding(.horizontal, margin)
     }
 
-    private func label(_ key: CopyKey) -> some View {
-        // Sentence case, in the detail page's heading style: the catalog has two columns of data.
-        Text(Copy.text(key))
-            .font(Theme.Font.meta.weight(.semibold))
-            .foregroundColor(Theme.textMuted)
-            .lineLimit(1)
+    /// The rows: name with its kind's symbol, kind, description (cut at the end, all of it on hover), the typed
+    /// check and status, and the one button (Install, Install…, Update… or Undo).
+    static func tableRows(_ list: [CatalogRow], busy: Bool) -> [ToolTableRow] {
+        list.map { row in
+            var cells: [String: TableCellValue] = [
+                "name": .name(row.name, symbol: row.isPlugin ? ItemKind.plugin.symbolName : ItemKind.skill.symbolName),
+                "kind": .text(row.kindText, secondary: true, truncation: .byTruncatingTail),
+                "description": .text(row.description, secondary: true, truncation: .byTruncatingTail),
+                "check": .status(row.check),
+            ]
+            cells["status"] = row.status.map(TableCellValue.status) ?? .empty
+            var help: [String: String] = [:]
+            if !row.description.isEmpty { help["description"] = row.description }
+            if let reason = row.reason { help["status"] = reason }
+            return ToolTableRow(
+                id: row.id, cells: cells, accessibilityLabel: row.announcement,
+                moreLabel: Copy.format(.moreActionsFor, row.name),
+                button: row.button.map { button in
+                    RowButton(title: button.title, accessibilityLabel: label(button, row.name),
+                              action: action(button), enabled: !busy)
+                },
+                cellHelp: help, name: row.name)
+        }
+    }
+
+    private static func action(_ button: CatalogButton) -> RowMenuAction {
+        switch button {
+        case .install, .installAsk: return .install
+        case .update: return .row(.update)
+        case .undo: return .undo
+        }
+    }
+
+    private static func label(_ button: CatalogButton, _ name: String) -> String {
+        switch button {
+        case .install, .installAsk: return Copy.format(.catalogInstallNamed, name)
+        case .update: return Copy.format(.catalogUpdateNamed, name)
+        case .undo: return Copy.format(.undoInstallNamed, name)
+        }
+    }
+
+    /// By the clicked column's text, then by name.
+    static func sorted(_ rows: [ToolTableRow], sort: TableSort) -> [ToolTableRow] {
+        rows.enumerated().sorted { a, b in
+            let order = a.element.sortText(sort.column).localizedStandardCompare(b.element.sortText(sort.column))
+            if order == .orderedSame {
+                let byName = a.element.name.localizedStandardCompare(b.element.name)
+                return byName == .orderedSame ? a.offset < b.offset : byName == .orderedAscending
+            }
+            return sort.ascending ? order == .orderedAscending : order == .orderedDescending
+        }.map(\.element)
     }
 }

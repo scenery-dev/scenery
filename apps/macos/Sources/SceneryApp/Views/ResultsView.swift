@@ -20,6 +20,8 @@ struct ResultsView: View {
                 actionNeededEmptyPage(width: geo.size.width)
             } else if showsArchive {
                 ArchiveView(model: model, width: geo.size.width)
+            } else if let source = model.currentSource, showsCatalogTable {
+                CatalogView(model: model, source: source, width: geo.size.width)
             } else {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             // Lists read in a capped column, leading-aligned like the detail page.
@@ -27,9 +29,7 @@ struct ResultsView: View {
             ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                    if model.marketplacePageShowing {
-                        MarketplaceView(model: model, width: listWidth)
-                    } else if let catalogDetail = model.catalogDetail, model.catalogShowing {
+                    if let catalogDetail = model.catalogDetail, model.catalogShowing {
                         CatalogDetailView(
                             detail: catalogDetail, isBusy: isBusy, onBack: model.closeDetail,
                             onOpen: { model.showCatalogDetail($0) },
@@ -42,15 +42,13 @@ struct ResultsView: View {
                             resultsAfterUpdate: model.pluginResultsAfterUpdate[catalogDetail.item.id] ?? false,
                             cardAction: model.pluginCardAction,
                             onRunPluginAction: { action in Task { await model.runPluginCardAction(action) } },
-                            width: contentWidth) {
+                            width: max(0, geo.size.width - 2 * Self.detailSide)) {
                             PageBanners(model: model)
                             if model.lastSummary != nil || model.actionMessage != nil {
                                 ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
                                                  onDismiss: model.dismissSummary)
                             }
                         }
-                    } else if model.catalogShowing, let source = model.currentSource {
-                        CatalogView(model: model, source: source, width: listWidth)
                     } else if let detail = model.detail {
                         ItemDetailView(detail: detail, isBusy: isBusy, width: max(0, geo.size.width - 2 * Self.detailSide),
                                        removeTitle: model.removeTitle(detail.ids), onBack: model.closeDetail,
@@ -96,14 +94,16 @@ struct ResultsView: View {
     static let detailSide: CGFloat = 28
 
     private var showsItemDetail: Bool {
-        guard model.detail != nil else { return false }
-        return !(model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
-            || (model.catalogShowing && model.currentSource != nil))
+        if model.catalogDetail != nil && model.catalogShowing { return true }
+        return model.detail != nil && !(model.catalogShowing && model.currentSource != nil)
     }
+
+    /// A repository's catalog table (no item page open over it).
+    private var showsCatalogTable: Bool { model.catalogShowing && model.currentSource != nil && model.catalogDetail == nil }
 
     /// Any page that takes the place of the sidebar's list.
     private var otherPageShowing: Bool {
-        model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
+        (model.catalogDetail != nil && model.catalogShowing)
             || (model.catalogShowing && model.currentSource != nil) || model.detail != nil
     }
 

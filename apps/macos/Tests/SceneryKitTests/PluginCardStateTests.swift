@@ -5,20 +5,6 @@ import Testing
 struct PluginCardStateTests {
     private let writing = "market:scenery-fixtures/market-demo:plugin:writing"
 
-    // I1: findings are always visible; the page's own card yields only when the install card shows them.
-    @Test func findings_show_on_the_card_only_when_the_card_renders_them() {
-        // plan loaded
-        #expect(PluginCardPresenter.showsFindings(planLoaded: true, resultsShowing: false, findings: 2))
-        // plan loading or failed: no plan, so the page keeps its own findings card
-        #expect(!PluginCardPresenter.showsFindings(planLoaded: false, resultsShowing: false, findings: 2))
-        // results showing instead of the plan lines
-        #expect(!PluginCardPresenter.showsFindings(planLoaded: true, resultsShowing: true, findings: 2))
-        // installed (plan loaded, nothing to do): the card still lists them
-        #expect(PluginCardPresenter.showsFindings(planLoaded: true, resultsShowing: false, findings: 1))
-        // nothing to show
-        #expect(!PluginCardPresenter.showsFindings(planLoaded: true, resultsShowing: false, findings: 0))
-    }
-
     // I3: one button.
     @Test func one_primary_action_by_state_and_intent() {
         typealias P = PluginCardPresenter
@@ -72,26 +58,25 @@ struct PluginCardStateTests {
         #expect(kept.status == "Said so.")
     }
 
-    // M3 / C5: a member skill that was installed with the plugin (`installed.part_of`) is a plain line, not a
-    // button; one installed alone keeps its own state and buttons.
+    // M3 / C5: a member skill that was installed with the plugin (`installed.part_of`) is a plain line with the
+    // status Installed, not a button; one installed alone keeps its own state and buttons.
     @Test func member_skills_of_an_installed_plugin_have_no_button() throws {
         let update = try #require(try Fixtures.market("market-list-plugin-update.json").report.sources.first)
         let with = try #require(CatalogPresenter.detail(writing, in: update))
-        #expect(with.memberSkills.map(\.button) == [.withPlugin])
+        #expect(with.memberSkills.map { $0.status?.word } == ["Installed"] && with.memberSkills.allSatisfy { $0.button == nil })
         #expect(with.partOf == nil)
         // The skill's own page and its table row say so too, and offer nothing of their own.
         let proofread = "market:scenery-fixtures/market-demo:skill:plugins/writing/skills/proofread"
         let own = try #require(CatalogPresenter.detail(proofread, in: update))
         #expect(own.partOf == PartOfPlugin(id: writing, name: "writing"))
-        #expect(CatalogPresenter.rows(update).first { $0.id == proofread }?.button == .withPlugin)
-        #expect(CatalogPresenter.rows(update).first { $0.id == proofread }?.selectable == false)
+        let ownRow = try #require(CatalogPresenter.rows(update).first { $0.id == proofread })
+        #expect(ownRow.status?.word == "Installed" && ownRow.button == nil)
         // A skill installed alone (no `part_of`): its normal state, even inside an installed plugin.
         let plan = try #require(try Fixtures.market("market-plan.json").report.sources.first)
         let alone = try #require(CatalogPresenter.detail(writing, in: plan))
-        #expect(alone.memberSkills.map(\.button) == [.installed])
+        #expect(alone.memberSkills.map { $0.status?.word } == ["Installed"] && alone.memberSkills.allSatisfy { $0.button == nil })
         let aloneOwn = try #require(CatalogPresenter.detail(proofread, in: plan))
         #expect(aloneOwn.partOf == nil)
-        #expect(Copy.text(.catalogWithPlugin) == "Installed with the plugin")
     }
 
     // I2: the installed page lists the MCP servers by name.

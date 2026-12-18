@@ -1,7 +1,5 @@
 import Foundation
 
-public enum SelectionState: Equatable { case none, some, all }
-
 public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
 
 public struct LeadFlow: Equatable {
@@ -65,7 +63,6 @@ public final class AppModel: ObservableObject {
             detailItemID = nil
             // ... and leaves the Marketplace.
             marketSourceID = nil
-            marketplaceSelected = false
             catalogDetailItemID = nil
             cardCameFromDetailID = nil
             marketSelection = []
@@ -190,14 +187,12 @@ public final class AppModel: ObservableObject {
 
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
     @Published public internal(set) var marketReport: MarketReport?
-    /// The Marketplace page (the sidebar's Marketplace row) was picked. Read through `marketplacePageShowing`.
-    @Published public internal(set) var marketplaceSelected = false
     /// Non-nil: the catalog of that repository is the screen.
     @Published public internal(set) var marketSourceID: String?
     /// The catalog item whose detail page is open (a page, not a sheet).
     @Published public internal(set) var catalogDetailItemID: String?
-    /// The ticked catalog rows (item ids).
-    @Published public internal(set) var marketSelection: Set<String> = []
+    /// The selected catalog rows (item ids): the catalog table's selection, which Tool > Install works on.
+    @Published public var marketSelection: Set<String> = []
     /// Non-nil while Add repository downloads ("Downloading owner/repo…").
     @Published public internal(set) var addRepositoryProgress: String?
     /// Why the last add failed, shown inside the Add sheet.
@@ -689,10 +684,13 @@ public final class AppModel: ObservableObject {
 
     /// The Tool menu works on the selection of the table that is on screen.
     public var toolTableShowing: Bool {
-        resultsShowing && detail == nil && !marketplacePageShowing && !catalogShowing && !listedRows.isEmpty
+        resultsShowing && detail == nil && !catalogShowing && !listedRows.isEmpty
     }
 
-    public var toolMenuEnabled: Bool { toolTableShowing && !selectedRows.isEmpty }
+    public var toolMenuEnabled: Bool { (toolTableShowing && !selectedRows.isEmpty) || catalogToolMenuEnabled }
+
+    /// Show in Finder and the selection's own fixes: a tool list with rows selected (not the catalog).
+    public var toolRowsMenuEnabled: Bool { toolTableShowing && !selectedRows.isEmpty }
 
     /// Tool > Remove: the row menu's Remove for the selection is there and enabled.
     public var toolRemoveEnabled: Bool {
@@ -700,7 +698,9 @@ public final class AppModel: ObservableObject {
     }
 
     /// Selects every listed row (Edit > Select All).
-    public func selectAllRows() { selection = Set(listedRowIDs) }
+    public func selectAllRows() {
+        if catalogTableShowing { selectAllCatalogRows() } else { selection = Set(listedRowIDs) }
+    }
 
     /// The menu for these table rows (one row, or the selection): a removed row offers Undo.
     public func menuEntries(for rowIDs: [String]) -> [RowMenuEntry] {
@@ -836,11 +836,6 @@ public final class AppModel: ObservableObject {
             clearPluginPlan()
             // The Archive is read when its page is opened, never on a timer or at launch.
             if category == .archive { archiveTask = Task { await loadArchive() } }
-        case .marketplace:
-            guard marketplaceVisible else { return }
-            sidebarSelection = sidebarSelection
-            clearPluginPlan()
-            marketplaceSelected = true
         case .repository(let id):
             showRepository(id)
         }
@@ -880,7 +875,6 @@ public final class AppModel: ObservableObject {
 
     /// The row the sidebar highlights.
     public var sidebarTarget: SidebarTarget {
-        if marketplacePageShowing { return .marketplace }
         if marketplaceVisible, let id = marketSourceID { return .repository(id) }
         return .category(sidebarSelection)
     }

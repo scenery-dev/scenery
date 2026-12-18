@@ -169,56 +169,6 @@ struct DetailFieldRow<Content: View>: View {
     }
 }
 
-/// Where one copy lives: the client, its path on one line in the monospaced face (cut in the middle, the whole
-/// path on hover and selectable), a note when Scenery does not manage that folder, and Show in Finder.
-struct DetailPathRow: View {
-    let label: String
-    let path: String
-    var note: String? = nil
-    var onReveal: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(label)
-                        .font(Theme.Font.small)
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                        .frame(width: DetailMetric.labelWidth, alignment: .leading)
-                    Text(path)
-                        .font(Theme.Font.mono)
-                        .foregroundColor(Theme.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(path)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let note {
-                    Text(note)
-                        .font(Theme.Font.meta)
-                        .foregroundColor(Theme.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, DetailMetric.labelWidth + 12)
-                }
-            }
-            .padding(.top, 6)
-            .accessibilityElement(children: .combine)
-            if let onReveal {
-                Button(action: onReveal) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 14, height: 14)
-                }
-                .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
-                .help(Copy.text(.showInFinder))
-                .accessibilityLabel(Copy.format(.detailShowInFinderFor, label))
-            }
-        }
-    }
-}
-
 /// One finding of the basic check: its severity mark, what failed, the severity in words with `file:line` and
 /// the rule, then how to fix it.
 struct FindingRow: View {
@@ -256,39 +206,6 @@ struct FindingRow: View {
         .accessibilityLabel([finding.severityTitle, finding.what, finding.whereLine,
                              Copy.text(.detailHowToFix), finding.remediation]
             .filter { !$0.isEmpty }.joined(separator: ". "))
-    }
-}
-
-/// A list of findings in one card, each its own item between dividers, with an optional closing line.
-struct FindingsCard: View {
-    let groups: [(label: String?, findings: [DetailFinding])]
-    var closing: String = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(groups.enumerated()), id: \.offset) { groupIndex, group in
-                if groupIndex > 0 { ScnRowDivider() }
-                if let label = group.label {
-                    Text(label)
-                        .font(Theme.Font.meta.weight(.semibold))
-                        .foregroundColor(Theme.textMuted)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                ForEach(Array(group.findings.enumerated()), id: \.offset) { index, finding in
-                    if index > 0 { ScnRowDivider() }
-                    FindingRow(finding: finding)
-                }
-            }
-            if !closing.isEmpty {
-                ScnRowDivider()
-                Text(closing)
-                    .font(Theme.Font.meta)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnCard()
     }
 }
 
@@ -542,5 +459,14 @@ struct DetailCopiesTable: View {
                 .accessibilityElement(children: .contain)
             }
         }
+    }
+}
+
+/// The 1pt line between rows.
+struct ScnRowDivider: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    var body: some View {
+        Rectangle().fill(contrast.scnBorder).frame(height: Theme.Metric.hairline)
+            .accessibilityHidden(true)
     }
 }

@@ -6,12 +6,15 @@ public struct ColumnSpec: Equatable {
     public let title: String
     public let width: CGFloat?
     public let sortable: Bool
+    /// The least a flexible column keeps (the table scrolls sideways before it gets narrower).
+    public let minWidth: CGFloat
 
-    public init(id: String, title: String, width: CGFloat?, sortable: Bool = true) {
+    public init(id: String, title: String, width: CGFloat?, sortable: Bool = true, minWidth: CGFloat = 120) {
         self.id = id
         self.title = title
         self.width = width
         self.sortable = sortable
+        self.minWidth = minWidth
     }
 }
 
@@ -50,8 +53,15 @@ public enum ToolColumns {
         [col("name", .columnName, nil), col("kind", .columnKind, 130), col("removed", .columnRemoved, 160), actions(112)]
     }
 
-    public static func catalog() -> [ColumnSpec] {
-        [col("name", .columnName, 150), col("kind", .columnKind, 128), col("description", .columnDescription, nil),
-         col("check", .columnCheck, 108), col("status", .columnStatus, 116), actions(104)]
+    /// A repository's catalog. Description is the flexible column and gives way first: `minimum` (the 900 pt
+    /// window) narrows the others so it keeps 80 pt.
+    public static func catalog(minimum: Bool) -> [ColumnSpec] {
+        let description = ColumnSpec(id: "description", title: Copy.text(.columnDescription), width: nil, minWidth: 80)
+        if minimum {
+            return [col("name", .columnName, 150), col("kind", .columnKind, 104), description,
+                    col("check", .columnCheck, 108), col("status", .columnStatus, 120), actions(104)]
+        }
+        return [col("name", .columnName, 170), col("kind", .columnKind, 130), description,
+                col("check", .columnCheck, 120), col("status", .columnStatus, 130), actions(104)]
     }
 }

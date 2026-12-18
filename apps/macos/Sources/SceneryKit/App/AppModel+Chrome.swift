@@ -6,10 +6,9 @@ public enum ToolbarAction: Equatable, CaseIterable {
     case refresh
     /// Teams mode, the tools list: the portal's share and request pages.
     case shareWithTeam, requestMcp
-    /// A repository's catalog: Refresh Repository (Shift-Cmd-R) and the menu with Remove Repository….
+    /// A repository's catalog: Refresh Repository (Shift-Cmd-R) and the "..." menu (View on GitHub, Remove
+    /// Repository…). Add Repository… is the sidebar's row and the View menu (Shift-Cmd-N).
     case refreshRepository, repositoryMenu
-    /// The Marketplace page: Add Repository… (Shift-Cmd-N).
-    case addRepository
     /// Status, when management is off (a full runner). Enable sync with Scenery stays in Settings and the View
     /// menu, as before.
     case status
@@ -29,7 +28,6 @@ extension AppModel {
             guard saved != nil else { return Copy.text(.windowTitleWelcome) }
             if let detail { return detail.name }
             if let catalogDetail, catalogShowing { return catalogDetail.item.name }
-            if marketplacePageShowing { return Copy.text(.sidebarMarketplace) }
             if catalogShowing, let source = currentSource { return source.id }
             return sidebarSelection.title
         }
@@ -47,7 +45,6 @@ extension AppModel {
             let downloaded = source.fetchedDate.map(f.string(from:)) ?? source.fetchedAt
             return Copy.format(.subtitleCatalog, count(source.items.count), String(source.commit.prefix(7)), downloaded)
         }
-        if marketplacePageShowing { return "" }
         switch sidebarSelection {
         case .needsYou:
             let n = needsYouCount
@@ -83,8 +80,6 @@ extension AppModel {
         var out: [ToolbarAction] = []
         if catalogShowing {
             if catalogDetail == nil { out += [.refreshRepository, .repositoryMenu] }
-        } else if marketplacePageShowing {
-            out.append(.addRepository)
         } else {
             let list = detail == nil && sidebarSelection != .needsYou && sidebarSelection != .archive
             if list && isTeamsMode { out += [.shareWithTeam, .requestMcp] }
@@ -100,7 +95,6 @@ extension AppModel {
         case .refresh: return canScanAgain
         case .shareWithTeam, .requestMcp: return true
         case .refreshRepository, .repositoryMenu: return canRefreshRepository
-        case .addRepository: return canAddRepository
         case .status: return canUse(.status)
         }
     }

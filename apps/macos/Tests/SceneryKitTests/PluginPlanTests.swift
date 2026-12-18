@@ -143,7 +143,9 @@ struct PluginPlanTests {
     }
 
     @Test func new_copy_keys_have_the_brief_text() {
-        #expect(Copy.text(.pluginCardTitle) == "Install for every client")
+        // The plugin page's section (Task 9): the title is the portal's, its meta says where it installs.
+        #expect(Copy.text(.pluginCardTitle) == "What each client gets")
+        #expect(Copy.text(.pluginCardIntro) == "Installs to every AI client on this Mac")
         #expect(Copy.text(.partNotYet) == "%@: not yet in this client")
         #expect(Copy.text(.planRunsHooks) == "Runs hooks on %d events")
         #expect(Copy.text(.planRunsOneHook) == "Runs hooks on 1 event")

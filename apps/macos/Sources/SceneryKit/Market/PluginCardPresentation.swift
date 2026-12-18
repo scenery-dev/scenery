@@ -18,9 +18,11 @@ public struct ClientLine: Equatable, Identifiable {
     public let disclosures: [Disclosure]
     /// A quiet line: nothing to install yet, not on this Mac. Never an error.
     public let muted: Bool
+    /// The client is not on this Mac: the page folds all of these into one closing line.
+    public let absent: Bool
 
     public init(id: ClientID, key: String, title: String, status: String, detail: [String], delivered: [DeliveredPart] = [],
-                disclosures: [Disclosure], muted: Bool) {
+                disclosures: [Disclosure], muted: Bool, absent: Bool = false) {
         self.id = id
         self.key = key
         self.title = title
@@ -29,6 +31,7 @@ public struct ClientLine: Equatable, Identifiable {
         self.delivered = delivered
         self.disclosures = disclosures
         self.muted = muted
+        self.absent = absent
     }
 }
 
@@ -85,6 +88,46 @@ extension ClientLine {
     public var discloses: [String] { disclosures.flatMap { [$0.headline] + $0.lines } }
 }
 
+/// One bulleted line of a client's "What changes" cell: plain words, then (when there is one) a command or a
+/// path in monospace after them.
+public struct ChangeLine: Equatable {
+    public let text: String
+    public let mono: String?
+
+    public init(_ text: String, mono: String? = nil) {
+        self.text = text
+        self.mono = mono
+    }
+}
+
+extension ClientLine {
+    /// The "What changes" cell, in reading order: what it would run (hooks, servers), what is written and where,
+    /// what each translation loses, then what was left out and why.
+    public var changes: [ChangeLine] {
+        var out: [ChangeLine] = []
+        for d in disclosures {
+            if d.lines.isEmpty {
+                out.append(ChangeLine(d.headline))
+            } else if d.lines.count == 1 {
+                out.append(ChangeLine(d.headline + ":", mono: d.lines[0]))
+            } else {
+                out.append(ChangeLine(d.headline + ":"))
+                out.append(contentsOf: d.lines.map { ChangeLine("", mono: $0) })
+            }
+        }
+        for part in delivered {
+            if let path = part.path {
+                out.append(ChangeLine(part.headline + ":", mono: path))
+            } else {
+                out.append(ChangeLine(part.headline))
+            }
+            out.append(contentsOf: part.losses.map { ChangeLine($0) })
+        }
+        out.append(contentsOf: detail.map { ChangeLine($0) })
+        return out
+    }
+}
+
 /// The card's title and the one line under it. No intro once the plugin is installed or after a result.
 public struct CardHeading: Equatable {
     public let title: String
@@ -99,12 +142,6 @@ public enum PluginCardPresenter {
         if actions.contains(.update) { return .update }
         if let intent, actions.contains(intent) { return intent }
         return actions.first
-    }
-
-    /// The card lists the basic check's findings itself only while the plan lines are showing. In any
-    /// other state (loading, failed, a result) the page's own findings card keeps them visible.
-    public static func showsFindings(planLoaded: Bool, resultsShowing: Bool, findings: Int) -> Bool {
-        planLoaded && !resultsShowing && findings > 0
     }
 
     public static func heading(action: PluginCardAction?, resultsShowing: Bool) -> CardHeading {
@@ -152,7 +189,8 @@ public enum PluginCardPresenter {
             let quiet = c.summary == .notOnThisMac || c.summary == .nothingYet
             return ClientLine(id: c.client, key: key, title: c.client.title, status: status,
                               detail: quiet ? [] : skipLines(c.parts),
-                              delivered: quiet ? [] : deliveredLines(c.parts), disclosures: discloses, muted: muted)
+                              delivered: quiet ? [] : deliveredLines(c.parts), disclosures: discloses, muted: muted,
+                              absent: c.summary == .notOnThisMac)
         }
     }
 
@@ -163,6 +201,14 @@ public enum PluginCardPresenter {
             out.append(Disclosure(headline: Copy.text(.planCodexHookReview), lines: []))
         }
         return out
+    }
+
+    /// The page's table: the clients on this Mac, and one closing line for all those that are not
+    /// ("Not on this Mac: Cursor, Gemini CLI"), in the runner's order. Nil when every client is here.
+    public static func foldAbsent(_ lines: [ClientLine]) -> (present: [ClientLine], absentLine: String?) {
+        let absent = lines.filter(\.absent)
+        return (lines.filter { !$0.absent },
+                absent.isEmpty ? nil : Copy.format(.planAbsentLine, absent.map(\.title).joined(separator: ", ")))
     }
 
     /// Right after an install or update: one line per client.
@@ -199,7 +245,8 @@ public enum PluginCardPresenter {
             let quiet = r.reason == "client_absent" || r.reason == "nothing_yet"
             return ClientLine(id: r.client, key: "\(index):\(r.client.rawValue)", title: r.client.title, status: status,
                               detail: (quiet ? [] : skipLines(r.skipped)),
-                              delivered: quiet ? [] : deliveredLines(r.delivered), disclosures: [], muted: muted)
+                              delivered: quiet ? [] : deliveredLines(r.delivered), disclosures: [], muted: muted,
+                              absent: r.reason == "client_absent")
         }
     }
 

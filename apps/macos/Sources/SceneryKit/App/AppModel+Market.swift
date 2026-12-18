@@ -8,9 +8,6 @@ extension AppModel {
     /// The Marketplace sidebar group and every market action: on the results screen, free mode only.
     public var marketplaceVisible: Bool { market != nil && managementAllowed && resultsShowing }
 
-    /// The Marketplace page is the screen: picked, and the Marketplace is still there (free mode).
-    public var marketplacePageShowing: Bool { marketplaceVisible && marketplaceSelected }
-
     /// The linked repository whose catalog is the screen.
     public var currentSource: MarketSource? {
         guard let id = marketSourceID else { return nil }
@@ -20,12 +17,15 @@ extension AppModel {
     /// A repository's catalog replaces the results table.
     public var catalogShowing: Bool { marketplaceVisible && currentSource != nil }
 
-    public var catalogRows: [CatalogRow] { currentSource.map(CatalogPresenter.rows) ?? [] }
+    /// The open catalog's rows, by name. An item installed on this page shows Undo in place of Install.
+    public var catalogRows: [CatalogRow] {
+        currentSource.map { CatalogPresenter.rows($0, undoable: Set(installUndo.keys)) } ?? []
+    }
 
     /// The open catalog detail page, or nil when none is open or the item is gone.
     public var catalogDetail: CatalogDetail? {
         guard let source = currentSource, let id = catalogDetailItemID else { return nil }
-        return CatalogPresenter.detail(id, in: source)
+        return CatalogPresenter.detail(id, in: source, undoable: Set(installUndo.keys))
     }
 
     public var catalogDetailShowing: Bool { catalogShowing && catalogDetail != nil }
@@ -43,7 +43,6 @@ extension AppModel {
         cardCameFromDetailID = nil
         clearPluginPlan()
         marketSelection = []
-        marketplaceSelected = false
         forgetUndo()
         marketSourceID = id
     }
@@ -186,25 +185,87 @@ extension AppModel {
         marketplaceVisible ? (marketReport?.pluginMarketIndex ?? [:]) : [:]
     }
 
-    // MARK: Ticked rows
+    // MARK: Selected rows
 
-    private var selectableMarketIDs: [String] { catalogRows.filter(\.selectable).map(\.id) }
+    /// The catalog's table is the screen (a repository is open, no item page over it).
+    public var catalogTableShowing: Bool { catalogShowing && catalogDetail == nil && !catalogRows.isEmpty }
 
-    public var marketSelectionState: SelectionState {
-        let n = marketSelection.intersection(selectableMarketIDs).count
-        if n == 0 { return .none }
-        return n == selectableMarketIDs.count ? .all : .some
+    /// The selected rows in list order, for the Tool menu and the row menu on a selection.
+    public var selectedCatalogRowIDs: [String] { catalogRows.map(\.id).filter(marketSelection.contains) }
+
+    /// Tool > Open and Tool > Install work on the catalog's selection.
+    public var catalogToolMenuEnabled: Bool { catalogTableShowing && !marketSelection.isEmpty }
+
+    /// Edit > Select All on the catalog.
+    public func selectAllCatalogRows() { marketSelection = Set(catalogRows.map(\.id)) }
+
+    private var catalogItemsByID: [String: CatalogItem] {
+        Dictionary((currentSource?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// Ticks or unticks a row that offers Install or Update; any other id is ignored.
-    public func toggleMarketSelection(_ id: String) {
-        if marketSelection.contains(id) { marketSelection.remove(id) }
-        else if selectableMarketIDs.contains(id) { marketSelection.insert(id) }
+    /// The menu for these catalog rows (right-click, "..." and the Tool menu): Open, then what Install, Update or
+    /// Undo does for them. Several rows: "Install (N)" over the skills among them that can be installed or
+    /// updated, with an ellipsis when an update among them asks first.
+    public func catalogMenuEntries(for ids: [String]) -> [RowMenuEntry] {
+        guard !ids.isEmpty else { return [] }
+        var out = [RowMenuEntry(.open, Copy.text(.rowMenuOpen))]
+        let rows = Dictionary(catalogRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if ids.count == 1, let row = rows[ids[0]], let button = row.button {
+            let action: RowMenuAction = button == .undo ? .undo : (button == .update ? .row(.update) : .install)
+            out.append(.separator)
+            out.append(RowMenuEntry(action, button.title, enabled: !isBusy))
+        } else if ids.count > 1 {
+            let plan = installPlan(ids)
+            if plan.count > 0 {
+                out.append(.separator)
+                out.append(RowMenuEntry(.install, Copy.format(plan.asks ? .catalogInstallManyAsk : .catalogInstallMany, plan.count),
+                                        enabled: !isBusy))
+            }
+        }
+        return out
     }
 
-    public func selectAllMarketRows() { marketSelection.formUnion(selectableMarketIDs) }
+    /// What Install does for several rows: the skills that are available or have an update.
+    private func installPlan(_ ids: [String]) -> (install: [String], update: [String], count: Int, asks: Bool) {
+        let items = catalogItemsByID
+        let skills = ids.compactMap { items[$0] }.filter { $0.kind == "skill" }
+        let install = skills.filter { $0.state == .available }.map(\.id)
+        let update = skills.filter { $0.state == .updateAvailable }.map(\.id)
+        return (install, update, install.count + update.count, !update.isEmpty)
+    }
 
-    public func clearMarketSelection() { marketSelection = [] }
+    /// One entry of a catalog row menu, run on these rows (ids in list order).
+    public func performCatalogAction(_ action: RowMenuAction, ids: [String]) async {
+        switch action {
+        case .open: if let id = ids.first { showCatalogDetail(id) }
+        case .install: await installRows(ids)
+        case .row(.update): await update(ids)
+        case .undo: for id in ids { await undoInstall(id) }
+        default: break
+        }
+    }
+
+    /// The Tool menu's entry on the catalog's selection.
+    public func performCatalogSelection(_ action: RowMenuAction) async {
+        await performCatalogAction(action, ids: selectedCatalogRowIDs)
+    }
+
+    /// Install on one row (a plugin opens its page; a skill installs at once) or on several (the skills among them).
+    func installRows(_ ids: [String]) async {
+        if ids.count == 1 {
+            if catalogItemsByID[ids[0]]?.state == .updateAvailable { await update(ids) } else { await install(ids) }
+            return
+        }
+        let plan = installPlan(ids)
+        guard plan.count > 0, marketplaceVisible, !isBusy else { return }
+        // An update among them cannot be undone: the whole run asks first.
+        if !plan.update.isEmpty {
+            presentations.present(.marketUpdateConfirm(MarketUpdateRequest(install: plan.install, update: plan.update,
+                                                                           fromSelection: true)))
+            return
+        }
+        if await installOrUpdate(install: plan.install, update: [], accept: false) { marketSelection = [] }
+    }
 
     // MARK: Cache
 
@@ -221,7 +282,7 @@ extension AppModel {
         // The report changed under an open plugin card (a refresh, an install): the plan read from the old
         // one is cleared at once and read again.
         if reloadsPlan, let before, let now = openPluginSignature, before != now { reloadPluginPlan() }
-        let keep = Set(selectableMarketIDs)
+        let keep = Set(catalogRows.map(\.id))
         if !marketSelection.isSubset(of: keep) { marketSelection = marketSelection.intersection(keep) }
         // An Undo is offered only while the item is still installed.
         if !installUndo.isEmpty {
@@ -237,7 +298,6 @@ extension AppModel {
         try? marketStore?.delete()
         marketReport = nil
         marketSourceID = nil
-        marketplaceSelected = false
         catalogDetailItemID = nil
         cardCameFromDetailID = nil
         clearPluginPlan()
@@ -433,12 +493,10 @@ extension AppModel {
         if catalogDetailItemID == itemID { reloadPluginPlan() }
     }
 
-    /// The bulk bar's button: "Install (2)", or "Install (2)…" when an update among the ticked rows asks first.
+    /// Tool > Install on several rows: "Install (2)", or "Install (2)\u{2026}" when an update or a finding asks first.
     public var marketBulkTitle: String {
-        let byID = Dictionary((currentSource?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let n = marketSelection.count
-        let asks = marketSelection.contains { byID[$0]?.state == .updateAvailable }
-        return Copy.format(asks ? .catalogInstallManyAsk : .catalogInstallMany, n)
+        let plan = installPlan(selectedCatalogRowIDs)
+        return Copy.format(plan.asks ? .catalogInstallManyAsk : .catalogInstallMany, plan.count)
     }
 
     func marketUninstallConfirmation(_ ids: [String]) -> Confirmation {
@@ -482,21 +540,8 @@ extension AppModel {
         return (ids.filter(plugins.contains), ids.filter { !plugins.contains($0) })
     }
 
-    /// Installs the ticked rows that can be installed and updates the ones that can be updated, then clears the ticks.
-    public func installSelection() async {
-        let byID = Dictionary((currentSource?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let ids = marketSelection.sorted()
-        let toInstall = ids.filter { byID[$0]?.state == .available }
-        let toUpdate = ids.filter { byID[$0]?.state == .updateAvailable }
-        // An update among them cannot be undone: the whole run asks first.
-        if !toUpdate.isEmpty {
-            guard marketplaceVisible, !isBusy else { return }
-            presentations.present(.marketUpdateConfirm(MarketUpdateRequest(install: toInstall, update: toUpdate,
-                                                                           fromSelection: true)))
-            return
-        }
-        if await installOrUpdate(install: toInstall, update: toUpdate, accept: false) { marketSelection = [] }
-    }
+    /// Installs the selected rows that can be installed and updates the ones that can be updated, then clears the selection.
+    public func installSelection() async { await installRows(selectedCatalogRowIDs) }
 
     /// "Install anyway": the same ids again, accepting the findings the user just read.
     public func confirmInstallAnyway() async {

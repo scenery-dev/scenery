@@ -161,11 +161,6 @@ enum SnapshotRenderer {
             WindowShot(name: "window-catalog") {
                 try await c.marketModel(try mixedCatalog(c), open: demoRepo)
             },
-            WindowShot(name: "window-marketplace") {
-                let m = try await c.marketModel(try mixedCatalog(c), open: nil)
-                m.selectSidebar(.marketplace)
-                return m
-            },
             WindowShot(name: "window-status") {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 m.showStatus()
@@ -780,24 +775,12 @@ enum SnapshotRenderer {
                 let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
                 return root(try await c.marketModel(none))
             },
-            Scenario(name: "marketplace-empty") {
-                let none = try c.marketFile("market-list-empty.json", name: "market-none.json")
-                let m = try await c.marketModel(none)
-                m.selectSidebar(.marketplace)
-                return root(m)
-            },
-            Scenario(name: "marketplace-linked") {
-                let m = try await c.marketModel(try mixedCatalog(c, second: true))
-                m.selectSidebar(.marketplace)
-                return root(m)
-            },
             Scenario(name: "market-catalog") {
                 root(try await c.marketModel(try mixedCatalog(c), open: demoRepo))
             },
             Scenario(name: "market-catalog-selected") {
                 let m = try await c.marketModel(try mixedCatalog(c), open: demoRepo)
-                m.toggleMarketSelection(fetcher)
-                m.toggleMarketSelection(item("skill", "skills/release-notes"))
+                m.marketSelection = [fetcher, item("skill", "skills/release-notes")]
                 return root(m)
             },
             Scenario(name: "market-catalog-truncated") {

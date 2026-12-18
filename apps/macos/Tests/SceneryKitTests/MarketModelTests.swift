@@ -77,34 +77,28 @@ struct MarketModelTests {
         #expect(m.marketReport == nil)
     }
 
-    @Test func marketplace_row_selects_the_page_and_other_rows_leave_it() async throws {
+    @Test func a_repository_row_opens_its_catalog_and_other_rows_leave_it() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await model(try scripted(), try FakeMarketClient(), folder, cache: "market-add.json")
         let repo = try #require(m.marketReport?.sources.first?.id)
-        #expect(!m.marketplacePageShowing)
-        m.selectSidebar(.marketplace)
-        #expect(m.marketplacePageShowing && m.sidebarTarget == .marketplace)
-        #expect(m.currentSource == nil && !m.catalogShowing)
-        // A repository row opens its catalog and leaves the page.
+        #expect(m.sidebarTarget == .category(.all) && !m.catalogShowing)
         m.selectSidebar(.repository(repo))
-        #expect(!m.marketplacePageShowing && m.sidebarTarget == .repository(repo))
-        m.selectSidebar(.marketplace)
-        #expect(m.marketplacePageShowing && m.currentSource == nil)
-        // A category leaves it too; Settings (its own window) does not.
+        #expect(m.sidebarTarget == .repository(repo) && m.catalogShowing)
+        // A category leaves it; Settings (its own window) does not.
         m.selectSidebar(.category(.skills))
-        #expect(!m.marketplacePageShowing && m.sidebarTarget == .category(.skills))
-        m.selectSidebar(.marketplace)
+        #expect(m.sidebarTarget == .category(.skills) && !m.catalogShowing)
+        m.selectSidebar(.repository(repo))
         m.openSettings()
-        #expect(m.marketplacePageShowing && m.sidebarTarget == .marketplace)
+        #expect(m.sidebarTarget == .repository(repo))
     }
 
-    @Test func marketplace_target_is_ignored_when_the_marketplace_is_hidden() async throws {
+    @Test func a_repository_target_is_ignored_when_the_marketplace_is_hidden() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let h = FakeHandoverClient(status: .success(makeStatus(presence: .fullRunner, installKind: .brew)))
         let m = try await model(try scripted(), try FakeMarketClient(), folder, handover: h)
         m.selectSidebar(.category(.skills))
-        m.selectSidebar(.marketplace)
-        #expect(!m.marketplacePageShowing)
+        m.selectSidebar(.repository("scenery-fixtures/market-demo"))
+        #expect(!m.catalogShowing)
         #expect(m.sidebarTarget == .category(.skills))
     }
 
@@ -333,36 +327,36 @@ struct MarketModelTests {
         await first.value
     }
 
-    @Test func catalog_rows_plugins_first_and_buttons() async throws {
+    @Test func catalog_rows_by_name_with_status_and_button() async throws {
         let report = try Fixtures.market("market-add.json").report
         let rows = CatalogPresenter.rows(report.sources[0])
-        #expect(rows.first?.kindLabel == Copy.text(.catalogKindPlugin))
-        let plugins = rows.prefix { $0.kindLabel == Copy.text(.catalogKindPlugin) }
-        #expect(plugins.count == 2 && plugins.allSatisfy { !$0.selectable })
+        #expect(rows.map(\.name) == ["elsewhere", "fetcher", "notes", "proofread", "writing"])
         func row(_ name: String) throws -> CatalogRow { try #require(rows.first { $0.name == name }) }
-        // A plugin installs from its card: the row offers Install, but it is never ticked for a bulk install.
-        #expect(try row("writing").button == .install)
-        #expect(try row("elsewhere").button == .notSupported)
+        // A plugin installs from its page: the row offers Install there too.
+        #expect(try row("writing").button == .install && row("writing").status == nil)
+        #expect(try row("elsewhere").status?.word == "Not supported" && row("elsewhere").button == nil)
         #expect(try row("proofread").button == .install)
-        #expect(try row("proofread").selectable)
-        #expect(try row("notes").button == .nameTaken)
+        #expect(try row("notes").status?.word == "Name in use" && row("notes").button == nil)
+        // A finding asks first: Install... and a Critical check word.
         let fetcher = try row("fetcher")
-        #expect(fetcher.failing && fetcher.worst == .critical && fetcher.button == .install)
-        #expect(try !row("proofread").failing)
-        let skills = rows.drop { $0.kindLabel == Copy.text(.catalogKindPlugin) }
-        #expect(skills.map(\.name) == ["fetcher", "notes", "proofread"])
+        #expect(fetcher.button == .installAsk && fetcher.check.word == "Critical")
+        #expect(try row("proofread").check.word == "No findings")
         let refreshed = CatalogPresenter.rows(try Fixtures.market("market-refresh.json").report.sources[0])
-        #expect(refreshed.first { $0.name == "proofread" }?.button == .update)
+        let updating = try #require(refreshed.first { $0.name == "proofread" })
+        #expect(updating.button == .update && updating.status?.word == "Installed")
         let installed = CatalogPresenter.rows(try Fixtures.market("market-install.json").report.sources[0])
-        #expect(installed.first { $0.name == "proofread" }?.button == .installed)
-        #expect(installed.first { $0.name == "proofread" }?.selectable == false)
+        let done = try #require(installed.first { $0.name == "proofread" })
+        #expect(done.status?.word == "Installed" && done.button == nil)
     }
 
     @Test func catalog_detail_of_plugin_lists_member_skills_and_mcp_first() async throws {
         let source = try Fixtures.market("market-add.json").report.sources[0]
         let d = try #require(CatalogPresenter.detail(pluginItem, in: source))
-        #expect(d.repoLine == "\(repo) at 0123456")
-        #expect(d.installsTo == Copy.text(.catalogInstallsToPlugin))
+        #expect(d.meta.map(\.word) == ["Plugin", "Not installed", "No findings"])
+        #expect(d.factGroups.map(\.title) == ["Source", "Contains"])
+        #expect(d.factGroups[0].facts.map(\.value) == ["scenery-fixtures", "market-demo", "0123456"])
+        #expect(d.factGroups[0].facts[2].mono)
+        #expect(d.factGroups[1].facts.map(\.value) == ["1", "0", "1", "0", "1 (lint)"])
         #expect(d.memberSkills.map(\.name) == ["proofread"])
         #expect(d.contents.map(\.label) == [Copy.text(.catalogCountCommands), Copy.text(.catalogCountAgents),
                                             Copy.text(.catalogCountSkills), Copy.text(.catalogCountHooks),
@@ -374,7 +368,9 @@ struct MarketModelTests {
     @Test func catalog_detail_of_skill_notes_and_findings() async throws {
         let source = try Fixtures.market("market-add.json").report.sources[0]
         let fetcher = try #require(CatalogPresenter.detail(fetcherItem, in: source))
-        #expect(fetcher.installsTo == Copy.text(.catalogInstallsToSkill))
+        #expect(fetcher.factGroups.map(\.title) == ["Source"])
+        #expect(fetcher.factGroups[0].facts.last?.value == Copy.text(.catalogInstallsToSkill))
+        #expect(fetcher.meta.map(\.word) == ["Skill", "Not installed", "Critical"])
         #expect(fetcher.findings.count == 1 && fetcher.findings[0].ruleId == "skill.download_and_execute")
         #expect(fetcher.findings[0].remediation.contains("pinned"))
         #expect(fetcher.contents.isEmpty && fetcher.memberSkills.isEmpty)
@@ -386,8 +382,9 @@ struct MarketModelTests {
 
     @Test func rows_name_the_plugin_and_carry_the_reason() async throws {
         let rows = CatalogPresenter.rows(try Fixtures.market("market-add.json").report.sources[0])
-        #expect(rows.first { $0.name == "proofread" }?.inPlugin == "writing")
-        #expect(rows.first { $0.name == "fetcher" }?.inPlugin == nil)
+        #expect(rows.first { $0.name == "proofread" }?.kindText == "Skill in writing")
+        #expect(rows.first { $0.name == "fetcher" }?.kindText == "Skill")
+        #expect(rows.first { $0.name == "writing" }?.kindText == "Plugin")
         #expect(rows.first { $0.name == "notes" }?.reason == Copy.text(.catalogNameTakenNote))
         // A plugin from another repository is not supported and says why; one that lists contents has no reason.
         #expect(rows.first { $0.name == "elsewhere" }?.reason == CatalogPresenter.reasonText("external_source"))
@@ -419,16 +416,23 @@ struct MarketModelTests {
         #expect(m.marketSourceID == nil)
     }
 
-    @Test func market_selection_ticks_installable_rows() async throws {
+    @Test func catalog_menu_offers_what_the_selection_can_do() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await model(try scripted(), try FakeMarketClient(), folder, cache: "market-add.json")
         m.showRepository(repo)
-        m.toggleMarketSelection(proofreadItem)
-        m.toggleMarketSelection(pluginItem)   // a plugin has no action
-        m.toggleMarketSelection(notesItem)    // name taken
-        #expect(m.marketSelection == [proofreadItem])
-        m.toggleMarketSelection(proofreadItem)
-        #expect(m.marketSelection.isEmpty)
+        func titles(_ ids: [String]) -> [String] { m.catalogMenuEntries(for: ids).map(\.title) }
+        // One row: Open, then its own button (a finding asks first; a plugin installs from its page).
+        #expect(titles([proofreadItem]) == ["Open", "", "Install"])
+        #expect(titles([fetcherItem]) == ["Open", "", "Install\u{2026}"])
+        #expect(titles([pluginItem]) == ["Open", "", "Install"])
+        // A row that cannot be installed has Open only.
+        #expect(titles([notesItem]) == ["Open"])
+        // Several: Install (N) over the skills that can be installed; a plugin is not counted.
+        #expect(titles([proofreadItem, pluginItem, notesItem, fetcherItem]) == ["Open", "", "Install (2)"])
+        #expect(titles([notesItem, pluginItem]) == ["Open"])
+        m.marketSelection = [proofreadItem, pluginItem, notesItem]
+        #expect(m.marketBulkTitle == "Install (1)")
+        #expect(m.selectedCatalogRowIDs.count == 3 && m.catalogToolMenuEnabled)
     }
 }
 
@@ -652,13 +656,16 @@ struct PluginModelTests {
         #expect(m.pluginResults[planID] != nil)
     }
 
-    @Test func plugins_are_not_bulk_selectable() async throws {
+    @Test func plugins_are_not_part_of_a_bulk_install() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = try await model(try plain(), try FakeMarketClient(), folder)
-        m.toggleMarketSelection(planID)
-        #expect(m.marketSelection.isEmpty)
-        m.selectAllMarketRows()
-        #expect(!m.marketSelection.contains(planID))
+        let market = try FakeMarketClient()
+        let m = try await model(try plain(), market, folder)
+        m.showRepository(repo)
+        // Selected with a skill, a plugin is left out: it installs from its own page, one at a time.
+        m.marketSelection = [planID, proofreadItem]
+        await m.installSelection()
+        #expect(market.calls == [.install([proofreadItem], false)])
+        #expect(m.catalogDetailItemID == nil)
     }
 
     // MARK: The installed plugin's one row

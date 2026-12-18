@@ -61,9 +61,9 @@ struct FinalFixAppTests {
         let detail = try #require(CatalogPresenter.detail(id, in: report.sources[0]))
         #expect(detail.pluginActions.isEmpty)
         #expect(detail.note == "Turn it on from the installed list to update.")
-        // The list row shows the muted Installed state, not an Update button that leads nowhere.
+        // The list row shows the Installed status and no Update button that leads nowhere.
         let row = try #require(CatalogPresenter.rows(report.sources[0]).first { $0.id == id })
-        #expect(row.button == .installed && !row.selectable)
+        #expect(row.status?.word == "Installed" && row.button == nil)
     }
 
     // I2

@@ -10,6 +10,7 @@ import Testing
 /// rows have ink). Regression for the blank render: on macOS 26 a scroll view with a vertical scroller and a header
 /// got a scroll pocket, and with SwiftUI content beside it `cacheDisplay` drew only the header.
 @MainActor
+@Suite(.serialized)
 struct PageLayoutTests {
     private let size = CGSize(width: 1100, height: 680)
 

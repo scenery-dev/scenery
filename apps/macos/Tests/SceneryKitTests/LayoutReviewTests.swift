@@ -173,8 +173,6 @@ struct LayoutReviewTests {
         #expect(m.windowTitle == "Skills")
         m.showDetail("skill:shared:fetcher")
         #expect(m.windowTitle == "fetcher", "a tool's page is titled with its name")
-        m.selectSidebar(.marketplace)
-        #expect(m.windowTitle == "Marketplace")
         m.selectSidebar(.repository(repo))
         #expect(m.windowTitle == repo)
         m.showStatus()
@@ -188,8 +186,6 @@ struct LayoutReviewTests {
         #expect(m.toolbarActionEnabled(.refresh))
         m.showDetail("skill:shared:fetcher")
         #expect(m.toolbarActions == [.refresh])
-        m.selectSidebar(.marketplace)
-        #expect(m.toolbarActions == [.addRepository])
         m.selectSidebar(.repository(repo))
         #expect(m.toolbarActions == [.refreshRepository, .repositoryMenu])
         m.isBusy = true
@@ -211,20 +207,17 @@ struct LayoutReviewTests {
         let rows = ResultsSections.rows(inventory, managementAllowed: true)
         #expect(rows.allSatisfy { $0.kindLabel.first?.isUppercase == true })
         #expect(m.actionNeededRows.allSatisfy { $0.kindLabel.first?.isUppercase == true })
-        #expect(m.catalogRowsFor(repo).allSatisfy { $0.kindLabel.first?.isUppercase == true })
+        #expect(m.catalogRowsFor(repo).allSatisfy { $0.kindText.first?.isUppercase == true })
         #expect(ResultsModel.scannedText(inventory).first?.isUppercase == true)
     }
 
-    @Test func catalog_findings_use_the_apps_marks() throws {
-        func row(failing: Bool, worst: Severity?) -> CatalogRow {
-            CatalogRow(id: "x", name: "x", kindLabel: "Skill", description: nil, inPlugin: nil, reason: nil,
-                       button: .install, failing: failing, worst: worst, selectable: true)
-        }
-        #expect(row(failing: true, worst: .critical).mark == .critical)
-        #expect(row(failing: true, worst: .high).mark == .warning)
-        #expect(row(failing: true, worst: nil).mark == .warning)
-        #expect(row(failing: false, worst: nil).mark == .none)
-        #expect(row(failing: true, worst: .critical).markHelp == Copy.text(.catalogFindingCritical))
+    @Test func catalog_check_words_are_the_portals() throws {
+        let rows = CatalogPresenter.rows(try Fixtures.market("market-add.json").report.sources[0])
+        // A critical finding is the red Critical word; nothing found is No findings with no dot; an item the
+        // runner did not check says so.
+        #expect(rows.first { $0.name == "fetcher" }?.check == StatusWord(word: "Critical", tone: .bad))
+        #expect(rows.first { $0.name == "proofread" }?.check == StatusWord(word: "No findings", tone: .none))
+        #expect(rows.first { $0.name == "elsewhere" }?.check == StatusWord(word: "Not checked", tone: .busy))
     }
 
     @Test func the_check_list_shows_no_mark_for_a_passing_check() {
@@ -256,6 +249,6 @@ struct LayoutReviewTests {
 
 private extension AppModel {
     func catalogRowsFor(_ id: String) -> [CatalogRow] {
-        marketReport?.sources.first { $0.id == id }.map(CatalogPresenter.rows) ?? []
+        marketReport?.sources.first { $0.id == id }.map { CatalogPresenter.rows($0) } ?? []
     }
 }

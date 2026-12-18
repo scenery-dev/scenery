@@ -82,7 +82,6 @@ public enum SidebarItems {
         switch target {
         case .category(let category): return .category(category)
         case .repository(let id): return .repository(id: id)
-        case .marketplace: return nil
         }
     }
 }

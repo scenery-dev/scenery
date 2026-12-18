@@ -39,7 +39,7 @@ struct ToolTableRow: Equatable, Identifiable {
     var button: RowButton?
     /// False for a row with nothing to offer in a menu: no "..." button.
     var hasMenu = true
-    /// Hover text of a text cell, by column id (the Archive's Removed column: the removal time in full).
+    /// Hover text of a text or status cell, by column id (the Archive's Removed column: the removal time in full).
     var cellHelp: [String: String] = [:]
     /// Tool name, used by type-to-select.
     var name: String
@@ -172,7 +172,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
                 column.width = width
                 column.resizingMask = []
             } else {
-                column.minWidth = 120
+                column.minWidth = spec.minWidth
                 column.maxWidth = 10_000
                 column.width = 300
                 column.resizingMask = .autoresizingMask
@@ -247,7 +247,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             return cell
         case .status(let status):
             let cell = reuse(tableView, "status") { StatusCellView() }
-            cell.configure(status, dimmed: data.dimmed)
+            cell.configure(status, dimmed: data.dimmed, help: data.cellHelp[id])
             return cell
         case .empty:
             let cell = reuse(tableView, "text") { TextCellView() }

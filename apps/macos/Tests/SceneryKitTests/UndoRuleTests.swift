@@ -161,9 +161,9 @@ struct UndoRuleTests {
         await m.start()
         m.showRepository(repo)
         let tidy = fetcherItem
-        m.toggleMarketSelection(tidy)
+        m.marketSelection = [tidy]
         #expect(m.marketBulkTitle == "Install (1)", "an install alone runs at once")
-        m.toggleMarketSelection(proofreadItem)
+        m.marketSelection = [tidy, proofreadItem]
         #expect(m.marketBulkTitle == "Install (2)\u{2026}")
         await m.installSelection()
         let ask = MarketUpdateRequest(install: [tidy], update: [proofreadItem], fromSelection: true)

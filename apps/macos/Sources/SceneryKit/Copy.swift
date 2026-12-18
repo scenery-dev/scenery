@@ -46,7 +46,7 @@ public enum CopyKey: String, CaseIterable {
     case back, detailInstalledIn, detailNotManagedClient, detailCheck, detailState, detailHowToFix
     case detailNoFindings, detailSkippedFiles, detailNotChecked, detailNextSteps
     case findingWhat, findingReason, findingReasonNoLocation, findingRemediationFallback
-    case selectAll, selectNone, selectRow, selectionCount, bulkTitle, bulkTitleNow
+    case selectAll, bulkTitle, bulkTitleNow
     case emptyInventory
     case stateManaged, stateSynced, stateOff, stateOffInClient, stateOn, stateProtected, stateListedOnly, stateTeamsFeature
 
@@ -172,15 +172,15 @@ public enum CopyKey: String, CaseIterable {
     case addRepositoryButton, addRepositoryProgress, refreshRepository, removeRepository, viewOnGitHub
     case removeRepositoryTitle, removeRepositoryBody
     case catalogInstall, catalogInstalled, catalogUpdate, catalogNotSupported, catalogNameTaken, catalogInstallMany
-    case catalogKindSkill, catalogKindPlugin, catalogRepoLine, catalogFetchedAt
+    case catalogKindSkill, catalogKindPlugin, catalogFetchedAt
     case catalogInstallsToSkill, catalogPluginLater, catalogContains, catalogMcpListed, catalogUpdateHint
     case catalogTruncated, catalogUninstall, catalogEmpty, catalogNameTakenNote
     case catalogReasonInvalidName, catalogReasonSymlink, catalogReasonExternal, catalogReasonUnsupported
     case catalogReasonMissing, catalogReasonRootTooLarge, catalogReasonRootInPlugin, catalogReasonGeneric
     case catalogCountCommands, catalogCountAgents, catalogCountSkills, catalogCountHooks, catalogCountMcp
     case installFindingsTitleOne, installFindingsTitleMany, installFindingsBody, installAnyway
-    case catalogContentsOnly, catalogInPlugin, catalogInstallsToLabel, catalogSourceLabel, catalogCommitLine, catalogNotInstalled
-    case catalogPluginSkills, marketplaceIntro, marketplaceNoRepositories
+    case catalogContentsOnly, planColumnClient, planColumnChanges, catalogCheckNote, catalogInstallNamed, catalogUpdateNamed, catalogKindInPlugin, catalogOwnerLabel, catalogRepositoryLabel, catalogCommitLabel, planAbsentLine, catalogInstallsToLabel, catalogSourceLabel, catalogNotInstalled
+    case catalogPluginSkills
     case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
     case suggestedRepositories, suggestedAnthropicSkills, suggestedMattPocockSkills, suggestedVercelAgentSkills, suggestedAddLabel
@@ -206,8 +206,8 @@ public enum CopyKey: String, CaseIterable {
     case pluginPartsCommands, pluginPartsAgents, pluginPartsHooks, pluginPartsMcp
     case pluginPartKindSkills, pluginPartKindCommands, pluginPartKindAgents, pluginPartKindHooks, pluginPartKindMcp
     case pluginCardIntro, pluginPlanLoadingLabel, pluginResultsTitle, pluginNothingDeliverable
-    case pluginUpdateTitle, pluginUpdateIntro, pluginFinishTitle, pluginFinishIntro, pluginInstalledTitle, catalogWithPlugin
-    case catalogInstallsToPlugin, pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
+    case pluginUpdateTitle, pluginUpdateIntro, pluginFinishTitle, pluginFinishIntro, pluginInstalledTitle
+    case pluginResultUpToDate, pluginResultOff, pluginResultOn, pluginResultRemoved, planHookRuns
     case planStartsLsp, planStartsOneLsp, planLspCommand, planAlsoRuns
     case alsoFrontmatterHook, alsoBin, alsoMonitor, alsoWorkflow, alsoOutputStyle, alsoHookModule, alsoMcpBundle
     case planNotPartOfUpdate, planGetsNewVersion, pluginResultFailedNoReason
@@ -399,9 +399,6 @@ public enum Copy {
         case .findingRemediationFallback:
             return "Open the file at that location, remove or rewrite what the rule flags, then Refresh to check again."
         case .selectAll: return "Select all"
-        case .selectNone: return "Select none"
-        case .selectRow: return "Select %@"
-        case .selectionCount: return "%d selected"
         case .bulkTitle: return "%@ (%d)\u{2026}"
         case .bulkTitleNow: return "%@ (%d)"
         case .emptyInventory:
@@ -938,7 +935,6 @@ public enum Copy {
         case .catalogInstallMany: return "Install (%d)"
         case .catalogKindSkill: return "Skill"
         case .catalogKindPlugin: return "Plugin"
-        case .catalogRepoLine: return "%@ at %@"
         case .catalogFetchedAt: return "Downloaded %@"
         case .catalogInstallsToSkill: return "Every client that reads the shared skills folder, and Claude Code."
         case .catalogPluginLater: return "Installing a whole plugin comes later. Install its skills one by one."
@@ -968,14 +964,19 @@ public enum Copy {
             return "The basic check found what is listed below. A basic check can miss things, and a finding is not proof of harm. You decide."
         case .installAnyway: return "Install anyway"
         case .catalogContentsOnly: return "Contents only"
-        case .catalogInPlugin: return "in %@"
+        case .planColumnClient: return "Client and what it gets"
+        case .planColumnChanges: return "What changes"
+        case .catalogCheckNote: return "The basic check looks for dangerous commands and data sent off this Mac. It can miss things."
+        case .catalogInstallNamed: return "Install %@"
+        case .catalogUpdateNamed: return "Update %@"
+        case .catalogKindInPlugin: return "Skill in %@"
+        case .catalogOwnerLabel: return "Owner"
+        case .catalogRepositoryLabel: return "Repository"
+        case .catalogCommitLabel: return "Commit"
+        case .planAbsentLine: return "Not on this Mac: %@"
         case .catalogInstallsToLabel: return "Installs to"
         case .catalogSourceLabel: return "Source"
-        case .catalogCommitLine: return "Commit %@"
         case .catalogPluginSkills: return "Skills in this plugin"
-        case .marketplaceIntro:
-            return "Link a public GitHub repository to see its skills and plugins here, and install single skills from it."
-        case .marketplaceNoRepositories: return "No repositories linked yet."
         case .addRepositoryField: return "Repository"
         case .removeRepositoryMenu: return "Remove Repository…"
         case .catalogMcpShort: return "MCP"
@@ -989,7 +990,7 @@ public enum Copy {
         case .suggestedVercelAgentSkills: return "Vercel's agent skills"
         case .suggestedAddLabel: return "Add %@"
 
-        case .pluginCardTitle: return "Install for every client"
+        case .pluginCardTitle: return "What each client gets"
         case .pluginInstall: return "Install"
         case .planEverything: return "Everything"
         case .planSkillsOnly: return "Skills only for now"
@@ -1111,17 +1112,15 @@ public enum Copy {
         case .catalogPartOfNote: return "This skill is installed with the plugin %@. Update or remove it there."
         case .catalogOpenPlugin: return "Open %@"
         case .pluginPlanStale: return "The repository changed while this was being read. Refresh it, then try again."
-        case .pluginCardIntro: return "Installs the whole plugin in every AI client on this Mac that can use it. This is what each one gets."
+        case .pluginCardIntro: return "Installs to every AI client on this Mac"
         case .pluginUpdateTitle: return "Update in every client"
         case .pluginUpdateIntro: return "Update changes what each client has. This is what each one gets after the update, and what it will run."
         case .pluginFinishTitle: return "Finish install"
         case .pluginFinishIntro: return "Adds this plugin to the AI clients on this Mac that do not have it yet. The others stay as they are."
         case .pluginInstalledTitle: return "Your AI clients"
-        case .catalogWithPlugin: return "Installed with the plugin"
         case .pluginPlanLoadingLabel: return "Reading what each client would get"
         case .pluginResultsTitle: return "What happened in each client"
         case .pluginNothingDeliverable: return "Nothing in this plugin can be installed in an AI client on this Mac yet."
-        case .catalogInstallsToPlugin: return "Every AI client on this Mac"
         case .clientClaudeCode: return "Claude Code"
         case .clientCodex: return "Codex"
         case .clientCursor: return "Cursor"

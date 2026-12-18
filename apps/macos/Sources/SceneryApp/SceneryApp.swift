@@ -248,12 +248,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// tool list it selects every row.
     @objc func selectAllTools(_ sender: Any?) {
         if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender) { return }
-        if model?.toolTableShowing == true { model?.selectAllRows() }
+        if model?.toolTableShowing == true || model?.catalogTableShowing == true { model?.selectAllRows() }
     }
 
     @objc func toolOpen() {
-        guard let model, let id = model.selectedRows.first?.id else { return }
-        model.showDetail(id)
+        guard let model else { return }
+        if model.catalogTableShowing {
+            if let id = model.selectedCatalogRowIDs.first { model.showCatalogDetail(id) }
+        } else if let id = model.selectedRows.first?.id {
+            model.showDetail(id)
+        }
     }
 
     @objc func toolShowInFinder() {
@@ -270,6 +274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// One of the selection's own fixes (Turn on, Add to Scenery, Choose a copy...).
     @objc func toolRun(_ sender: NSMenuItem) {
         guard let model, let action = (sender.representedObject as? ToolMenuPick)?.action else { return }
+        if model.catalogTableShowing {
+            Task { @MainActor in await model.performCatalogSelection(action) }
+            return
+        }
         let ids = model.selectedRows.map(\.id)
         Task { @MainActor in await model.performRowAction(action, ids: ids) }
     }
@@ -283,13 +291,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let model, menu.items.contains(where: { $0.action == #selector(toolOpen) }) else { return }
         menu.items.filter { $0.tag == 100 }.forEach(menu.removeItem)
-        let entries = model.menuEntries(for: model.selectedRows.map(\.id))
+        let onCatalog = model.catalogTableShowing
+        // On the catalog the selection's own entry is Install (N), Update or Undo; Show in Finder and Remove are off.
+        let entries = onCatalog ? model.catalogMenuEntries(for: model.selectedCatalogRowIDs)
+            : model.menuEntries(for: model.selectedRows.map(\.id))
         let remove = menu.items.first { $0.action == #selector(toolRemove) }
         remove?.title = entries.last(where: { $0.action == .row(.remove) })?.title ?? Copy.text(.remove)
         guard let anchor = menu.items.firstIndex(where: { $0.action == #selector(toolShowInFinder) }) else { return }
         var at = anchor + 1
         for entry in entries {
-            guard case .row(let action) = entry.action, action != .remove else { continue }
+            if onCatalog {
+                guard entry.action != .open, entry.action != .separator else { continue }
+            } else {
+                guard case .row(let action) = entry.action, action != .remove else { continue }
+            }
             let item = NSMenuItem(title: entry.title, action: #selector(toolRun(_:)), keyEquivalent: "")
             item.target = self
             item.tag = 100
@@ -302,7 +317,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(toolOpen), #selector(toolShowInFinder), #selector(toolRun(_:)):
+        case #selector(toolOpen):
+            return model?.toolMenuEnabled ?? false
+        case #selector(toolShowInFinder):
+            return model?.toolRowsMenuEnabled ?? false
+        case #selector(toolRun(_:)):
             return model?.toolMenuEnabled ?? false
         case #selector(toolRemove):
             // Command-Delete in a text field edits the text; Remove is off when the row menu's Remove is.

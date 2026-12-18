@@ -22,7 +22,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         static let requestMcp = NSToolbarItem.Identifier("scenery.request-mcp")
         static let refreshRepository = NSToolbarItem.Identifier("scenery.refresh-repository")
         static let repositoryMenu = NSToolbarItem.Identifier("scenery.repository-menu")
-        static let addRepository = NSToolbarItem.Identifier("scenery.add-repository")
         static let status = NSToolbarItem.Identifier("scenery.status")
 
         static func of(_ action: ToolbarAction) -> NSToolbarItem.Identifier {
@@ -32,7 +31,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             case .requestMcp: return requestMcp
             case .refreshRepository: return refreshRepository
             case .repositoryMenu: return repositoryMenu
-            case .addRepository: return addRepository
             case .status: return status
             }
         }
@@ -194,12 +192,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             item.showsIndicator = true
             item.menu = repositoryMenu()
             return item
-        case Item.addRepository:
-            // The page's main action: a plus and the accent fill, so it reads as a button and not as a title.
-            let item = titledItem(id, Copy.text(.addRepository), #selector(addRepository))
-            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-            if #available(macOS 26.0, *) { item.style = .prominent }
-            return item
         case Item.status:
             return titledItem(id, Copy.text(.statusButton), #selector(showStatus))
         default:
@@ -267,10 +259,6 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     @objc private func refreshRepository() {
         guard let model, model.canRefreshRepository, let id = model.currentSource?.id else { return }
         Task { @MainActor in await model.refreshRepository(id) }
-    }
-    @objc private func addRepository() {
-        guard let model, model.canAddRepository else { return }
-        model.requestAddRepository()
     }
     @objc private func openOnGitHub() {
         if let source = model?.currentSource { ExternalLinks.openRepository(source) }
