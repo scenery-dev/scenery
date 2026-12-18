@@ -12,7 +12,7 @@ struct SidebarItemsTests {
         #expect(repos.map(\.id) == [repoID])
         let items = SidebarItems.items(teamsMode: false, marketplaceVisible: true, repositories: repos)
         #expect(items == [
-            .category(.all), .category(.needsYou), .category(.skills), .category(.mcp), .category(.plugins),
+            .category(.all), .category(.skills), .category(.mcp), .category(.plugins),
             .separator, .category(.archive),
             .sectionHeader("Marketplace"), .repository(id: repoID), .addRepository,
         ])
@@ -21,7 +21,7 @@ struct SidebarItemsTests {
     @Test func teams() throws {
         let items = SidebarItems.items(teamsMode: true, marketplaceVisible: true, repositories: try sources())
         #expect(items == [
-            .category(.all), .category(.needsYou), .category(.skills), .category(.mcp), .category(.plugins),
+            .category(.all), .category(.skills), .category(.mcp), .category(.plugins),
             .separator, .category(.archive),
         ])
         let hidden = SidebarItems.items(teamsMode: false, marketplaceVisible: false, repositories: try sources())
@@ -36,19 +36,24 @@ struct SidebarItemsTests {
         #expect(SidebarItems.title(.addRepository) == "Add repository…")
     }
 
-    @Test func actionNeededZeroHasNoCount() throws {
+    @Test func actionNeededIsNotASidebarRow() throws {
+        let all = SidebarItems.items(teamsMode: true, marketplaceVisible: true, repositories: try sources())
+        #expect(!all.contains(.category(.needsYou)))
+        #expect(SidebarItems.item(for: .category(.needsYou)) == nil, "its page highlights no row")
+        #expect(SidebarItems.item(for: .category(.all)) == .category(.all))
+    }
+
+    @Test func counts() throws {
         let counts: [SidebarCategory: Int] = [.all: 13, .skills: 7]
-        func count(_ item: SidebarItem, needs: Int) -> Int? {
-            SidebarItems.count(item, categoryCounts: counts, needsYouCount: needs, repositories: [])
+        func count(_ item: SidebarItem) -> Int? {
+            SidebarItems.count(item, categoryCounts: counts, repositories: [])
         }
-        #expect(count(.category(.needsYou), needs: 0) == nil)
-        #expect(count(.category(.needsYou), needs: 3) == 3)
-        #expect(count(.category(.all), needs: 3) == 13)
-        #expect(count(.category(.plugins), needs: 3) == 0)
-        #expect(count(.category(.archive), needs: 3) == nil)
-        #expect(count(.addRepository, needs: 3) == nil)
+        #expect(count(.category(.all)) == 13)
+        #expect(count(.category(.plugins)) == 0)
+        #expect(count(.category(.archive)) == nil)
+        #expect(count(.addRepository) == nil)
         let repos = try sources()
-        #expect(SidebarItems.count(.repository(id: repoID), categoryCounts: counts, needsYouCount: 0, repositories: repos)
+        #expect(SidebarItems.count(.repository(id: repoID), categoryCounts: counts, repositories: repos)
             == CatalogPresenter.rows(repos[0]).count)
     }
 }

@@ -9,6 +9,8 @@ public enum ToolbarAction: Equatable, CaseIterable {
     /// A repository's catalog: Refresh Repository (Shift-Cmd-R) and the "..." menu (View on GitHub, Remove
     /// Repository…). Add Repository… is the sidebar's row and the View menu (Shift-Cmd-N).
     case refreshRepository, repositoryMenu
+    /// The bell: the Action needed popover. Last, so it sits just left of Search (or right-most with no Search).
+    case actionNeededBell
 }
 
 /// What the main window's chrome shows for the current screen: its title and the toolbar's page actions.
@@ -81,6 +83,7 @@ extension AppModel {
             out.append(.refresh)
             if isTeamsMode { out.append(.portalMenu) }
         }
+        out.append(.actionNeededBell)
         return out
     }
 
@@ -94,6 +97,7 @@ extension AppModel {
         case .refresh: return canScanAgain
         case .portalMenu: return true
         case .refreshRepository, .repositoryMenu: return canRefreshRepository
+        case .actionNeededBell: return true
         }
     }
 }

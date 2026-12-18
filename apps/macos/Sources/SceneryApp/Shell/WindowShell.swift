@@ -29,6 +29,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
             case .portalMenu: return portal
             case .refreshRepository: return refreshRepository
             case .repositoryMenu: return repositoryMenu
+            case .actionNeededBell: return BellController.identifier
             }
         }
     }
@@ -48,6 +49,8 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
     private var toolbar: NSToolbar?
     private var subscription: AnyCancellable?
     private var chromeSync: TurnCoalescer?
+    /// The toolbar's Action needed bell and its popover.
+    private var bell: BellController?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
     /// What the shell last set the sidebar to; a difference means the user dragged the divider.
@@ -86,6 +89,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
 
     func install(model: AppModel) {
         self.model = model
+        bell = BellController(model: model)
         let sidebarController = NSHostingController(rootView: SidebarView(model: model))
         // The system sidebar material (and on macOS 26 its glass) does not draw in `cacheDisplay`; the snapshot tool
         // gets a plain split item and the sidebar's own opaque `Theme.sidebar` fill instead.
@@ -211,6 +215,8 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
         if model.showsSearch, searchItem.searchField.stringValue != model.searchQuery {
             searchItem.searchField.stringValue = model.searchQuery
         }
+        bell?.refresh()
+        if !model.toolbarActions.contains(.actionNeededBell) { bell?.close() }
         for item in toolbar.items {
             guard let action = model.toolbarActions.first(where: { Item.of($0) == item.itemIdentifier }) else { continue }
             item.isEnabled = model.toolbarActionEnabled(action)
@@ -251,6 +257,8 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
             return item
         case Item.search:
             return searchItem
+        case BellController.identifier:
+            return bell?.item
         case Item.refreshRepository:
             return symbolItem(id, "arrow.clockwise", Copy.text(.refreshRepository), #selector(refreshRepository))
         case Item.repositoryMenu:

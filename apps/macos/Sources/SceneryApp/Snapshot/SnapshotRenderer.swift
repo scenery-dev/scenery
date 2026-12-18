@@ -177,6 +177,15 @@ enum SnapshotRenderer {
                 m.setSearchQuery("zzz")
                 return m
             },
+            WindowShot(name: "window-bell-free-3") { try await c.model(inventory: try c.freeBellInventory()) },
+            WindowShot(name: "window-bell-teams-7") {
+                try await c.model(inventory: try c.teamsBellInventory(), status: "status-user-agent-signed-in.json",
+                                  appAgent: true)
+            },
+            WindowShot(name: "window-bell-empty") { try await c.model(inventory: try c.freeCalmInventory()) },
+            WindowShot(name: "window-bell-catalog") {
+                try await c.marketModel(try mixedCatalog(c), open: demoRepo)
+            },
             WindowShot(name: "window-action-needed") {
                 let m = try await c.model(inventory: try c.freeNeededInventory())
                 m.selectSidebar(.category(.needsYou))
@@ -642,6 +651,41 @@ enum SnapshotRenderer {
             object["items"] = items
             let file = scratch.appendingPathComponent("teams-marks.json")
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
+        /// `freeNeededInventory` with a third waiting tool (pdf-tools found and not added), the bell's "3 waiting".
+        func freeBellInventory() throws -> String {
+            var object = try JSONSerialization.jsonObject(with: FileManager.default.contents(atPath: try freeNeededInventory()) ?? Data())
+                as? [String: Any] ?? [:]
+            var items = object["items"] as? [[String: Any]] ?? []
+            for i in items.indices where items[i]["id"] as? String == "skill:shared:pdf-tools" { items[i]["state"] = "unmanaged" }
+            object["items"] = items
+            let file = scratch.appendingPathComponent("free-bell.json")
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
+        /// `teamsMarksInventory` with five more held skills: seven waiting, so the bell lists five and "Show all 7".
+        func teamsBellInventory() throws -> String {
+            var object = try JSONSerialization.jsonObject(with: FileManager.default.contents(atPath: try teamsMarksInventory()) ?? Data())
+                as? [String: Any] ?? [:]
+            var items = object["items"] as? [[String: Any]] ?? []
+            guard let template = items.first(where: { $0["id"] as? String == "skill:shared:db-admin" }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            for (name, reason) in [("release-copy", "scan_rejected"), ("linked", "secrets_detected"), ("mine-2", "secrets_detected"),
+                                   ("staging-keys", "secrets_detected"), ("tidy-up", "scan_rejected")] {
+                var copy = template
+                copy["id"] = "skill:shared:\(name)-held"
+                copy["name"] = name
+                copy["path"] = "~/.agents/skills/\(name)-held"
+                copy["sync"] = ["state": "failed", "own": false, "skill_id": "sk-\(name)", "reason": reason]
+                items.append(copy)
+            }
+            object["items"] = items
+            let file = scratch.appendingPathComponent("teams-bell.json")
             try JSONSerialization.data(withJSONObject: object).write(to: file)
             return file.path
         }
@@ -1145,7 +1189,7 @@ enum SnapshotRenderer {
             Scenario(name: "sidebar-counts", fit: true) {
                 // One-, two- and three-digit counts, the cue dot and a long repository name: nothing clips.
                 let items: [(SidebarItem, Int?, Bool)] = [
-                    (.category(.all), 128, false), (.category(.needsYou), 12, true), (.category(.skills), 100, false),
+                    (.category(.all), 128, false), (.category(.skills), 100, false),
                     (.category(.mcp), 7, false), (.category(.plugins), 0, false), (.separator, nil, false),
                     (.category(.archive), nil, false), (.sectionHeader("Marketplace"), nil, false),
                     (.repository(id: "scenery-fixtures/a-very-long-repository-name-here"), 1234, false), (.addRepository, nil, false),
@@ -1156,6 +1200,18 @@ enum SnapshotRenderer {
                 }
                 return AnyView(SidebarList(rows: rows, selected: .category(.all), onSelect: { _ in }, menu: { _ in [] },
                                            opaque: true).frame(width: WindowShell.sidebarWidth, height: 420))
+            },
+            // The bell popover's content (an NSPopover does not draw off-screen): free with 3 waiting, Teams with 7
+            // (five rows and "Show all 7"), and nothing waiting.
+            Scenario(name: "bell-popover-free-3", fit: true) {
+                AnyView(BellPopoverSnapshot(model: try await c.model(inventory: try c.freeBellInventory())))
+            },
+            Scenario(name: "bell-popover-teams-7", fit: true) {
+                AnyView(BellPopoverSnapshot(model: try await c.model(
+                    inventory: try c.teamsBellInventory(), status: "status-user-agent-signed-in.json", appAgent: true)))
+            },
+            Scenario(name: "bell-popover-empty", fit: true) {
+                AnyView(BellPopoverSnapshot(model: try await c.model(inventory: try c.freeCalmInventory())))
             },
             Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
             Scenario(name: "welcome", size: CGSize(width: 600, height: 380)) { root(try await c.model(inventory: nil, status: "status-none.json")) },
@@ -1991,6 +2047,17 @@ struct DrawnMenu: View {
         .padding(5)
         .frame(width: 200)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.raised))
+    }
+}
+#endif
+
+
+#if DEBUG
+/// The bell popover's content on the popover's own surface, for the snapshot tool.
+struct BellPopoverSnapshot: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        BellPopoverView(model: model, close: {}).background(Theme.surface)
     }
 }
 #endif

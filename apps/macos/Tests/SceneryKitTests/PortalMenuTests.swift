@@ -24,17 +24,17 @@ struct PortalMenuTests {
         #expect(m.isTeamsMode)
         for page in [SidebarCategory.all, .skills, .plugins, .mcp] {
             m.sidebarSelection = page
-            #expect(m.toolbarActions == [.refresh, .portalMenu], "\(page)")
+            #expect(m.toolbarActions == [.refresh, .portalMenu, .actionNeededBell], "\(page)")
         }
         #expect(m.portalMenuAvailable)
         // Every Teams page of the main window has the Portal menu: Action needed, Archive and a tool's page too.
         m.sidebarSelection = .needsYou
-        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        #expect(m.toolbarActions == [.refresh, .portalMenu, .actionNeededBell])
         m.sidebarSelection = .archive
-        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        #expect(m.toolbarActions == [.refresh, .portalMenu, .actionNeededBell])
         m.sidebarSelection = .all
         m.showDetail("skill:shared:db-admin")
-        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        #expect(m.toolbarActions == [.refresh, .portalMenu, .actionNeededBell])
         #expect(m.portalMenuAvailable)
     }
 
@@ -42,7 +42,7 @@ struct PortalMenuTests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await model(teams: false, folder: folder)
         #expect(!m.isTeamsMode)
-        #expect(m.toolbarActions == [.refresh])
+        #expect(m.toolbarActions == [.refresh, .actionNeededBell])
         #expect(!m.portalMenuAvailable)
     }
 
@@ -54,7 +54,7 @@ struct PortalMenuTests {
     }
 
     @Test func statusIsNoLongerAToolbarAction() {
-        #expect(ToolbarAction.allCases == [.refresh, .portalMenu, .refreshRepository, .repositoryMenu])
+        #expect(ToolbarAction.allCases == [.refresh, .portalMenu, .refreshRepository, .repositoryMenu, .actionNeededBell])
     }
 
     // MARK: Search

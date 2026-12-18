@@ -181,12 +181,12 @@ struct LayoutReviewTests {
     @Test func toolbar_shows_each_pages_own_actions() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await model(folder: folder)
-        #expect(m.toolbarActions == [.refresh])
+        #expect(m.toolbarActions == [.refresh, .actionNeededBell])
         #expect(m.toolbarActionEnabled(.refresh))
         m.showDetail("skill:shared:fetcher")
-        #expect(m.toolbarActions == [.refresh])
+        #expect(m.toolbarActions == [.refresh, .actionNeededBell])
         m.selectSidebar(.repository(repo))
-        #expect(m.toolbarActions == [.refreshRepository, .repositoryMenu])
+        #expect(m.toolbarActions == [.refreshRepository, .repositoryMenu, .actionNeededBell])
         m.isBusy = true
         #expect(!m.toolbarActionEnabled(.refreshRepository), "disabled while a command runs, as its menu item")
         m.isBusy = false

@@ -20,6 +20,7 @@ public enum CopyKey: String, CaseIterable {
     case markOnlineHelp, markLocalHelp, markSyncingHelp, markWarningHelp, markCriticalHelp, markTeamsFeatureHelp
     case markHelpWithReason, detailStateOn, detailStateTurnedOffEarlier
     case actionNeededEmpty
+    case bellLabel, bellWaitingOne, bellWaitingMany, bellShowAll
     case actionWhyFinding, actionWhyCopyDiffers, actionWhyRefusedByCheck
     case actionChooseCopy, actionCompare, actionReviewFinding, rowButtonNamed
     case attentionWithFindingsOne, attentionWithFindingsMany, setupFindingsOne, setupFindingsMany
@@ -315,6 +316,10 @@ public enum Copy {
         case .detailStateOn: return "Installed"
         case .detailStateTurnedOffEarlier: return "Turned off earlier"
         case .actionNeededEmpty: return "Nothing needs you right now"
+        case .bellLabel: return "Action needed"
+        case .bellWaitingOne: return "1 waiting"
+        case .bellWaitingMany: return "%d waiting"
+        case .bellShowAll: return "Show all %d"
         case .actionWhyFinding: return "%@ finding: %@"
         case .actionWhyCopyDiffers: return "Another copy of this skill is different"
         case .actionWhyRefusedByCheck: return "Refused by the check"

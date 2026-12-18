@@ -19,11 +19,11 @@ public enum SidebarItem: Equatable, Hashable {
 
 /// What the sidebar lists, in order, and the words and counts beside each row.
 public enum SidebarItems {
-    /// All tools, Action needed, Skills, MCP servers, Plugins, a separator, Archive. In free mode with the
+    /// All tools, Skills, MCP servers, Plugins, a separator, Archive. In free mode with the
     /// Marketplace visible: the "Marketplace" header, one row per repository, and "Add repository…".
     public static func items(teamsMode: Bool, marketplaceVisible: Bool, repositories: [MarketSource]) -> [SidebarItem] {
         var items: [SidebarItem] = [
-            .category(.all), .category(.needsYou), .category(.skills), .category(.mcp), .category(.plugins),
+            .category(.all), .category(.skills), .category(.mcp), .category(.plugins),
             .separator, .category(.archive),
         ]
         if !teamsMode && marketplaceVisible {
@@ -49,11 +49,10 @@ public enum SidebarItems {
         id.split(separator: "/").last.map(String.init) ?? id
     }
 
-    /// The number at the row's end; nil for no number. Action needed shows none at 0, the Archive none ever.
-    public static func count(_ item: SidebarItem, categoryCounts: [SidebarCategory: Int], needsYouCount: Int,
+    /// The number at the row's end; nil for no number (the Archive never has one).
+    public static func count(_ item: SidebarItem, categoryCounts: [SidebarCategory: Int],
                              repositories: [MarketSource]) -> Int? {
         switch item {
-        case .category(.needsYou): return needsYouCount > 0 ? needsYouCount : nil
         case .category(.archive): return nil
         case .category(let category): return categoryCounts[category] ?? 0
         case .repository(let id):
@@ -80,6 +79,8 @@ public enum SidebarItems {
     /// Which row the model's sidebar target highlights.
     public static func item(for target: SidebarTarget) -> SidebarItem? {
         switch target {
+        // Action needed is reached from the toolbar bell, not a sidebar row: nothing is highlighted on its page.
+        case .category(.needsYou): return nil
         case .category(let category): return .category(category)
         case .repository(let id): return .repository(id: id)
         }

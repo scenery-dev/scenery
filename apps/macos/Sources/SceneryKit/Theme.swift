@@ -79,6 +79,8 @@ public enum Theme {
         public static let cue = t(0xF5A623, 1, 0xF5A623, 1)
         public static let cueRing = t(0x8A5200, 0.8, 0x000000, 0)
         public static let cueText = t(0x8A5200, 1, 0xF5B74F, 1)
+        /// Dark text on an amber fill (the toolbar bell's count), the same in both appearances.
+        public static let onCue = same(0x2B1A00)
 
         // State
         public static let positive = t(0x2C7A2F, 1, 0x79CF5F, 1)
@@ -120,6 +122,7 @@ public enum Theme {
     public static let cue = Tokens.cue.color
     public static let cueRing = Tokens.cueRing.color
     public static let cueText = Tokens.cueText.color
+    public static let onCue = Tokens.onCue.color
 
     // State
     public static let positive = Tokens.positive.color

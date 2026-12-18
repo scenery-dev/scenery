@@ -7,22 +7,21 @@ import SwiftUI
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
-    /// The one place the rows come from: `SidebarItems` for the order, `categoryCounts` and `needsYouCount` for
-    /// the numbers (the same source as the window subtitle and the menu bar).
+    /// The one place the rows come from: `SidebarItems` for the order, `categoryCounts` for the numbers
+    /// (the same source as the window subtitle).
     private var rows: [SidebarRowData] {
         let repositories = model.marketReport?.sources ?? []
         let counts = model.categoryCounts
-        let needs = model.needsYouCount
         return SidebarItems.items(teamsMode: model.isTeamsMode, marketplaceVisible: model.marketplaceVisible,
                                   repositories: repositories).map { item in
-            let count = SidebarItems.count(item, categoryCounts: counts, needsYouCount: needs, repositories: repositories)
+            let count = SidebarItems.count(item, categoryCounts: counts, repositories: repositories)
             let title = SidebarItems.title(item)
             var label = title
             if let count { label += ", " + (count == 1 ? Copy.text(.sidebarCountOne) : Copy.format(.sidebarCountMany, count)) }
             if case .repository(let id) = item, id != title { label += ", " + id }
             return SidebarRowData(
                 item: item, title: title, symbol: SidebarItems.symbol(item), count: count,
-                cue: item == .category(.needsYou) && count != nil,
+                cue: false,
                 tooltip: { if case .repository(let id) = item { return id } else { return nil } }(),
                 accessibilityLabel: label)
         }

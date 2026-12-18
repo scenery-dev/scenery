@@ -22,8 +22,15 @@ struct StatusLabel: View {
         .accessibilityLabel(status.word)
     }
 
-    @ViewBuilder private var dot: some View {
-        switch status.tone {
+    private var dot: some View { StatusDot(tone: status.tone) }
+}
+
+/// The 6 pt status dot for a tone (nothing for `.none`).
+struct StatusDot: View {
+    let tone: StatusTone
+
+    var body: some View {
+        switch tone {
         case .ok: Circle().fill(Theme.positive).frame(width: 6, height: 6)
         case .cue:
             Circle().fill(Theme.cue).frame(width: 6, height: 6)

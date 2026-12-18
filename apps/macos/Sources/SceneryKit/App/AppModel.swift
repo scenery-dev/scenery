@@ -81,8 +81,10 @@ public final class AppModel: ObservableObject {
                                  market: pluginMarketIndex, attention: isTeamsMode ? syncAttention : [],
                                  conflicted: Set(skippedByAuto.keys))
     }
-    /// How many tools need the user: the sidebar row's count and the menu's N.
+    /// How many tools need the user: the bell's badge, the menu's N and the Action needed page's count.
     public var needsYouCount: Int { actionNeededRows.count }
+    /// The toolbar bell and its popover, from the same rows (one count everywhere).
+    public var actionNeededBell: ActionNeededBell { ActionNeededBell(actionNeededRows, teamsMode: isTeamsMode) }
     /// When the runner last synced (Teams mode), as `scenery sync attention` reports it; the menu bar model reads it and
     /// hands it here, so the menu's "Synced 2 minutes ago" and the window subtitle share one value. Nil until known.
     @Published public private(set) var lastSync: Date?

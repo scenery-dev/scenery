@@ -337,7 +337,7 @@ struct ResultsView: View {
         }
     }
 
-    private static func symbol(_ kindLabel: String) -> String {
+    static func symbol(_ kindLabel: String) -> String {
         switch kindLabel {
         case Copy.text(.kindSkill): return "sparkles"
         case Copy.text(.kindMcp): return "server.rack"
