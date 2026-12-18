@@ -101,6 +101,10 @@ extension AppModel {
 }
 
 extension AppModel {
+    /// Whether the title shows in the title bar. Welcome's is empty (the block already says "Scenery"); the title
+    /// itself stays set, for VoiceOver and the Window menu.
+    public var showsWindowTitle: Bool { preferredContentSize == nil }
+
     /// The content size the main window wants on this screen: Welcome is a small text-only window sized to its
     /// block; every other screen uses the shell's saved/default frame and its minimum (nil).
     public var preferredContentSize: CGSize? {
@@ -112,10 +116,17 @@ extension AppModel {
 public enum WelcomeWindowSizing {
     public static let welcomeSize = CGSize(width: 600, height: 380)
 
-    /// The smallest Welcome can be dragged to (its block scrolls under this); the main window's 900 x 560 returns on
-    /// leaving. Not the block's own size: AppKit counts the toolbar twice when it turns a content minimum into a frame
-    /// minimum on a window not yet laid out, which snapped a fitted window back up by 20 points.
-    public static let minimumSize = CGSize(width: 520, height: 300)
+    /// The main window's minimum content size on every screen but Welcome.
+    public static let mainMinimumSize = CGSize(width: 900, height: 560)
+
+    /// The smallest content size the window may be dragged to: Welcome's own block size, else the main minimum.
+    public static func minimumContentSize(preferred: CGSize?) -> CGSize { preferred ?? mainMinimumSize }
+
+    /// A content size a drag asks for, raised to the minimum.
+    public static func clamped(_ size: CGSize, preferred: CGSize?) -> CGSize {
+        let minimum = minimumContentSize(preferred: preferred)
+        return CGSize(width: max(size.width, minimum.width), height: max(size.height, minimum.height))
+    }
 
     public enum Action: Equatable { case none, shrink(CGSize), restore }
 
@@ -128,4 +139,12 @@ public enum WelcomeWindowSizing {
         }
         return shrunk && !isFullScreen ? .restore : .none
     }
+}
+
+/// When the main window first appears on a normal launch: once the launch route is known, so a window that will be
+/// Welcome-sized is never shown at the full size first; a slow check still shows one after `cap` seconds.
+public enum LaunchReveal {
+    public static let cap: TimeInterval = 1.5
+
+    public static func windowReady(isStarting: Bool, waited: TimeInterval) -> Bool { !isStarting || waited >= cap }
 }

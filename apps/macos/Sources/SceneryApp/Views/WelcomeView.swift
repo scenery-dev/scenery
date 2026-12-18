@@ -14,8 +14,8 @@ struct WelcomeView: View {
     ]
 
     var body: some View {
-        // The block centred. Its own height is the window's minimum content height, so a runner error or notice
-        // that makes it taller grows the window rather than clipping.
+        // The block centred in the window, however large. Its own height is the window's minimum content height (the
+        // hosting view reports it), so a runner error or notice that makes it taller grows the window; nothing scrolls.
         block
             .frame(maxWidth: WelcomeWindowSizing.welcomeSize.width)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -55,11 +55,14 @@ struct WelcomeView: View {
                         .scnButton(.link)
                         .disabled(model.isBusy)
                 }
-                if model.isBusy {
+                // Always laid out, drawn only while a run goes, so starting one never changes the block's height.
+                HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(model.progress ?? Copy.text(.scanning))
-                        .font(.system(size: 13)).foregroundColor(Theme.textSecondary)
+                        .font(.system(size: 13)).foregroundColor(Theme.textSecondary).lineLimit(1)
                 }
+                .opacity(model.isBusy ? 1 : 0)
+                .accessibilityHidden(!model.isBusy)
             }
             HStack(spacing: 4) {
                 Text(Copy.text(.welcomeTeamsLine))

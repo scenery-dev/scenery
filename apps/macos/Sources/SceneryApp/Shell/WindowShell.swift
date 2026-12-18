@@ -9,9 +9,9 @@ import SwiftUI
 /// a catalog's Refresh and menu, Add Repository…, Status) at its trailing edge; each is also in the View menu.
 /// Nothing here sets an autosave name, so the window, toolbar and split never write preferences.
 @MainActor
-final class WindowShell: NSObject, NSToolbarDelegate {
+final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
     static let defaultSize = NSSize(width: 1100, height: 680)
-    static let minimumSize = NSSize(width: 900, height: 560)
+    static let minimumSize = NSSize(width: WelcomeWindowSizing.mainMinimumSize.width, height: WelcomeWindowSizing.mainMinimumSize.height)
     static let sidebarWidth: CGFloat = 240
     static let sidebarMinWidth: CGFloat = 200
 
@@ -71,6 +71,19 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.contentMinSize = Self.minimumSize
+        window.delegate = self
+    }
+
+    /// Welcome's minimum is its block (600 x 380), enforced here on a drag with the title bar and toolbar measured
+    /// on the live window: AppKit's own `contentMinSize` turns into a frame minimum 20 points too tall for this
+    /// window (it counted the toolbar twice), which snapped the fitted window back up, so Welcome sets none.
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard let preferred = model?.preferredContentSize, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        let chrome = CGSize(width: sender.frame.width - sender.contentLayoutRect.width,
+                            height: sender.frame.height - sender.contentLayoutRect.height)
+        let content = WelcomeWindowSizing.clamped(
+            CGSize(width: frameSize.width - chrome.width, height: frameSize.height - chrome.height), preferred: preferred)
+        return NSSize(width: content.width + chrome.width, height: content.height + chrome.height)
     }
 
     func install(model: AppModel) {
@@ -154,7 +167,8 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         guard let model else { return }
         let preferred = model.preferredContentSize
         let full = window.styleMask.contains(.fullScreen)
-        window.contentMinSize = preferred == nil ? Self.minimumSize : WelcomeWindowSizing.minimumSize
+        // Welcome's minimum is enforced by `windowWillResize`, not here (see there).
+        window.contentMinSize = preferred == nil ? Self.minimumSize : .zero
         switch WelcomeWindowSizing.action(preferred: preferred, isFullScreen: full,
                                           userResized: userResizedOnWelcome, shrunk: frameBeforeWelcome != nil) {
         case .none: break
@@ -179,6 +193,8 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
         if window.title != model.windowTitle { window.title = model.windowTitle }
+        let titleVisibility: NSWindow.TitleVisibility = model.showsWindowTitle ? .visible : .hidden
+        if window.titleVisibility != titleVisibility { window.titleVisibility = titleVisibility }
         if window.subtitle != model.windowSubtitle { window.subtitle = model.windowSubtitle }
         var wanted: [NSToolbarItem.Identifier] = model.canGoBack ? [Item.back] : []
         wanted.append(.flexibleSpace)

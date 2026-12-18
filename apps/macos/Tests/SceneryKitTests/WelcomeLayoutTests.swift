@@ -18,7 +18,8 @@ struct WelcomeLayoutTests {
         ]
         for (key, text) in expected {
             #expect(Copy.text(key) == text, "\(key)")
-            #expect(!text.contains("Manage") && !text.lowercased().contains("managing"), "\(key)")
+            let lower = text.lowercased()
+            for word in ["manage", "managed", "managing"] { #expect(!lower.contains(word), "\(key) has \(word)") }
         }
     }
 
@@ -44,6 +45,43 @@ struct WelcomeLayoutTests {
         let (results, f2) = try await started("inventory-managed.json"); defer { cleanUp(f2) }
         #expect(results.route == .results)
         #expect(results.preferredContentSize == nil)
+    }
+
+    @Test func nothingPreferredWhileStarting() throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: try FakeHandoverClient(status: .success(try Fixtures.status("status-none.json"))),
+                         bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator())
+        #expect(m.isStarting)
+        #expect(m.preferredContentSize == nil)
+        #expect(m.showsWindowTitle)
+    }
+
+    @Test func titleShowsOnEveryScreenButWelcome() async throws {
+        let (welcome, f1) = try await started(nil); defer { cleanUp(f1) }
+        #expect(!welcome.showsWindowTitle)
+        #expect(welcome.windowTitle == "Welcome", "kept for VoiceOver and the Window menu")
+        let (results, f2) = try await started("inventory-managed.json"); defer { cleanUp(f2) }
+        #expect(results.showsWindowTitle)
+    }
+
+    @Test func minimumContentSize() {
+        typealias S = WelcomeWindowSizing
+        // Welcome cannot be dragged below its own block; every other screen keeps the main window's minimum.
+        #expect(S.minimumContentSize(preferred: S.welcomeSize) == CGSize(width: 600, height: 380))
+        #expect(S.minimumContentSize(preferred: nil) == CGSize(width: 900, height: 560))
+        #expect(S.clamped(CGSize(width: 500, height: 300), preferred: S.welcomeSize) == CGSize(width: 600, height: 380))
+        #expect(S.clamped(CGSize(width: 700, height: 500), preferred: S.welcomeSize) == CGSize(width: 700, height: 500))
+        #expect(S.clamped(CGSize(width: 700, height: 500), preferred: nil) == CGSize(width: 900, height: 560))
+    }
+
+    @Test func launchRevealWaitsForTheRoute() {
+        typealias R = LaunchReveal
+        #expect(!R.windowReady(isStarting: true, waited: 0.2))
+        #expect(R.windowReady(isStarting: false, waited: 0.2))
+        // A slow check still shows a window.
+        #expect(R.windowReady(isStarting: true, waited: R.cap))
     }
 
     @Test func sizingDecision() {

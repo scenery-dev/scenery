@@ -128,8 +128,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         if presentation == .window {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            // Shown once the launch route is known, so a Welcome-sized window does not open big and then shrink.
+            Task { @MainActor [weak self] in
+                var waited: TimeInterval = 0
+                while !LaunchReveal.windowReady(isStarting: model.isStarting, waited: waited) {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    waited += 0.05
+                }
+                self?.showWindow()
+            }
         }
         let loginLaunch = launchedAsLoginItem
         Task { @MainActor [weak self] in
