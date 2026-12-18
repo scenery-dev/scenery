@@ -31,6 +31,12 @@ extension ConfirmationTests {
             (.removeRepositoryConfirm(repo), "remove repository"),
             (.signOutConfirm, "sign out"),
             (.marketUninstallConfirm(["market:\(repo):skill:plugins/writing/skills/proofread"]), "uninstall"),
+            // Their own text says the app cannot undo them and the app has no way back: no default button.
+            (.manageConfirm(["skill:shared:fetcher"]), "Add to Scenery: only a whole-Mac restore puts one tool back"),
+            (.marketUpdateConfirm(MarketUpdateRequest(install: [], update: ["x"], fromSelection: false)),
+             "Marketplace update: the app cannot go back to the replaced copy"),
+            (.addBackConfirm(["skill:shared:notes"]), "Teams add back: Remove leaves it in the portal, not the Archive"),
+            (.addBackConfirm(["skill:shared:a", "skill:shared:b"]), "Teams add back of several"),
         ]
         for (p, name) in irreversible {
             let c = try #require(m.confirmation(for: p), "\(name)")
@@ -43,13 +49,26 @@ extension ConfirmationTests {
         }
     }
 
+    /// Turn on: Remove takes the tool out of the AI clients again wherever the app may remove tools, so Return
+    /// stays on the action and the text names Remove. Under a full runner the app removes nothing: no way back.
+    @Test func turnOnIsReversibleWhereRemoveExists() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await askModel(folder: folder)
+        #expect(m.managementAllowed)
+        let c = try #require(m.confirmation(for: .turnOnConfirm(["skill:shared:fetcher"])))
+        #expect(c.message.contains("Remove takes it out of them again") && !c.message.contains("stays on"))
+        m.lastPresence = .fullRunner
+        #expect(!m.managementAllowed)
+        let stuck = try #require(m.confirmation(for: .turnOnConfirm(["skill:shared:fetcher"])))
+        #expect(stuck.isIrreversible && stuck.defaultChoice == nil && stuck.choice(for: .returnKey) == nil)
+        #expect(stuck.message.contains("cannot remove it here"))
+    }
+
     @Test func turnOnIsReversible() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await askModel(folder: folder)
         let reversible: [Presentation] = [
-            .turnOnConfirm(["skill:shared:fetcher"]), .manageConfirm(["skill:shared:fetcher"]),
-            .restartRunnerConfirm, .addBackConfirm(["skill:shared:notes"]),
-            .marketUpdateConfirm(MarketUpdateRequest(install: [], update: ["x"], fromSelection: false)),
+            .turnOnConfirm(["skill:shared:fetcher"]), .restartRunnerConfirm,
         ]
         for p in reversible {
             let c = try #require(m.confirmation(for: p), "\(p.kind)")

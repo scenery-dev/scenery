@@ -544,7 +544,7 @@ extension AppModel {
             message = Copy.text(.updateConfirmBodyMany)
         }
         return Confirmation(title: title, message: message, confirmLabel: Copy.text(.catalogUpdate),
-                            cancelLabel: Copy.text(.cancel), isIrreversible: false)
+                            cancelLabel: Copy.text(.cancel))
     }
 
     /// Installs a whole plugin into every AI client on this Mac (the card's Install, and Finish install).

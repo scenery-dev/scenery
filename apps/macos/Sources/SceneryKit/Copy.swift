@@ -136,6 +136,7 @@ public enum CopyKey: String, CaseIterable {
     case manageEllipsis, turnOnEllipsis, removeDuplicateEllipsis, catalogUpdateEllipsis, catalogUninstallEllipsis
     case catalogInstallManyAsk, manageConfirmTitle, manageConfirmBody, manageConfirmTitleMany, manageConfirmBodyMany
     case turnOnConfirmTitle, turnOnConfirmBody, turnOnConfirmTitleMany, turnOnConfirmBodyMany
+    case turnOnConfirmBodyStays, turnOnConfirmBodyStaysMany
     case removeDuplicateConfirmTitle, removeDuplicateConfirmBody, removeDuplicateConfirmBodyMany
     case uninstallConfirmTitle, uninstallConfirmBody
     case updateConfirmTitle, updateConfirmBody, updateConfirmTitleMany, updateConfirmBodyMany, updateConfirmTitleMixed
@@ -733,10 +734,14 @@ public enum Copy {
             return "Scenery moves them to its shared skills folder and links them into Claude Code. The originals are backed up first. The app cannot undo this for single tools: only Restore original setup in Settings puts them back, and that puts back every tool on this Mac."
         case .turnOnConfirmTitle: return "Turn on %@?"
         case .turnOnConfirmBody:
-            return "%@ goes back into your AI clients on this Mac. The app has no Turn off, so it stays on until you remove it."
+            return "%@ goes back into your AI clients on this Mac. The app has no Turn off: Remove takes it out of them again."
+        case .turnOnConfirmBodyStays:
+            return "%@ goes back into your AI clients on this Mac. The app has no Turn off and cannot remove it here, so it stays on."
+        case .turnOnConfirmBodyStaysMany:
+            return "They go back into your AI clients on this Mac. The app has no Turn off and cannot remove them here, so they stay on."
         case .turnOnConfirmTitleMany: return "Turn on %d tools?"
         case .turnOnConfirmBodyMany:
-            return "They go back into your AI clients on this Mac. The app has no Turn off, so they stay on until you remove them."
+            return "They go back into your AI clients on this Mac. The app has no Turn off: Remove takes them out again."
         case .removeDuplicateConfirmTitle: return "Remove the duplicate of %@?"
         case .removeDuplicateConfirmBody:
             return "Scenery keeps your published copy and takes the copy at %@ out of your AI clients. That copy goes to Scenery's backups. There is no Undo for this. The copy stays in Scenery's backups."

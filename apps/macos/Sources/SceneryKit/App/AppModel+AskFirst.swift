@@ -1,7 +1,9 @@
 import Foundation
 
 /// The owner's rule: a button whose action can be undone acts at once and then offers Undo in place; one that
-/// cannot asks first and says what is lost and the only way back. This file holds the buttons that ask
+/// cannot asks first and says what is lost and the only way back. A confirmation whose own text says the app cannot
+/// undo it has no default button (Return does nothing, Esc cancels); one the app can reverse (Turn on: Remove takes
+/// the tool out again) keeps Return on the action. This file holds the buttons that ask
 /// (Add to Scenery, Turn on, Remove duplicate, and Teams Add back) and what every Undo shares.
 extension AppModel {
     /// The confirmations of this rule: Cancel (or Escape, or the sheet going away) runs nothing.
@@ -64,16 +66,21 @@ extension AppModel {
         return Confirmation(
             title: one ? Copy.format(.manageConfirmTitle, name ?? "") : Copy.format(.manageConfirmTitleMany, count),
             message: one ? Copy.format(.manageConfirmBody, name ?? "") : Copy.text(.manageConfirmBodyMany),
-            confirmLabel: Copy.text(.manage), cancelLabel: Copy.text(.cancel), isIrreversible: false)
+            confirmLabel: Copy.text(.manage), cancelLabel: Copy.text(.cancel))
     }
 
+    /// Turn on has no Turn off in the app, but Remove takes the tool out of the AI clients again wherever the app may
+    /// remove tools: then Return stays on the action and the text names Remove. Under a full runner (or an outdated
+    /// one) the app removes nothing, so there is no way back: no default button, and the text says it stays on.
     func turnOnConfirmation(_ ids: [String]) -> Confirmation {
         let (count, name) = removedTools(ids)
         let one = count == 1 && name != nil
+        let canRemove = managementAllowed
+        let body = one ? Copy.format(canRemove ? .turnOnConfirmBody : .turnOnConfirmBodyStays, name ?? "")
+            : Copy.text(canRemove ? .turnOnConfirmBodyMany : .turnOnConfirmBodyStaysMany)
         return Confirmation(
             title: one ? Copy.format(.turnOnConfirmTitle, name ?? "") : Copy.format(.turnOnConfirmTitleMany, count),
-            message: one ? Copy.format(.turnOnConfirmBody, name ?? "") : Copy.text(.turnOnConfirmBodyMany),
-            confirmLabel: Copy.text(.enable), cancelLabel: Copy.text(.cancel), isIrreversible: false)
+            message: body, confirmLabel: Copy.text(.enable), cancelLabel: Copy.text(.cancel), isIrreversible: !canRemove)
     }
 
     func removeDuplicateConfirmation(_ ids: [String]) -> Confirmation {
@@ -93,14 +100,12 @@ extension AppModel {
         if ids.count > 1 {
             return Confirmation(title: Copy.format(.addBackConfirmTitleMany, ids.count),
                                 message: Copy.text(.addBackConfirmBodyMany),
-                                confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel),
-                                isIrreversible: false)
+                                confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel))
         }
         let id = ids.first ?? ""
         let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
         return Confirmation(title: Copy.format(.addBackConfirmTitle, name), message: Copy.format(.addBackConfirmBody, name),
-                            confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel),
-                            isIrreversible: false)
+                            confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel))
     }
 }
 
