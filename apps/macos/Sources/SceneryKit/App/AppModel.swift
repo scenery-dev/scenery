@@ -108,6 +108,12 @@ public final class AppModel: ObservableObject {
     public var needsYouCount: Int { actionNeededRows.count }
     /// The tint of that count's badge in the sidebar (`ActionNeeded.badge`); nil when the list is empty.
     public var needsYouBadge: RowMark? { ActionNeeded.badge(actionNeededRows) }
+    /// When the runner last synced (Teams mode), as `scenery sync attention` reports it; the menu bar model reads it and
+    /// hands it here, so the menu's "Synced 2 minutes ago" and the window subtitle share one value. Nil until known.
+    @Published public private(set) var lastSync: Date?
+    public func setLastSync(_ date: Date?) {
+        if date != lastSync { lastSync = date }
+    }
     public func setSyncAttention(_ items: [SyncAttentionItem]) {
         if items != syncAttention { syncAttention = items }
     }

@@ -64,9 +64,13 @@ extension AppModel {
             case .mcp: text = (counts[.mcp] ?? 0) == 1 ? Copy.text(.countMcpOne) : Copy.format(.countMcpMany, counts[.mcp] ?? 0)
             default: text = count(counts[.all] ?? 0)
             }
+            if isTeamsMode {
+                // The runner's last sync (the menu bar's value); none known yet is the count alone.
+                guard let synced = lastSync else { return text }
+                return Copy.format(.subtitleSynced, text, ResultsModel.agoText(synced, now: now()) ?? "")
+            }
             let ago = ResultsModel.agoText(inventory.scannedDate, now: now()) ?? inventory.scannedAt
-            // Teams lists what the portal sync last saw of this Mac; the scan is the time the list is from.
-            return Copy.format(isTeamsMode ? .subtitleSynced : .subtitleScanned, text, ago)
+            return Copy.format(.subtitleScanned, text, ago)
         }
     }
 

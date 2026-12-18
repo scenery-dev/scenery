@@ -159,12 +159,13 @@ struct DuplicatePresentationTests {
 
     @Test func a_turned_off_own_skill_keeps_its_enable_button() throws {
         let inv = try teamsInventory()
-        // Turned off: All tools lists it as Turned off; Action needed lists it with a warning and its page offers Turn on.
+        // Turned off: All tools lists it as Turned off, it does not wait on the user, and its page offers Turn on.
         let rows = ResultsSections.rows(inv, category: .all, managementAllowed: false, teamsMode: true)
         #expect(rows.first { $0.name == "parked" }?.status.word == "Turned off")
         let needed = ActionNeeded.rows(inv, teamsMode: true, managementAllowed: false, attention: [])
-        let parked = try #require(needed.first { $0.name == "parked" })
-        #expect(parked.mark == .warning && parked.button == .details)
+        #expect(!needed.contains { $0.name == "parked" })
+        let parked = try #require(inv.items.first { $0.name == "parked" })
+        #expect(DetailPresenter.make(parked, managementAllowed: false, teamsMode: true).actions.contains(.turnOn))
     }
 
     @Test func the_page_of_a_published_duplicate_says_why_and_where() throws {

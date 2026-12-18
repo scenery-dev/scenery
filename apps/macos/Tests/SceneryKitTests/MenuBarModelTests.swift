@@ -510,11 +510,11 @@ struct MenuBarModelTests {
         let menu = MenuBarModel(app: app, runner: r.runner, observer: r.observer, showWindow: {})
         r.runner.syncAttentionResult = .success(report)
         await menu.reload()
-        // Two held copies of "notes" are one tool; "parked" (turned off) is another; a blocked tool (the contract
-        // may record a blocked MCP server) is one more, critical and first.
+        // Two held copies of "notes" are one tool. "parked" (Turned off) and a blocked tool (Revoked) are in All tools
+        // with their words but do not wait on the user, so they are not counted.
         let inventory = try #require(app.saved?.snapshot.inventory)
         let blocked = Set(inventory.items.filter { $0.sync?.state == .blocked }.map(\.name))
-        let expected = blocked.sorted() + ["notes", "parked"]
+        let expected = ["notes"]
         #expect(app.needsYouCount == expected.count)
         #expect(menu.items.map(\.title) == ["Action needed (\(expected.count))"])
         let rows = ResultsSections.rows(inventory, category: .needsYou, managementAllowed: false,
@@ -524,7 +524,7 @@ struct MenuBarModelTests {
                 "every copy stays in the row")
         // The Action needed list shows the same tools, each with its mark, why and one button; critical first.
         #expect(app.actionNeededRows.map(\.name) == expected)
-        #expect(app.actionNeededRows.filter { blocked.contains($0.name) }.allSatisfy { $0.mark == .critical })
+        #expect(!app.actionNeededRows.contains { blocked.contains($0.name) || $0.name == "parked" })
         #expect(app.actionNeededRows.filter { !blocked.contains($0.name) }.allSatisfy { $0.mark == .warning && $0.button != nil })
         // The runner lists nothing any more, but the marks still show alerts: the list agrees with the marks.
         app.selectSidebar(.category(.needsYou))

@@ -362,7 +362,7 @@ struct ArchiveTests {
 
     // MARK: Teams Action needed agrees with the marks
 
-    @Test func teams_action_needed_is_the_union_of_attention_and_alert_marks() {
+    @Test func teams_action_needed_is_the_union_of_attention_and_held_status() {
         let held = with(makeItem(id: "skill:shared:a", client: "shared", name: "a", state: .managed),
                         sync: ItemSync(state: .held, reason: "secrets_detected", own: false))
         let failed = with(makeItem(id: "skill:shared:b", client: "shared", name: "b", state: .managed),
@@ -374,16 +374,19 @@ struct ArchiveTests {
         let switchedOff = with(makeItem(id: "plugin:claude-code:off@m", kind: .plugin, name: "off@m", enabled: false),
                                sync: ItemSync(state: .rejected, own: false))
         let i = inv([held, failed, fine, blocked, switchedOff])
-        // Attention lists only "a" and a tool the scan does not list yet; the marks add "b" and the blocked one.
+        // Attention lists "a", a refused sync the scan does not list yet, and a failure that is only retried; the
+        // statuses add "b". The blocked tool (Revoked) and the retrying one (Syncing) do not wait on the user.
         let attention = [SyncAttentionItem(id: held.id, kind: .skill, name: "a", state: .held, reason: "secrets_detected"),
-                         SyncAttentionItem(id: "skill:shared:gone", kind: .skill, name: "gone", state: .failed)]
+                         SyncAttentionItem(id: "skill:shared:gone", kind: .skill, name: "gone", state: .failed,
+                                           reason: "scan_rejected"),
+                         SyncAttentionItem(id: "skill:shared:retry", kind: .skill, name: "retry", state: .failed)]
         let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention)
-        #expect(rows.map(\.name) == ["b", "jira", "gone", "a"])
+        #expect(rows.map(\.name) == ["b", "gone", "a"])
         #expect(Set(rows.map(\.id)).count == rows.count, "each once")
         // A plugin switched off in the client is not listed anywhere, whatever its mark.
         #expect(!rows.contains { $0.name == "off@m" })
-        // With nothing from the runner, the marks alone decide.
-        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).map(\.name) == ["b", "jira", "a"])
+        // With nothing from the runner, the statuses alone decide.
+        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).map(\.name) == ["b", "a"])
     }
 
     @Test func teams_action_needed_count_follows_the_union() async throws {
@@ -395,7 +398,8 @@ struct ArchiveTests {
         m.adopt(snapshot([failed]))
         m.setSyncAttention([])
         #expect(m.needsYouCount == 1 && m.actionNeededRows.map(\.name) == ["b"])
-        m.setSyncAttention([SyncAttentionItem(id: "skill:shared:b", kind: .skill, name: "b", state: .failed)])
+        m.setSyncAttention([SyncAttentionItem(id: "skill:shared:b", kind: .skill, name: "b", state: .failed,
+                                           reason: "scan_rejected")])
         #expect(m.needsYouCount == 1, "listed by both: counted once")
     }
 

@@ -135,6 +135,9 @@ struct WindowSubtitleTests {
         m.sidebarSelection = .all
         let before = m.windowSubtitle
         let countBefore = m.categoryCounts[.all]
+        // fetcher fails the check, so it waits in Action needed until it is removed.
+        let waitingBefore = m.needsYouCount
+        #expect(m.actionNeededRows.contains { $0.ids.contains(fetcher) })
         #expect(before == "6 tools, scanned 2 weeks ago")
         await m.requestRemove([fetcher])
         let removedRow = try #require(m.removedRows.first)
@@ -144,10 +147,44 @@ struct WindowSubtitleTests {
         #expect(m.windowSubtitle == before)
         #expect(m.displayCounts?.skills == 3)
         #expect(!m.actionNeededRows.contains { $0.ids.contains(fetcher) })
+        #expect(m.needsYouCount == waitingBefore - 1)
         await m.undoRemove(removedRow.id)
         #expect(m.removedRows.isEmpty)
         #expect(m.categoryCounts[.all] == countBefore)
         #expect(m.windowSubtitle == before)
         #expect(m.displayCounts?.skills == 3)
+        #expect(m.needsYouCount == waitingBefore)
+    }
+
+    // MARK: Teams
+
+    private func teamsModel(_ folder: AppFolder) async throws -> AppModel {
+        _ = try ScanStore(folder: folder).save(InventorySnapshot(
+            inventory: try Fixtures.inventory("inventory-teams.json"), raw: try Fixtures.data("inventory-teams.json")))
+        let h = try FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let m = AppModel(runner: try FakeRunnerClient(inventory: "inventory-teams.json"),
+                         scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator(), now: { later })
+        await m.start()
+        m.selectSidebar(.category(.all))
+        return m
+    }
+
+    @Test func teamsWithASyncTime() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await teamsModel(folder)
+        #expect(m.isTeamsMode)
+        m.setLastSync(later.addingTimeInterval(-3 * 3_600))
+        let count = try #require(m.categoryCounts[.all])
+        #expect(m.windowSubtitle == "\(count) tools, synced 3 hours ago")
+    }
+
+    @Test func teamsWithoutASyncTimeIsTheCountAlone() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await teamsModel(folder)
+        let count = try #require(m.categoryCounts[.all])
+        // The scan's time is never passed off as a sync time.
+        #expect(m.windowSubtitle == "\(count) tools")
     }
 }

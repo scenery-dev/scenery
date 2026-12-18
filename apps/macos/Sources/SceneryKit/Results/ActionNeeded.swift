@@ -39,8 +39,7 @@ public struct ActionNeededRow: Equatable, Identifiable {
     public let check: StatusWord
 
     public init(id: String, ids: [String], name: String, kindLabel: String, mark: RowMark, markHelp: String,
-                reason: String, button: ActionNeededButton?, status: StatusWord = ToolStatus.empty,
-                check: StatusWord = CheckWord.make(.none)) {
+                reason: String, button: ActionNeededButton?, status: StatusWord, check: StatusWord) {
         self.id = id
         self.ids = ids
         self.name = name
@@ -86,47 +85,42 @@ public enum ActionNeeded {
         }.map(\.element)
     }
 
+    /// Teams: what waits on the user is a tool whose Status is Held (any hold, or a sync the security check refused).
+    /// A revoked, rejected, turned-off or syncing tool is in All tools with its word, not here.
     private static func teamsRows(_ visible: Inventory, full: Inventory, actionsAllowed: Bool, market: [String: PluginMarketState],
                                   attention: [SyncAttentionItem]) -> [ActionNeededRow] {
-        let blocked = visible.syncUnavailable ? [] : visible.items.filter { $0.sync?.state == .blocked }
+        let held = Copy.text(.statusHeldWord)
         let all = Set(full.items.map(\.id))
         var keys = NeedsYou.toolKeys(attention, in: full)
-        keys.formUnion(blocked.map(ResultsSections.toolKey))
-        // Every tool whose mark is an alert: the list agrees with the marks. A plugin the user switched off in their
-        // client is their choice and never waits here.
+        // Every tool whose own status is Held, attention or not: the list agrees with All tools.
         let shown = visible.items.filter { !ResultsSections.isSwitchedOffByUser($0) }
         let shownInventory = Inventory(schema: visible.schema, runnerVersion: visible.runnerVersion,
                                        scannedAt: visible.scannedAt, items: shown, syncUnavailable: visible.syncUnavailable)
         let shownByID = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for row in ResultsSections.rows(shownInventory, managementAllowed: false, actionsAllowed: actionsAllowed,
-                                        market: market, teamsMode: true) where row.mark.isAlert {
+                                        market: market, teamsMode: true) where row.status.word == held {
             keys.formUnion(row.ids.compactMap { shownByID[$0] }.map(ResultsSections.toolKey))
         }
-        // A Scenery-installed plugin switched off in Claude Code is not an alert by its sync state alone.
-        keys.formUnion(visible.items.filter(ResultsSections.isSwitchedOffSceneryPlugin).map(ResultsSections.toolKey))
         let items = visible.items.filter { keys.contains(ResultsSections.toolKey($0)) }
         let subset = Inventory(schema: visible.schema, runnerVersion: visible.runnerVersion, scannedAt: visible.scannedAt,
                                items: items, syncUnavailable: visible.syncUnavailable)
-        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let attentionByID = Dictionary(attention.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var out: [ActionNeededRow] = []
         for row in ResultsSections.rows(subset, managementAllowed: false, actionsAllowed: actionsAllowed,
                                         market: market, teamsMode: true) {
-            let isBlocked = row.ids.contains { byID[$0]?.sync?.state == .blocked }
             // The attention item's own state and reason win (it is the runner's source of truth).
             let listed = row.ids.compactMap { attentionByID[$0] }.first
             let sync = listed.map { ItemSync(state: $0.state, reason: $0.reason, own: false) } ?? row.sync
-            var mark = isBlocked ? RowMark.critical : RowMark.teams(sync)
+            let status = listed != nil ? ToolStatus.teams(sync) : row.status
+            guard status.word == held else { continue }
+            var mark = RowMark.teams(sync)
             if !mark.isAlert { mark = .warning }
-            let switchedOff = !isBlocked && listed == nil && row.ids.compactMap { byID[$0] }
-                .contains(where: ResultsSections.isSwitchedOffSceneryPlugin)
-            var words = isBlocked ? Copy.text(.actionWhyBlocked) : sentence(TeamsStatePresenter.reason(sync))
-            if switchedOff { words = Copy.text(.actionWhySwitchedOff) }
             out.append(ActionNeededRow(
                 id: row.id, ids: row.ids, name: row.name, kindLabel: row.kindLabel, mark: mark,
-                markHelp: RowMark.help(mark, reason: isBlocked ? Copy.text(.syncReasonBlocked) : TeamsStatePresenter.reason(sync)),
-                reason: words, button: row.actions.contains(.compareCopy) ? .compare : .details,
-                status: listed != nil ? ToolStatus.teams(sync) : row.status, check: row.check))
+                markHelp: RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)),
+                reason: sentence(TeamsStatePresenter.reason(sync)),
+                button: row.actions.contains(.compareCopy) ? .compare : .details,
+                status: status, check: row.check))
         }
         // An attention item the scan does not list yet still counts; there is no page to open for it.
         let listedKeys = Set(items.map(ResultsSections.toolKey))
@@ -136,13 +130,15 @@ public enum ActionNeeded {
             // A protected item is never listed (`NeedsYou` leaves it out too).
             guard !all.contains(item.id), !listedKeys.contains(key), seen.insert(key).inserted else { continue }
             let sync = ItemSync(state: item.state, reason: item.reason, own: false)
+            let status = ToolStatus.teams(sync)
+            guard status.word == held else { continue }
             var mark = RowMark.teams(sync)
             if !mark.isAlert { mark = .warning }
             out.append(ActionNeededRow(
                 id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), mark: mark,
                 markHelp: RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)),
-                reason: item.state == .blocked ? Copy.text(.actionWhyBlocked) : sentence(TeamsStatePresenter.reason(sync)),
-                button: nil, status: ToolStatus.teams(sync), check: CheckWord.make(.notChecked)))
+                reason: sentence(TeamsStatePresenter.reason(sync)),
+                button: nil, status: status, check: CheckWord.make(.notChecked)))
         }
         return out
     }

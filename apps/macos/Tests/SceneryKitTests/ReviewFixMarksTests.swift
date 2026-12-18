@@ -27,8 +27,11 @@ struct ReviewFixMarksTests {
         let t = inv([teams("off", .turnedOff, itemState: .disabled), teams("on", .synced)])
         #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off", "on"])
         #expect(ResultsSections.displayCounts(t, teamsMode: true).skills == 2)
-        let needed = ActionNeeded.rows(t, teamsMode: true, managementAllowed: false, attention: [])
-        #expect(needed.map(\.name) == ["off"] && needed.first?.button == .details && needed.first?.mark == .warning)
+        // Teams: Turned off (idle) does not wait on the user, even when sync attention lists it.
+        let off = SyncAttentionItem(id: t.items[0].id, kind: .skill, name: "off", state: .turnedOff)
+        #expect(ActionNeeded.rows(t, teamsMode: true, managementAllowed: false, attention: [off]).isEmpty)
+        #expect(ResultsSections.rows(t, category: .all, managementAllowed: false, teamsMode: true)
+            .first { $0.name == "off" }?.status.word == "Turned off")
         // A turned-off state read from sync alone (item state not disabled) is listed too.
         let t2 = inv([teams("off", .turnedOff)])
         #expect(ResultsSections.rows(t2, category: .all, managementAllowed: false, teamsMode: true).map(\.name) == ["off"])
@@ -50,17 +53,16 @@ struct ReviewFixMarksTests {
         #expect(RemoveNotice.portalPage(for: []) == .home)
     }
 
-    // 3. A Scenery-installed plugin switched off in Claude Code.
-    @Test func a_scenery_plugin_switched_off_is_in_action_needed_with_remove() {
+    // 3. A Scenery-installed plugin switched off in Claude Code (Teams: Turned off; free: still waits).
+    @Test func a_scenery_plugin_switched_off_is_turned_off_in_teams_and_waits_in_free_mode() {
         let plugin = teams("writing", .synced, kind: .plugin, id: "plugin:shared:writing@scenery", enabled: false)
         let own = makeItem(id: "plugin:claude-code:shy@m", kind: .plugin, name: "shy@m", enabled: false)
         let i = inv([plugin, own])
         // Both plugins are listed: Scenery's as Turned off, the user's own by the sync state it has (none).
         let listed = ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true)
         #expect(listed.map(\.name) == ["shy@m", "writing"] && listed.last?.status.word == "Turned off")
-        let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: [])
-        #expect(rows.map(\.name) == ["writing"])
-        #expect(rows[0].mark == .warning && rows[0].reason == "Switched off in Claude Code." && rows[0].button == .details)
+        // Teams: Turned off does not wait on the user.
+        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: []).isEmpty)
         let page = DetailPresenter.make(plugin, managementAllowed: false, teamsMode: true)
         #expect(page.actions.contains(.remove))
         // Free mode too.

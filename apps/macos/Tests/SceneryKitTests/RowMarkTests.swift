@@ -19,7 +19,7 @@ private let high = [makeFinding("reads your shell history", severity: .high)]
 
 private func actionRow(_ mark: RowMark) -> ActionNeededRow {
     ActionNeededRow(id: "\(mark)", ids: ["\(mark)"], name: "n", kindLabel: "Skill", mark: mark, markHelp: "", reason: "r",
-                    button: .details)
+                    button: .details, status: ToolStatus.empty, check: CheckWord.make(.none))
 }
 
 struct RowMarkTests {
@@ -155,35 +155,38 @@ struct RowMarkTests {
 
     // MARK: What All tools lists
 
-    @Test func a_blocked_tool_is_listed_as_revoked_and_in_action_needed() {
+    @Test func a_blocked_tool_is_listed_as_revoked_and_not_in_action_needed() {
         let i = inv([teamsItem("ok", .synced), teamsItem("old-deploy", .blocked, reason: "revoked")])
         let all = ResultsSections.rows(i, category: .all, managementAllowed: false, teamsMode: true)
         #expect(all.map(\.name) == ["ok", "old-deploy"])
         #expect(all.last?.status.word == "Revoked")
         #expect(ResultsSections.categoryCounts(i, teamsMode: true)[.all] == 2)
         #expect(ResultsSections.displayCounts(i, teamsMode: true).skills == 2)
-        let needed = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false)
-        #expect(needed.map(\.name) == ["old-deploy"])
-        #expect(needed.first?.mark == .critical && needed.first?.button == .details)
-        #expect(needed.first?.reason == "Blocked by your company. It is not in your AI clients.")
-        // Even when sync attention does not list it.
-        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: []).count == 1)
+        // Revoked does not wait on the user: not in Action needed, not in the count, even when sync attention lists it.
+        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false).isEmpty)
+        let attention = [SyncAttentionItem(id: i.items[1].id, kind: .skill, name: "old-deploy", state: .blocked)]
+        #expect(ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention).isEmpty)
         // Its page says so and offers no Remove.
         let page = DetailPresenter.make(i.items[1], managementAllowed: false, teamsMode: true)
         #expect(page.stateWords == Copy.text(.detailBlockedNote) && !page.actions.contains(.remove))
     }
 
-    @Test func teams_action_needed_is_attention_plus_blocked_counted_once() {
+    @Test func teams_action_needed_is_only_what_is_held() {
         let i = inv([teamsItem("a", .held, reason: "secrets_detected"), teamsItem("b", .blocked)])
         let attention = [SyncAttentionItem(id: i.items[0].id, kind: .skill, name: "a", state: .held, reason: "secrets_detected"),
                          SyncAttentionItem(id: i.items[1].id, kind: .skill, name: "b", state: .blocked),
-                         SyncAttentionItem(id: "skill:shared:gone", kind: .skill, name: "gone", state: .failed)]
+                         // Not in the scan: the security check refused it (Held), or an ordinary failure (Syncing).
+                         SyncAttentionItem(id: "skill:shared:gone", kind: .skill, name: "gone", state: .failed,
+                                           reason: "scan_rejected"),
+                         SyncAttentionItem(id: "skill:shared:retry", kind: .skill, name: "retry", state: .failed,
+                                           reason: "network")]
         let rows = ActionNeeded.rows(i, teamsMode: true, managementAllowed: false, attention: attention)
-        // Critical first: the blocked tool and the one the scan does not list yet (nothing to open), then the held one.
-        #expect(rows.map(\.name) == ["b", "gone", "a"])
-        #expect(rows[2].reason == "Contains a secret." && rows[2].mark == .warning)
-        #expect(rows[1].button == nil)
-        #expect(rows.count == NeedsYou.count(attention, in: i))
+        // The blocked tool (Revoked) and the retrying one (Syncing) do not wait on the user.
+        // Critical first: the refused sync the scan does not list yet (nothing to open), then the held one.
+        #expect(rows.map(\.name) == ["gone", "a"])
+        #expect(rows[1].reason == "Contains a secret." && rows[1].mark == .warning)
+        #expect(rows.allSatisfy { $0.status.word == "Held" })
+        #expect(rows[0].button == nil)
     }
 
     @Test func plugins_off_in_claude_code_are_listed_as_turned_off_and_claude_codes_own_plugins_are_removable_in_free_mode() {

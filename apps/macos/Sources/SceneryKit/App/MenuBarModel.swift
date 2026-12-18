@@ -40,7 +40,6 @@ public final class MenuBarModel: ObservableObject {
 
     @Published public private(set) var attention: [SyncAttentionItem] = []
     @Published private var signIn: SignInState?
-    @Published private var lastSync: Date?
     @Published private var readFailed = false
     @Published private var transient: String?
     @Published public private(set) var syncing = false
@@ -95,7 +94,7 @@ public final class MenuBarModel: ObservableObject {
         if signIn?.needsSignInAgain == true { return Copy.text(.menuBarSignInAgain) }
         if signIn == .locked { return Copy.text(.statusKeychainLocked) }
         // Computed from the last read and the clock each time the menu is built: fresh at every open, no ticking.
-        if let lastSync { return relative(lastSync) }
+        if let lastSync = app.lastSync { return relative(lastSync) }
         return Copy.text(.menuBarNotSyncedYet)
     }
 
@@ -166,7 +165,7 @@ public final class MenuBarModel: ObservableObject {
         attention = []
         app.setSyncAttention([])
         signIn = nil
-        lastSync = nil
+        app.setLastSync(nil)
         readFailed = false
         transient = nil
     }
@@ -208,7 +207,7 @@ public final class MenuBarModel: ObservableObject {
             attention = report.items
             app.setSyncAttention(report.items)
             signIn = report.signIn
-            lastSync = report.lastSync.flatMap(Self.parse)
+            app.setLastSync(report.lastSync.flatMap(Self.parse))
             readFailed = false
             // The sign-in changed while the app is open (the server ended the session, or a sign-in came
             // back): the window's notice and Settings read the runner's status again.
