@@ -1,0 +1,56 @@
+import Foundation
+
+/// One column of a tool table. `width` nil means flexible; the action column is always last and untitled.
+public struct ColumnSpec: Equatable {
+    public let id: String
+    public let title: String
+    public let width: CGFloat?
+    public let sortable: Bool
+
+    public init(id: String, title: String, width: CGFloat?, sortable: Bool = true) {
+        self.id = id
+        self.title = title
+        self.width = width
+        self.sortable = sortable
+    }
+}
+
+/// The columns of every tool table, in points.
+public enum ToolColumns {
+    private static func col(_ id: String, _ key: CopyKey, _ width: CGFloat?) -> ColumnSpec {
+        ColumnSpec(id: id, title: Copy.text(key), width: width)
+    }
+
+    private static func actions(_ width: CGFloat) -> ColumnSpec {
+        ColumnSpec(id: "actions", title: "", width: width, sortable: false)
+    }
+
+    /// All tools and the kind lists. `minimum` is the narrowest window; `anyRemovedRow` widens the action column
+    /// for Undo beside the "...".
+    public static func allTools(teamsMode: Bool, minimum: Bool, anyRemovedRow: Bool) -> [ColumnSpec] {
+        let action = actions(anyRemovedRow ? 76 : 36)
+        if teamsMode {
+            return [col("name", .columnName, nil), col("kind", .columnKind, 140), col("status", .columnStatus, 180), action]
+        }
+        return [col("name", .columnName, nil), col("kind", .columnKind, minimum ? 104 : 130),
+                col("where", .columnWhere, minimum ? 100 : 140), col("status", .columnStatus, minimum ? 118 : 150),
+                col("check", .columnCheck, minimum ? 100 : 130), action]
+    }
+
+    public static func actionNeeded(teamsMode: Bool) -> [ColumnSpec] {
+        if teamsMode {
+            return [col("name", .columnName, nil), col("kind", .columnKind, 110), col("status", .columnStatus, 110),
+                    col("why", .columnWhy, 170), actions(170)]
+        }
+        return [col("name", .columnName, 200), col("kind", .columnKind, 110), col("why", .columnWhy, nil), actions(170)]
+    }
+
+    public static func archive() -> [ColumnSpec] {
+        [col("name", .columnName, nil), col("kind", .columnKind, 130), col("removed", .columnRemoved, 160), actions(112)]
+    }
+
+    public static func catalog() -> [ColumnSpec] {
+        [col("name", .columnName, 150), col("kind", .columnKind, 128), col("description", .columnDescription, nil),
+         col("check", .columnCheck, 108), col("status", .columnStatus, 116), actions(104)]
+    }
+}

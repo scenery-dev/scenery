@@ -29,7 +29,7 @@ enum SceneryApp {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private var shell: WindowShell?
     private var model: AppModel?
     private var menuBar: MenuBarController?
@@ -242,8 +242,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         model.openEnable()
     }
 
+    // MARK: Tool menu
+
+    @objc func toolOpen() {
+        guard let model, let id = model.selectedRows.first?.id else { return }
+        model.showDetail(id)
+    }
+
+    @objc func toolShowInFinder() {
+        guard let model else { return }
+        let ids = model.selectedRows.map(\.id)
+        Task { @MainActor in await model.performRowAction(.showInFinder, ids: ids) }
+    }
+
+    @objc func toolRemove() {
+        guard let model else { return }
+        Task { @MainActor in if await !model.removeSelected() { NSSound.beep() } }
+    }
+
+    /// One of the selection's own fixes (Turn on, Add to Scenery, Choose a copy...).
+    @objc func toolRun(_ sender: NSMenuItem) {
+        guard let model, let action = (sender.representedObject as? ToolMenuPick)?.action else { return }
+        let ids = model.selectedRows.map(\.id)
+        Task { @MainActor in await model.performRowAction(action, ids: ids) }
+    }
+
+    final class ToolMenuPick: NSObject {
+        let action: RowMenuAction
+        init(_ action: RowMenuAction) { self.action = action }
+    }
+
+    /// The selection's fixes go between Show in Finder and Remove; Remove names how many tools.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let model, menu.items.contains(where: { $0.action == #selector(toolOpen) }) else { return }
+        menu.items.filter { $0.tag == 100 }.forEach(menu.removeItem)
+        let entries = model.menuEntries(for: model.selectedRows.map(\.id))
+        let remove = menu.items.first { $0.action == #selector(toolRemove) }
+        remove?.title = entries.last(where: { $0.action == .row(.remove) })?.title ?? Copy.text(.remove)
+        guard let anchor = menu.items.firstIndex(where: { $0.action == #selector(toolShowInFinder) }) else { return }
+        var at = anchor + 1
+        for entry in entries {
+            guard case .row(let action) = entry.action, action != .remove else { continue }
+            let item = NSMenuItem(title: entry.title, action: #selector(toolRun(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = 100
+            item.isEnabled = entry.enabled
+            item.representedObject = ToolMenuPick(entry.action)
+            menu.insertItem(item, at: at)
+            at += 1
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(toolOpen), #selector(toolShowInFinder), #selector(toolRun(_:)):
+            return model?.toolMenuEnabled ?? false
+        case #selector(toolRemove):
+            // Command-Delete in a text field edits the text.
+            return (model?.toolMenuEnabled ?? false) && !(NSApp.keyWindow?.firstResponder is NSText)
         case #selector(scanAgain):
             return model?.canScanAgain ?? false
         case #selector(addRepository):

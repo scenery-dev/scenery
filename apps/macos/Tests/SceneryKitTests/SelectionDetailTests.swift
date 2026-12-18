@@ -16,7 +16,7 @@ private let fetcherShared = "skill:shared:fetcher"
 private let notesShared = "skill:shared:notes"
 private let pdfShared = "skill:shared:pdf-tools"
 
-/// Ticks: only rows with Remove (the only bulk action) can be ticked.
+/// Table selection: any listed row can be selected; Remove (Delete key, menus) acts on the removable ones.
 @MainActor
 struct SelectionTests {
     private func scanned(_ folder: AppFolder, _ inventory: String = "inventory-managed.json",
@@ -29,56 +29,37 @@ struct SelectionTests {
         return (m, fake)
     }
 
-    @Test func selectable_rows_offer_remove_and_are_listed() async throws {
+    @Test func every_listed_row_is_selectable_and_removable_ones_offer_remove() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
-        let ids = Set(m.selectableIDs)
-        #expect(ids.contains(fetcherShared) && ids.contains(notesShared))
-        #expect(ids.contains(acme))  // Claude Code installed it: free mode removes it to the Archive
-        #expect(!ids.contains(github))  // only the Teams upgrade: not selectable
-        #expect(!ids.contains(official))  // protected, not listed
+        let listed = Set(m.listedRowIDs)
+        #expect(listed.contains(fetcherShared) && listed.contains(notesShared) && listed.contains(github))
+        #expect(!listed.contains(official))  // protected, not listed
+        let removable = Set(m.visibleRows.filter { $0.actions.contains(.remove) }.map(\.id))
+        #expect(removable.contains(acme))  // Claude Code installed it: free mode removes it to the Archive
+        #expect(!removable.contains(github))
     }
 
-    @Test func toggle_select_all_none_and_tri_state() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let (m, _) = try await scanned(folder)
-        #expect(m.selectionState == .none)
-        m.toggleSelection(notesShared)
-        #expect(m.selection == [notesShared] && m.selectionState == .some)
-        m.toggleSelection(notesShared)
-        #expect(m.selection.isEmpty && m.selectionState == .none)
-        m.toggleSelection(github)  // not selectable
-        m.toggleSelection(official)
-        #expect(m.selection.isEmpty)
-        m.selectAll()
-        #expect(m.selection == Set(m.selectableIDs) && m.selectionState == .all)
-        m.toggleSelection(notesShared)
-        #expect(m.selectionState == .some)
-        m.selectNone()
-        #expect(m.selection.isEmpty && m.selectionState == .none)
-    }
-
-    @Test func select_all_follows_the_sidebar_filter_and_action_needed_has_no_ticks() async throws {
+    @Test func select_all_rows_follows_the_sidebar_filter_and_action_needed_has_no_rows() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
         m.sidebarSelection = .skills
-        m.selectAll()
+        m.selectAllRows()
         #expect(m.selection.allSatisfy { $0.hasPrefix("skill:") } && !m.selection.isEmpty)
-        #expect(m.selectionState == .all)
         m.sidebarSelection = .plugins
         #expect(m.selection.isEmpty)  // pruned to what is listed
         m.sidebarSelection = .needsYou
-        m.selectAll()
-        #expect(m.selection.isEmpty && m.selectableIDs.isEmpty)
+        m.selectAllRows()
+        #expect(m.selection.isEmpty && m.listedRowIDs.isEmpty)
     }
 
     @Test func scan_clears_and_refresh_prunes_the_selection() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
-        m.selectAll()
+        m.selectAllRows()
         await m.scan()
         #expect(m.selection.isEmpty)
-        m.toggleSelection(notesShared); m.toggleSelection(pdfShared)
+        m.selection = [notesShared, pdfShared]
         // The next scan no longer has pdf-tools: an action's rescan prunes it.
         var inv = try Fixtures.inventory("inventory-managed.json")
         inv = Inventory(schema: inv.schema, runnerVersion: inv.runnerVersion, scannedAt: inv.scannedAt,
@@ -88,23 +69,20 @@ struct SelectionTests {
         #expect(m.selection == [notesShared])
     }
 
-    @Test func bulk_actions_list_only_remove_with_its_count() async throws {
+    @Test func the_menu_for_a_selection_counts_what_can_be_removed() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder)
-        #expect(m.bulkActions.isEmpty)
-        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme); m.toggleSelection(github)
-        let actions = m.bulkActions
-        #expect(actions.map(\.kind) == [.remove])
-        #expect(actions.map(\.count) == [3])
-        // All go to the Archive (the Claude Code plugin too), so it runs at once: no ellipsis.
-        #expect(actions.map(\.title) == ["Remove (3)"])
+        #expect(m.menuEntries(for: []).isEmpty)
+        let entries = m.menuEntries(for: [notesShared, pdfShared, acme, github])
+        // All three go to the Archive (the Claude Code plugin too), so it runs at once: no ellipsis.
+        #expect(entries.last?.title == "Remove 3 tools")
     }
 
-    @Test func a_bulk_remove_that_can_be_undone_runs_at_once() async throws {
+    @Test func a_remove_that_can_be_undone_runs_at_once() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
-        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
-        await m.performBulk(.remove)
+        m.selection = [notesShared, pdfShared, acme]
+        #expect(await m.removeSelected())
         #expect(m.pendingRemove == nil)
         let removed = fake.calls.compactMap { call -> Set<String>? in
             if case .remove(let ids) = call { return Set(ids) } else { return nil }
@@ -113,15 +91,23 @@ struct SelectionTests {
         #expect(m.selection.isEmpty)
     }
 
-    @Test func bulk_remove_goes_through_the_confirmation() async throws {
+    @Test func delete_on_rows_that_cannot_be_removed_does_nothing() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let (m, fake) = try await scanned(folder)
+        m.selection = [github]
+        #expect(await m.removeSelected() == false)
+        #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
+        #expect(m.selection == [github])
+    }
+
+    @Test func remove_goes_through_the_confirmation_when_it_cannot_be_undone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
         fake.fromMarketplace([notesShared])  // a Marketplace skill: the Remove cannot be undone
         await m.scan()
-        m.toggleSelection(notesShared); m.toggleSelection(pdfShared); m.toggleSelection(acme)
-        #expect(m.bulkActions.map(\.kind) == [.remove])
-        #expect(m.bulkActions.map(\.title) == ["Remove (3)…"])
-        await m.performBulk(.remove)
+        m.selection = [notesShared, pdfShared, acme]
+        #expect(m.menuEntries(for: [notesShared, pdfShared, acme]).last?.title == "Remove 3 tools…")
+        await m.removeSelected()
         #expect(Set(m.pendingRemove ?? []) == [notesShared, pdfShared, acme])
         #expect(!fake.calls.contains { if case .remove = $0 { return true } else { return false } })
         await m.confirmPendingRemove()
@@ -132,23 +118,23 @@ struct SelectionTests {
         #expect(m.selection.isEmpty)
     }
 
-    @Test func a_thrown_bulk_remove_keeps_the_ticks() async throws {
+    @Test func a_thrown_remove_keeps_the_selection() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
-        m.toggleSelection(notesShared)
+        m.selection = [notesShared]
         fake.localResult = .failure(.helperMissing)
-        await m.performBulk(.remove)
+        await m.removeSelected()
         await m.confirmPendingRemove()
         #expect(m.selection == [notesShared])
     }
 
-    @Test func cancelling_a_bulk_remove_keeps_the_selection() async throws {
+    @Test func cancelling_a_remove_keeps_the_selection() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, fake) = try await scanned(folder)
         fake.fromMarketplace([notesShared])
         await m.scan()
-        m.toggleSelection(notesShared)
-        await m.performBulk(.remove)
+        m.selection = [notesShared]
+        await m.removeSelected()
         m.cancelRemove()
         #expect(m.selection == [notesShared])
     }
@@ -444,8 +430,8 @@ struct ReviewFixWaveTests {
         let (m, fake) = try await scanned(folder, local: "local-remove.json", inventory: "inventory-managed.json")
         fake.fromMarketplace(["skill:shared:notes"])  // the bulk Remove cannot be undone, so it asks
         await m.scan()
-        m.toggleSelection("skill:shared:notes"); m.toggleSelection(acme)
-        await m.performBulk(.remove)
+        m.selection = ["skill:shared:notes", acme]
+        await m.removeSelected()
         let id = try #require(m.presentations.current?.id)
         m.presentations.didDismiss(id)
         #expect(m.pendingRemove == nil)
@@ -465,12 +451,11 @@ struct ReviewFixWaveTests {
         #expect(group.candidates == ["skill:claude-code:notes", "skill:shared:notes"])
     }
 
-    @Test func the_bulk_bar_has_nothing_to_show_without_bulk_actions() async throws {
+    @Test func a_refused_manage_leaves_a_selection_of_listed_rows() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, _) = try await scanned(folder, local: "local-manage-refused.json")
         await m.perform(.manage, on: [notes])  // the full-runner refusal turns management off
-        #expect(m.selection.isEmpty || m.bulkActions.isEmpty)
-        #expect(m.selection.isSubset(of: Set(m.selectableIDs)))
+        #expect(m.selection.isSubset(of: Set(m.listedRowIDs)))
     }
 
     @Test func any_finding_is_a_fail_whatever_the_status() {

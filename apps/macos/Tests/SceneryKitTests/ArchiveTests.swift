@@ -73,7 +73,7 @@ struct ArchiveTests {
         #expect(m.archiveRows.first?.kindLabel == "Skill")
         #expect(m.archiveRows.first?.removedText.hasPrefix("Removed ") == true)
         // Nothing to tick on the Archive, and the kind lists stay out of it.
-        #expect(m.selectableIDs.isEmpty)
+        #expect(m.listedRowIDs.isEmpty)
         #expect(ResultsSections.rows(m.saved!.snapshot.inventory, category: .archive, managementAllowed: true).isEmpty)
         // Opening it again reads it again.
         m.selectSidebar(.category(.archive))

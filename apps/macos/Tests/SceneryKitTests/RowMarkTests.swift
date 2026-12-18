@@ -293,7 +293,7 @@ struct RowMarkTests {
         #expect(m.needsYouCount == m.actionNeededRows.count && m.needsYouCount > 0)
         // The row is always there; selecting it shows the list, with nothing to tick.
         m.selectSidebar(.category(.needsYou))
-        #expect(m.sidebarSelection == .needsYou && m.selectableIDs.isEmpty)
+        #expect(m.sidebarSelection == .needsYou && m.listedRowIDs.isEmpty)
         // Details opens the tool's page, also for a skill not in All tools.
         let found = try #require(m.actionNeededRows.first { $0.button == .addToScenery || $0.button == .chooseCopy })
         m.showDetail(found.id)

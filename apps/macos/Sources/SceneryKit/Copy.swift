@@ -12,6 +12,8 @@ public enum CopyKey: String, CaseIterable {
     // Window shell
     case brandName, sidebarAll, sidebarNeedsYou, sidebarSkills, sidebarPlugins, sidebarMcp, sidebarLabel, sidebarCountOne, sidebarCountMany, sidebarEmpty, sidebarEmptyHint
     case columnName, columnState, moreActions, moreActionsFor
+    case columnKind, columnWhere, columnStatus, columnCheck, columnWhy, columnRemoved, columnDescription
+    case rowMenuOpen, rowMenuOpenInPortal, rowMenuRemoveOne, rowMenuRemoveMany, menuTool, menuAbout
     case checkCritical, checkWarning, checkNoFindings
     // List marks and Action needed
     case markOnline, markLocal, markSyncing, markWarning, markCritical, markTeamsFeature
@@ -267,6 +269,19 @@ public enum Copy {
         case .sidebarEmptyHint: return "Refresh after you add something."
         case .columnName: return "Name"
         case .columnState: return "State"
+        case .columnKind: return "Kind"
+        case .columnWhere: return "Where"
+        case .columnStatus: return "Status"
+        case .columnCheck: return "Check"
+        case .columnWhy: return "Why"
+        case .columnRemoved: return "Removed"
+        case .columnDescription: return "Description"
+        case .rowMenuOpen: return "Open"
+        case .rowMenuOpenInPortal: return "Open in portal \u{2197}"
+        case .rowMenuRemoveOne: return "Remove 1 tool"
+        case .rowMenuRemoveMany: return "Remove %d tools"
+        case .menuTool: return "Tool"
+        case .menuAbout: return "About Scenery"
         case .moreActions: return "More actions"
         case .moreActionsFor: return "More actions for %@"
         case .checkCritical: return "Critical"

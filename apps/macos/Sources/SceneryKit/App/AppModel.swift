@@ -2,25 +2,6 @@ import Foundation
 
 public enum SelectionState: Equatable { case none, some, all }
 
-/// One bulk action on the ticked rows: what it is and how many ticked rows it applies to.
-public struct BulkAction: Equatable, Identifiable {
-    /// Remove is the only bulk action (the list has no Turn on / Turn off).
-    public enum Kind: CaseIterable, Equatable {
-        case remove
-
-        var rowAction: RowAction { .remove }
-    }
-    public let kind: Kind
-    public let count: Int
-    /// A confirmation follows (the title ends with "…"); false when the action can be undone and runs at once.
-    public var asks: Bool = true
-    public var id: Kind { kind }
-    /// "Remove".
-    public var label: String { Copy.text(.remove) }
-    /// With the count, for the button: "Remove (2)…", or "Remove (2)" when it runs at once.
-    public var title: String { Copy.format(asks ? .bulkTitle : .bulkTitleNow, label, count) }
-}
-
 public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
 
 public struct LeadFlow: Equatable {
@@ -162,9 +143,9 @@ public final class AppModel: ObservableObject {
     public var onOpenSettings: (@MainActor () -> Void)?
     /// Brings the main window to the front (after a restore asked for from Settings, whose result shows there).
     public var onShowMainWindow: (@MainActor () -> Void)?
-    /// The ticked rows (ids). Not saved. Cleared by a scan and after a bulk action,
-    /// pruned to rows still listed after anything else changes the scan or the sidebar filter.
-    @Published public private(set) var selection: Set<String> = []
+    /// The selected rows of the tool table (row ids). Not saved. Cleared after a Remove that ran, pruned to
+    /// rows still listed whenever the scan or the sidebar filter changes.
+    @Published public var selection: Set<String> = []
     /// The item whose detail page is open (a page, not a sheet). Not saved.
     @Published public internal(set) var detailItemID: String?
     private var pendingBulkRemove = false
@@ -674,14 +655,14 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Selection and bulk actions
+    // MARK: Selection and row actions
 
-    /// Ids of the listed rows (under the sidebar filter) that support the bulk action (Remove). Action needed has
-    /// no ticks.
-    public var selectableIDs: [String] {
-        let bulk: [RowAction] = BulkAction.Kind.allCases.map(\.rowAction)
-        return visibleRows.filter { row in row.actions.contains(where: bulk.contains) }.map(\.id)
-    }
+    /// Ids of the rows the tool table lists under the sidebar filter. Action needed and the Archive have no
+    /// selection here.
+    public var listedRowIDs: [String] { visibleRows.map(\.id) }
+
+    /// The rows the tool table lists under the sidebar filter (none on Action needed and the Archive).
+    public var listedRows: [RowPresentation] { visibleRows }
 
     var visibleRows: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory, sidebarSelection != .needsYou, sidebarSelection != .archive
@@ -691,28 +672,80 @@ public final class AppModel: ObservableObject {
                                     market: pluginMarketIndex, teamsMode: isTeamsMode, attention: syncAttention)
     }
 
-    /// For the header checkbox: none, some (a mix) or all selectable rows ticked.
-    public var selectionState: SelectionState {
-        let selectable = Set(selectableIDs)
-        let n = selection.intersection(selectable).count
-        if n == 0 { return .none }
-        return n == selectable.count ? .all : .some
+    /// The selected rows, in list order.
+    public var selectedRows: [RowPresentation] { visibleRows.filter { selection.contains($0.id) } }
+
+    /// The Tool menu works on the selection of the table that is on screen.
+    public var toolMenuEnabled: Bool {
+        resultsShowing && detail == nil && !marketplacePageShowing && !catalogShowing && !selectedRows.isEmpty
     }
 
-    /// Ticks or unticks a row that offers an action; any other id is ignored.
-    public func toggleSelection(_ id: String) {
-        if selection.contains(id) { selection.remove(id) }
-        else if selectableIDs.contains(id) { selection.insert(id) }
+    /// Selects every listed row (Edit > Select All).
+    public func selectAllRows() { selection = Set(listedRowIDs) }
+
+    /// The menu for these table rows (one row, or the selection): a removed row offers Undo.
+    public func menuEntries(for rowIDs: [String]) -> [RowMenuEntry] {
+        if let removed = removedRows.first(where: { rowIDs.contains($0.id) }), rowIDs.count == 1 {
+            return RowMenu.removedEntries(canUndo: removed.canUndo)
+        }
+        let wanted = Set(rowIDs)
+        let rows = visibleRows.filter { wanted.contains($0.id) }
+        let removeIDs = removableCopyIDs(rows)
+        return RowMenu.entries(for: rows, teamsMode: isTeamsMode,
+                               removeAsks: removeIDs.isEmpty ? isTeamsMode : !removeIsUndoable(removeIDs))
     }
 
-    /// Ticks every selectable row listed under the current sidebar filter.
-    public func selectAll() { selection.formUnion(selectableIDs) }
+    /// Every copy of these rows that offers Remove.
+    private func removableCopyIDs(_ rows: [RowPresentation]) -> [String] {
+        let itemRows = itemRowsByID
+        return rows.filter { $0.actions.contains(.remove) }.flatMap(\.ids)
+            .filter { itemRows[$0]?.actions.contains(.remove) == true }
+    }
 
-    public func selectNone() { selection = [] }
+    /// One entry of a row menu, run on these table rows (ids in list order). Remove skips what cannot be removed.
+    public func performRowAction(_ action: RowMenuAction, ids: [String]) async {
+        let wanted = Set(ids)
+        let rows = visibleRows.filter { wanted.contains($0.id) }
+        let copyIDs = rows.flatMap(\.ids)
+        switch action {
+        case .separator: break
+        case .open: if let id = ids.first { showDetail(id) }
+        case .showInFinder:
+            for path in rows.map(\.path) where !path.isEmpty { showPathInFinder(path) }
+        case .row(.remove): await removeRows(rows)
+        case .row(.details): if let id = ids.first { showDetail(id) }
+        case .row(let rowAction): await request(rowAction, on: copyIDs)
+        case .undo: for id in ids { await undoRemove(id) }
+        case .addBack: for id in ids { await addBack(id) }
+        case .install: await install(ids)
+        }
+    }
+
+    /// Delete and Command-Delete: removes the removable selected rows. False when none can be removed (the table beeps).
+    @discardableResult
+    public func removeSelected() async -> Bool {
+        guard let delete = RowMenu.deleteKeyAction(for: selectedRows, teamsMode: isTeamsMode) else { return false }
+        let wanted = Set(delete.ids)
+        await removeRows(selectedRows.filter { !wanted.isDisjoint(with: $0.ids) })
+        return true
+    }
+
+    /// A Remove that can be undone runs at once; any other asks first. The selection goes once it ran.
+    private func removeRows(_ rows: [RowPresentation]) async {
+        guard !isBusy else { return }
+        let ids = removableCopyIDs(rows)
+        guard !ids.isEmpty else { return }
+        if removeIsUndoable(ids) {
+            finishRemove(await perform(.remove, on: ids))
+        } else {
+            pendingBulkRemove = true
+            presentations.present(.removeConfirm(ids))
+        }
+    }
 
     private func pruneSelection() {
         guard !selection.isEmpty else { return }
-        let keep = Set(selectableIDs)
+        let keep = Set(listedRowIDs)
         let pruned = selection.intersection(keep)
         if pruned != selection { selection = pruned }
     }
@@ -753,48 +786,8 @@ public final class AppModel: ObservableObject {
         return Set(ResultsSections.listed(inventory).items.map(ResultsSections.toolKey))
     }
 
-    /// The bulk actions that apply to the ticked rows (Remove), each with how many ticked rows support it.
-    /// An action no ticked row supports is not listed.
-    public var bulkActions: [BulkAction] {
-        BulkAction.Kind.allCases.compactMap { kind in
-            let n = bulkRows(kind).count
-            return n == 0 ? nil : BulkAction(kind: kind, count: n, asks: !removeIsUndoable(bulkIDs(kind)))
-        }
-    }
-
-    /// The ticked rows the action applies to (for the count on its button).
-    private func bulkRows(_ kind: BulkAction.Kind) -> [RowPresentation] {
-        let wanted = kind.rowAction
-        return allRows.filter { selection.contains($0.id) && $0.actions.contains(wanted) }
-    }
-
-    /// Every copy of those rows that the action applies to.
-    private func bulkIDs(_ kind: BulkAction.Kind) -> [String] {
-        let wanted = kind.rowAction
-        let itemRows = itemRowsByID
-        return bulkRows(kind).flatMap(\.ids).filter { itemRows[$0]?.actions.contains(wanted) == true }
-    }
-
-    /// Runs one bulk action on the ticked rows that support it; the others are
-    /// skipped silently. A Remove that can be undone runs at once; any other asks first. The selection is
-    /// cleared when the action is done.
-    public func performBulk(_ kind: BulkAction.Kind) async {
-        guard !isBusy else { return }
-        let ids = bulkIDs(kind)
-        guard !ids.isEmpty else { return }
-        switch kind {
-        case .remove:
-            if removeIsUndoable(ids) {
-                finishBulk(await perform(.remove, on: ids))
-            } else {
-                pendingBulkRemove = true
-                presentations.present(.removeConfirm(ids))
-            }
-        }
-    }
-
     /// The ticks go only when the action actually ran; otherwise they stay (pruned to what is listed).
-    private func finishBulk(_ ran: Bool) {
+    private func finishRemove(_ ran: Bool) {
         if ran { selection = [] } else { pruneSelection() }
     }
 
@@ -1679,7 +1672,7 @@ public final class AppModel: ObservableObject {
         pendingBulkRemove = false
         presentations.dismiss(.removeConfirm)
         let ran = await perform(.remove, on: ids)
-        if wasBulk { finishBulk(ran) }
+        if wasBulk { finishRemove(ran) }
     }
 
     public func cancelRemove() {

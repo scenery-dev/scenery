@@ -75,9 +75,10 @@ struct RemoveUndoTests {
         #expect(skills.first?.isRemoved == true)
         // Still counted while its row stays (Removed), not tickable.
         #expect(m.displayCounts?.skills == skillsBefore)
-        #expect(!m.selectableIDs.contains(fetcher))
-        m.selectAll()
-        #expect(!m.selection.contains(fetcher) && !m.selection.contains(row.id))
+        // A removed row is not a live row: it is not selectable.
+        #expect(!m.listedRowIDs.contains(row.id))
+        m.selectAllRows()
+        #expect(!m.selection.contains(row.id))
     }
 
     @Test func a_claude_code_plugin_is_removed_at_once_and_undo_adds_it_back_from_the_archive() async throws {
@@ -278,17 +279,15 @@ struct RemoveUndoTests {
         #expect(m.removedRows.isEmpty)
     }
 
-    // MARK: Bulk
+    // MARK: Several rows
 
     @Test func a_bulk_remove_of_archive_tools_acts_at_once_and_each_row_gets_undo() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, f) = try await freeModel(folder, archiveItems: [(notes, "notes"), (fetcher, "fetcher")])
         f.localResult = .success(removed([fetcher, notes]))
-        m.toggleSelection(fetcher)
-        m.toggleSelection(notes)
-        let bulk = try #require(m.bulkActions.first)
-        #expect(bulk.title == "Remove (2)", "no ellipsis: nothing asks")
-        await m.performBulk(.remove)
+        m.selection = [fetcher, notes]
+        #expect(m.menuEntries(for: [fetcher, notes]).last?.title == "Remove 2 tools", "no ellipsis: nothing asks")
+        await m.removeSelected()
         #expect(m.pendingRemove == nil && !m.presentationActive)
         #expect(m.selection.isEmpty)
         #expect(Set(m.removedRows.map(\.archiveID)) == [fetcher, notes])

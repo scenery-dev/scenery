@@ -171,7 +171,7 @@ struct ReviewFixTests {
         await m.start()
         await m.scan()
         m.showDetail("skill:claude-code:a")
-        m.toggleSelection("skill:claude-code:a")
+        m.selection = ["skill:claude-code:a"]
         await m.adoptAll()
         #expect(m.detailItemID == "skill:shared:a")
         #expect(m.detail?.name == "a")

@@ -1,0 +1,44 @@
+import Foundation
+import Testing
+@testable import SceneryKit
+
+struct ToolColumnsTests {
+    private func pairs(_ cols: [ColumnSpec]) -> [String] {
+        cols.map { "\($0.id):" + ($0.width.map { String(Int($0)) } ?? "flex") }
+    }
+
+    @Test func freeAllTools() {
+        #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: false))
+            == ["name:flex", "kind:130", "where:140", "status:150", "check:130", "actions:36"])
+        #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: true, anyRemovedRow: false))
+            == ["name:flex", "kind:104", "where:100", "status:118", "check:100", "actions:36"])
+        #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: true)).last == "actions:76")
+        let cols = ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: false)
+        #expect(cols.first?.sortable == true && cols.last?.title == "" && cols.last?.sortable == false)
+    }
+
+    @Test func teamsAllTools() {
+        #expect(pairs(ToolColumns.allTools(teamsMode: true, minimum: false, anyRemovedRow: false))
+            == ["name:flex", "kind:140", "status:180", "actions:36"])
+    }
+
+    @Test func otherLists() {
+        #expect(pairs(ToolColumns.actionNeeded(teamsMode: false)) == ["name:200", "kind:110", "why:flex", "actions:170"])
+        #expect(pairs(ToolColumns.actionNeeded(teamsMode: true))
+            == ["name:flex", "kind:110", "status:110", "why:170", "actions:170"])
+        #expect(pairs(ToolColumns.archive()) == ["name:flex", "kind:130", "removed:160", "actions:112"])
+        #expect(pairs(ToolColumns.catalog())
+            == ["name:150", "kind:128", "description:flex", "check:108", "status:116", "actions:104"])
+    }
+
+    @Test func minimumWidthFits() {
+        let content: CGFloat = 900 - 210 - 16
+        for teams in [false, true] {
+            for removed in [false, true] {
+                let fixed = ToolColumns.allTools(teamsMode: teams, minimum: true, anyRemovedRow: removed)
+                    .compactMap(\.width).reduce(0, +)
+                #expect(content - fixed >= 160)
+            }
+        }
+    }
+}

@@ -6,14 +6,15 @@ struct ResultsView: View {
     let scan: SavedScan
     private var isBusy: Bool { model.isBusy }
     private var saveFailed: Bool { model.saveFailed }
+    /// The tool table's sort: Name, ascending, until a header is clicked.
+    @State private var sort: TableSort = (column: "name", ascending: true)
 
     var body: some View {
         let inventory = scan.snapshot.inventory
-        let rows = ResultsSections.rows(inventory, category: model.sidebarSelection,
-                                        managementAllowed: model.managementAllowed,
-                                        actionsAllowed: model.rowActionsAllowed, market: model.pluginMarketIndex,
-                                        teamsMode: model.isTeamsMode, attention: model.syncAttention)
         GeometryReader { geo in
+            if showsToolTable {
+                toolTablePage(model.listedRows, width: geo.size.width)
+            } else {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             // Lists read in a capped column, leading-aligned like the detail page.
             let listWidth = min(contentWidth, PageMetric.listColumn)
@@ -61,59 +62,137 @@ struct ResultsView: View {
                     } else if model.sidebarSelection == .archive {
                         ArchiveView(model: model, width: listWidth)
                     } else {
-                        list(inventory, rows, width: listWidth)
+                        emptyPage(inventory, width: listWidth)
                     }
                 }
                 .padding(Theme.Metric.pagePadding)
                 .frame(width: geo.size.width, alignment: .topLeading)
             }
+            }
         }
+    }
+
+    /// All tools and the kind lists show the native table (when there are rows to list).
+    private var showsToolTable: Bool {
+        let other = model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
+            || (model.catalogShowing && model.currentSource != nil) || model.detail != nil
+            || model.sidebarSelection == .needsYou || model.sidebarSelection == .archive
+        guard !other, model.saved != nil else { return false }
+        return !model.listRows(model.listedRows).isEmpty
     }
 
     /// The progress line beside a page's title while a run is going.
     private var busyText: String? { isBusy ? (model.progress ?? Copy.text(.scanning)) : nil }
 
-    /// All tools and the kind lists: the title with when it was scanned, the notices, the counts line with
-    /// Select all, then the rows. Refresh and the Teams portal links are in the toolbar.
-    @ViewBuilder private func list(_ inventory: Inventory, _ rows: [RowPresentation], width: CGFloat) -> some View {
+    /// All tools and the kind lists: the notices above, then the table flush to the content area (the title and
+    /// the count with its scan time are in the window's title bar, Refresh and the portal links in the toolbar).
+    /// The notices above a list (also above its empty state).
+    @ViewBuilder private var listNotices: some View {
+        BusyLine(text: busyText)
+        PageBanners(model: model)
+        if model.lastSummary != nil || model.actionMessage != nil {
+            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
+        }
+        useCopyNotice
+        removeNotice
+        if model.syncUnavailableNoticeVisible {
+            Text(Copy.text(.syncStateUnavailable))
+                .font(Theme.Font.small)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice(tone: .warning)
+        }
+        AdoptionReportCard(model: model)
+    }
+
+    private func emptyPage(_ inventory: Inventory, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-            // The title and the count with its scan time are in the window's title bar (`AppModel.windowSubtitle`).
-            BusyLine(text: busyText)
-            PageBanners(model: model)
-            if model.lastSummary != nil || model.actionMessage != nil {
-                ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
-                                 onDismiss: model.dismissSummary)
-            }
-            useCopyNotice
-            removeNotice
-            if model.syncUnavailableNoticeVisible {
-                Text(Copy.text(.syncStateUnavailable))
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnNotice(tone: .warning)
-            }
-            AdoptionReportCard(model: model)
-            countsLine(inventory)
-            BulkBar(model: model)
-            content(inventory, rows, width)
+            listNotices
+            emptyList(inventory)
             footer
         }
         .frame(width: width, alignment: .leading)
     }
 
-    /// "1 skill · 1 plugin · 1 MCP server", and Select all at its trailing end when a row can be ticked.
-    private func countsLine(_ inventory: Inventory) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(ResultsModel.countsLine(model.displayCounts ?? ResultsSections.displayCounts(inventory)))
-                .font(Theme.Font.small)
-                .foregroundColor(Theme.textMuted)
-            Spacer(minLength: 12)
-            if !model.selectableIDs.isEmpty {
-                SelectAllCheckbox(state: model.selectionState, onSelectAll: model.selectAll,
-                                  onSelectNone: model.selectNone)
-                    .disabled(isBusy)
+    private func toolTablePage(_ live: [RowPresentation], width: CGFloat) -> some View {
+        let list = model.listRows(live)
+        let margin: CGFloat = 8
+        let tableWidth = width - 2 * margin
+        let full = ToolColumns.allTools(teamsMode: model.isTeamsMode, minimum: false, anyRemovedRow: false)
+        let fixed = full.compactMap(\.width).reduce(0, +)
+        let columns = ToolColumns.allTools(teamsMode: model.isTeamsMode, minimum: tableWidth - fixed < 200,
+                                           anyRemovedRow: list.contains { $0.isRemoved })
+        let rows = sorted(Self.tableRows(list, teamsMode: model.isTeamsMode))
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                listNotices
+            }
+            .padding(.horizontal, Theme.Metric.pagePadding)
+            ToolTable(columns: columns, rows: rows, selection: $model.selection, sort: $sort,
+                      onOpen: { ids in if let id = ids.first { model.showDetail(id) } },
+                      onDelete: { Task { if await !model.removeSelected() { NSSound.beep() } } },
+                      menu: { ids in model.menuEntries(for: ids) },
+                      onPerform: { action, ids in Task { await model.performRowAction(action, ids: ids) } },
+                      headerHelp: model.isTeamsMode ? [:] : ["check": Copy.text(.basicCheckScope)])
+                .padding(.horizontal, margin)
+            footer
+                .padding(.horizontal, Theme.Metric.pagePadding)
+        }
+        .frame(width: width, alignment: .leading)
+    }
+
+    private func sorted(_ rows: [TableRow]) -> [TableRow] {
+        rows.enumerated().sorted { a, b in
+            let order = a.element.sortText(sort.column).localizedStandardCompare(b.element.sortText(sort.column))
+            if order == .orderedSame {
+                let byName = a.element.name.localizedStandardCompare(b.element.name)
+                return byName == .orderedSame ? a.offset < b.offset : byName == .orderedAscending
+            }
+            return sort.ascending ? order == .orderedAscending : order == .orderedDescending
+        }.map(\.element)
+    }
+
+    /// The table's rows: a tool on this Mac, or one just removed (muted, Removed, with Undo).
+    static func tableRows(_ list: [ListRow], teamsMode: Bool) -> [TableRow] {
+        func symbol(_ kind: ItemKind) -> String {
+            switch kind {
+            case .skill: return "sparkles"
+            case .mcp: return "server.rack"
+            case .plugin: return "puzzlepiece.extension"
+            case .unknown: return "questionmark.square"
+            }
+        }
+        return list.map { entry in
+            switch entry.content {
+            case .tool(let row):
+                var cells: [String: TableCellValue] = [
+                    "name": .name(row.name, symbol: symbol(entry.kind)),
+                    "kind": .text(row.kindLabel, secondary: true, truncation: .byTruncatingTail),
+                    "where": .text(row.whereText, secondary: false, truncation: .byTruncatingMiddle),
+                    "status": .status(row.status),
+                ]
+                if !teamsMode { cells["check"] = .status(row.check) }
+                let announcement = [row.name, row.kindLabel, row.status.word, teamsMode ? "" : row.check.word]
+                    .filter { !$0.isEmpty }.joined(separator: ", ")
+                return TableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
+                                moreLabel: Copy.format(.moreActionsFor, row.name), name: row.name)
+            case .removed(let removed):
+                let row = removed.row
+                let cells: [String: TableCellValue] = [
+                    "name": .name(row.name, symbol: symbol(entry.kind)),
+                    "kind": .text(row.kindLabel, secondary: true, truncation: .byTruncatingTail),
+                    "where": .text(row.whereText, secondary: true, truncation: .byTruncatingMiddle),
+                    "status": .status(removed.status),
+                    "check": .empty,
+                ]
+                return TableRow(
+                    id: removed.id, cells: cells,
+                    accessibilityLabel: "\(removed.name), \(Copy.text(.removedState))",
+                    moreLabel: Copy.format(.moreActionsFor, row.name), dimmed: true, selectable: false,
+                    button: RowButton(title: Copy.text(.undo), accessibilityLabel: Copy.format(.undoRemoveNamed, removed.name),
+                                      action: .undo, enabled: removed.canUndo),
+                    name: row.name)
             }
         }
     }
@@ -144,19 +223,13 @@ struct ResultsView: View {
         .frame(width: width, alignment: .leading)
     }
 
-    @ViewBuilder private func content(_ inventory: Inventory, _ live: [RowPresentation], _ width: CGFloat) -> some View {
-        let rows = model.listRows(live)
-        if rows.isEmpty {
-            if ResultsSections.visible(inventory).items.isEmpty {
-                EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
-            } else {
-                EmptyStateCard(symbol: SidebarView.symbols[model.sidebarSelection] ?? "tray",
-                               line: Copy.format(.sidebarEmpty, model.sidebarSelection.title))
-            }
+    /// The empty list (no tool of this kind, or nothing on this Mac).
+    @ViewBuilder private func emptyList(_ inventory: Inventory) -> some View {
+        if ResultsSections.visible(inventory).items.isEmpty {
+            EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
         } else {
-            ResultsTable(model: model, rows: rows, width: width, isBusy: isBusy) { action, row in
-                perform(row.ids)(action)
-            }
+            EmptyStateCard(symbol: SidebarView.symbols[model.sidebarSelection] ?? "tray",
+                           line: Copy.format(.sidebarEmpty, model.sidebarSelection.title))
         }
     }
 
@@ -188,14 +261,10 @@ struct ResultsView: View {
         }
     }
 
+    /// Under the list: only the note that the scan could not be saved (the basic check's scope is the Check column
+    /// header's tooltip, and the tool page's check section).
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if model.basicCheckFooterVisible {
-                Text(Copy.text(.basicCheckScope))
-                    .font(Theme.Font.note)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        Group {
             if saveFailed {
                 Text(Copy.text(.saveFailedNote))
                     .font(Theme.Font.note)

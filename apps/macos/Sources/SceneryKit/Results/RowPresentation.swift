@@ -80,6 +80,8 @@ public struct RowPresentation: Equatable, Identifiable {
     public var status: StatusWord = StatusWord(word: "", tone: .none)
     /// The Where column: "Shared", "Claude Code" or "2 places".
     public var whereText: String = ""
+    /// What the row is (a skill, plugin or MCP server).
+    public var kind: ItemKind = .unknown
     /// The Check column's typed word, from the verdict.
     public var check: StatusWord { CheckWord.make(verdict) }
     /// The row offers Remove (the quiet button at its end).
@@ -126,7 +128,7 @@ public enum RowPresenter {
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
             verdict: CheckVerdict(tone),
             moreActions: more(acts), sync: knownSync(sync), mark: mark, markHelp: help,
-            status: status, whereText: ToolStatus.whereText(copies: [item]))
+            status: status, whereText: ToolStatus.whereText(copies: [item]), kind: item.kind)
     }
 
     /// The row's mark and its tooltip. Teams mode reads the sync state (none when it is not known); free mode
@@ -240,7 +242,7 @@ public enum RowPresenter {
             verdict: worst.verdict,
             moreActions: more(acts), sync: source.sync, mark: markRow.mark, markHelp: markRow.markHelp,
             status: rows.map(\.status).max { ToolStatus.rank($0) < ToolStatus.rank($1) } ?? first.status,
-            whereText: Copy.format(.wherePlaces, rows.count))
+            whereText: Copy.format(.wherePlaces, rows.count), kind: first.kind)
     }
 
     static func kindLabel(_ kind: ItemKind) -> String {

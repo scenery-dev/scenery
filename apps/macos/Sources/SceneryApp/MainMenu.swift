@@ -6,6 +6,8 @@ enum MainMenu {
     static func make(target: AnyObject) -> NSMenu {
         let bar = NSMenu()
         bar.addItem(submenu(Copy.text(.appName), [
+            item(.menuAbout, #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            .separator(),
             item(.menuSettings, #selector(AppDelegate.openSettings), ",", target: target),
             .separator(),
             item(.menuHide, #selector(NSApplication.hide(_:)), "h"),
@@ -39,6 +41,7 @@ enum MainMenu {
             item(.enableSync, #selector(AppDelegate.openEnableSync), "", target: target),
         ])
         bar.addItem(view)
+        bar.addItem(toolMenu(target: target))
         let window = submenu(Copy.text(.menuWindow), [
             item(.menuMinimize, #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(.menuClose, #selector(NSWindow.performClose(_:)), "w"),
@@ -46,6 +49,19 @@ enum MainMenu {
         bar.addItem(window)
         NSApp.windowsMenu = window.submenu
         return bar
+    }
+
+    /// Tool: the row menu for the selected rows. Open, Show in Finder and Remove are always there (disabled with
+    /// nothing selected); the selection's own fixes are slotted in when the menu opens (`AppDelegate.menuNeedsUpdate`).
+    private static func toolMenu(target: AnyObject) -> NSMenuItem {
+        let holder = submenu(Copy.text(.menuTool), [
+            item(.rowMenuOpen, #selector(AppDelegate.toolOpen), "", target: target),
+            item(.showInFinder, #selector(AppDelegate.toolShowInFinder), "r", [.command, .option], target: target),
+            .separator(),
+            item(.remove, #selector(AppDelegate.toolRemove), "\u{8}", target: target),
+        ])
+        holder.submenu?.delegate = target as? NSMenuDelegate
+        return holder
     }
 
     private static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {

@@ -227,7 +227,7 @@ enum SnapshotRenderer {
             size = CGSize(width: max(fit.width, 100), height: max(fit.height, 100))
         }
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = appearance
         window.isReleasedWhenClosed = false
         let hosting = NSHostingView(rootView: AnyView(view.frame(width: size.width, height: size.height)))
@@ -237,10 +237,13 @@ enum SnapshotRenderer {
         hosting.layoutSubtreeIfNeeded()
         await settle(0.2)
         hosting.layoutSubtreeIfNeeded()
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+        // A titled window: a borderless one never paints AppKit tables and lists (rows stay blank). Only the
+        // content view is drawn, so the PNG is exactly the asked size.
+        let target = hosting
+        guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        target.cacheDisplay(in: target.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: file, options: .atomic)
         window.contentView = nil
@@ -586,12 +589,25 @@ enum SnapshotRenderer {
         }
 
         /// `file` without the items `ids` (what the runner lists after a Remove): written to the scratch folder.
+        /// The archive report with one removed skill (what the runner lists after a Remove of it): scratch file.
+        func archiveWithSkill(_ id: String, name: String) throws -> String {
+            let object: [String: Any] = [
+                "command": "archive", "presence": "free_mode", "schema": 1,
+                "items": [["backup": "~/Library/Application Support/Scenery/restore-backups/TS/adopted/\(name)",
+                           "id": id, "kind": "skill", "name": name, "removed_at": "2026-12-02T14:02:00.000000Z"]],
+            ]
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let out = scratch.appendingPathComponent("archive-\(name).json")
+            try JSONSerialization.data(withJSONObject: object).write(to: out)
+            return out.path
+        }
+
         func inventoryWithout(_ file: String, _ ids: Set<String>) throws -> String {
             guard var object = try JSONSerialization.jsonObject(with: fixtureData(file)) as? [String: Any],
                   let items = object["items"] as? [[String: Any]]
             else { throw CocoaError(.fileReadCorruptFile) }
             object["items"] = items.filter { !ids.contains($0["id"] as? String ?? "") }
-            let out = scratch.appendingPathComponent("removed-\(ids.sorted().joined(separator: "+"))-\(file)")
+            let out = scratch.appendingPathComponent("removed-\(ids.sorted().joined(separator: "+"))-\((file as NSString).lastPathComponent)")
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             try JSONSerialization.data(withJSONObject: object).write(to: out)
             return out.path
@@ -1173,20 +1189,45 @@ enum SnapshotRenderer {
             },
             Scenario(name: "results-selected") {
                 let m = try await c.model()
-                m.toggleSelection("skill:claude-code:fetcher")
-                m.toggleSelection("skill:claude-code:notes")
+                m.selection = ["skill:claude-code:fetcher", "skill:claude-code:notes"]
                 return root(m)
             },
             Scenario(name: "results-selected-managed") {
                 let m = try await c.model(inventory: "inventory-managed.json")
-                m.toggleSelection("skill:shared:notes")
-                m.toggleSelection("skill:shared:pdf-tools")
+                m.selection = ["skill:shared:notes", "skill:shared:pdf-tools"]
                 return root(m)
             },
             Scenario(name: "results-all-selected") {
                 let m = try await c.model()
-                m.selectAll()
+                m.selectAllRows()
                 return root(m)
+            },
+            Scenario(name: "results-free-selected") {
+                // Free All tools with notes and pdf-tools selected: one teal band, joined.
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selection = ["skill:claude-code:notes", "skill:shared:pdf-tools"]
+                return root(m)
+            },
+            Scenario(name: "results-free-removed") {
+                // Free All tools after Remove of fetcher: the row stays in its place, muted, Removed, with Undo.
+                let needed = try c.freeNeededInventory()
+                let after = try c.inventoryWithout(needed, ["skill:shared:fetcher"])
+                let m = try await c.model(inventory: needed, local: "local-remove.json", later: [after],
+                                          archive: [try c.archiveWithSkill("skill:shared:fetcher", name: "fetcher")],
+                                          echoRemove: true)
+                await m.scan()
+                await m.requestRemove(["skill:shared:fetcher"])
+                return root(m)
+            },
+            Scenario(name: "results-free-context-menu") {
+                // Menus do not render off-screen: the table with the right-click menu drawn by hand beside it.
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selection = ["skill:shared:fetcher"]
+                let entries = m.menuEntries(for: ["skill:shared:fetcher"])
+                return AnyView(HStack(alignment: .top, spacing: 16) {
+                    ShellPreview(model: m)
+                    DrawnMenu(entries: entries).padding(.top, 120).padding(.trailing, 16)
+                })
             },
             Scenario(name: "detail-flagged") {
                 let m = try await c.model()
@@ -1852,6 +1893,31 @@ private struct ComponentsGallery: View {
         .padding(24)
         .frame(width: 480, alignment: .leading)
         .background(Theme.page)
+    }
+}
+
+/// A row menu drawn by hand (menus do not render off-screen): the same entries the right-click menu shows.
+struct DrawnMenu: View {
+    let entries: [RowMenuEntry]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                if entry.action == .separator {
+                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 3)
+                } else {
+                    Text(entry.title)
+                        .font(.system(size: 13))
+                        .foregroundColor(!entry.enabled ? Theme.textTertiary : (entry.destructive ? Theme.danger : Theme.text))
+                        .padding(.horizontal, 10)
+                        .frame(height: 22, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(5)
+        .frame(width: 200)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.raised))
     }
 }
 #endif

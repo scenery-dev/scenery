@@ -108,8 +108,8 @@ struct OldDaemonGuardTests {
         let inventory = try #require(m.saved).snapshot.inventory
         let rows = ResultsSections.rows(inventory, managementAllowed: m.managementAllowed, actionsAllowed: m.rowActionsAllowed)
         #expect(rows.allSatisfy { $0.actions.isEmpty })
-        m.selectAll()
-        #expect(m.selectableIDs.isEmpty && m.selection.isEmpty && m.bulkActions.isEmpty)
+        m.selectAllRows()
+        #expect(await m.removeSelected() == false)  // nothing can be removed: Delete beeps
         await m.perform(.turnOn, on: [acme])
         #expect(m.lastSummary == nil)
     }

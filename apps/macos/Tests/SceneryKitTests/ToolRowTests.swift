@@ -97,10 +97,10 @@ struct ToolRowTests {
         let listed = try #require(ResultsSections.rows(saved.snapshot.inventory, category: .all,
                                                         managementAllowed: true).first { $0.name == "n" })
         #expect(listed.ids == [a.id, c.id, b.id].sorted())
-        // Selection and the bulk bar work on the merged row.
-        m.toggleSelection(listed.id)
-        #expect(m.selection == [listed.id])
-        #expect(m.bulkActions.map(\.kind) == [.remove] && m.bulkActions.map(\.count) == [1])
+        // Selection and the Remove menu work on the merged row.
+        m.selection = [listed.id]
+        #expect(m.selectedRows.map(\.id) == [listed.id])
+        #expect(m.menuEntries(for: [listed.id]).last?.title == "Remove")
         // Action needed's button sends the copy that is not added yet (its content is unknown, so it may differ).
         let waiting = try #require(m.actionNeededRows.first { $0.name == "n" })
         #expect(waiting.button == .chooseCopy && waiting.mark == .warning)

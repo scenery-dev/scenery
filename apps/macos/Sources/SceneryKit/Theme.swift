@@ -32,12 +32,15 @@ public struct ThemeToken: Equatable {
     public func shade(dark isDark: Bool) -> ThemeShade { isDark ? dark : light }
 
     /// Resolved when drawn, so it switches with the window's appearance.
-    public var color: Color {
+    public var color: Color { Color(nsColor: nsColor) }
+
+    /// The same colour for AppKit views (the tool table draws with it).
+    public var nsColor: NSColor {
         let light = self.light.nsColor
         let dark = self.dark.nsColor
-        return Color(nsColor: NSColor(name: nil) { appearance in
+        return NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        })
+        }
     }
 }
 

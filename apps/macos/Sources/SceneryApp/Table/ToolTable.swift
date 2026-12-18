@@ -1,0 +1,415 @@
+import AppKit
+import SceneryKit
+import SwiftUI
+
+/// One cell of a tool table.
+enum TableCellValue: Equatable {
+    case name(String, symbol: String)
+    case text(String, secondary: Bool, truncation: NSLineBreakMode)
+    case status(StatusWord)
+    case empty
+
+    var sortText: String {
+        switch self {
+        case .name(let text, _), .text(let text, _, _): return text
+        case .status(let status): return status.word
+        case .empty: return ""
+        }
+    }
+}
+
+/// The one small visible button of a row (Undo, a fix, Add back, Install).
+struct RowButton: Equatable {
+    let title: String
+    let accessibilityLabel: String
+    let action: RowMenuAction
+    var enabled = true
+}
+
+/// A row of the table: an id plus its cell values by column id.
+struct TableRow: Equatable, Identifiable {
+    let id: String
+    var cells: [String: TableCellValue]
+    /// "name, kind, status, check", read by VoiceOver for the row.
+    var accessibilityLabel: String
+    /// More-actions label for the "..." button.
+    var moreLabel: String
+    var dimmed = false
+    var selectable = true
+    var button: RowButton?
+    /// Tool name, used by type-to-select.
+    var name: String
+
+    func sortText(_ column: String) -> String { cells[column]?.sortText ?? "" }
+}
+
+typealias TableSort = (column: String, ascending: Bool)
+
+/// An `NSTableView` in an `NSScrollView` for SwiftUI: sortable headers, multi-select, arrow keys, type-select,
+/// Return and Delete, and a menu for right-click. Click or Return opens the first selected row; Delete removes.
+struct ToolTable: NSViewRepresentable {
+    let columns: [ColumnSpec]
+    let rows: [TableRow]
+    @Binding var selection: Set<String>
+    @Binding var sort: TableSort
+    /// Click or Return: the selected rows' ids in list order (the first one opens).
+    let onOpen: ([String]) -> Void
+    let onDelete: () -> Void
+    let menu: ([String]) -> [RowMenuEntry]
+    let onPerform: (RowMenuAction, [String]) -> Void
+    /// Tooltips of column headers, by column id.
+    var headerHelp: [String: String] = [:]
+
+    func makeCoordinator() -> ToolTableCoordinator { ToolTableCoordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = ToolNSTableView()
+        table.coordinator = context.coordinator
+        context.coordinator.table = table
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.style = .fullWidth
+        table.rowHeight = Theme.Metric.rowHeight
+        table.intercellSpacing = .zero
+        table.gridStyleMask = []
+        table.usesAlternatingRowBackgroundColors = false
+        table.backgroundColor = .clear
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = false
+        table.allowsTypeSelect = true
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.selectionHighlightStyle = .regular
+        table.focusRingType = .none
+        table.headerView = ToolHeaderView(frame: NSRect(x: 0, y: 0, width: 100, height: Theme.Metric.headerHeight))
+        table.setAccessibilityLabel(Copy.text(.sidebarAll))
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        context.coordinator.update(self)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.update(self)
+    }
+}
+
+final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    var parent: ToolTable
+    weak var table: ToolNSTableView?
+    private var rows: [TableRow] = []
+    private var columns: [ColumnSpec] = []
+    /// Set while the coordinator itself changes the table, so the changes are not echoed to the binding.
+    private var syncing = false
+
+    init(_ parent: ToolTable) { self.parent = parent }
+
+    // MARK: Updating
+
+    func update(_ new: ToolTable) {
+        parent = new
+        guard let table else { return }
+        syncing = true
+        defer { syncing = false }
+        if new.columns != columns {
+            columns = new.columns
+            rebuildColumns(in: table)
+        }
+        if new.rows != rows {
+            rows = new.rows
+            table.reloadData()
+        }
+        applySort(in: table)
+        let wanted = IndexSet(rows.indices.filter { parent.selection.contains(rows[$0].id) && rows[$0].selectable })
+        if table.selectedRowIndexes != wanted { table.selectRowIndexes(wanted, byExtendingSelection: false) }
+        refreshJoins()
+    }
+
+    private func rebuildColumns(in table: NSTableView) {
+        for column in table.tableColumns { table.removeTableColumn(column) }
+        for (index, spec) in columns.enumerated() {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
+            let header = ToolHeaderCell(textCell: spec.title)
+            header.leadingPad = index == 0 ? 18 : 8
+            header.isFirst = index == 0
+            column.headerCell = header
+            column.headerToolTip = parent.headerHelp[spec.id]
+            if let width = spec.width {
+                column.minWidth = width
+                column.maxWidth = width
+                column.width = width
+                column.resizingMask = []
+            } else {
+                column.minWidth = 120
+                column.maxWidth = 10_000
+                column.width = 300
+                column.resizingMask = .autoresizingMask
+            }
+            if spec.sortable {
+                column.sortDescriptorPrototype = NSSortDescriptor(key: spec.id, ascending: true)
+            }
+            table.addTableColumn(column)
+        }
+        table.sizeToFit()
+    }
+
+    private func applySort(in table: NSTableView) {
+        let descriptor = NSSortDescriptor(key: parent.sort.column, ascending: parent.sort.ascending)
+        if table.sortDescriptors.first?.key != descriptor.key
+            || table.sortDescriptors.first?.ascending != descriptor.ascending {
+            table.sortDescriptors = [descriptor]
+        }
+        for column in table.tableColumns {
+            let sorted = column.identifier.rawValue == parent.sort.column && columns.first { $0.id == parent.sort.column }?.sortable == true
+            (column.headerCell as? ToolHeaderCell)?.sorted = sorted ? parent.sort.ascending : nil
+        }
+        table.headerView?.needsDisplay = true
+    }
+
+    /// Row views join the neighbour above or below when that one is selected too.
+    func refreshJoins() {
+        guard let table else { return }
+        let selected = table.selectedRowIndexes
+        for row in 0..<table.numberOfRows {
+            if let view = table.rowView(atRow: row, makeIfNecessary: false) as? TableRowView {
+                view.joinsAbove = selected.contains(row) && selected.contains(row - 1)
+                view.joinsBelow = selected.contains(row) && selected.contains(row + 1)
+            }
+        }
+    }
+
+    // MARK: Data source and delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = TableRowView()
+        let selected = tableView.selectedRowIndexes
+        view.joinsAbove = selected.contains(row) && selected.contains(row - 1)
+        view.joinsBelow = selected.contains(row) && selected.contains(row + 1)
+        if rows.indices.contains(row) { view.setAccessibilityLabel(rows[row].accessibilityLabel) }
+        return view
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let id = tableColumn?.identifier.rawValue, rows.indices.contains(row) else { return nil }
+        let data = rows[row]
+        if id == "actions" {
+            let cell = reuse(tableView, "actions") { ActionsCellView() }
+            cell.configure(button: data.button, moreLabel: data.moreLabel,
+                           onButton: { [weak self] in
+                               if let action = data.button?.action { self?.parent.onPerform(action, [data.id]) }
+                           },
+                           onMore: { [weak self] anchor in self?.showMenu(ids: [data.id], from: anchor) })
+            return cell
+        }
+        switch data.cells[id] ?? .empty {
+        case .name(let text, let symbol):
+            let cell = reuse(tableView, "name") { NameCellView() }
+            cell.configure(text, symbol: symbol, dimmed: data.dimmed)
+            return cell
+        case .text(let text, let secondary, let truncation):
+            let cell = reuse(tableView, "text") { TextCellView() }
+            cell.configure(text, color: data.dimmed ? TableTone.tertiary : (secondary ? TableTone.secondary : TableTone.text),
+                           truncation: truncation)
+            return cell
+        case .status(let status):
+            let cell = reuse(tableView, "status") { StatusCellView() }
+            cell.configure(status, dimmed: data.dimmed)
+            return cell
+        case .empty:
+            let cell = reuse(tableView, "text") { TextCellView() }
+            cell.configure("", color: TableTone.secondary, truncation: .byTruncatingTail)
+            return cell
+        }
+    }
+
+    private func reuse<T: NSView>(_ table: NSTableView, _ name: String, make: () -> T) -> T {
+        let identifier = NSUserInterfaceItemIdentifier("tool-cell-" + name)
+        if let cell = table.makeView(withIdentifier: identifier, owner: nil) as? T { return cell }
+        let cell = make()
+        cell.identifier = identifier
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        rows.indices.contains(row) && rows[row].selectable
+    }
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        rows.indices.contains(row) ? rows[row].name : nil
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        refreshJoins()
+        guard !syncing, let table else { return }
+        let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+        if ids != parent.selection { parent.selection = ids }
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !syncing, let first = tableView.sortDescriptors.first, let key = first.key else { return }
+        if key != parent.sort.column || first.ascending != parent.sort.ascending {
+            parent.sort = (key, first.ascending)
+        }
+    }
+
+    // MARK: Actions from the table
+
+    var selectedIDs: [String] {
+        guard let table else { return [] }
+        return table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+    }
+
+    func open() {
+        let ids = selectedIDs
+        if !ids.isEmpty { parent.onOpen(ids) }
+    }
+
+    func delete() { parent.onDelete() }
+
+    /// The ids a right-click on `row` is about: the whole selection when the row is in it, else the row.
+    func menuIDs(forClickedRow row: Int) -> [String] {
+        guard rows.indices.contains(row) else { return [] }
+        if table?.selectedRowIndexes.contains(row) == true { return selectedIDs }
+        return [rows[row].id]
+    }
+
+    func makeMenu(ids: [String]) -> NSMenu? {
+        let entries = parent.menu(ids)
+        guard !entries.isEmpty else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in entries {
+            if entry.action == .separator {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: entry.title, action: #selector(pick(_:)), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = entry.enabled
+            item.toolTip = entry.disabledReason
+            item.representedObject = MenuPick(action: entry.action, ids: ids)
+            if entry.destructive {
+                item.attributedTitle = NSAttributedString(
+                    string: entry.title,
+                    attributes: [.foregroundColor: entry.enabled ? Theme.Tokens.danger.nsColor : NSColor.disabledControlTextColor])
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func showMenu(ids: [String], from anchor: NSView) {
+        guard let menu = makeMenu(ids: ids) else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.height + 4 : -4), in: anchor)
+    }
+
+    final class MenuPick: NSObject {
+        let action: RowMenuAction
+        let ids: [String]
+        init(action: RowMenuAction, ids: [String]) {
+            self.action = action
+            self.ids = ids
+        }
+    }
+
+    @objc private func pick(_ sender: NSMenuItem) {
+        guard let pick = sender.representedObject as? MenuPick else { return }
+        parent.onPerform(pick.action, pick.ids)
+    }
+}
+
+/// The table: Return and Delete, click-to-open, and the right-click menu.
+final class ToolNSTableView: NSTableView {
+    weak var coordinator: ToolTableCoordinator?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
+        switch event.keyCode {
+        case 36 where plain, 76 where plain:  // Return, Enter
+            coordinator?.open()
+        case 51, 117:  // Delete, forward delete (also with Command)
+            coordinator?.delete()
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    /// A plain click selects the row and opens its page; Command and Shift click only change the selection.
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        super.mouseDown(with: event)
+        let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
+        if plain, event.clickCount == 1, row >= 0, selectedRowIndexes == IndexSet(integer: row) {
+            coordinator?.open()
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0, let coordinator else { return nil }
+        if !selectedRowIndexes.contains(row) { selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        return coordinator.makeMenu(ids: coordinator.menuIDs(forClickedRow: row))
+    }
+}
+
+// MARK: Header
+
+/// The header: no system chrome, a hairline under it, titles at 11 pt medium, 1 pt separators between columns.
+final class ToolHeaderView: NSTableHeaderView {
+    override func draw(_ dirtyRect: NSRect) {
+        guard let table = tableView else { return }
+        for (index, column) in table.tableColumns.enumerated() {
+            column.headerCell.draw(withFrame: headerRect(ofColumn: index), in: self)
+        }
+        Theme.Tokens.hairline.nsColor.setFill()
+        NSRect(x: 0, y: bounds.maxY - Theme.Metric.hairline, width: bounds.width, height: Theme.Metric.hairline).fill()
+    }
+}
+
+final class ToolHeaderCell: NSTableHeaderCell {
+    var leadingPad: CGFloat = 8
+    var isFirst = false
+    /// nil: not sorted by this column; true ascending.
+    var sorted: Bool?
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if !isFirst {
+            Theme.Tokens.hairline.nsColor.setFill()
+            NSRect(x: cellFrame.minX, y: cellFrame.minY + 7, width: 1, height: cellFrame.height - 14).fill()
+        }
+        let color = sorted != nil ? Theme.Tokens.text.nsColor : Theme.Tokens.textSecondary.nsColor
+        let text = NSAttributedString(string: stringValue, attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color,
+        ])
+        let size = text.size()
+        let y = cellFrame.minY + (cellFrame.height - size.height) / 2
+        let available = cellFrame.width - leadingPad - 8 - (sorted == nil ? 0 : 14)
+        text.draw(with: NSRect(x: cellFrame.minX + leadingPad, y: y, width: min(size.width, max(0, available)),
+                               height: size.height),
+                  options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
+        if let ascending = sorted {
+            let x = cellFrame.minX + leadingPad + min(size.width, max(0, available)) + 5
+            let midY = cellFrame.midY
+            let path = NSBezierPath()
+            let tip: CGFloat = ascending ? -2 : 2
+            path.move(to: NSPoint(x: x, y: midY - tip))
+            path.line(to: NSPoint(x: x + 3, y: midY + tip))
+            path.line(to: NSPoint(x: x + 6, y: midY - tip))
+            path.lineWidth = 1.2
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            Theme.Tokens.textSecondary.nsColor.setStroke()
+            path.stroke()
+        }
+    }
+}

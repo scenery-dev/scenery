@@ -100,16 +100,13 @@ struct RemoveNotDisableTests {
                          presentations: steadyCoordinator())
         await m.start()
         await m.scan()
-        m.toggleSelection("skill:shared:fetcher")
-        #expect(m.bulkActions.map(\.kind) == [.remove])
-        m.toggleSelection("plugin:claude-code:acme-toolkit@acme")
-        #expect(m.bulkActions.map(\.kind) == [.remove])
-        #expect(m.selection.contains("plugin:claude-code:acme-toolkit@acme"))
-        // Both go to the Archive, so the bulk Remove runs at once.
-        #expect(m.bulkActions.first?.asks == false)
-        // The official marketplace's plugin is never offered.
-        m.toggleSelection("plugin:claude-code:github@claude-plugins-official")
-        #expect(!m.selection.contains("plugin:claude-code:github@claude-plugins-official"))
+        let ids = ["skill:shared:fetcher", "plugin:claude-code:acme-toolkit@acme"]
+        #expect(m.menuEntries(for: ["skill:shared:fetcher"]).last?.action == .row(.remove))
+        #expect(m.menuEntries(for: ids).last?.action == .row(.remove))
+        // Both go to the Archive, so the Remove runs at once: no ellipsis.
+        #expect(m.menuEntries(for: ids).last?.title == "Remove 2 tools")
+        // The official marketplace's plugin is never listed, so it is never selected.
+        #expect(!m.listedRowIDs.contains("plugin:claude-code:github@claude-plugins-official"))
     }
 
     // MARK: Remove and its notice
