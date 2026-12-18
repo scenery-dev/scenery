@@ -188,6 +188,7 @@ extension AppModel {
         let entry = archive?.items.first { $0.id == id }
         let shown = archiveListRows
         let name = entry?.name ?? ActionSummarizer.displayName(id)
+        let wasSelected = archiveSelection.contains(id)
         let (outcome, words) = await restoreArchivedDetailed(id, report: alone)
         guard outcome == .restored else { return (outcome, words) }
         if !isTeamsMode, let entry, let row = ArchivePresenter.rows(LocalArchiveReport(presence: archive?.presence ?? .freeMode,
@@ -196,6 +197,8 @@ extension AppModel {
             addedBackRows.removeAll { $0.row.id == id }
             addedBackRows.append(AddedBackRow(row: row, index: shown.firstIndex { $0.id == id } ?? 0,
                                               ids: live.ids, toolKey: live.key))
+            // The row changes id (Archive row to Added back row): the selection follows it, so Return runs Undo on it.
+            if wasSelected, let added = addedBackRows.last(where: { $0.row.id == id }) { archiveSelection.insert(added.id) }
         } else if alone {
             addBackNotice = Copy.format(.addedBackOne, name)
         }
@@ -220,11 +223,14 @@ extension AppModel {
     /// and the row stays.
     public func undoAddBack(_ rowID: String) async {
         guard !isBusy, let row = addedBackRows.first(where: { $0.id == rowID }) else { return }
+        let wasSelected = archiveSelection.contains(rowID)
         let ran = await remove(row.ids)
         // The list says it (the tool is in the Archive again), not a notice.
         removeNotice = nil
         if ran, !listedToolKeys.contains(row.toolKey) {
             addedBackRows.removeAll { $0.id == rowID }
+            // The row is a plain Archive row again (its first id): the selection follows it, so Return runs Add back.
+            if wasSelected, archiveListRows.contains(where: { $0.id == row.row.id }) { archiveSelection.insert(row.row.id) }
         }
     }
 

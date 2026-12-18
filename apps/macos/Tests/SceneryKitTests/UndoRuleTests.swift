@@ -312,6 +312,40 @@ struct UndoRuleTests {
         #expect(m.removeNotice == nil)
     }
 
+    @Test func return_twice_on_one_archive_row_runs_add_back_then_undo_with_the_selection_kept() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-remove.json")
+        f.archiveResult = .success(try Fixtures.archive("local-archive.json"))
+        f.restoreOneResult = .success(LocalCommandResult(report: try Fixtures.report("local-restore-one.json"),
+                                                         exitCode: try Fixtures.entry("local-restore-one.json").exit))
+        let m = await freeModel(f, folder)
+        m.selectSidebar(.category(.archive))
+        await m.archiveTask?.value
+        m.archiveSelection = ["skill:shared:notes"]
+        // Return 1: Add back. The row is "Added back" and stays selected.
+        f.archiveResult = .success(try Fixtures.archive("local-archive-empty.json"))
+        await m.performArchiveReturn(ids: m.selectedArchiveRowIDs)
+        let row = try #require(m.addedBackRows.first)
+        #expect(m.archiveSelection == [row.id], "the selection followed the row to its Added back id")
+        #expect(m.selectedArchiveRowIDs == [row.id])
+        // Return 2: Undo, on that same row. The tool is in the Archive again and still selected.
+        let full = try Fixtures.inventory("inventory-managed.json")
+        f.inventoryResult = .success(InventorySnapshot(
+            inventory: Inventory(schema: full.schema, runnerVersion: full.runnerVersion, scannedAt: full.scannedAt,
+                                 items: full.items.filter { $0.id != "skill:shared:notes" }), raw: Data("{}".utf8)))
+        f.archiveResult = .success(try Fixtures.archive("local-archive.json"))
+        let before = f.calls.count
+        await m.performArchiveReturn(ids: m.selectedArchiveRowIDs)
+        #expect(f.calls.dropFirst(before).contains(.remove(["skill:shared:notes"])), "the second Return ran Undo")
+        #expect(m.addedBackRows.isEmpty)
+        #expect(m.archiveSelection == ["skill:shared:notes"], "still selected, as the plain Archive row")
+        // Return 3: Add back again.
+        f.archiveResult = .success(try Fixtures.archive("local-archive-empty.json"))
+        f.inventoryResult = .success(InventorySnapshot(inventory: full, raw: Data("{}".utf8)))
+        await m.performArchiveReturn(ids: m.selectedArchiveRowIDs)
+        #expect(m.addedBackRows.count == 1 && m.selectedArchiveRowIDs.count == 1)
+    }
+
     @Test func a_failed_undo_on_added_back_shows_the_runners_words_and_keeps_the_row() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let (m, f) = try await archiveModel(folder)
