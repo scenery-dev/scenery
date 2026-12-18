@@ -192,6 +192,12 @@ pub fn write_merge_tree(dest: &Path, preview: &MergePreview) -> Result<WrittenMe
     out.conflicted_text.sort();
     out.sidecar_conflicts.sort();
 
+    // Before the old merge is removed: twins on a case-insensitive disk are refused.
+    scenery_core::name_collision::check_rel_paths(
+        staged
+            .iter()
+            .map(|(rel, _, _)| rel.to_string_lossy().into_owned()),
+    )?;
     if fs::symlink_metadata(dest).is_ok() {
         fs::remove_dir_all(dest)
             .with_context(|| format!("could not clear the old merge at {}", dest.display()))?;

@@ -122,6 +122,128 @@ pub fn verify_with_org(
     Ok(v)
 }
 
+/// Many statements verified against one read of the device state.
+///
+/// [`verify_for_device`] opens the database five times per statement (origin,
+/// org, pinned keys, sequence mark read and write). A snapshot carries a
+/// statement per revoked item, so 92 of them cost 1100 opens and 31 MB of
+/// reads every 5 minutes. A session reads the origin, org, trust set and the
+/// sequence marks once; marks are only written (in one transaction, by
+/// [`VerifySession::commit`]) when a statement raised one, which an unchanged
+/// snapshot never does.
+pub struct VerifySession {
+    origin: Option<String>,
+    org: Option<String>,
+    keys: Vec<signed::TrustedKey>,
+    marks: Result<std::collections::HashMap<String, u64>, String>,
+    raised: std::collections::HashMap<String, u64>,
+}
+
+impl VerifySession {
+    pub fn open(state: &AppState) -> Self {
+        let origin = registry_origin(state);
+        let keys = origin
+            .as_deref()
+            .map(|o| trust::keys_for_origin(state, o))
+            .unwrap_or_default();
+        Self {
+            org: device_org(state),
+            origin,
+            keys,
+            marks: load_marks(state).map_err(|e| e.to_string()),
+            raised: std::collections::HashMap::new(),
+        }
+    }
+
+    /// As [`verify_for_device`], against the state read at [`open`](Self::open).
+    pub fn verify(
+        &mut self,
+        typ: &str,
+        env: &Envelope,
+        expected_sub: Option<&str>,
+    ) -> Result<VerifiedStatement, VerifyError> {
+        let origin = self
+            .origin
+            .as_deref()
+            .ok_or(VerifyError::NoRegistryOrigin)?;
+        if self.keys.is_empty() {
+            return Err(VerifyError::NoTrustRoot(origin.to_string()));
+        }
+        let params = VerifyParams {
+            keys: &self.keys,
+            iss: origin,
+            org: self.org.as_deref(),
+            typ,
+            max_seq: None,
+        };
+        let v = signed::verify(env, &params)?;
+        if let Some(want) = expected_sub {
+            if v.sub != want {
+                return Err(SignError::Malformed(format!(
+                    "statement subject '{}' does not match '{want}'",
+                    v.sub
+                ))
+                .into());
+            }
+        }
+        let marks = self
+            .marks
+            .as_mut()
+            .map_err(|e| VerifyError::State(e.clone()))?;
+        if let Some(max) = marks.get(&v.sub).copied() {
+            if v.seq < max {
+                return Err(SignError::StaleSeq { got: v.seq, max }.into());
+            }
+        }
+        if marks.get(&v.sub).map_or(true, |m| v.seq > *m) {
+            marks.insert(v.sub.clone(), v.seq);
+            self.raised.insert(v.sub.clone(), v.seq);
+        }
+        Ok(v)
+    }
+
+    /// Write the marks this session raised, in one transaction. Nothing is
+    /// written when no statement raised one.
+    pub fn commit(self, state: &AppState) -> Result<()> {
+        if self.raised.is_empty() {
+            return Ok(());
+        }
+        let mut conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+        let tx = conn
+            .transaction()
+            .context("failed to start signed_seq write")?;
+        for (sub, seq) in &self.raised {
+            let seq = i64::try_from(*seq).context("seq out of range")?;
+            tx.execute(
+                "INSERT INTO signed_seq (sub, max_seq) VALUES (?1, ?2)
+                 ON CONFLICT(sub) DO UPDATE SET max_seq = MAX(max_seq, excluded.max_seq)",
+                rusqlite::params![sub, seq],
+            )
+            .context("failed to write signed_seq")?;
+        }
+        tx.commit().context("failed to commit signed_seq")?;
+        Ok(())
+    }
+}
+
+fn load_marks(state: &AppState) -> Result<std::collections::HashMap<String, u64>> {
+    let conn = Connection::open(&state.db_path).context("failed to open state DB")?;
+    let mut stmt = conn
+        .prepare("SELECT sub, max_seq FROM signed_seq")
+        .context("failed to read signed_seq")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .context("failed to read signed_seq")?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (sub, n) = row.context("failed to read signed_seq row")?;
+        if let Ok(n) = u64::try_from(n) {
+            out.insert(sub, n);
+        }
+    }
+    Ok(out)
+}
+
 /// Forget every accepted sequence mark (a re-pair against a different
 /// registry or org starts a new sequence space).
 pub fn reset_seq(state: &AppState) -> Result<()> {

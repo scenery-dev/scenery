@@ -56,6 +56,7 @@ pub mod paths;
 pub mod plugin_marketplace;
 pub mod projection_outcome;
 pub mod pusher;
+pub mod put_back;
 pub mod rollback;
 pub mod scan_collect;
 pub mod scanner;
@@ -435,9 +436,7 @@ pub struct ManagedPathsReconciler {
 
 impl ManagedPathsReconciler {
     pub fn new(state: Arc<AppState>, registry_url: String) -> Result<Self> {
-        let http_client = scenery_core::http::async_client_builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
+        let http_client = scenery_core::http::shared_async_client()
             .map_err(|e| anyhow::anyhow!("failed to build HTTP client for managed_paths: {e}"))?;
         Ok(Self {
             state,

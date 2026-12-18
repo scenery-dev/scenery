@@ -248,10 +248,7 @@ pub fn should_skip_debounced_kick(trigger_is_kick: bool, elapsed: Duration) -> b
 // ── Free-function entry point (testable) ──────────────────────────────────────
 
 fn build_http_client() -> Option<reqwest::Client> {
-    match scenery_core::http::async_client_builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-    {
+    match scenery_core::http::shared_async_client() {
         Ok(c) => Some(c),
         Err(e) => {
             warn!(error = %e, "discoveries: failed to build HTTP client — skipping POST");

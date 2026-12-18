@@ -509,6 +509,10 @@ fn build_router(state: McpHttpState) -> Router {
             "/mcp",
             post(handle_mcp_post)
                 .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+                // Refuses a body that declares more than the cap before the
+                // handler (and the limit above) see it, and reads what it
+                // refuses so the client gets the 413, not a reset.
+                .route_layer(middleware::from_fn(oversize_guard))
                 // H3: every POST /mcp requires the local key — the main
                 // Claude Code client (as opposed to the login helper above)
                 // does send it on every `/mcp` request, including after a
@@ -564,6 +568,41 @@ async fn local_key_guard(State(state): State<McpHttpState>, req: Request, next: 
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
+}
+
+/// Most of a refused body the listener will read and throw away, and how long
+/// it waits for it. A server that answers and closes with the request unread
+/// makes the OS reset the connection, and the client reports a reset instead of
+/// the status. Past either bound the connection is simply closed.
+const OVERSIZE_DRAIN_MAX_BYTES: usize = 16 * 1024 * 1024;
+const OVERSIZE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `413` for a request that declares a body over [`MAX_BODY_BYTES`], with the
+/// body read and discarded (bounded) so the client sees the status. Nothing of
+/// it reaches the handler. Chunked bodies have no declared size and are cut off
+/// by `DefaultBodyLimit` instead.
+async fn oversize_guard(req: Request, next: Next) -> Response {
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    if declared.map_or(true, |n| n <= MAX_BODY_BYTES) {
+        return next.run(req).await;
+    }
+    warn!("mcp http: refusing a request body over the cap");
+    let mut stream = req.into_body().into_data_stream();
+    let drain = async {
+        let mut seen = 0usize;
+        while let Some(Ok(chunk)) = futures::StreamExt::next(&mut stream).await {
+            seen += chunk.len();
+            if seen > OVERSIZE_DRAIN_MAX_BYTES {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(OVERSIZE_DRAIN_TIMEOUT, drain).await;
+    StatusCode::PAYLOAD_TOO_LARGE.into_response()
 }
 
 /// Hardening applied to every request on this listener, before routing to a

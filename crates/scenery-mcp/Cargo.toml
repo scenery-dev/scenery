@@ -79,3 +79,7 @@ tempfile = "3"
 # `#[test]` in this crate's binary so the suite can never touch the real OS
 # keychain.
 ctor = "0.8"
+
+# Stops a stdio backend's whole process group (already in the workspace).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

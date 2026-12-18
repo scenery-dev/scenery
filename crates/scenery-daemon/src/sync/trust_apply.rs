@@ -130,13 +130,34 @@ pub(crate) fn verified_clear(
     version: Option<&str>,
     env: Option<&Envelope>,
 ) -> bool {
+    let mut session = verifier::VerifySession::open(state);
+    let clears = verified_clear_in(&mut session, state, artifact_type, key, version, env);
+    if let Err(e) = session.commit(state) {
+        // Fail closed: a clear whose replay counter did not save is not
+        // honoured; the next pass retries it.
+        warn!(error = %e, "sync: could not record statement sequence marks; not honouring the clear");
+        return false;
+    }
+    clears
+}
+
+/// [`verified_clear`] against an open [`verifier::VerifySession`] (one read of
+/// the device state for a whole snapshot's statements).
+pub(crate) fn verified_clear_in(
+    session: &mut verifier::VerifySession,
+    state: &AppState,
+    artifact_type: &str,
+    key: &str,
+    version: Option<&str>,
+    env: Option<&Envelope>,
+) -> bool {
     let Some(env) = env else {
         if trust::insecure_unsigned() {
             return true;
         }
         return false;
     };
-    match verifier::verify_for_device(state, signed::TYP_REVOCATION, env, None) {
+    match session.verify(signed::TYP_REVOCATION, env, None) {
         Ok(v) => {
             let sub_ok = sub_matches(state, &v.sub, artifact_type, key, version);
             match classify_clear(&v.status, sub_ok) {
@@ -185,6 +206,8 @@ pub(crate) struct RevocationPlan {
 
 pub(crate) fn plan_revocations(state: &AppState, revs: &[RevocationRecord]) -> RevocationPlan {
     let mut plan = RevocationPlan::default();
+    // One read of the device state for every statement in the snapshot.
+    let mut session = verifier::VerifySession::open(state);
     for r in revs {
         let entry = RevocationEntry {
             artifact_type: r.artifact_type.clone(),
@@ -193,7 +216,8 @@ pub(crate) fn plan_revocations(state: &AppState, revs: &[RevocationRecord]) -> R
         };
         // A list entry is "revoked" unless it carries a verified clear.
         if r.signed.is_some()
-            && verified_clear(
+            && verified_clear_in(
+                &mut session,
                 state,
                 &r.artifact_type,
                 &r.artifact_key,
@@ -205,6 +229,13 @@ pub(crate) fn plan_revocations(state: &AppState, revs: &[RevocationRecord]) -> R
         } else {
             plan.active.push(entry);
         }
+    }
+    if let Err(e) = session.commit(state) {
+        // Fail closed: with the replay counters unsaved no clear is honoured
+        // (the item stays revoked); the next pass retries them.
+        warn!(error = %e, "sync: could not record statement sequence marks; not honouring any clear");
+        let cleared = std::mem::take(&mut plan.cleared);
+        plan.active.extend(cleared);
     }
     plan
 }

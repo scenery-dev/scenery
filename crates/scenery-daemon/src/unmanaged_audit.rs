@@ -37,25 +37,38 @@ fn load_reported(state: &AppState) -> BTreeSet<String> {
 }
 
 /// The servers in `current` that were not in the set reported last time.
-/// Records `current` as the new reported set (only when it changed, so an
-/// unchanged tick writes nothing).
+/// Records nothing: the caller buffers the events, then calls [`record`] with
+/// the ones that could not be buffered. A set recorded before the events were
+/// written would lose them for good when the write failed.
 pub(crate) fn newly_seen<'a>(
     state: &AppState,
     current: &'a [UnmanagedServer],
 ) -> Vec<&'a UnmanagedServer> {
     let before = load_reported(state);
-    let now: BTreeSet<String> = current.iter().map(identity).collect();
-    let fresh: Vec<&UnmanagedServer> = current
+    current
         .iter()
         .filter(|s| !before.contains(&identity(s)))
+        .collect()
+}
+
+/// Record `current` as reported, except the `failed` servers (their event was
+/// not buffered, so they stay new and are reported on the next tick). Writes
+/// only when the set changed.
+pub(crate) fn record(state: &AppState, current: &[UnmanagedServer], failed: &[&UnmanagedServer]) {
+    let skip: BTreeSet<String> = failed.iter().map(|s| identity(s)).collect();
+    let now: BTreeSet<String> = current
+        .iter()
+        .map(identity)
+        .filter(|id| !skip.contains(id))
         .collect();
-    if now != before {
-        let json = serde_json::to_string(&now).unwrap_or_else(|_| "[]".into());
-        if let Err(e) = state.set_sync_state(REPORTED_KEY, &json) {
-            warn!(error = %e, "sync: could not record reported unmanaged MCP servers");
-        }
+    // Servers still unreported keep their old entry out of the set too.
+    if now == load_reported(state) {
+        return;
     }
-    fresh
+    let json = serde_json::to_string(&now).unwrap_or_else(|_| "[]".into());
+    if let Err(e) = state.set_sync_state(REPORTED_KEY, &json) {
+        warn!(error = %e, "sync: could not record reported unmanaged MCP servers");
+    }
 }
 
 #[cfg(test)]

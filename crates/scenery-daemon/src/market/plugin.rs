@@ -1220,6 +1220,9 @@ pub fn plugin_hash(snapshot: &Path, desc: &PluginDescription) -> anyhow::Result<
 /// Copy the plugin's files into `dest` (created), keeping owner-exec.
 pub fn materialise(snapshot: &Path, desc: &PluginDescription, dest: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
+    scenery_core::name_collision::check_rel_paths(
+        desc.files.iter().map(|f| dest_of(&desc.folder, f)),
+    )?;
     fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     for f in &desc.files {
         let rel = dest_of(&desc.folder, f);

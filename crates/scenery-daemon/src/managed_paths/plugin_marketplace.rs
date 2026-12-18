@@ -608,6 +608,19 @@ pub fn remove_bundled_skill(slug: &str, skill_id: &str) -> Result<bool> {
 // ── Marketplace source dir ──────────────────────────────────────────────────
 
 fn write_plugin_source(plugin_src: &Path, bundle: &PluginBundle) -> Result<()> {
+    // Before anything is removed or written: names that are one file on a
+    // case-insensitive disk are refused and the current version stays.
+    if bundle.files.is_empty() {
+        for skill in &bundle.skills {
+            let names =
+                std::iter::once("SKILL.md").chain(skill.files.iter().map(|(r, _)| r.as_str()));
+            scenery_core::name_collision::check_rel_paths(names)?;
+        }
+    } else {
+        scenery_core::name_collision::check_rel_paths(
+            bundle.files.iter().map(|(r, _)| r.as_str()),
+        )?;
+    }
     // Start clean so removed content doesn't linger.
     if plugin_src.exists() {
         fs::remove_dir_all(plugin_src).ok();
@@ -938,6 +951,9 @@ fn make_executable(_path: &Path) -> Result<()> {
 // `fs::copy` carries permissions over, so executables stay executable in the
 // cache. Symlink-safe: links are copied as links, never followed.
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        scenery_core::name_collision::check_tree(src)?;
+    }
     let stats = scenery_core::safe_copy::copy_tree(src, dst)?;
     debug!(
         files = stats.files,

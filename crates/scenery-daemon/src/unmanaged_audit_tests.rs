@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// What the sync tick does when every event is buffered.
+fn newly_seen<'a>(st: &AppState, cur: &'a [UnmanagedServer]) -> Vec<&'a UnmanagedServer> {
+    let fresh = super::newly_seen(st, cur);
+    record(st, cur, &[]);
+    fresh
+}
+
 fn server(client: &str, name: &str) -> UnmanagedServer {
     UnmanagedServer {
         server_name: name.to_string(),
@@ -66,4 +73,29 @@ fn the_reported_set_survives_a_restart() {
     // A fresh handle on the same state dir (a daemon restart).
     let again = AppState::bootstrap_in(st.root_dir.clone()).unwrap();
     assert!(newly_seen(&again, &cur).is_empty());
+}
+
+#[test]
+fn a_server_whose_event_was_not_buffered_is_reported_again() {
+    let (_t, st) = state();
+    let cur = vec![server("claude", "github"), server("cursor", "linear")];
+    let fresh = super::newly_seen(&st, &cur);
+    assert_eq!(fresh.len(), 2);
+    // The insert for `linear` failed.
+    record(&st, &cur, &[&cur[1]]);
+    assert_eq!(names(&super::newly_seen(&st, &cur)), vec!["linear"]);
+    record(&st, &cur, &[]);
+    assert!(super::newly_seen(&st, &cur).is_empty());
+}
+
+#[test]
+fn nothing_is_recorded_until_the_caller_says_so() {
+    let (_t, st) = state();
+    let cur = vec![server("claude", "github")];
+    assert_eq!(super::newly_seen(&st, &cur).len(), 1);
+    assert_eq!(
+        super::newly_seen(&st, &cur).len(),
+        1,
+        "still new: not recorded"
+    );
 }

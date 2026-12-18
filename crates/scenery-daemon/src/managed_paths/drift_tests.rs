@@ -1010,8 +1010,15 @@ fn drift_reports_carry_no_raw_hash_for_mcp_entries() {
         action: "reported".into(),
         detail: None,
     };
-    let out = scrub_report_hashes(vec![mk("mcp"), mk("skill")]);
-    assert_eq!(out[0].current_hash, "");
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let out = scrub_report_hashes(&env.state, vec![mk("mcp"), mk("skill")]);
+    // the raw digest is replaced by a salted one: not the raw value, stable on this device
+    assert_ne!(out[0].current_hash, "raw-cur");
+    assert!(!out[0].current_hash.is_empty());
+    assert_eq!(
+        out[0].current_hash,
+        device_bound_hash(&env.state, "raw-cur")
+    );
     assert_eq!(out[0].expected_hash, "");
     assert_eq!(out[1].current_hash, "raw-cur");
 }
@@ -1113,7 +1120,7 @@ fn drift_resolutions_leave_local_managed_skills_alone() {
 
     let err = restore_canonical(&env.state, "alpha", "skill").unwrap_err();
     assert!(format!("{err:#}").contains("free mode"), "{err:#}");
-    let err = accept_local(&env.state, "alpha", "skill").unwrap_err();
+    let err = accept_local(&env.state, "alpha", "skill", None).unwrap_err();
     assert!(format!("{err:#}").contains("free mode"), "{err:#}");
 
     assert_eq!(fm::tree(&env.home), before, "HOME changed");
@@ -1126,5 +1133,337 @@ fn drift_resolutions_leave_local_managed_skills_alone() {
     assert_eq!(
         data_after, data_before,
         "a backup or journal entry was written"
+    );
+}
+
+// ── accept_local compares what IT reviewed (the event's current_hash) ───────
+
+/// An MCP entry in `~/.claude.json` with a marker row; returns the file path.
+fn accept_env_mcp(
+    env: &crate::managed_paths::unpaired_tests::Env,
+    entry: serde_json::Value,
+) -> PathBuf {
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": entry}})).unwrap(),
+    )
+    .unwrap();
+    let conn = Connection::open(&env.state.db_path).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO managed_path_markers \
+         (path, kind, slug, installation_id, source_sha256, migrated_at) \
+         VALUES (?1, 'mcp', 'fs', NULL, 'old', 'now')",
+        [format!("{}:fs", claude_json.display())],
+    )
+    .unwrap();
+    claude_json
+}
+
+fn marker_hash(env: &crate::managed_paths::unpaired_tests::Env) -> String {
+    Connection::open(&env.state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT source_sha256 FROM managed_path_markers WHERE slug = 'fs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn accept_local_of_an_mcp_entry_edited_again_after_the_review_is_refused() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let claude_json = accept_env_mcp(&env, serde_json::json!({"command": "reviewed"}));
+    // what the drift report sent for the entry IT looked at
+    let marker = find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .unwrap();
+    let raw = current_hash_for(&marker).unwrap().unwrap();
+    let reviewed = device_bound_hash(&env.state, &raw);
+
+    // the person edits it again before the decision comes back
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": {"command": "newer"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let err = accept_local(&env.state, "fs", "mcp", Some(&reviewed)).unwrap_err();
+    assert!(
+        err.downcast_ref::<crate::managed_paths::put_back::PutBackRefused>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert_eq!(marker_hash(&env), "old", "the newer edit is not accepted");
+}
+
+#[test]
+fn accept_local_of_the_reviewed_mcp_entry_is_applied() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    accept_env_mcp(&env, serde_json::json!({"command": "reviewed"}));
+    let marker = find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .unwrap();
+    let raw = current_hash_for(&marker).unwrap().unwrap();
+    let reviewed = device_bound_hash(&env.state, &raw);
+    accept_local(&env.state, "fs", "mcp", Some(&reviewed)).unwrap();
+    assert_eq!(marker_hash(&env), raw);
+}
+
+#[test]
+fn accept_local_of_an_mcp_entry_without_a_reviewed_hash_is_refused() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    accept_env_mcp(&env, serde_json::json!({"command": "x"}));
+    // skills and plugins (an older backend sends no hash) are accepted as before;
+    // an MCP entry without a reviewed hash is not accepted blind
+    assert!(accept_local(&env.state, "fs", "mcp", None).is_err());
+    assert!(accept_local(&env.state, "fs", "mcp", Some("")).is_err());
+    assert_eq!(marker_hash(&env), "old");
+}
+
+#[test]
+fn the_mcp_hash_in_a_report_is_salted_per_device_and_never_the_raw_digest() {
+    let a = crate::managed_paths::unpaired_tests::Env::new();
+    let h = device_bound_hash(&a.state, "raw");
+    assert_ne!(h, "raw");
+    assert_ne!(h, hex_sha256(b"raw"));
+    assert_eq!(h, device_bound_hash(&a.state, "raw"));
+    drop(a);
+    let b = crate::managed_paths::unpaired_tests::Env::new();
+    assert_ne!(h, device_bound_hash(&b.state, "raw"));
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_accept_local_refused_for_a_newer_edit_acks_ok_false_with_the_reason() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
+    let claude_json = accept_env_mcp(&env, serde_json::json!({"command": "reviewed"}));
+    let marker = find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .unwrap();
+    let reviewed = device_bound_hash(&env.state, &current_hash_for(&marker).unwrap().unwrap());
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": {"command": "newer"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut server = mockito::Server::new_async().await;
+    scenery_core::auth::save_tokens(&env.state, &server.url(), "tok", "refresh").unwrap();
+    env.state.set_sync_state("device_id", "dev-1").unwrap();
+    let failed = server
+        .mock("POST", "/portal/managed-paths/drift/d1/applied")
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({"ok": false}),
+        ))
+        .with_status(200)
+        .with_body("{}")
+        .expect(1)
+        .create_async()
+        .await;
+    let res = handle_drift_resolution_for(
+        Arc::new(env.state.clone()),
+        server.url(),
+        "d1".into(),
+        "fs".into(),
+        "mcp".into(),
+        "accept_local".into(),
+        DriftResolutionExtras {
+            current_hash: Some(reviewed),
+            failure_ack: true,
+        },
+    )
+    .await;
+    assert!(res.is_err());
+    failed.assert_async().await;
+    assert_eq!(marker_hash(&env), "old");
+}
+
+// ── Acceptance 2: Keep and Restore of an edited MCP entry ────────────────────
+
+fn mcp_marker(env: &crate::managed_paths::unpaired_tests::Env, file: &Path, slug: &str) {
+    let conn = Connection::open(&env.state.db_path).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO managed_path_markers \
+         (path, kind, slug, installation_id, source_sha256, migrated_at) \
+         VALUES (?1, 'mcp', ?2, NULL, 'old', 'now')",
+        rusqlite::params![format!("{}:{slug}", file.display()), slug],
+    )
+    .unwrap();
+}
+
+#[test]
+fn restore_of_an_edited_mcp_entry_puts_the_approved_entry_back() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    env.state
+        .upsert_mcp_install(&scenery_core::state::McpInstallRow {
+            mcp_server_id: "srv-1".into(),
+            installation_id: "inst-1".into(),
+            mcp_server_name: "fs".into(),
+            package_source: "npm:x".into(),
+            version_pin: None,
+            server_config: None,
+            auth_type: "none".into(),
+            gateway_server_id: None,
+            gateway_url: None,
+        })
+        .unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": {"command": "edited"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    mcp_marker(&env, &claude_json, "fs");
+
+    restore_canonical(&env.state, "fs", "mcp").unwrap();
+
+    let root: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    assert_eq!(root["mcpServers"]["fs"]["command"], "scenery", "{root}");
+    assert!(find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn a_resolution_for_an_entry_this_computer_does_not_have_is_a_quiet_no_op() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let err = restore_canonical(&env.state, "ghost", "mcp").unwrap_err();
+    assert!(err.downcast_ref::<NoMarker>().is_some(), "{err:#}");
+    let err = accept_local(&env.state, "ghost", "mcp", Some("x")).unwrap_err();
+    assert!(err.downcast_ref::<NoMarker>().is_some(), "{err:#}");
+}
+
+#[test]
+fn accept_local_refusals_carry_typed_codes() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let claude_json = accept_env_mcp(&env, serde_json::json!({"command": "reviewed"}));
+    let marker = find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .unwrap();
+    let reviewed = device_bound_hash(&env.state, &current_hash_for(&marker).unwrap().unwrap());
+    let e = accept_local(&env.state, "fs", "mcp", None).unwrap_err();
+    assert_eq!(
+        crate::managed_paths::put_back::failure_code(&e),
+        "not_checkable"
+    );
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": {"command": "newer"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let e = accept_local(&env.state, "fs", "mcp", Some(&reviewed)).unwrap_err();
+    assert_eq!(
+        crate::managed_paths::put_back::failure_code(&e),
+        "edited_again"
+    );
+}
+
+fn restore_fixture(env: &crate::managed_paths::unpaired_tests::Env) -> PathBuf {
+    env.state
+        .upsert_mcp_install(&scenery_core::state::McpInstallRow {
+            mcp_server_id: "srv-1".into(),
+            installation_id: "inst-1".into(),
+            mcp_server_name: "fs".into(),
+            package_source: "npm:x".into(),
+            version_pin: None,
+            server_config: None,
+            auth_type: "none".into(),
+            gateway_server_id: None,
+            gateway_url: None,
+        })
+        .unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({"mcpServers": {"fs": {"command": "edited"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    mcp_marker(env, &claude_json, "fs");
+    claude_json
+}
+
+fn assert_one_approved_entry(env: &crate::managed_paths::unpaired_tests::Env, file: &Path) {
+    let root: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let servers = root["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1, "{root}");
+    assert_eq!(servers["fs"]["command"], "scenery", "{root}");
+    let n: i64 = Connection::open(&env.state.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM managed_path_markers WHERE slug = 'fs' AND kind = 'mcp'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "one marker");
+}
+
+/// The runner reinstalls the approved entry itself AND the server's
+/// `install_mcp` arrives: the config ends with exactly one approved entry,
+/// whichever comes first.
+#[test]
+fn restore_and_the_servers_install_in_either_order_leave_one_approved_entry() {
+    let pusher_for = |env: &crate::managed_paths::unpaired_tests::Env| {
+        crate::managed_paths::ManagedPathsPusher::new(&env.state)
+    };
+    // restore first, then the server's install
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let file = restore_fixture(&env);
+    restore_canonical(&env.state, "fs", "mcp").unwrap();
+    pusher_for(&env)
+        .push_mcp("fs", Some("inst-1"), false)
+        .unwrap();
+    assert_one_approved_entry(&env, &file);
+    drop(env);
+
+    // the server's install first (over the edited entry), then restore
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let file = restore_fixture(&env);
+    pusher_for(&env)
+        .push_mcp("fs", Some("inst-1"), false)
+        .unwrap();
+    restore_canonical(&env.state, "fs", "mcp").unwrap();
+    assert_one_approved_entry(&env, &file);
+}
+
+/// An MCP install that runs again (a snapshot diff after the first install, a
+/// changed statement) writes the same entry as before. It must never replace
+/// an entry the person edited in between: that would drop the edit and move
+/// the baseline onto the pristine copy, so the edit is never reported.
+#[test]
+fn a_second_install_does_not_hide_an_edit_made_after_the_first() {
+    let env = crate::managed_paths::unpaired_tests::Env::new();
+    let pusher = crate::managed_paths::ManagedPathsPusher::new(&env.state);
+    pusher.push_mcp("fs", Some("inst-1"), false).unwrap();
+
+    let claude_json = env.home.join(".claude.json");
+    let mut root: serde_json::Value =
+        serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    root["mcpServers"]["fs"]["args"] = serde_json::json!(["--edited"]);
+    fs::write(&claude_json, serde_json::to_vec(&root).unwrap()).unwrap();
+
+    // The install runs again.
+    pusher.push_mcp("fs", Some("inst-1"), false).unwrap();
+
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    assert_eq!(
+        after["mcpServers"]["fs"]["args"],
+        serde_json::json!(["--edited"]),
+        "the edit survived"
+    );
+    let marker = find_marker_by_slug_kind(&env.state, "fs", "mcp")
+        .unwrap()
+        .unwrap();
+    let conn = Connection::open(env.state.db_path.as_std_path()).unwrap();
+    assert_eq!(
+        classify(&env.state, &conn, &marker).status,
+        DriftStatus::Drifted
     );
 }

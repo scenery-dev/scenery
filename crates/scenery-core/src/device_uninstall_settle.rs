@@ -67,7 +67,7 @@ pub fn settle_snapshot(
     items: Option<&[SnapshotItem]>,
 ) -> Result<Vec<String>> {
     let mut conn = open(state)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     drop_other_pairings_in(&tx)?;
     for it in items.unwrap_or_default() {
         if let (true, Some(d)) = (it.active, it.desired_at.as_deref()) {

@@ -17,6 +17,7 @@ pub(crate) mod plugin_verify;
 pub mod reconciler;
 pub(crate) mod removal_settle;
 mod revoke_gate;
+mod revoke_sweep;
 pub mod sse_client;
 pub(crate) mod trust_apply;
 

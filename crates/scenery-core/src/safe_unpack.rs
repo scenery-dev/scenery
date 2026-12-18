@@ -76,6 +76,35 @@ fn normal_components(path: &Path) -> Result<Vec<std::ffi::OsString>> {
     Ok(out)
 }
 
+/// Feed one archive path to the case/normalisation collision check.
+fn add_folds(
+    folds: &mut crate::name_collision::Collisions,
+    comps: &[std::ffi::OsString],
+) -> Result<()> {
+    let names: Vec<String> = comps
+        .iter()
+        .map(|c| c.to_string_lossy().into_owned())
+        .collect();
+    folds.add(&names)
+}
+
+/// Header-only pass over a tar.gz: refuse colliding paths before anything is written.
+fn precheck_github_tar(archive: &Path) -> Result<()> {
+    let file = fs::File::open(archive).context("open archive")?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut folds = crate::name_collision::Collisions::new();
+    for entry in tar.entries().context("failed to iterate tar entries")? {
+        let entry = entry.context("failed to read tar entry")?;
+        let ty = entry.header().entry_type();
+        if ty.is_pax_global_extensions() || ty.is_pax_local_extensions() {
+            continue;
+        }
+        let comps = normal_components(&entry.path().context("invalid tar entry path")?)?;
+        add_folds(&mut folds, &comps)?;
+    }
+    Ok(())
+}
+
 /// Create `dest/<comps[..n]>` directories one at a time, refusing any
 /// existing symlink on the way.
 fn ensure_dirs(dest: &Path, comps: &[std::ffi::OsString]) -> Result<PathBuf> {
@@ -186,6 +215,7 @@ fn scan_tar(path: &Utf8Path) -> Result<Option<std::ffi::OsString>> {
     let mut budget = Budget::default();
     let mut tops: std::collections::HashSet<std::ffi::OsString> = Default::default();
     let mut has_root_file = false;
+    let mut folds = crate::name_collision::Collisions::new();
     for entry in archive.entries().context("failed to iterate tar entries")? {
         let entry = entry.context("failed to read tar entry")?;
         budget.take_entry()?;
@@ -195,6 +225,7 @@ fn scan_tar(path: &Utf8Path) -> Result<Option<std::ffi::OsString>> {
         }
         check_entry_type(ty, &entry.path().context("invalid tar entry path")?)?;
         let comps = normal_components(&entry.path().context("invalid tar entry path")?)?;
+        add_folds(&mut folds, &comps)?;
         if let Some(first) = comps.first() {
             if comps.len() == 1 && !ty.is_dir() {
                 has_root_file = true;
@@ -327,6 +358,7 @@ pub enum RepoUnpackError {
 /// [`MAX_REPO_DIRS`], [`MAX_REPO_UNPACKED_BYTES`].
 pub fn unpack_github_tarball(archive: &Path, dest: &Path) -> Result<RepoUnpack, RepoUnpackError> {
     let io = |e: &dyn std::fmt::Display| RepoUnpackError::Io(e.to_string());
+    precheck_github_tar(archive).map_err(|e| RepoUnpackError::Unsafe(format!("{e:#}")))?;
     let file = fs::File::open(archive).map_err(|e| io(&e))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     fs::create_dir_all(dest).map_err(|e| io(&e))?;
@@ -420,6 +452,15 @@ fn unpack_zip(archive_path: &Utf8Path, dest: &Utf8Path) -> Result<()> {
         zip.len() <= MAX_ENTRIES,
         "archive has more than {MAX_ENTRIES} entries"
     );
+    let mut folds = crate::name_collision::Collisions::new();
+    for i in 0..zip.len() {
+        let entry = zip
+            .by_index(i)
+            .with_context(|| format!("failed to access ZIP entry {i}"))?;
+        if let Some(name) = entry.enclosed_name() {
+            add_folds(&mut folds, &normal_components(&name)?)?;
+        }
+    }
     let mut budget = Budget::default();
     for i in 0..zip.len() {
         let mut entry = zip

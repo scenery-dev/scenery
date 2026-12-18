@@ -375,3 +375,90 @@ fn bytes_inside_skipped_entries_are_bounded() {
     let err = unpack_github_tarball(ar.as_std_path(), root.join("out").as_std_path()).unwrap_err();
     assert!(matches!(err, RepoUnpackError::TooBig), "{err:?}");
 }
+
+// ── Paths that collide on a case-insensitive disk ────────────────────────────
+
+fn assert_nothing_written(dest: &Utf8Path) {
+    let n = fs::read_dir(dest).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(n, 0, "nothing may be written before the refusal");
+}
+
+#[test]
+fn a_tar_with_skill_md_and_lowercase_skill_md_is_refused_before_writing() {
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"reviewed");
+        add_file(b, "skill.md", b"what runs on a Mac");
+    });
+    let dest = root.join("out");
+    let err = unpack_cskill_archive(&ar, &dest).unwrap_err();
+    assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
+    assert_nothing_written(&dest);
+}
+
+#[test]
+fn a_tar_with_folders_that_differ_only_in_case_is_refused() {
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"x");
+        add_file(b, "Docs/a.md", b"1");
+        add_file(b, "docs/b.md", b"2");
+    });
+    let dest = root.join("out");
+    assert!(unpack_cskill_archive(&ar, &dest).is_err());
+    assert_nothing_written(&dest);
+}
+
+#[test]
+fn a_tar_with_nfc_and_nfd_spellings_is_refused() {
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"x");
+        add_file(b, "caf\u{e9}.md", b"1");
+        add_file(b, "cafe\u{301}.md", b"2");
+    });
+    let dest = root.join("out");
+    assert!(unpack_cskill_archive(&ar, &dest).is_err());
+    assert_nothing_written(&dest);
+}
+
+#[test]
+fn a_zip_with_case_variants_is_refused_before_writing() {
+    let (_d, root) = tmp();
+    let path = root.join("z.cskill");
+    {
+        let mut z = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("SKILL.md", opts).unwrap();
+        z.write_all(b"a").unwrap();
+        z.start_file("skill.md", opts).unwrap();
+        z.write_all(b"b").unwrap();
+        z.finish().unwrap();
+    }
+    let dest = root.join("out");
+    assert!(unpack_cskill_archive(&path, &dest).is_err());
+    assert_nothing_written(&dest);
+}
+
+#[test]
+fn a_github_tarball_with_case_variants_is_refused_before_writing() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-1/SKILL.md", b"a");
+        add_file(b, "repo-1/skill.md", b"b");
+    });
+    let dest = root.join("out");
+    let err = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap_err();
+    assert!(matches!(err, RepoUnpackError::Unsafe(_)), "{err:?}");
+    assert_nothing_written(&dest);
+}
+
+#[test]
+fn the_same_path_twice_is_not_a_collision() {
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "SKILL.md", b"a");
+        add_file(b, "SKILL.md", b"b");
+    });
+    unpack_cskill_archive(&ar, &root.join("out")).unwrap();
+}

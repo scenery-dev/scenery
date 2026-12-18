@@ -115,6 +115,16 @@ impl Fx {
     }
 }
 
+/// [`recover`] takes the removal lock without waiting and does nothing while
+/// someone holds it. In a test process another test's `fork` (any
+/// `Command::spawn`) briefly holds a copy of every open descriptor, this lock's
+/// included, so the lock can look taken for a moment after its owner closed it.
+/// This waits for the lock, then recovers: the same work, not a timing guess.
+fn settle(root: &Path, home: &Path) -> Vec<String> {
+    let _lock = crate::managed_paths::marker::lock_skill_removal(&db_path(root)).unwrap();
+    recover_locked(root, home)
+}
+
 impl Drop for Fx {
     fn drop(&mut self) {
         std::env::remove_var("SCENERY_LOCAL_EDIT_SETTLE_SECS");
@@ -231,7 +241,7 @@ async fn every_crash_point_recovers_to_the_old_or_the_new_state() {
             "{step:?}"
         );
 
-        let notes = recover(&root, &f.home);
+        let notes = settle(&root, &f.home);
         if step != Step::AfterBackups {
             assert_eq!(notes.len(), 1, "{step:?}: {notes:?}");
         }
@@ -253,7 +263,7 @@ async fn every_crash_point_recovers_to_the_old_or_the_new_state() {
         assert_eq!(tree(&bs.unwrap()), s_before, "{step:?}");
         assert!(!root.join(DIR).exists(), "{step:?}");
         // A second recovery changes nothing.
-        assert!(recover(&root, &f.home).is_empty(), "{step:?}");
+        assert!(settle(&root, &f.home).is_empty(), "{step:?}");
     }
 }
 
@@ -322,7 +332,7 @@ async fn a_stray_changed_after_the_commit_is_left_in_place() {
     };
     assert!(use_stray(&f.req(&c, &s, &root), &hooks).is_err());
     fs::write(s.join("late.md"), "a late edit").unwrap();
-    recover(&root, &f.home);
+    settle(&root, &f.home);
     assert_eq!(fs::read(s.join("late.md")).unwrap(), b"a late edit");
     assert!(!fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
     assert_eq!(f.held(), 1, "still held: it differs from the synced copy");
@@ -470,7 +480,7 @@ async fn backups_and_the_staged_tree_are_flushed_before_the_swap() {
         flushed,
         vec![bc.unwrap(), bs.unwrap(), root.join(DIR).join("mine/new")]
     );
-    recover(&root, &f.home);
+    settle(&root, &f.home);
 }
 
 /// A crash inside the staged copy (a partial `new`) rolls back.
@@ -484,7 +494,7 @@ async fn a_partial_staged_tree_is_rolled_back() {
     let new = root.join(DIR).join("mine/new");
     fs::create_dir_all(new.join("scripts")).unwrap();
     fs::write(new.join("SKILL.md"), "half").unwrap();
-    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!(settle(&root, &f.home).len(), 1);
     assert_eq!((tree(&c), tree(&s)), (c_before, s_before));
     assert!(!root.join(DIR).exists());
 }
@@ -501,7 +511,7 @@ async fn a_crash_inside_the_stray_removal_finishes_forward() {
     let parked = root.join(DIR).join("mine/stray");
     assert!(!s.exists() && parked.is_dir());
     fs::remove_file(parked.join("notes.md")).unwrap();
-    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!(settle(&root, &f.home).len(), 1);
     assert_eq!(without_sidecar(tree(&c)), s_before);
     assert!(fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
     assert_eq!(tree(&backups(&f).1.unwrap()), s_before);
@@ -520,7 +530,7 @@ async fn an_interrupted_recovery_is_finished_by_the_next_one() {
         assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterSwap)).is_err());
         let first = recover_with(&root, &f.home, &crash(Step::InStrayRemoval));
         assert!(first[0].contains("could not settle"), "{first:?}");
-        assert_eq!(recover(&root, &f.home).len(), 1);
+        assert_eq!(settle(&root, &f.home).len(), 1);
         assert_eq!(without_sidecar(tree(&c)), s_before);
         assert!(fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
         assert!(!root.join(DIR).exists());
@@ -533,7 +543,7 @@ async fn an_interrupted_recovery_is_finished_by_the_next_one() {
     assert!(use_stray(&f.req(&c, &s, &root), &crash(Step::AfterMoveOld)).is_err());
     let first = recover_with(&root, &f.home, &crash(Step::RollbackAfterRestore));
     assert!(first[0].contains("could not settle"), "{first:?}");
-    assert_eq!(recover(&root, &f.home).len(), 1);
+    assert_eq!(settle(&root, &f.home).len(), 1);
     assert_eq!((tree(&c), tree(&s)), (c_before, s_before));
     assert!(!root.join(DIR).exists());
 }
@@ -559,7 +569,7 @@ async fn a_synced_path_filled_again_before_the_commit_is_kept() {
         fs::write(c.join("SKILL.md"), "someone else wrote this").unwrap();
         let entries = sync_use_entries(&f);
 
-        let notes = recover(&root, &f.home);
+        let notes = settle(&root, &f.home);
         assert!(notes[0].contains("filled again"), "{notes:?}");
         assert_eq!(
             fs::read(c.join("SKILL.md")).unwrap(),
@@ -567,7 +577,7 @@ async fn a_synced_path_filled_again_before_the_commit_is_kept() {
         );
         assert_eq!(tree(&s), s_before);
         assert!(!root.join(DIR).exists());
-        assert!(recover(&root, &f.home).is_empty());
+        assert!(settle(&root, &f.home).is_empty());
         let (bc, _) = backups(&f);
         if changed {
             assert_eq!(sync_use_entries(&f), entries + 1);
@@ -594,7 +604,7 @@ async fn the_pusher_waits_for_an_unfinished_swap() {
     );
     assert!(push.is_err());
     assert!(!c.exists(), "nothing was written at the synced path");
-    recover(&root, &f.home);
+    settle(&root, &f.home);
 }
 
 /// A missing or unreadable record: a folder holding a tree is kept whole and
@@ -608,7 +618,7 @@ async fn an_unreadable_record_never_costs_a_tree() {
     let wd = root.join(DIR).join("mine");
     fs::write(wd.join("intent.json"), "{ not json").unwrap();
     let old_tree = tree(&wd.join("old"));
-    let notes = recover(&root, &f.home);
+    let notes = settle(&root, &f.home);
     assert!(notes[0].contains("missing or unreadable"), "{notes:?}");
     assert_eq!(tree(&wd.join("old")), old_tree);
     assert!(in_flight(&root, "mine"));
@@ -619,7 +629,7 @@ async fn an_unreadable_record_never_costs_a_tree() {
     fs::remove_dir_all(&wd).unwrap();
     fs::create_dir_all(&wd).unwrap();
     fs::write(wd.join("intent.json.tmp"), "{").unwrap();
-    assert!(recover(&root, &f.home).is_empty());
+    assert!(settle(&root, &f.home).is_empty());
     assert!(!root.join(DIR).exists());
 }
 

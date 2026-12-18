@@ -579,3 +579,66 @@ fn bundled_skill_scripts_stay_executable() {
     assert_eq!(cache & 0o111, 0o111, "script executable in the cache");
     assert_eq!(guide & 0o111, 0, "plain files stay plain");
 }
+
+// ── Colliding file names (case-insensitive disks) ────────────────────────────
+
+fn files_bundle(files: &[(&str, &str)]) -> PluginBundle {
+    PluginBundle {
+        slug: "twins".to_string(),
+        name: "twins".to_string(),
+        description: "x".to_string(),
+        version: "1.0.0".to_string(),
+        author: "a".to_string(),
+        skills: vec![],
+        files: files
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
+            .collect(),
+        executables: vec![],
+    }
+}
+
+fn tree_of(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(d: &Path, base: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else {
+                out.push(format!(
+                    "{}={}",
+                    p.strip_prefix(base).unwrap().display(),
+                    fs::read_to_string(&p).unwrap_or_default()
+                ));
+            }
+        }
+    }
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn a_plugin_with_case_twin_files_is_refused_before_anything_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    write_plugin_source(&src, &files_bundle(&[("a.md", "good")])).unwrap();
+    let before = tree_of(&src);
+    let err = write_plugin_source(
+        &src,
+        &files_bundle(&[("hooks/Run.sh", "1"), ("hooks/run.sh", "2")]),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
+    assert_eq!(tree_of(&src), before, "the current version is untouched");
+
+    // twins inside a bundled skill's files too
+    let mut b = bundle();
+    b.skills[0].files = vec![
+        ("A.md".into(), b"1".to_vec()),
+        ("a.md".into(), b"2".to_vec()),
+    ];
+    assert!(write_plugin_source(&src, &b).is_err());
+    assert_eq!(tree_of(&src), before);
+}

@@ -66,14 +66,40 @@ fn with_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// The kill switch takes the skill out of the clients, but edits are never
+/// deleted without a backup: with the backup failing, the tree is set aside
+/// whole in the data folder and the failure is reported.
 #[test]
-fn a_failing_backup_during_revoke_still_removes_the_skill() {
-    let (pusher, _data, home, dir) = edited_skill_with_broken_backups();
+fn a_failing_backup_during_revoke_sets_the_edited_copy_aside_not_deletes_it() {
+    let (pusher, data, home, dir) = edited_skill_with_broken_backups();
     let out = with_home(home.path(), || pusher.remove_skill_for_revoke("pdf")).unwrap();
     assert!(out.removed);
-    assert!(!dir.exists(), "the kill switch wins over the backup");
+    assert!(
+        !dir.exists(),
+        "the kill switch still takes it out of the clients"
+    );
+    let kept: Vec<_> = fs::read_dir(data.path().join("kept-edits"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        fs::read(kept[0].path().join("SKILL.md")).unwrap(),
+        b"user edits",
+        "the edits survive"
+    );
     let note = out.backup_failure.expect("the failure is reported");
-    assert!(note.contains("back up"), "{note}");
+    assert!(note.contains("back up") && note.contains("kept"), "{note}");
+}
+
+/// Even the set-aside fails: the copy stays where it is and the error says so.
+#[test]
+fn a_revoke_that_can_neither_back_up_nor_set_aside_keeps_the_copy() {
+    let (pusher, data, home, dir) = edited_skill_with_broken_backups();
+    fs::write(data.path().join("kept-edits"), "blocker").unwrap();
+    let r = with_home(home.path(), || pusher.remove_skill_for_revoke("pdf"));
+    assert!(r.is_err());
+    assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), b"user edits");
 }
 
 #[test]

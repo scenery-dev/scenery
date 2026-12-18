@@ -852,6 +852,10 @@ fn with_save_context(res: Result<()>, context: &str) -> Result<()> {
 fn main() {
     apply_pkg_registry_url();
     let cli = Cli::parse();
+    // Before any thread exists: cap glibc's malloc arenas for the daemon (F6).
+    if is_daemon_foreground(&cli.command) {
+        scenery_daemon::malloc_tuning::limit_arenas();
+    }
 
     if cfg!(target_os = "macos")
         && is_daemon_foreground(&cli.command)

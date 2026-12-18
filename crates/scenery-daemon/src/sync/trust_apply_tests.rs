@@ -331,3 +331,137 @@ fn verified_clear_does_not_warn_for_a_superseded_statement() {
     });
     assert!(logged.is_empty(), "unexpected WARN: {logged}");
 }
+
+fn many(n: usize, seq: u64) -> Vec<RevocationRecord> {
+    (0..n)
+        .map(|i| {
+            let key = format!("srv-{i}");
+            rec(&key, Some(rev_env(ORG, &key, seq, STATUS_REVOKED)))
+        })
+        .collect()
+}
+
+#[test]
+fn a_big_snapshot_verifies_against_one_read_and_writes_nothing_when_unchanged() {
+    let (_d, st) = paired();
+    let revs = many(92, 5);
+    let p1 = plan_revocations(&st, &revs);
+    assert_eq!((p1.active.len(), p1.cleared.len()), (92, 0));
+    let marks = |st: &AppState| verifier::max_seq(st, "revocation:mcp_server:srv-7:").unwrap();
+    assert_eq!(marks(&st), Some(5), "the first pass records the marks");
+    let before = std::fs::metadata(&st.db_path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let p2 = plan_revocations(&st, &revs);
+    assert_eq!(p2.active.len(), 92);
+    let after = std::fs::metadata(&st.db_path).unwrap().modified().unwrap();
+    assert_eq!(before, after, "an unchanged snapshot writes nothing");
+}
+
+#[test]
+fn a_replayed_older_clear_is_still_refused_after_a_newer_revoke() {
+    let (_d, st) = paired();
+    let key = "srv-1";
+    let newer = rec(key, Some(rev_env(ORG, key, 9, STATUS_REVOKED)));
+    let replay = rec(key, Some(rev_env(ORG, key, 3, STATUS_CLEARED)));
+    let p = plan_revocations(&st, &[newer]);
+    assert_eq!(p.active.len(), 1);
+    let p = plan_revocations(&st, &[replay]);
+    assert_eq!(p.cleared.len(), 0, "superseded: not a clear");
+    assert_eq!(p.active.len(), 1);
+    // Within one snapshot too: the later duplicate of the same subject.
+    let both = [
+        rec(key, Some(rev_env(ORG, key, 12, STATUS_REVOKED))),
+        rec(key, Some(rev_env(ORG, key, 4, STATUS_CLEARED))),
+    ];
+    let p = plan_revocations(&st, &both);
+    assert_eq!((p.active.len(), p.cleared.len()), (2, 0));
+}
+
+#[test]
+fn a_cleared_statement_in_a_big_snapshot_still_clears() {
+    let (_d, st) = paired();
+    let mut revs = many(20, 2);
+    revs.push(rec("srv-x", Some(rev_env(ORG, "srv-x", 7, STATUS_CLEARED))));
+    let p = plan_revocations(&st, &revs);
+    assert_eq!((p.active.len(), p.cleared.len()), (20, 1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_big_snapshot_reads_a_fraction_of_what_one_open_per_statement_did() {
+    fn rchar() -> u64 {
+        std::fs::read_to_string("/proc/self/io")
+            .unwrap()
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("rchar: ")
+                    .and_then(|v| v.trim().parse().ok())
+            })
+            .unwrap()
+    }
+    let (_d, st) = paired();
+    // A state.db of a real size.
+    {
+        let conn = rusqlite::Connection::open(&st.db_path).unwrap();
+        conn.execute_batch("CREATE TABLE pad (x BLOB)").unwrap();
+        for _ in 0..60 {
+            conn.execute("INSERT INTO pad VALUES (zeroblob(4000))", [])
+                .unwrap();
+        }
+    }
+    let revs = many(92, 5);
+    let _ = plan_revocations(&st, &revs);
+    let b = rchar();
+    let _ = plan_revocations(&st, &revs);
+    let batched = rchar() - b;
+    let b = rchar();
+    for r in &revs {
+        let _ = verified_clear(
+            &st,
+            &r.artifact_type,
+            &r.artifact_key,
+            None,
+            r.signed.as_ref(),
+        );
+    }
+    let per_statement = rchar() - b;
+    // `verified_clear` itself now opens one session per call, so it stands in
+    // for the old one-open-per-statement cost.
+    println!("READ batched {batched} bytes, one open per statement {per_statement} bytes");
+    assert!(
+        batched * 5 < per_statement,
+        "batched read {batched} bytes, per statement {per_statement}"
+    );
+}
+
+/// The replay-protection counter could not be saved: a clear must not be
+/// honoured (fail closed); the next pass retries.
+#[test]
+fn a_clear_is_not_honoured_when_its_counter_cannot_be_saved() {
+    let (_d, st) = paired();
+    {
+        let conn = rusqlite::Connection::open(&st.db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER no_marks BEFORE INSERT ON signed_seq \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    }
+    let revs = [rec("srv-x", Some(rev_env(ORG, "srv-x", 7, STATUS_CLEARED)))];
+    let p = plan_revocations(&st, &revs);
+    assert_eq!((p.active.len(), p.cleared.len()), (1, 0), "stays revoked");
+    assert!(!verified_clear(
+        &st,
+        "mcp_server",
+        "srv-x",
+        None,
+        revs[0].signed.as_ref()
+    ));
+    // The disk recovers: the same statement now clears.
+    {
+        let conn = rusqlite::Connection::open(&st.db_path).unwrap();
+        conn.execute_batch("DROP TRIGGER no_marks").unwrap();
+    }
+    let p = plan_revocations(&st, &revs);
+    assert_eq!((p.active.len(), p.cleared.len()), (0, 1));
+}

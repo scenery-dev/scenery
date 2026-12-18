@@ -2277,3 +2277,26 @@ fn catalog_push_of_a_removed_free_mode_slug_proceeds() {
     );
     assert!(env.home.join(".claude/skills/a").is_symlink());
 }
+
+#[test]
+fn push_skill_refuses_case_twin_files_before_writing_anything() {
+    let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let (pusher, _tmp) = make_pusher();
+    let fake_home = tempfile::tempdir().unwrap();
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", fake_home.path());
+    let files = vec![
+        ("prompts/A.md".to_string(), b"1".to_vec()),
+        ("prompts/a.md".to_string(), b"2".to_vec()),
+    ];
+    let result = pusher.push_skill("demo", Some("inst-1"), b"---\nname: demo\n---\n", &files);
+    let exists = fake_home.path().join(".agents/skills/demo").exists();
+    if let Some(v) = prev_home {
+        std::env::set_var("HOME", v);
+    } else {
+        std::env::remove_var("HOME");
+    }
+    let err = result.unwrap_err();
+    assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
+    assert!(!exists, "nothing may be written");
+}

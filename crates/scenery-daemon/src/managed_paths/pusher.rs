@@ -611,6 +611,10 @@ impl ManagedPathsPusher {
         }
         scenery_core::safe_path::validate_single_component("skill slug", slug)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Twins on a case-insensitive disk are refused before any write.
+        scenery_core::name_collision::check_rel_paths(
+            std::iter::once("SKILL.md").chain(referenced_files.iter().map(|(r, _, _)| *r)),
+        )?;
 
         let skills_dir = resolve_skills_dir()?;
         let skill_dir = skills_dir.join(slug);
@@ -1167,6 +1171,7 @@ impl ManagedPathsPusher {
                     tree_dir.display()
                 );
             }
+            let mut set_aside = false;
             if !tree_dir.is_symlink() {
                 // A whole-tree backup of a handed-over skill must succeed
                 // (the tree stays otherwise, even for a revoke); a failed
@@ -1215,23 +1220,38 @@ impl ManagedPathsPusher {
                         return Err(e);
                     }
                     let msg = format!("{e:#}");
+                    // The kill switch takes the skill out of the clients, but
+                    // edits are never deleted without a backup: the tree is
+                    // moved whole into the data folder (a rename needs no
+                    // space). If even that fails the copy stays where it is
+                    // and the removal reports the error.
+                    let kept = keep_unbacked_edits(self.root_dir.as_std_path(), slug, &tree_dir)
+                        .with_context(|| {
+                            format!(
+                                "pusher: the backup failed ({msg}) and the copy could not be set aside, so it was kept in place"
+                            )
+                        })?;
                     tracing::error!(
                         slug,
                         error = %msg,
-                        "pusher: backup failed during revoke; removing the skill anyway (kill switch)"
+                        kept = %kept.display(),
+                        "pusher: backup failed during revoke; the edited copy was set aside whole (kill switch)"
                     );
-                    backup_failure = Some(msg);
+                    backup_failure = Some(format!("{msg}; the copy is kept in the data folder"));
+                    set_aside = true;
                 }
             }
             crash_point(slug, "after_backup")?;
-            if tree_dir.is_symlink() {
-                fs::remove_file(&tree_dir)
-            } else {
-                fs::remove_dir_all(&tree_dir)
+            if !set_aside {
+                if tree_dir.is_symlink() {
+                    fs::remove_file(&tree_dir)
+                } else {
+                    fs::remove_dir_all(&tree_dir)
+                }
+                .with_context(|| {
+                    format!("pusher: failed to remove skill dir: {}", tree_dir.display())
+                })?;
             }
-            .with_context(|| {
-                format!("pusher: failed to remove skill dir: {}", tree_dir.display())
-            })?;
             removed = true;
             crash_point(slug, "after_delete")?;
             info!(slug, "pusher: skill removed from ~/.agents/skills/");
@@ -1338,6 +1358,30 @@ impl ManagedPathsPusher {
 
     // ── MCP ───────────────────────────────────────────────────────────────────
 
+    /// Does the live entry differ from the baseline recorded for it? False
+    /// when there is no marker row or no live entry (a first install).
+    fn mcp_entry_was_edited(&self, claude_json: &Path, slug: &str) -> bool {
+        let path_key = format!("{}:{}", claude_json.display(), slug);
+        let Ok(conn) = Connection::open(&self.db_path) else {
+            return false;
+        };
+        let baseline: Option<String> = conn
+            .query_row(
+                "SELECT source_sha256 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
+                [&path_key],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(baseline) = baseline else {
+            return false;
+        };
+        let live = fs::read(claude_json)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|root| root.get("mcpServers")?.get(slug).cloned());
+        live.is_some_and(|v| hex_sha256(v.to_string().as_bytes()) != baseline)
+    }
+
     /// Add or update a `mcpServers.<slug>` entry in `~/.claude.json`.
     ///
     /// The entry shape written is:
@@ -1372,6 +1416,19 @@ impl ManagedPathsPusher {
         let claude_json = resolve_claude_json()?;
 
         let entry_value = scenery_mcp_entry(slug);
+
+        // An entry the person edited since the last install is left exactly as
+        // it is: writing the pristine copy again would drop the edit and move
+        // the baseline onto it, so the drift scan would never report it. The
+        // entry is the same for every install of this slug, so nothing is lost
+        // by keeping it; a restore drops the marker first and so still writes.
+        if self.mcp_entry_was_edited(&claude_json, slug) {
+            info!(
+                slug,
+                "pusher: kept the edited MCP entry; the drift scan reports it"
+            );
+            return Ok(());
+        }
 
         modify_claude_json(&claude_json, |root| {
             // Ensure root is an object.
@@ -2133,6 +2190,19 @@ where
 #[cfg(test)]
 #[path = "pusher_tests.rs"]
 mod tests;
+
+/// Move an edited skill tree whole to `<data>/kept-edits/<slug>-<token>`
+/// (same filesystem, so a rename). Returns where it went.
+fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std::path::PathBuf> {
+    let dir = data_root.join("kept-edits");
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let dest = dir.join(format!(
+        "{slug}-{}",
+        scenery_core::safe_copy::unique_token()
+    ));
+    fs::rename(tree, &dest).with_context(|| format!("moving {} aside", tree.display()))?;
+    Ok(dest)
+}
 
 #[cfg(test)]
 #[path = "pusher_revoke_tests.rs"]

@@ -167,9 +167,7 @@ pub fn verify(env: &Envelope, p: &VerifyParams<'_>) -> Result<VerifiedStatement,
         .iter()
         .find(|k| k.kid == env.kid)
         .ok_or_else(|| SignError::UnknownKid(env.kid.clone()))?;
-    let vk = VerifyingKey::from_bytes(&key.pubkey).map_err(|_| SignError::BadSignature)?;
-    vk.verify_strict(&statement, &Signature::from_bytes(&sig_arr))
-        .map_err(|_| SignError::BadSignature)?;
+    check_signature(&key.pubkey, &statement, &sig_arr)?;
 
     let raw: RawStatement = serde_json::from_slice(&statement)
         .map_err(|e| SignError::Malformed(format!("statement: {e}")))?;
@@ -212,6 +210,52 @@ pub fn verify(env: &Envelope, p: &VerifyParams<'_>) -> Result<VerifiedStatement,
         kid: env.kid.clone(),
         payload,
     })
+}
+
+/// Ed25519 strict verification of `sig` over `statement` by `pubkey`, ~2 ms in
+/// a release build. A snapshot repeats the same signed statements every
+/// 5 minutes (92 of them on a real device = 0.2 s each pass), and whether a
+/// signature is valid is a pure function of these three byte strings, so a
+/// signature that verified once is remembered (by the SHA-256 of all three).
+/// Failures are never remembered. Bounded: the memo is dropped when full.
+fn check_signature(pubkey: &[u8; 32], statement: &[u8], sig: &[u8; 64]) -> Result<(), SignError> {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    const MAX_REMEMBERED: usize = 4096;
+    static OK: OnceLock<Mutex<HashSet<[u8; 32]>>> = OnceLock::new();
+    let mut h = Sha256::new();
+    h.update(pubkey);
+    h.update(sig);
+    h.update(statement);
+    let digest: [u8; 32] = h.finalize().into();
+    let memo = OK.get_or_init(|| Mutex::new(HashSet::new()));
+    if memo
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&digest)
+    {
+        return Ok(());
+    }
+    SIG_CHECKS.with(|c| c.set(c.get() + 1));
+    let vk = VerifyingKey::from_bytes(pubkey).map_err(|_| SignError::BadSignature)?;
+    vk.verify_strict(statement, &Signature::from_bytes(sig))
+        .map_err(|_| SignError::BadSignature)?;
+    let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= MAX_REMEMBERED {
+        m.clear();
+    }
+    m.insert(digest);
+    Ok(())
+}
+
+thread_local! {
+    static SIG_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// For tests: the number of Ed25519 checks run so far on this thread.
+pub fn signature_checks_run() -> u64 {
+    SIG_CHECKS.with(std::cell::Cell::get)
 }
 
 fn check_org(raw: &RawStatement, p: &VerifyParams<'_>) -> Result<(), SignError> {

@@ -427,10 +427,7 @@ impl AuthClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            http: crate::http::blocking_client_builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("HTTP client should build"),
+            http: crate::http::shared_blocking_client().expect("HTTP client should build"),
         }
     }
 
@@ -1717,6 +1714,14 @@ fn load_tokens_inner(state: &AppState, registry_url: &str) -> Result<Option<Stor
     }))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// "Could not move the sign-in" warnings this thread emitted. A test seam:
+    /// a scoped tracing subscriber misses events when another test registered
+    /// the call site first, so tests count here instead.
+    static UNMOVED_WARNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Move every secret older builds kept in `state.db` out of it: auth tokens
 /// to the keychain or secrets file, the H3 local key to the secrets file.
 /// Then blank the columns and VACUUM, so no copy survives on a free page —
@@ -1785,6 +1790,8 @@ pub fn move_legacy_secrets(state: &AppState) -> Result<bool> {
             .map(|mut w| w.insert(state.db_path.to_string()))
             .unwrap_or(false);
         if first {
+            #[cfg(test)]
+            UNMOVED_WARNS.with(|c| c.set(c.get() + 1));
             warn!(
                 unsaved,
                 "could not move the saved sign-in out of state.db yet (the keychain refused \
@@ -3481,31 +3488,6 @@ mod tests {
         assert!(locked_from_status(-25291, 1), "status call failed");
     }
 
-    /// Counts, on this thread, the WARN events of the legacy move (the one
-    /// with an `unsaved` field): other WARNs depend on process-global state
-    /// that parallel tests share.
-    struct WarnCounter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-    impl tracing::Subscriber for WarnCounter {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, e: &tracing::Event<'_>) {
-            if *e.metadata().level() == tracing::Level::WARN
-                && e.metadata().fields().field("unsaved").is_some()
-            {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
     /// Fix 7: with the keychain locked the legacy move does not try to write
     /// and warns once per process however often it runs; refused, it tries
     /// and still warns once.
@@ -3522,17 +3504,14 @@ mod tests {
             let state = AppState::bootstrap_in(root.clone()).unwrap();
             plant_legacy_tokens(&state, &url);
 
-            let warns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let count = || warns.load(std::sync::atomic::Ordering::SeqCst);
-            let (first, total) =
-                tracing::subscriber::with_default(WarnCounter(warns.clone()), || {
-                    assert!(!move_legacy_secrets(&state).unwrap());
-                    let first = count();
-                    for _ in 0..3 {
-                        assert!(!move_legacy_secrets(&state).unwrap());
-                    }
-                    (first, count())
-                });
+            let count = || UNMOVED_WARNS.with(|c| c.get());
+            let before = count();
+            assert!(!move_legacy_secrets(&state).unwrap());
+            let first = count() - before;
+            for _ in 0..3 {
+                assert!(!move_legacy_secrets(&state).unwrap());
+            }
+            let total = count() - before;
 
             assert_eq!(first, 1, "{label}");
             assert_eq!(total, first, "{label}: no WARN on later runs");
