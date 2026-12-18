@@ -10,7 +10,8 @@ struct RootView: View {
             // Every page shows the error and the notices under its own title (`PageBanners`).
             screen
         }
-        .frame(minWidth: 560, minHeight: 400)
+        // Welcome is as tall as its own block (the window is sized to it); the other screens keep 400.
+        .frame(minWidth: 560, minHeight: model.preferredContentSize == nil ? 400 : 0)
         .background(Theme.background)
         // Every sheet (confirmations too), on a view that stays while screens change.
         .modifier(PresentationHost(model: model))

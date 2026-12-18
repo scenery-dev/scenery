@@ -99,3 +99,33 @@ extension AppModel {
         }
     }
 }
+
+extension AppModel {
+    /// The content size the main window wants on this screen: Welcome is a small text-only window sized to its
+    /// block; every other screen uses the shell's saved/default frame and its minimum (nil).
+    public var preferredContentSize: CGSize? {
+        !isStarting && route == .welcome ? WelcomeWindowSizing.welcomeSize : nil
+    }
+}
+
+/// What the shell does to the window frame when the screen changes. Kept pure so the rules are tested.
+public enum WelcomeWindowSizing {
+    public static let welcomeSize = CGSize(width: 600, height: 380)
+
+    /// The smallest Welcome can be dragged to (its block scrolls under this); the main window's 900 x 560 returns on
+    /// leaving. Not the block's own size: AppKit counts the toolbar twice when it turns a content minimum into a frame
+    /// minimum on a window not yet laid out, which snapped a fitted window back up by 20 points.
+    public static let minimumSize = CGSize(width: 520, height: 300)
+
+    public enum Action: Equatable { case none, shrink(CGSize), restore }
+
+    /// `preferred` is `AppModel.preferredContentSize`; `shrunk` is whether the shell has already shrunk the window
+    /// (and so holds a frame to restore). A full-screen or user-resized window is never resized on entering Welcome
+    /// (the block is centred instead), and a restore waits until the window is out of full screen.
+    public static func action(preferred: CGSize?, isFullScreen: Bool, userResized: Bool, shrunk: Bool) -> Action {
+        if let preferred {
+            return isFullScreen || userResized || shrunk ? .none : .shrink(preferred)
+        }
+        return shrunk && !isFullScreen ? .restore : .none
+    }
+}

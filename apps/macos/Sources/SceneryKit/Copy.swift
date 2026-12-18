@@ -32,7 +32,8 @@ public enum CopyKey: String, CaseIterable {
 
     // Welcome
     case welcomeTitle
-    case welcomeBody
+    case welcomeLineScan, welcomeLineBackup, welcomeLineAction
+    case welcomeCompanyLink, welcomeTeamsLine, welcomeLearnMore
     case getStartedButton, scanning, progressManagingOne, progressManagingMany
 
     // Results
@@ -137,7 +138,7 @@ public enum CopyKey: String, CaseIterable {
     case settingsWindowTitle, settingsBackupsLabel, settingsRestoreLabel
     case windowTitleWelcome, windowTitleStatus, windowTitleEnable, windowTitleRestore
     case toolbarRefreshLabel, toolbarRepositoryMenu, statusAccountLabel, statusManagedLabel, statusBackupsLabel
-    case statusManagedCounts, welcomeWhatHappens, catalogFindingCritical, catalogFindingWarning
+    case statusManagedCounts, catalogFindingCritical, catalogFindingWarning
     case requestDemo, enableSync, close
 
     // Restore original setup
@@ -346,9 +347,16 @@ public enum Copy {
         case .sidebarCountMany: return "%d items"
 
         case .welcomeTitle:
-            return "Take charge of the AI tools on this Mac."
-        case .welcomeBody:
-            return "Scenery scans this Mac and takes over managing the skills it finds. Originals are backed up and can be restored. Anything that fails the basic check is marked and listed under Action needed. MCP servers are only listed. The scan runs on this Mac and nothing is sent."
+            return "Take charge of the AI tools on this Mac"
+        case .welcomeLineScan:
+            return "Scenery scans this Mac for skills, plugins and MCP servers. The scan runs here and nothing is sent."
+        case .welcomeLineBackup:
+            return "It looks after the skills it finds and backs up the originals, so you can always put them back."
+        case .welcomeLineAction:
+            return "Anything that fails the basic check waits for you in Action needed. MCP servers are listed only."
+        case .welcomeCompanyLink: return "My company uses Scenery"
+        case .welcomeTeamsLine: return "Scenery for Teams adds IT review and sync across your team."
+        case .welcomeLearnMore: return "Learn more"
         case .getStartedButton:
             return "Get started"
         case .scanning: return "Scanning this Mac…"
@@ -759,7 +767,6 @@ public enum Copy {
         case .statusManagedLabel: return "Managed"
         case .statusBackupsLabel: return "Backups"
         case .statusManagedCounts: return "%@ · %@ · %@"
-        case .welcomeWhatHappens: return "What happens"
         case .catalogFindingCritical: return "Failed the basic check (critical)"
         case .catalogFindingWarning: return "Failed the basic check"
         case .removeConfirmButton: return "Remove"

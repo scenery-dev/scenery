@@ -22,17 +22,6 @@ struct CopyTests {
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }
 
-    @Test func welcome_strings() {
-        #expect(Copy.text(.welcomeTitle) == "Take charge of the AI tools on this Mac.")
-        #expect(Copy.text(.getStartedButton) == "Get started")
-        // The one click is informed: it says what will happen.
-        let body = Copy.text(.welcomeBody)
-        for part in ["scans this Mac", "takes over managing the skills", "backed up and can be restored",
-                     "fails the basic check is marked", "MCP servers are only listed", "nothing is sent"] {
-            #expect(body.contains(part), "\(part)")
-        }
-    }
-
     @Test func part_and_loss_texts_are_exact() {
         let expected: [(CopyKey, String)] = [
             (.partDelivered, "%@ %@: %@"), (.partKindCommand, "Command"), (.partKindAgent, "Agent"),

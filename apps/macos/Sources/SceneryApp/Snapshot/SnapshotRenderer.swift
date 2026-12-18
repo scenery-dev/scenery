@@ -166,7 +166,7 @@ enum SnapshotRenderer {
                 m.showStatus()
                 return m
             },
-            WindowShot(name: "window-welcome") { try await c.model(inventory: nil) },
+            WindowShot(name: "window-welcome") { try await c.model(inventory: nil, status: "status-none.json") },
         ]
     }
 
@@ -199,8 +199,16 @@ enum SnapshotRenderer {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.appearance = appearance
         shell.install(model: model)
-        window.setFrame(NSRect(x: -20000, y: -20000, width: size.width, height: size.height), display: false)
+        // Welcome sizes its own window (the shell shrinks it, as in the app); the others are drawn at `size`.
+        if model.preferredContentSize == nil {
+            window.setFrame(NSRect(x: -20000, y: -20000, width: size.width, height: size.height), display: false)
+        } else {
+            window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        }
         await settle(0.3)
+        // Nothing makes this window key; the app's own re-fit when it becomes key is run by hand.
+        shell.syncChrome()
+        await settle(0.1)
         guard let frameView = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
         frameView.layoutSubtreeIfNeeded()
         await settle(0.2)
@@ -1108,7 +1116,7 @@ enum SnapshotRenderer {
             },
             Scenario(name: "chip-gallery", fit: true) { AnyView(ChipGallery()) },
             Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
-            Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },
+            Scenario(name: "welcome", size: CGSize(width: 600, height: 380)) { root(try await c.model(inventory: nil, status: "status-none.json")) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-free-marks") {
                 // Free All tools after a run: the failing skill (critical), one turned off earlier (warning), the MCP lock.
@@ -1958,3 +1966,4 @@ struct DrawnMenu: View {
     }
 }
 #endif
+

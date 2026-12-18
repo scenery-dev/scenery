@@ -54,6 +54,10 @@ final class WindowShell: NSObject, NSToolbarDelegate {
     private var userCollapsed = false
     /// What the shell last set the sidebar to; a difference means the user dragged the divider.
     private var appliedCollapsed = true
+    /// The frame to give back when Welcome is left; set only while the shell has shrunk the window for Welcome.
+    private var frameBeforeWelcome: NSRect?
+    /// The user resized the window by hand while Welcome showed: the shell then leaves its size alone.
+    private var userResizedOnWelcome = false
 
     override init() {
         window = NSWindow(
@@ -106,6 +110,15 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         }
         sidebar.isCollapsed = true
         appliedCollapsed = true
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.model?.preferredContentSize != nil { self?.userResizedOnWelcome = true }
+            }
+        }
+        center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncWindowSize() }
+        }
         syncChrome()
     }
 
@@ -132,6 +145,33 @@ final class WindowShell: NSObject, NSToolbarDelegate {
         if show, item.isCollapsed, !userCollapsed { item.isCollapsed = false }
         appliedCollapsed = item.isCollapsed
         syncToolbarItems()
+        syncWindowSize()
+    }
+
+    /// Welcome is a small window sized to its text; every other screen has the saved/default frame and the 900 x 560
+    /// minimum. `WelcomeWindowSizing` decides; a full-screen or hand-resized window keeps its size (the view centres).
+    private func syncWindowSize() {
+        guard let model else { return }
+        let preferred = model.preferredContentSize
+        let full = window.styleMask.contains(.fullScreen)
+        window.contentMinSize = preferred == nil ? Self.minimumSize : WelcomeWindowSizing.minimumSize
+        switch WelcomeWindowSizing.action(preferred: preferred, isFullScreen: full,
+                                          userResized: userResizedOnWelcome, shrunk: frameBeforeWelcome != nil) {
+        case .none: break
+        case .shrink(let size):
+            let old = window.frame
+            frameBeforeWelcome = old
+            // AppKit adds the title bar and toolbar; then the window is put back on the old centre.
+            window.setContentSize(size)
+            var frame = window.frame
+            frame.origin = NSPoint(x: old.midX - frame.width / 2, y: old.midY - frame.height / 2)
+            if window.screen != nil { frame = window.constrainFrameRect(frame, to: window.screen) }
+            window.setFrame(frame, display: true, animate: false)
+        case .restore:
+            if let saved = frameBeforeWelcome { window.setFrame(saved, display: true, animate: false) }
+            frameBeforeWelcome = nil
+        }
+        if preferred == nil { userResizedOnWelcome = false }
     }
 
     /// The toolbar follows the screen: Back while there is a page to leave, then a flexible space and the page's
