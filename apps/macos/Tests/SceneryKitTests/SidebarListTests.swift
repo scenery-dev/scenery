@@ -53,12 +53,77 @@ struct SidebarListTests {
         #expect(box.chosen == [.category(.plugins)])
     }
 
+    @Test func arrowingOntoAddRepositoryOpensNothing() throws {
+        let box = Box()
+        let (coordinator, table) = make(box)
+        defer { withExtendedLifetime(coordinator) {} }
+        let add = try #require(rows().firstIndex { $0.item == .addRepository })
+        table.selectRowIndexes(IndexSet(integer: add), byExtendingSelection: false)
+        #expect(box.chosen.isEmpty, "landing on the row is not a request")
+        #expect(table.selectedRow == add, "the row is highlighted")
+        let all = try #require(rows().firstIndex { $0.item == .category(.all) })
+        table.selectRowIndexes(IndexSet(integer: all), byExtendingSelection: false)
+        #expect(box.chosen == [.category(.all)], "moving on leaves it")
+    }
+
+    @Test func returnOrSpaceOnAddRepositoryOpensItAndTheHighlightGoesBack() throws {
+        for code: UInt16 in [36, 76, 49] {
+            let box = Box()
+            let (coordinator, table) = make(box)
+            let add = try #require(rows().firstIndex { $0.item == .addRepository })
+            table.selectRowIndexes(IndexSet(integer: add), byExtendingSelection: false)
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: code))
+            table.keyDown(with: event)
+            #expect(box.chosen == [.addRepository])
+            #expect(table.selectedRow == rows().firstIndex { $0.item == .category(.all) })
+            withExtendedLifetime(coordinator) {}
+        }
+    }
+
+    @Test func clickOnAddRepositoryOpensItAndTheHighlightGoesBack() throws {
+        let box = Box()
+        let (coordinator, table) = make(box)
+        defer { withExtendedLifetime(coordinator) {} }
+        let add = try #require(rows().firstIndex { $0.item == .addRepository })
+        coordinator.choose(.addRepository)  // what mouseDown calls after the click
+        #expect(box.chosen == [.addRepository])
+        #expect(table.selectedRow == rows().firstIndex { $0.item == .category(.all) })
+        _ = add
+    }
+
+    @Test func rowsHaveOneAccessibilityLabelOnTheRowView() throws {
+        let box = Box()
+        let (coordinator, table) = make(box)
+        defer { withExtendedLifetime(coordinator) {} }
+        let index = try #require(rows().firstIndex { $0.item == .category(.skills) })
+        let rowView = try #require(coordinator.tableView(table, rowViewForRow: index))
+        let cell = try #require(coordinator.tableView(table, viewFor: table.tableColumns[0], row: index))
+        #expect(rowView.accessibilityLabel() == "Skills")
+        #expect(!cell.isAccessibilityElement())
+    }
+
+    @Test func threeDigitCountsKeepTheirRoom() {
+        let cell = SidebarRowCellView(frame: NSRect(x: 0, y: 0, width: 206, height: 32))
+        cell.configure(SidebarRowData(item: .category(.all), title: "A very long title that must truncate before the count",
+                                      symbol: "square.grid.2x2", count: 128, cue: true, tooltip: nil, accessibilityLabel: "x"))
+        cell.layoutSubtreeIfNeeded()
+        let count = cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "128" }
+        let title = cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("A very") }
+        #expect(count != nil && title != nil)
+        guard let count, let title else { return }
+        #expect(count.frame.maxX <= cell.bounds.width)
+        #expect(count.frame.width >= count.intrinsicContentSize.width)
+        #expect(title.frame.maxX <= count.frame.minX, "the title truncates, the count never")
+    }
+
     @Test func addRepositoryAsksAndTheHighlightGoesBack() throws {
         let box = Box()
         let (coordinator, table) = make(box)
         defer { withExtendedLifetime(coordinator) {} }
         let add = try #require(rows().firstIndex { $0.item == .addRepository })
         table.selectRowIndexes(IndexSet(integer: add), byExtendingSelection: false)
+        coordinator.choose(.addRepository)
         #expect(box.chosen == [.addRepository])
         #expect(table.selectedRow == rows().firstIndex { $0.item == .category(.all) })
     }

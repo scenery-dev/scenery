@@ -1072,6 +1072,21 @@ enum SnapshotRenderer {
         func settingsWindow(_ model: AppModel) -> AnyView { AnyView(SettingsWindowView(model: model)) }
         let settingsSize = CGSize(width: SettingsWindow.size.width, height: 1100)
         return marketScenarios(c, root) + [
+            Scenario(name: "sidebar-counts", fit: true) {
+                // One-, two- and three-digit counts, the cue dot and a long repository name: nothing clips.
+                let items: [(SidebarItem, Int?, Bool)] = [
+                    (.category(.all), 128, false), (.category(.needsYou), 12, true), (.category(.skills), 100, false),
+                    (.category(.mcp), 7, false), (.category(.plugins), 0, false), (.separator, nil, false),
+                    (.category(.archive), nil, false), (.sectionHeader("Marketplace"), nil, false),
+                    (.repository(id: "scenery-fixtures/a-very-long-repository-name-here"), 1234, false), (.addRepository, nil, false),
+                ]
+                let rows = items.map { item, count, cue in
+                    SidebarRowData(item: item, title: SidebarItems.title(item), symbol: SidebarItems.symbol(item),
+                                   count: count, cue: cue, tooltip: nil, accessibilityLabel: SidebarItems.title(item))
+                }
+                return AnyView(SidebarList(rows: rows, selected: .category(.all), onSelect: { _ in }, menu: { _ in [] },
+                                           opaque: true).frame(width: WindowShell.sidebarWidth, height: 420))
+            },
             Scenario(name: "chip-gallery", fit: true) { AnyView(ChipGallery()) },
             Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
             Scenario(name: "welcome") { root(try await c.model(inventory: nil)) },

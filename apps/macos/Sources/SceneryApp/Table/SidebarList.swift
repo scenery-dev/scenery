@@ -132,7 +132,10 @@ final class SidebarListCoordinator: NSObject, NSTableViewDataSource, NSTableView
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let view = TableRowView()
-        if rows.indices.contains(row) { view.setAccessibilityLabel(rows[row].accessibilityLabel) }
+        // The label lives on the row view only; the cell inside it stays quiet so VoiceOver reads a row once.
+        if rows.indices.contains(row), !rows[row].accessibilityLabel.isEmpty {
+            view.setAccessibilityLabel(rows[row].accessibilityLabel)
+        }
         return view
     }
 
@@ -166,6 +169,8 @@ final class SidebarListCoordinator: NSObject, NSTableViewDataSource, NSTableView
         guard !syncing, let table, !table.isTrackingClick else { return }
         let row = table.selectedRow
         guard rows.indices.contains(row) else { return }
+        // "Add repository..." opens its sheet on a click or Return/Space, never while arrowing past it.
+        if rows[row].item == .addRepository { return }
         choose(rows[row].item)
     }
 
@@ -227,6 +232,16 @@ final class SidebarNSTableView: NSTableView {
         coordinator.choose(item)
     }
 
+    /// Return, Enter and Space on "Add repository..." open its sheet.
+    override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
+        if plain, [36, 76, 49].contains(event.keyCode), let coordinator, coordinator.item(atRow: selectedRow) == .addRepository {
+            coordinator.choose(.addRepository)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         coordinator?.makeMenu(forRow: row(at: convert(event.locationInWindow, from: nil)))
     }
@@ -265,6 +280,8 @@ final class SidebarRowCellView: NSTableCellView {
         icon.imageScaling = .scaleNone
         icon.setAccessibilityElement(false)
         count.alignment = .right
+        count.setContentHuggingPriority(.required, for: .horizontal)
+        count.setContentCompressionResistancePriority(.required, for: .horizontal)
         count.textColor = Theme.Tokens.textSecondary.nsColor
         count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         dot.isHidden = true
@@ -290,7 +307,8 @@ final class SidebarRowCellView: NSTableCellView {
         count.isHidden = !hasCount
         dot.isHidden = !hasCue
         toolTip = data.tooltip
-        setAccessibilityLabel(data.accessibilityLabel)
+        setAccessibilityElement(false)
+        [icon, title, count, dot].forEach { $0.setAccessibilityElement(false) }
         needsLayout = true
     }
 
@@ -341,8 +359,8 @@ final class SidebarHeaderView: NSTableCellView {
 
     func configure(_ text: String) {
         label.stringValue = text
-        setAccessibilityLabel(text)
-        setAccessibilityRole(.staticText)
+        setAccessibilityElement(false)
+        label.setAccessibilityElement(false)
     }
 
     override func layout() {
