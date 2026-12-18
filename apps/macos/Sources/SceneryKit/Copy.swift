@@ -114,6 +114,9 @@ public enum CopyKey: String, CaseIterable {
     case removeTitleOne, removeTitleMany, removeTitleOneTeams, removeTitleManyTeams, removeEllipsis
     case undo, removedState, removedStateHelp, removeNamed, undoRemoveNamed
     // The typed Status words of a row (Removed is `removedState`), where a tool is, and the window subtitle
+    case factThisMac, factWhere, factPath, factScanned, factStatus, factOriginal, factBackedUp, factCheck
+    case factRemove, factWhy, factCopies, factResult, factRevokedBy, factWasIn, factYourCompany, detailFindingsOne
+    case detailFindingsMany, detailHowToFixColon, detailCheckNote, detailHeldTitle, detailHeldCopiesDiffer, detailWhatHappened, detailRevokedLine, detailCopiesTitle, detailMoreActions
     case statusInstalledWord, statusLocalWord, statusSyncingWord, statusWaitingForITWord, statusHeldWord
     case statusRejectedWord, statusRevokedWord, statusTurnedOffWord, statusListedOnlyWord, statusNotAddedWord
     case wherePlaces
@@ -654,6 +657,31 @@ public enum Copy {
         case .statusWaitingForITWord: return "Waiting for IT"
         case .statusHeldWord: return "Held"
         case .statusRejectedWord: return "Rejected"
+        case .factThisMac: return "This Mac"
+        case .factWhere: return "Where"
+        case .factPath: return "Path"
+        case .factScanned: return "Scanned"
+        case .factStatus: return "Status"
+        case .factOriginal: return "Original"
+        case .factBackedUp: return "Backed up"
+        case .factCheck: return "Check"
+        case .factRemove: return "Remove"
+        case .factWhy: return "Why"
+        case .factCopies: return "Copies"
+        case .factResult: return "Result"
+        case .factRevokedBy: return "Revoked by"
+        case .factWasIn: return "Was in"
+        case .factYourCompany: return "Your company"
+        case .detailFindingsOne: return "1 finding"
+        case .detailFindingsMany: return "%d findings"
+        case .detailHowToFixColon: return "How to fix:"
+        case .detailCheckNote: return "The basic check looks for dangerous commands and data sent off this Mac. It can miss things. After you fix the file, Refresh checks it again."
+        case .detailHeldTitle: return "Why it's held"
+        case .detailHeldCopiesDiffer: return "Two copies of this skill differ, so Scenery uses neither until you choose one. The other copy moves to your backups."
+        case .detailWhatHappened: return "What happened"
+        case .detailRevokedLine: return "Your company revoked this %@. It was removed from your AI clients."
+        case .detailCopiesTitle: return "Copies"
+        case .detailMoreActions: return "More actions"
         case .statusRevokedWord: return "Revoked"
         case .statusTurnedOffWord: return "Turned off"
         case .statusListedOnlyWord: return "Listed only"

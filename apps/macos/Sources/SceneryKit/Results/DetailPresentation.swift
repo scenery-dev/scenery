@@ -30,6 +30,15 @@ public struct DetailFinding: Equatable {
     public var whereLine: String { [location, ruleId].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 
+extension DetailFinding {
+    /// The finding's title: the rule's description as a sentence, no full stop.
+    public var title: String { message.prefix(1).uppercased() + message.dropFirst() }
+    /// The severity as a typed status: Critical is red, anything else amber.
+    public var severityWord: StatusWord {
+        StatusWord(word: severityTitle, tone: severity == .critical ? .bad : .cue)
+    }
+}
+
 /// The findings of one client's copy of a tool; `clientLabel` is nil when every copy has the same findings.
 public struct DetailFindingGroup: Equatable {
     public let clientLabel: String?
@@ -102,6 +111,30 @@ public struct DetailPresentation: Equatable, Identifiable {
     /// why Turn on comes first). Empty when there is nothing to explain.
     public var notes: [String] = []
 
+    /// What the tool is (the meta row's symbol and word).
+    public var kind: ItemKind = .unknown
+    /// The typed Status word of the merged copies (`ToolStatus`), and the Where word ("Shared", "2 places").
+    public var status: StatusWord = ToolStatus.empty
+    public var whereText: String = ""
+    /// "Dec 2, 2026": the date of the whole scan; nil when the scan has no readable date or in Teams mode.
+    public var scannedText: String? = nil
+    /// Teams mode with a readable sync state: the page lays out the Teams way.
+    public var teamsState = false
+    /// Free mode, a skill with copies that differ and none taken over: the fix is Choose a copy.
+    public var copiesDiffer = false
+    /// Every copy's (`~`-masked) path, for Show in Finder.
+    public var paths: [String] = []
+    /// Teams Held: the one plain sentence under "Why it's held"; nil otherwise.
+    public var heldReason: String? = nil
+    /// Teams Held: the reason in two words ("Copies differ"), for the Why fact.
+    public var whyWord: String = ""
+    /// Teams Revoked: the one-liner that replaces the sections; nil otherwise.
+    public var revokedLine: String? = nil
+    /// Free mode: the muted line under the Basic check; nil in Teams mode.
+    public var checkNote: String? = nil
+    /// Free mode, a Claude Code plugin that can be removed: Claude Code notices it after a restart.
+    public var restartNote: String? = nil
+
     /// The line under the name: the kind, the state, and that it failed the basic check when it did.
     public var subtitle: String {
         let kind = kindLabel.prefix(1).uppercased() + kindLabel.dropFirst()
@@ -121,13 +154,18 @@ public enum DetailPresenter {
     /// The page of one tool from all its copies (non-empty; nil when empty).
     public static func make(copies items: [InventoryItem], managementAllowed: Bool, actionsAllowed: Bool = true,
                             unmanageable: Set<String> = [], market: [String: PluginMarketState] = [:],
-                            teamsMode: Bool = false, syncUnavailable: Bool = false) -> DetailPresentation? {
+                            teamsMode: Bool = false, syncUnavailable: Bool = false,
+                            scannedAt: Date? = nil) -> DetailPresentation? {
         let items = items.sorted { $0.id < $1.id }
         guard let first = items.first else { return nil }
+        // Free mode: what the copies say about each other, as the list's row does, so the Status word agrees.
+        let (notAdded, differ) = teamsMode ? ([], false)
+            : ResultsSections.addableCopies(items, managementAllowed: managementAllowed, unmanageable: unmanageable)
         let perCopy = items.map {
             RowPresenter.make($0, managementAllowed: managementAllowed, actionsAllowed: actionsAllowed,
                               unmanageable: unmanageable.contains($0.id), market: market,
-                              teamsMode: teamsMode, syncUnavailable: syncUnavailable)
+                              teamsMode: teamsMode, syncUnavailable: syncUnavailable,
+                              notAddedYet: notAdded.contains($0.id), copiesDiffer: differ)
         }
         let row = RowPresenter.merge(perCopy)
         let teamsState = teamsMode && !syncUnavailable
@@ -170,7 +208,7 @@ public enum DetailPresenter {
         if let removal { notes.append(removal) }
         if let restart = claudePluginRestartNote(items, row: row) { notes.append(restart) }
         if let turnOn { notes.append(turnOn) }
-        return DetailPresentation(
+        var page = DetailPresentation(
             id: row.id, ids: row.ids, name: first.name, kindLabel: row.kindLabel, installedIn: installed,
             verdict: row.verdict, checkTone: row.checkTone, findingGroups: groups,
             nextSteps: failing ? Copy.text(.detailNextSteps) : "",
@@ -191,6 +229,34 @@ public enum DetailPresenter {
             skillNames: plugin?.parts?.skills ?? [],
             headline: head,
             notes: notes)
+        page.kind = row.kind
+        page.status = row.status
+        page.whereText = row.whereText
+        page.teamsState = teamsState
+        page.copiesDiffer = !teamsMode && differ && !notAdded.isEmpty
+        page.paths = items.map(displayPath).filter { !$0.isEmpty }
+        page.scannedText = teamsMode ? nil : scannedAt.map(scannedText)
+        page.checkNote = teamsMode ? nil : Copy.text(.detailCheckNote)
+        page.restartNote = claudePluginRestartNote(items, row: row)
+        if teamsState {
+            if row.status.word == Copy.text(.statusHeldWord) {
+                page.whyWord = ActionNeeded.teamsWhy(row.sync).word
+                page.heldReason = duplicate?.publishedID != nil || row.sync?.reason != "slug_collision"
+                    ? page.holdLines.first : Copy.text(.detailHeldCopiesDiffer)
+            }
+            if row.status.word == Copy.text(.statusRevokedWord) {
+                page.revokedLine = Copy.format(.detailRevokedLine, row.kind == .mcp ? row.kindLabel : row.kindLabel.lowercased())
+            }
+        }
+        return page
+    }
+
+    /// "Dec 2, 2026".
+    private static func scannedText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d, yyyy"
+        return f.string(from: date)
     }
 
     /// The header's state in a few words. Teams: blocked, a duplicate, the sync reason, else the mark's word
@@ -331,5 +397,154 @@ public enum DetailPresenter {
         return withFindings.map {
             DetailFindingGroup(clientLabel: ResultsSections.clientTitle($0.0.client), findings: $0.1)
         }
+    }
+}
+
+// MARK: Page layout (meta row, header actions, facts column)
+
+/// One label and value in the facts column. `status` draws the value as a typed status label.
+public struct DetailFact: Equatable {
+    public let label: String
+    public let value: String
+    public let mono: Bool
+    public let status: StatusWord?
+
+    public init(label: String, value: String, mono: Bool = false, status: StatusWord? = nil) {
+        self.label = label
+        self.value = value
+        self.mono = mono
+        self.status = status
+    }
+}
+
+public struct DetailFactGroup: Equatable {
+    public let title: String
+    public let facts: [DetailFact]
+}
+
+/// How a header action is drawn. `more` is the quiet "..." button; its menu is `DetailPresentation.moreEntries`.
+public enum DetailActionRole: Equatable { case primary, secondary, destructive, link, more }
+
+public struct DetailAction: Equatable {
+    public let action: RowMenuAction
+    public let title: String
+    public let role: DetailActionRole
+}
+
+extension DetailPresentation {
+    /// The row under the title: the kind (no dot), the status, and in free mode the check.
+    public var meta: [StatusWord] {
+        var out = [StatusWord(word: kindLabel.prefix(1).uppercased() + kindLabel.dropFirst(), tone: .none)]
+        if !status.word.isEmpty { out.append(status) }
+        if !teamsState { out.append(CheckWord.make(verdict)) }
+        return out
+    }
+
+    private func has(_ action: RowAction) -> Bool { actions.contains(action) }
+
+    /// The actions that move the tool forward, the first of them the page's one prominent button.
+    private var fixes: [DetailAction] {
+        var out: [DetailAction] = []
+        func add(_ action: RowAction, _ title: String, _ role: DetailActionRole = .secondary) {
+            if has(action) { out.append(DetailAction(action: .row(action), title: title, role: role)) }
+        }
+        add(.removeDuplicate, RowMenu.title(.removeDuplicate), .destructive)
+        add(.chooseCopy, RowMenu.title(.chooseCopy))
+        add(.manage, copiesDiffer ? Copy.text(.chooseCopy) : RowMenu.title(.manage))
+        add(.turnOn, RowMenu.title(.turnOn))
+        add(.update, RowMenu.title(.update))
+        add(.finishInstall, RowMenu.title(.finishInstall))
+        add(.compareCopy, RowMenu.title(.compareCopy))
+        return out
+    }
+
+    /// Left to right. Free: Show in Finder, Remove, then the fix (the last button, the default). Teams: Open in
+    /// portal, the "..." menu when it has anything, then the fix. A revoked tool has only Open in portal.
+    public var headerActions: [DetailAction] {
+        let fixes = self.fixes
+        func primary(_ a: DetailAction) -> DetailAction {
+            DetailAction(action: a.action, title: a.title, role: a.role == .destructive ? .destructive : .primary)
+        }
+        guard teamsState else {
+            var out: [DetailAction] = []
+            if !paths.isEmpty { out.append(DetailAction(action: .showInFinder, title: Copy.text(.showInFinder), role: .secondary)) }
+            if has(.remove) { out.append(DetailAction(action: .row(.remove), title: Copy.text(.remove), role: .secondary)) }
+            out += fixes.dropLast()
+            if let last = fixes.last { out.append(primary(last)) }
+            return out
+        }
+        var out: [DetailAction] = []
+        if has(.openInPortal) {
+            out.append(DetailAction(action: .row(.openInPortal), title: Copy.text(.openInPortal), role: .link))
+        }
+        guard revokedLine == nil else { return out }
+        if !moreEntries.isEmpty {
+            out.append(DetailAction(action: .separator, title: Copy.text(.detailMoreActions), role: .more))
+        }
+        if let first = fixes.first { out.append(primary(first)) }
+        return out
+    }
+
+    /// Teams: what the "..." menu holds: the other fixes, Use this copy, Share with team and Remove.
+    public var moreEntries: [RowMenuEntry] {
+        guard teamsState, revokedLine == nil else { return [] }
+        var out = fixes.dropFirst().map { RowMenuEntry($0.action, $0.title, destructive: $0.role == .destructive) }
+        if has(.useCopy) { out.append(RowMenuEntry(.row(.useCopy), RowMenu.title(.useCopy))) }
+        if has(.shareWithTeam) { out.append(RowMenuEntry(.row(.shareWithTeam), Copy.text(.shareWithTeam))) }
+        if has(.remove) { out.append(RowMenuEntry(.row(.remove), Copy.text(.removeEllipsis), destructive: true)) }
+        return out
+    }
+
+    /// Teams: the copies as a small table (Where, Path, a Show in Finder button). Empty when revoked.
+    public var copiesTable: [InstalledCopy] { teamsState && revokedLine == nil ? installedIn : [] }
+
+    /// The grouped facts beside the main column.
+    public var factGroups: [DetailFactGroup] {
+        func fact(_ key: CopyKey, _ value: String, mono: Bool = false, status: StatusWord? = nil) -> DetailFact {
+            DetailFact(label: Copy.text(key), value: value, mono: mono, status: status)
+        }
+        var scenery: [DetailFact] = []
+        var groups: [DetailFactGroup] = []
+        if teamsState {
+            if revokedLine != nil {
+                scenery = [fact(.factRevokedBy, Copy.text(.factYourCompany)), fact(.factWasIn, whereText)]
+            } else {
+                if heldReason != nil {
+                    scenery.append(fact(.factWhy, stateReasonWords))
+                } else if !status.word.isEmpty {
+                    scenery.append(fact(.factStatus, status.word, status: status))
+                }
+                if installedIn.count > 1 { scenery.append(fact(.factCopies, String(installedIn.count))) }
+            }
+        } else {
+            var mac = [fact(.factWhere, whereText)]
+            for copy in installedIn {
+                mac.append(installedIn.count > 1
+                    ? DetailFact(label: copy.clientLabel, value: copy.path, mono: true)
+                    : fact(.factPath, copy.path, mono: true))
+            }
+            if let scannedText { mac.append(fact(.factScanned, scannedText)) }
+            groups.append(DetailFactGroup(title: Copy.text(.factThisMac), facts: mac))
+            scenery.append(fact(.factStatus, status.word, status: status))
+            if sceneryNote == Copy.text(.detailNoteManaged) { scenery.append(fact(.factOriginal, Copy.text(.factBackedUp))) }
+            let check = CheckWord.make(verdict)
+            scenery.append(fact(.factCheck, check.word, status: check))
+        }
+        if let removalNote { scenery.append(fact(.factRemove, removalNote)) }
+        if !scenery.isEmpty { groups.append(DetailFactGroup(title: Copy.text(.detailSceneryLabel), facts: scenery)) }
+        if teamsState, revokedLine == nil {
+            let check = CheckWord.make(verdict)
+            groups.append(DetailFactGroup(title: Copy.text(.detailCheck), facts: [fact(.factResult, check.word, status: check)]))
+        }
+        return groups
+    }
+
+    /// The Why fact of a held tool: the reason's words ("Copies differ").
+    private var stateReasonWords: String { whyWord.isEmpty ? headline : whyWord }
+
+    /// The Basic check section's count beside its title: "1 finding", "2 findings"; nil without findings.
+    public var findingsCountText: String? {
+        let n = findings.count
+        return n == 0 ? nil : (n == 1 ? Copy.text(.detailFindingsOne) : Copy.format(.detailFindingsMany, n))
     }
 }

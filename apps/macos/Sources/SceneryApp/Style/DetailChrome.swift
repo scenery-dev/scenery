@@ -117,17 +117,24 @@ struct DetailHeader<Mark: View, Actions: View>: View {
     }
 }
 
-/// One section of a detail page: a sentence-case heading and its content.
+/// One section of a detail page: a sentence-case heading (15 medium), an optional muted count beside it, and
+/// its content. No box.
 struct DetailSection<Content: View>: View {
     let title: String
+    var count: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(Theme.Font.body.weight(.semibold))
-                .foregroundColor(Theme.text)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title)
+                    .font(Theme.Font.heading)
+                    .foregroundColor(Theme.text)
+                    .accessibilityAddTraits(.isHeader)
+                if let count {
+                    Text(count).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                }
+            }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,6 +307,226 @@ struct DetailQuietLine: View {
                 .font(Theme.Font.small)
                 .foregroundColor(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+
+// MARK: Tool detail page
+
+extension ItemKind {
+    /// The kind's symbol, the one the tool table's Name cell uses.
+    var symbolName: String {
+        switch self {
+        case .skill: return "sparkles"
+        case .mcp: return "server.rack"
+        case .plugin: return "puzzlepiece.extension"
+        case .unknown: return "questionmark.square"
+        }
+    }
+}
+
+/// The one meta row under a tool's title: the kind (its symbol in `kindIcon`, its word secondary), then the
+/// status and the check, 14 pt apart.
+struct ToolMetaRow: View {
+    let meta: [StatusWord]
+    let kind: ItemKind
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            ForEach(Array(meta.enumerated()), id: \.offset) { index, word in
+                if index == 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: kind.symbolName)
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.kindIcon)
+                            .accessibilityHidden(true)
+                        Text(word.word).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(word.word)
+                } else {
+                    StatusLabel(word)
+                }
+            }
+        }
+    }
+}
+
+/// The page's top: the name (22 medium) with the meta row under it, and the actions at the top right (under
+/// the title when the column is too narrow for both).
+struct ToolDetailHeader<Meta: View, Actions: View>: View {
+    let name: String
+    let width: CGFloat
+    let actionsWidth: CGFloat
+    @ViewBuilder let meta: () -> Meta
+    @ViewBuilder let actions: () -> Actions
+
+    private var hasActions: Bool { actionsWidth > 0 }
+    private var sideBySide: Bool { width - actionsWidth - 24 >= DetailMetric.minTitleWidth }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(name)
+                        .font(Theme.Font.title)
+                        .foregroundColor(Theme.text)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(name)
+                        .accessibilityAddTraits(.isHeader)
+                    meta()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+                if hasActions && sideBySide {
+                    actionGroup.padding(.top, 1)
+                }
+            }
+            if hasActions && !sideBySide { actionGroup }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var actionGroup: some View {
+        HStack(spacing: DetailMetric.actionSpacing) { actions() }
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Copy.text(.detailActionsLabel))
+    }
+}
+
+/// The facts column: titled groups of label and value rows. Paths are mono and cut in the middle.
+struct DetailFactsColumn: View {
+    let groups: [DetailFactGroup]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(group.title)
+                        .font(Theme.Font.caption)
+                        .foregroundColor(Theme.textSecondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(Array(group.facts.enumerated()), id: \.offset) { _, fact in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(fact.label)
+                                .font(Theme.Font.body)
+                                .foregroundColor(Theme.textSecondary)
+                                .lineLimit(1)
+                                .frame(width: 88, alignment: .leading)
+                            value(fact).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func value(_ fact: DetailFact) -> some View {
+        if let status = fact.status {
+            StatusLabel(status)
+        } else if fact.mono {
+            Text(fact.value)
+                .font(Theme.Font.mono)
+                .foregroundColor(Theme.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(fact.value)
+        } else {
+            Text(fact.value)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// One finding on the detail page: its severity label and title, the `file:line · rule` line in mono 11, and
+/// "How to fix:" with its text. No box; hairlines between findings are the list's.
+struct DetailFindingRow: View {
+    let finding: DetailFinding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                StatusLabel(finding.severityWord)
+                Text(finding.title)
+                    .font(Theme.Font.bodyMedium)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !finding.whereLine.isEmpty {
+                Text(finding.whereLine)
+                    .font(Theme.Font.monoSmall)
+                    .foregroundColor(Theme.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            (Text(Copy.text(.detailHowToFixColon)).font(Theme.Font.bodyMedium)
+                + Text(" ") + Text(finding.remediation).font(Theme.Font.body))
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([finding.severityTitle, finding.title, finding.whereLine,
+                             Copy.text(.detailHowToFix), finding.remediation]
+            .filter { !$0.isEmpty }.joined(separator: ". "))
+    }
+}
+
+/// Teams: the copies of a tool as a small table under a hairline: Where (100), Path (the rest, mono, cut in
+/// the middle) and a Show in Finder button.
+struct DetailCopiesTable: View {
+    let copies: [InstalledCopy]
+    let onReveal: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Text(Copy.text(.factWhere)).frame(width: 100, alignment: .leading)
+                Text(Copy.text(.factPath)).frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(width: 22, height: 1)
+            }
+            .font(Theme.Font.caption)
+            .foregroundColor(Theme.textSecondary)
+            .padding(.bottom, 8)
+            .accessibilityHidden(true)
+            ScnRowDivider()
+            ForEach(Array(copies.enumerated()), id: \.element.id) { _, copy in
+                HStack(spacing: 12) {
+                    Text(copy.clientLabel)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.text)
+                        .lineLimit(1)
+                        .frame(width: 100, alignment: .leading)
+                    Text(copy.path)
+                        .font(Theme.Font.mono)
+                        .foregroundColor(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(copy.path)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { onReveal(copy.path) } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.textSecondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help(Copy.text(.showInFinder))
+                    .accessibilityLabel(Copy.format(.detailShowInFinderFor, copy.clientLabel))
+                }
+                .padding(.vertical, 8)
+                .accessibilityElement(children: .contain)
+            }
         }
     }
 }

@@ -1,42 +1,53 @@
 import SceneryKit
 import SwiftUI
 
-/// One tool's page, shown in place of the table, laid out like a Mac inspector in a reading column: a header
-/// (the list's mark, the name, the kind and state in a few words, short notes, and every action at the trailing
-/// edge), then where it is installed, what it contains, and the basic check with each finding and how to fix it.
-/// Nothing actionable sits below the header, and nothing says the tool is fine.
+/// One tool's page: the name with one meta row (kind, status, check) and the actions at the top right, then a
+/// main column of unboxed sections (why it is held, the copies, what it contains, the basic check with each
+/// finding) and a 280 pt facts column beside it (under it when the page is narrower than 700 pt).
+/// Nothing actionable sits below the header.
 struct ItemDetailView<Banners: View>: View {
     let detail: DetailPresentation
     let isBusy: Bool
-    /// The width the page has (the column is capped at `DetailMetric.column`).
-    var width: CGFloat = DetailMetric.column
+    /// The width the page has.
+    var width: CGFloat = 720
     /// "Remove" (runs at once, can be undone) or "Remove…" (asks first).
     var removeTitle: String = Copy.text(.removeEllipsis)
     /// Escape. The visible Back control is the window toolbar's (and View > Back).
     let onBack: () -> Void
     let onAction: (RowAction) -> Void
-    /// Show in Finder beside a copy's path (`~`-masked).
+    /// Show in Finder for one copy's (`~`-masked) path.
     var onReveal: (String) -> Void = { _ in }
     /// Teams mode, the runner could not read the state of the tools.
     var showSyncUnavailable = false
     /// The action notice and error banner: always below the header, never above it.
     @ViewBuilder let banners: () -> Banners
 
-    private var column: CGFloat { min(max(width, 0), DetailMetric.column) }
+    private static var factsWidth: CGFloat { 280 }
+    private static var columnGap: CGFloat { 32 }
+    private var sideBySide: Bool { width >= 700 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
+            ToolDetailHeader(name: detail.name, width: width, actionsWidth: actionsWidth,
+                             meta: { ToolMetaRow(meta: detail.meta, kind: detail.kind) },
+                             actions: { Group { actionButtons }.disabled(isBusy) })
             VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                header
                 banners()
-                if showSyncUnavailable { notice([Copy.text(.syncStateUnavailable)]) }
-                if !detail.holdLines.isEmpty { notice(detail.holdLines) }
+                if showSyncUnavailable { notice(Copy.text(.syncStateUnavailable)) }
             }
-            installedSection
-            detailsSection
-            checkSection.id(DetailMetric.checkAnchor)
+            if sideBySide {
+                HStack(alignment: .top, spacing: Self.columnGap) {
+                    mainColumn.frame(maxWidth: .infinity, alignment: .leading)
+                    facts.frame(width: Self.factsWidth)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
+                    mainColumn
+                    facts
+                }
+            }
         }
-        .frame(maxWidth: column, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         // Escape returns to the table; zero size and hidden from VoiceOver.
         .background(
             Button("", action: onBack)
@@ -45,116 +56,109 @@ struct ItemDetailView<Banners: View>: View {
                 .accessibilityHidden(true))
     }
 
-    private func notice(_ lines: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(lines, id: \.self) { line in
-                Text(line)
-                    .font(Theme.Font.small)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scnNotice(tone: .warning)
+    private func notice(_ line: String) -> some View {
+        Text(line)
+            .font(Theme.Font.body)
+            .foregroundColor(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: .warning)
     }
 
     // MARK: Header
 
-    private var header: some View {
-        let plan = HeaderActions(detail)
-        return DetailHeader(
-            name: detail.name, subtitle: detail.subtitle, notes: detail.notes, hasMark: detail.mark != .none,
-            width: column, actionsWidth: plan.width,
-            mark: { RowMarkView(mark: detail.mark, help: detail.markHelp, size: DetailMetric.markSize) },
-            actions: { Group { actionButtons(plan) }.disabled(isBusy) })
+    private func title(_ action: DetailAction) -> String {
+        action.action == .row(.remove) ? removeTitle : action.title
     }
 
-    /// The page's actions, primary first, then the others, Remove (destructive) last.
-    @ViewBuilder private func actionButtons(_ plan: HeaderActions) -> some View {
-        ForEach(Array(plan.leading.enumerated()), id: \.offset) { index, action in
-            Button(RowActionTitle.text(action)) { onAction(action) }
-                .buttonStyle(ScnButtonStyle(index == 0 && plan.primaryLeads ? .primary : .secondary, size: .sm))
+    private var actionsWidth: CGFloat {
+        let buttons = detail.headerActions.filter { $0.role != .more }
+        let more: CGFloat = detail.headerActions.contains { $0.role == .more } ? 22 : 0
+        let leaves = buttons.filter { $0.role == .link }.count
+        guard !buttons.isEmpty || more > 0 else { return 0 }
+        return DetailActionsWidth.of(buttons.map(title), extra: more + CGFloat(leaves) * 14)
+    }
+
+    private func run(_ action: DetailAction) {
+        switch action.action {
+        case .showInFinder: detail.paths.forEach(onReveal)
+        case .row(let row): onAction(row)
+        default: break
         }
-        if let dup = plan.duplicate {
-            // Remove duplicate removes a copy: destructive, never the prominent button.
-            let destructive = dup.primary == .removeDuplicate
-            let variant: ScnButtonStyle.Variant = destructive ? .danger : (plan.leading.isEmpty ? .primary : .secondary)
-            HStack(spacing: 2) {
-                Button(RowActionTitle.text(dup.primary)) { onAction(dup.primary) }
-                    .buttonStyle(ScnButtonStyle(variant, size: .sm))
-                if !dup.menu.isEmpty {
-                    PopUpMenuButton(
-                        title: Copy.text(.duplicateMoreLabel), variant: destructive ? .secondary : variant,
-                        items: dup.menu.map { action in
-                            PopUpMenuButton.Item(title: RowActionTitle.text(action), isEnabled: true,
-                                                 action: { onAction(action) })
-                        },
-                        symbol: "chevron.down", size: .sm)
-                        .fixedSize()
-                }
-            }
-        }
-        ForEach(Array(plan.secondary.enumerated()), id: \.offset) { _, action in
-            if action == .teamsFeature {
-                Button { onAction(.teamsFeature) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "lock.fill").accessibilityHidden(true)
-                        Text(RowActionTitle.text(.teamsFeature))
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        ForEach(Array(detail.headerActions.enumerated()), id: \.offset) { _, action in
+            switch action.role {
+            case .more:
+                QuietMoreButton(label: detail.name, menu: {
+                    detail.moreEntries.map { entry in
+                        PopUpMenuButton.Item(title: entry.title, isEnabled: entry.enabled, action: {
+                            if case .row(let row) = entry.action { onAction(row) }
+                        }, isDestructive: entry.destructive)
                     }
-                }
-                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                .help(Copy.text(.teamsLockHelp))
-            } else {
-                Button(RowActionTitle.text(action)) { onAction(action) }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                })
+            case .primary:
+                Button(title(action)) { run(action) }.scnButton(.primary, isDefault: true)
+            case .destructive:
+                Button(title(action)) { run(action) }.scnButton(.destructive)
+            case .link:
+                Button(title(action)) { run(action) }.scnButton(.link, leavesApp: true)
+            case .secondary:
+                Button(title(action)) { run(action) }.scnButton(.secondary)
             }
-        }
-        if plan.remove {
-            Button(removeTitle) { onAction(.remove) }
-                .buttonStyle(ScnButtonStyle(.danger, size: .sm))
         }
     }
 
-    // MARK: Sections
+    // MARK: Main column
 
-    /// Where it is: one row per client copy with its path and Show in Finder, or, for an installed plugin from
-    /// a repository, what each AI client got.
-    @ViewBuilder private var installedSection: some View {
+    private var mainColumn: some View {
+        VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
+            if let line = detail.revokedLine {
+                DetailSection(title: Copy.text(.detailWhatHappened)) { value(line) }
+            }
+            if let reason = detail.heldReason {
+                DetailSection(title: Copy.text(.detailHeldTitle)) { value(reason) }
+            }
+            if !detail.copiesTable.isEmpty {
+                DetailSection(title: Copy.text(.detailCopiesTitle), count: String(detail.copiesTable.count)) {
+                    DetailCopiesTable(copies: detail.copiesTable, onReveal: onReveal)
+                }
+            }
+            if let restart = detail.restartNote { value(restart) }
+            clientLinesSection
+            detailsSection
+            if showsCheck { checkSection.id(DetailMetric.checkAnchor) }
+        }
+    }
+
+    private var facts: some View { DetailFactsColumn(groups: detail.factGroups) }
+
+    private func value(_ text: String) -> some View {
+        Text(text).font(Theme.Font.body).foregroundColor(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// An installed plugin from a repository: what each AI client got.
+    @ViewBuilder private var clientLinesSection: some View {
         if !detail.clientLines.isEmpty {
             DetailSection(title: Copy.text(.detailInstalledIn)) {
-                ClientLinesView(lines: detail.clientLines)
-                    .padding(.vertical, -8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scnCard(padding: EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            }
-        } else if !detail.installedIn.isEmpty {
-            DetailSection(title: Copy.text(.detailInstalledIn)) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(detail.installedIn.enumerated()), id: \.element.id) { index, copy in
-                        if index > 0 { ScnRowDivider() }
-                        DetailPathRow(label: copy.clientLabel, path: copy.path, note: copy.note,
-                                      onReveal: { onReveal(copy.path) })
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnCard(padding: EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 8))
+                ClientLinesView(lines: detail.clientLines).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     private var hasDetails: Bool {
-        !detail.parts.isEmpty || !detail.skillNames.isEmpty || !detail.mcpServers.isEmpty
-            || detail.sourceLine != nil || detail.sceneryNote == Copy.text(.detailNoteManaged)
+        !detail.parts.isEmpty || !detail.skillNames.isEmpty || !detail.mcpServers.isEmpty || detail.sourceLine != nil
     }
 
-    /// What it contains (a plugin), where it came from, and what Scenery did with it.
+    /// What a plugin contains and where the tool came from.
     @ViewBuilder private var detailsSection: some View {
         if hasDetails {
             DetailSection(title: Copy.text(.detailSectionDetails)) {
-                DetailForm {
+                VStack(alignment: .leading, spacing: 8) {
                     if !detail.parts.isEmpty {
                         DetailFieldRow(label: Copy.text(.catalogContains)) {
-                            value(detail.parts.map { "\($0.label) \($0.count)" }.joined(separator: "  ·  "))
+                            body13(detail.parts.map { "\($0.label) \($0.count)" }.joined(separator: "  ·  "))
                         }
                     }
                     if !detail.skillNames.isEmpty {
@@ -164,18 +168,15 @@ struct ItemDetailView<Banners: View>: View {
                         DetailFieldRow(label: Copy.text(.detailMcpServers)) { names(detail.mcpServers) }
                     }
                     if let source = detail.sourceLine {
-                        DetailFieldRow(label: Copy.text(.catalogSourceLabel)) { value(source).textSelection(.enabled) }
-                    }
-                    if let note = detail.sceneryNote, note == Copy.text(.detailNoteManaged) {
-                        DetailFieldRow(label: Copy.text(.detailSceneryLabel)) { value(note) }
+                        DetailFieldRow(label: Copy.text(.catalogSourceLabel)) { body13(source).textSelection(.enabled) }
                     }
                 }
             }
         }
     }
 
-    private func value(_ text: String) -> some View {
-        Text(text).font(Theme.Font.small).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
+    private func body13(_ text: String) -> some View {
+        Text(text).font(Theme.Font.body).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
     }
 
     private func names(_ list: [String]) -> some View {
@@ -186,85 +187,44 @@ struct ItemDetailView<Banners: View>: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The basic check: each finding as its own item, or one quiet line; then what it does not cover.
+    // MARK: Basic check
+
+    /// Free mode always has its Basic check. Teams shows it only with something to say (its facts carry the result).
+    private var showsCheck: Bool {
+        guard detail.revokedLine == nil else { return false }
+        return !detail.teamsState || !detail.findingGroups.isEmpty || detail.notFullyCheckedNote != nil
+    }
+
     private var checkSection: some View {
-        DetailSection(title: Copy.text(.detailCheck)) {
-            if !detail.findingGroups.isEmpty {
-                FindingsCard(groups: detail.findingGroups.map { ($0.clientLabel, $0.findings) },
-                             closing: detail.nextSteps)
-            } else if detail.notFullyCheckedNote == nil {
-                DetailQuietLine(text: Copy.text(.detailNoFindings))
+        DetailSection(title: Copy.text(.detailCheck), count: detail.findingsCountText) {
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                ForEach(Array(detail.findingGroups.enumerated()), id: \.offset) { groupIndex, group in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if groupIndex > 0 { ScnRowDivider().padding(.bottom, 12) }
+                        if let label = group.clientLabel {
+                            Text(label)
+                                .font(Theme.Font.bodyMedium)
+                                .foregroundColor(Theme.textSecondary)
+                                .padding(.bottom, 8)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(Array(group.findings.enumerated()), id: \.offset) { index, finding in
+                            if index > 0 { ScnRowDivider().padding(.vertical, 12) }
+                            DetailFindingRow(finding: finding)
+                        }
+                    }
+                }
+                if detail.findingGroups.isEmpty && detail.notFullyCheckedNote == nil {
+                    DetailQuietLine(text: Copy.text(.detailNoFindings))
+                }
+                if let note = detail.notFullyCheckedNote { DetailQuietLine(text: note, mark: .warning) }
+                if let note = detail.checkNote {
+                    Text(note)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if let note = detail.notFullyCheckedNote {
-                DetailQuietLine(text: note, mark: .warning)
-            }
-            if !detail.scopeNote.isEmpty {
-                Text(detail.scopeNote)
-                    .font(Theme.Font.note)
-                    .foregroundColor(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
-/// Which buttons the header shows and in what order: the actions that move the tool forward (Add to Scenery,
-/// Turn on, Update, Finish install) with the first as the one prominent button, a Teams duplicate's
-/// recommended action with its menu, then Open in portal, Share and the Teams lock, and Remove last.
-struct HeaderActions {
-    let leading: [RowAction]
-    let duplicate: (primary: RowAction, menu: [RowAction])?
-    let secondary: [RowAction]
-    let remove: Bool
-
-    var primaryLeads: Bool { !leading.isEmpty }
-
-    init(_ detail: DetailPresentation) {
-        let offered = TeamsActionButtons.Offered(detail)
-        leading = [RowAction.manage, .turnOn, .update, .finishInstall].filter { detail.actions.contains($0) }
-        duplicate = offered.duplicate
-        var rest: [RowAction] = []
-        if offered.portal { rest.append(.openInPortal) }
-        if detail.moreActions.contains(.shareWithTeam) { rest.append(.shareWithTeam) }
-        if detail.actions.contains(.teamsFeature) { rest.append(.teamsFeature) }
-        secondary = rest
-        remove = detail.actions.contains(.remove)
-    }
-
-    /// The width the buttons need on one line.
-    var width: CGFloat {
-        var titles = (leading + secondary).map { RowActionTitle.text($0) }
-        if remove { titles.append(RowActionTitle.text(.remove)) }
-        var extra: CGFloat = 0
-        if let dup = duplicate {
-            titles.append(RowActionTitle.text(dup.primary))
-            if !dup.menu.isEmpty { extra += 36 }
-        }
-        if secondary.contains(.teamsFeature) { extra += 20 }
-        return DetailActionsWidth.of(titles, extra: extra)
-    }
-}
-
-/// Teams mode: which duplicate and portal actions a page offers (the header lays them out).
-struct TeamsActionButtons {
-    struct Offered {
-        let choose, portal, remove, compare, use: Bool
-        init(_ detail: DetailPresentation) {
-            choose = detail.actions.contains(.chooseCopy)
-            portal = detail.actions.contains(.openInPortal)
-            remove = detail.actions.contains(.removeDuplicate)
-            compare = detail.actions.contains(.compareCopy)
-            use = detail.actions.contains(.useCopy)
-        }
-        var any: Bool { choose || portal || remove || compare }
-
-        /// The one recommended action and the choices in the menu beside it.
-        var duplicate: (primary: RowAction, menu: [RowAction])? {
-            let menu = [compare ? RowAction.compareCopy : nil, use ? .useCopy : nil].compactMap { $0 }
-            if remove { return (.removeDuplicate, menu) }
-            if choose { return (.chooseCopy, menu) }
-            if compare { return (.compareCopy, use ? [.useCopy] : []) }
-            return nil
         }
     }
 }

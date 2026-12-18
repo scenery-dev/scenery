@@ -908,7 +908,8 @@ public final class AppModel: ObservableObject {
         return DetailPresenter.make(copies: ResultsSections.copies(of: id, in: inventory),
                                     managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
                                     unmanageable: unmanageableIDs, market: pluginMarketIndex,
-                                    teamsMode: isTeamsMode, syncUnavailable: inventory.syncUnavailable)
+                                    teamsMode: isTeamsMode, syncUnavailable: inventory.syncUnavailable,
+                                    scannedAt: inventory.scannedDate)
     }
 
     // MARK: Report and lead

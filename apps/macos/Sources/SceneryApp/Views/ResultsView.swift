@@ -50,7 +50,7 @@ struct ResultsView: View {
                     } else if model.catalogShowing, let source = model.currentSource {
                         CatalogView(model: model, source: source, width: listWidth)
                     } else if let detail = model.detail {
-                        ItemDetailView(detail: detail, isBusy: isBusy, width: contentWidth,
+                        ItemDetailView(detail: detail, isBusy: isBusy, width: max(0, geo.size.width - 2 * Self.detailSide),
                                        removeTitle: model.removeTitle(detail.ids), onBack: model.closeDetail,
                                        onAction: perform(detail.ids), onReveal: { model.showPathInFinder($0) },
                                        showSyncUnavailable: model.syncUnavailableNoticeVisible) {
@@ -68,7 +68,11 @@ struct ResultsView: View {
                         emptyPage(inventory, width: listWidth)
                     }
                 }
-                .padding(Theme.Metric.pagePadding)
+                .padding(showsItemDetail
+                    ? EdgeInsets(top: 12, leading: Self.detailSide, bottom: Theme.Metric.pagePadding,
+                                 trailing: Self.detailSide)
+                    : EdgeInsets(top: Theme.Metric.pagePadding, leading: Theme.Metric.pagePadding,
+                                 bottom: Theme.Metric.pagePadding, trailing: Theme.Metric.pagePadding))
                 .frame(width: geo.size.width, alignment: .topLeading)
             }
             // Review finding on Action needed opens the page at its basic check.
@@ -86,6 +90,15 @@ struct ResultsView: View {
             proxy.scrollTo(DetailMetric.checkAnchor, anchor: .top)
             model.detailScrollsToCheck = false
         }
+    }
+
+    /// A tool's page uses its own padding: 12 at the top, 28 at the sides.
+    static let detailSide: CGFloat = 28
+
+    private var showsItemDetail: Bool {
+        guard model.detail != nil else { return false }
+        return !(model.marketplacePageShowing || (model.catalogDetail != nil && model.catalogShowing)
+            || (model.catalogShowing && model.currentSource != nil))
     }
 
     /// Any page that takes the place of the sidebar's list.
@@ -311,7 +324,7 @@ struct ResultsView: View {
             // Opening a page runs nothing, so those buttons work while busy.
             let button = row.button.map { b in
                 RowButton(title: b.title, accessibilityLabel: Copy.format(.rowButtonNamed, b.title, row.name),
-                          action: menuAction(b), enabled: !busy || b == .details || b == .reviewFinding)
+                          action: menuAction(b), enabled: !busy || b == .details || b == .reviewFinding || b == .openInPortal)
             }
             return ToolTableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
                                 moreLabel: Copy.format(.moreActionsFor, row.name), button: button,
