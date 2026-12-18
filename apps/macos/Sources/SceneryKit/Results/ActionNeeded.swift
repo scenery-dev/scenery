@@ -12,6 +12,8 @@ public enum ActionNeededButton: Equatable {
     case chooseCopy
     /// Teams mode: a held duplicate; opens the compare sheet.
     case compare
+    /// Teams mode: a hold with no fix on this Mac, and the tool has a page in the portal.
+    case openInPortal
 
     public var title: String {
         switch self {
@@ -20,6 +22,7 @@ public enum ActionNeededButton: Equatable {
         case .addToScenery: return Copy.text(.manageEllipsis)
         case .chooseCopy: return Copy.text(.actionChooseCopy)
         case .compare: return Copy.text(.actionCompare)
+        case .openInPortal: return Copy.text(.rowMenuOpenInPortal)
         }
     }
 }
@@ -122,6 +125,9 @@ public enum ActionNeeded {
                 button = .chooseCopy
             } else if row.actions.contains(.compareCopy) {
                 button = .compare
+            } else if row.actions.contains(.openInPortal) {
+                // No fix on this Mac: the portal is where it is sorted out.
+                button = .openInPortal
             } else {
                 button = .details
             }

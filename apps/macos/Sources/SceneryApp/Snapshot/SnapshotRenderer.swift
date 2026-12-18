@@ -562,6 +562,17 @@ enum SnapshotRenderer {
             return file.path
         }
 
+        /// `inventory-managed.json` without the failing fetcher: nothing waits on the user.
+        func freeCalmInventory() throws -> String {
+            var object = try JSONSerialization.jsonObject(with: SnapshotRenderer.fixtureData("inventory-managed.json")) as? [String: Any] ?? [:]
+            let items = object["items"] as? [[String: Any]] ?? []
+            object["items"] = items.filter { $0["name"] as? String != "fetcher" }
+            let file = scratch.appendingPathComponent("free-calm.json")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+            return file.path
+        }
+
         /// `inventory-teams.json` plus one skill in every sync state, so All tools shows every mark, and one IT
         /// blocked (only in Action needed): written to the scratch folder.
         func teamsMarksInventory() throws -> String {
@@ -1098,6 +1109,12 @@ enum SnapshotRenderer {
             Scenario(name: "results-free-action-needed") {
                 // Free Action needed: a finding, a tool turned off earlier, copies that differ.
                 let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selectSidebar(.category(.needsYou))
+                return root(m)
+            },
+            Scenario(name: "results-free-action-needed-empty") {
+                // Nothing waits: one quiet centred line.
+                let m = try await c.model(inventory: try c.freeCalmInventory())
                 m.selectSidebar(.category(.needsYou))
                 return root(m)
             },

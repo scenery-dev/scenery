@@ -55,7 +55,8 @@ struct ActionNeededRulingTests {
         for gone in ["fetcher", "old-deploy", "parked"] { #expect(!rows.contains { $0.name == gone }) }
         let byName = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0) })
         #expect(byName["db-admin"]?.why == StatusWord(word: "Refused by the check", tone: .cue))
-        #expect(byName["db-admin"]?.button == .details)
+        // A hold with no fix on this Mac: its page in the portal is the way on (Details only without a portal page).
+        #expect(byName["db-admin"]?.button == .openInPortal)
         #expect(byName["notes"]?.why == StatusWord(word: "Copies differ", tone: .cue))
         #expect(byName["notes"]?.button == .chooseCopy)
     }
@@ -77,9 +78,43 @@ struct ActionNeededRulingTests {
         for row in try freeRows() + teamsRows() {
             #expect(!row.why.word.hasSuffix("."), "\(row.name)")
         }
-        for button in [ActionNeededButton.details, .addToScenery, .chooseCopy, .compare, .reviewFinding] {
+        for button in [ActionNeededButton.details, .addToScenery, .chooseCopy, .compare, .reviewFinding, .openInPortal] {
             #expect(!button.title.hasSuffix("."))
         }
+    }
+
+    /// Delete on Action needed removes only a selected row that offers Remove, and does nothing for one that does not.
+    @MainActor
+    @Test func deleteOnlyRemovesWhatCanBeRemoved() async throws {
+        // Free: fetcher (added, failing) can be removed.
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let free = AppModel(runner: try FakeRunnerClient(inventory: "inventory-managed.json"),
+                            scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                            presentations: steadyCoordinator())
+        await free.start()
+        await free.scan()
+        free.selectSidebar(.category(.needsYou))
+        let fetcher = try #require(free.actionNeededRows.first { $0.name == "fetcher" })
+        #expect(free.menuEntries(for: [fetcher.id]).contains { $0.action == .row(.remove) && $0.enabled })
+        free.selection = [fetcher.id]
+        #expect(await free.removeSelected())
+
+        // Teams: a Held tool offers no Remove, so Delete does nothing (the caller beeps).
+        let teamsFolder = tempFolder(); defer { cleanUp(teamsFolder) }
+        _ = try ScanStore(folder: teamsFolder).save(InventorySnapshot(
+            inventory: try Fixtures.inventory("inventory-teams.json"), raw: try Fixtures.data("inventory-teams.json")))
+        let handover = try FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let teams = AppModel(runner: try FakeRunnerClient(inventory: "inventory-teams.json"),
+                             scans: ScanStore(folder: teamsFolder), appState: AppStateStore(folder: teamsFolder),
+                             handover: handover, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                             home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator())
+        await teams.start()
+        teams.selectSidebar(.category(.needsYou))
+        let notes = try #require(teams.actionNeededRows.first { $0.name == "notes" })
+        #expect(!teams.menuEntries(for: [notes.id]).contains { $0.action == .row(.remove) && $0.enabled })
+        teams.selection = [notes.id]
+        #expect(await teams.removeSelected() == false)
+        #expect(teams.selection == [notes.id], "nothing was removed")
     }
 
     /// Teams: one cue Why per hold reason, no periods.

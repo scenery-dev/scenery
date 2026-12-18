@@ -187,7 +187,7 @@ struct RowMarkTests {
         #expect(rows[0].why == StatusWord(word: "Contains a secret", tone: .cue))
         #expect(rows[1].why == StatusWord(word: "Refused by the check", tone: .cue))
         #expect(rows.allSatisfy { $0.status.word == "Held" })
-        #expect(rows[0].button == .details && rows[1].button == nil)
+        #expect(rows[0].button == .openInPortal && rows[1].button == nil)
     }
 
     @Test func plugins_off_in_claude_code_are_listed_as_turned_off_and_claude_codes_own_plugins_are_removable_in_free_mode() {

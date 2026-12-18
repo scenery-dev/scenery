@@ -141,6 +141,7 @@ public final class AppModel: ObservableObject {
         // In free mode Add to Scenery opens the sheet when the copies differ; a Teams hold has its own action.
         case .chooseCopy: await perform(isTeamsMode ? .chooseCopy : .manage, on: row.ids)
         case .compare: await perform(.compareCopy, on: row.ids)
+        case .openInPortal: await perform(.openInPortal, on: row.ids)
         }
     }
     /// The Settings window is open, and whether it is the key window (a sheet asked for from it shows there).

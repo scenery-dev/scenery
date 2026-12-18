@@ -37,6 +37,8 @@ struct ToolTableRow: Equatable, Identifiable {
     var dimmed = false
     var selectable = true
     var button: RowButton?
+    /// False for a row with nothing to offer in a menu: no "..." button.
+    var hasMenu = true
     /// Tool name, used by type-to-select.
     var name: String
 
@@ -209,7 +211,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         let data = rows[row]
         if id == "actions" {
             let cell = reuse(tableView, "actions") { ActionsCellView() }
-            cell.configure(button: data.button, moreLabel: data.moreLabel,
+            cell.configure(button: data.button, moreLabel: data.moreLabel, hasMenu: data.hasMenu,
                            onButton: { [weak self] in
                                if let action = data.button?.action { self?.parent.onPerform(action, [data.id]) }
                            },

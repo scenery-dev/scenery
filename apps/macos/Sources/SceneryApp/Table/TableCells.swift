@@ -196,7 +196,7 @@ final class ActionsCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(button spec: RowButton?, moreLabel: String, onButton: @escaping () -> Void,
+    func configure(button spec: RowButton?, moreLabel: String, hasMenu: Bool = true, onButton: @escaping () -> Void,
                    onMore: @escaping (NSView) -> Void) {
         self.onButton = onButton
         self.onMore = onMore
@@ -206,6 +206,7 @@ final class ActionsCellView: NSTableCellView {
             button.isEnabled = spec.enabled
             button.setAccessibilityLabel(spec.accessibilityLabel)
         }
+        more.isHidden = !hasMenu
         more.toolTip = moreLabel
         more.setAccessibilityLabel(moreLabel)
     }

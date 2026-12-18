@@ -230,7 +230,8 @@ struct ResultsView: View {
     /// are in the window's title bar).
     private func actionNeededPage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
         let margin: CGFloat = 8
-        let rows = sorted(Self.actionNeededTableRows(live, teamsMode: model.isTeamsMode, busy: isBusy))
+        let rows = sorted(Self.actionNeededTableRows(live, teamsMode: model.isTeamsMode, busy: isBusy,
+                                                     withMenu: Set(model.listedRowIDs)))
         let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { actionNeededNotices }
@@ -290,16 +291,19 @@ struct ResultsView: View {
         case .addToScenery: return .row(.manage)
         case .chooseCopy: return .row(.chooseCopy)
         case .compare: return .row(.compareCopy)
+        case .openInPortal: return .row(.openInPortal)
         }
     }
 
     /// Action needed's table rows: name, kind, (Teams: Status), Why, and the fix as the row's button.
-    static func actionNeededTableRows(_ list: [ActionNeededRow], teamsMode: Bool, busy: Bool) -> [ToolTableRow] {
+    static func actionNeededTableRows(_ list: [ActionNeededRow], teamsMode: Bool, busy: Bool,
+                                      withMenu: Set<String>) -> [ToolTableRow] {
         list.map { row in
             var cells: [String: TableCellValue] = [
                 "name": .name(row.name, symbol: symbol(row.kindLabel)),
                 "kind": .text(row.kindLabel, secondary: true, truncation: .byTruncatingTail),
-                "why": .status(row.why),
+                // Teams: Status carries the dot, so Why is plain text. Free has no Status column, so Why keeps its dot.
+                "why": teamsMode ? .text(row.why.word, secondary: false, truncation: .byTruncatingTail) : .status(row.why),
             ]
             if teamsMode { cells["status"] = .status(row.status) }
             let announcement = [row.name, row.kindLabel, teamsMode ? row.status.word : "", row.why.word]
@@ -310,7 +314,8 @@ struct ResultsView: View {
                           action: menuAction(b), enabled: !busy || b == .details || b == .reviewFinding)
             }
             return ToolTableRow(id: row.id, cells: cells, accessibilityLabel: announcement,
-                                moreLabel: Copy.format(.moreActionsFor, row.name), button: button, name: row.name)
+                                moreLabel: Copy.format(.moreActionsFor, row.name), button: button,
+                                hasMenu: withMenu.contains(row.id), name: row.name)
         }
     }
 
