@@ -217,14 +217,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         model.requestRemoveRepository(id)
     }
 
+    @objc func openMyTools() {
+        guard let model, model.portalMenuAvailable else { return }
+        model.openPortal(.mySkills)
+    }
+
     @objc func openShare() {
-        guard let model, model.toolbarActions.contains(.shareWithTeam) else { return }
+        guard let model, model.portalMenuAvailable else { return }
         model.openPortal(.shareSkills)
     }
 
     @objc func openRequestMcp() {
-        guard let model, model.toolbarActions.contains(.requestMcp) else { return }
+        guard let model, model.portalMenuAvailable else { return }
         model.openPortal(.requestMcp)
+    }
+
+    /// Scenery > Sync now (Teams only): the same call as the menu bar item's.
+    @objc func syncNow() {
+        guard let menuModel, menuModel.syncNowEnabled else { return }
+        Task { @MainActor in await menuModel.syncNow() }
+    }
+
+    /// Edit > Find (Cmd-F): the toolbar search field takes the keyboard.
+    @objc func focusSearch() {
+        guard model?.showsSearch == true else { return }
+        shell?.focusSearch()
     }
 
     @objc func goBack() {
@@ -334,10 +351,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return model?.canAddRepository ?? false
         case #selector(refreshRepository), #selector(removeRepository):
             return model?.canRefreshRepository ?? false
-        case #selector(openShare):
-            return model?.toolbarActions.contains(.shareWithTeam) ?? false
-        case #selector(openRequestMcp):
-            return model?.toolbarActions.contains(.requestMcp) ?? false
+        case #selector(openMyTools), #selector(openShare), #selector(openRequestMcp):
+            return model?.portalMenuAvailable ?? false
+        case #selector(syncNow):
+            // Teams only: absent otherwise. While it runs the title says so; unavailable, the reason is the tooltip.
+            let visible = menuModel?.visible ?? false
+            item.isHidden = !visible
+            item.title = menuModel?.syncNowTitle ?? Copy.text(.menuBarSyncNow)
+            item.toolTip = menuModel?.syncNowUnavailableReason
+            return visible && (menuModel?.syncNowEnabled ?? false)
+        case #selector(focusSearch):
+            return model?.showsSearch ?? false
         case #selector(goBack):
             return model?.canGoBackFromMenu ?? false
         case #selector(openSettings):

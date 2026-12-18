@@ -6,8 +6,10 @@ public struct MenuItem: Equatable, Identifiable {
     public enum Action: Equatable {
         /// The runner's sign-in: Settings (Runner section).
         case settings
-        /// "Action needed (N)": the results list filtered to the tools that need the user.
+        /// "Action needed: N": the results list filtered to the tools that need the user.
         case needsYou
+        /// One tool of that list: its own page (the id is the row's first copy).
+        case tool(String)
     }
 
     public let id: String
@@ -17,11 +19,24 @@ public struct MenuItem: Equatable, Identifiable {
 
 /// One line of the menu, top to bottom. The AppKit controller only turns these into `NSMenuItem`s.
 public struct MenuEntry: Equatable {
-    public enum Kind: Equatable { case status, item, needsYou, separator, syncNow, openScenery, openPortal, quit }
+    public enum Kind: Equatable { case status, item, needsYou, tool, separator, syncNow, openScenery, openPortal, quit }
     public let kind: Kind
     public let title: String
     public let enabled: Bool
     public let item: MenuItem?
+    /// The word on the right of a tool line (its status, "Held").
+    public let detail: String
+    /// The key equivalent (Command is implied): "o" and "q".
+    public let keyEquivalent: String
+
+    public init(kind: Kind, title: String, enabled: Bool, item: MenuItem?, detail: String = "", keyEquivalent: String = "") {
+        self.kind = kind
+        self.title = title
+        self.enabled = enabled
+        self.item = item
+        self.detail = detail
+        self.keyEquivalent = keyEquivalent
+    }
 }
 
 /// What the menu bar item shows and does (Teams mode only). Every decision is here; `MenuBarController` is a
@@ -79,12 +94,17 @@ public final class MenuBarModel: ObservableObject {
         signIn == .locked || signIn?.needsSignInAgain == true || signIn?.needsPairAgain == true
     }
 
-    /// The dot: something needs the user, the sign-in cannot be read, ended or IT revoked this Mac, or the runner
-    /// cannot be read at all.
-    public var needsAttention: Bool { visible && (!attention.isEmpty || signInProblem || readFailed) }
+    /// The icon is a template image (macOS tints it); the AppKit side reads this.
+    nonisolated public static let iconIsTemplate = true
+
+    /// The dot: the sidebar's Action needed number is above zero, or the sign-in has to be done again (ended or
+    /// unreadable) or this Mac has to be paired again (IT revoked it). Never the runner's own attention list.
+    public var showsDot: Bool {
+        visible && (needsYouCount > 0 || signIn?.needsSignInAgain == true || signIn?.needsPairAgain == true)
+    }
 
     public var accessibilityLabel: String {
-        Copy.text(needsAttention ? .menuBarLabelAttention : .menuBarLabel)
+        Copy.text(showsDot ? .menuBarLabelAttention : .menuBarLabel)
     }
 
     public var statusLine: String {
@@ -113,17 +133,40 @@ public final class MenuBarModel: ObservableObject {
         return MenuItem(id: "sign-in", title: Copy.text(.menuBarSignInAction), action: .settings)
     }
 
-    /// "Action needed (N)", only while N > 0.
+    /// "Action needed: N", only while N > 0.
     private var needsYouItem: MenuItem? {
         let n = needsYouCount
         return n > 0 ? MenuItem(id: "needs-you", title: Copy.format(.menuBarNeedsYouCount, n), action: .needsYou) : nil
     }
 
-    /// The clickable lines above Sync now: the sign-in line, then "Action needed (N)".
+    /// The clickable lines above Sync now: the sign-in line, then "Action needed: N".
     public var items: [MenuItem] { [signInItem, needsYouItem].compactMap { $0 } }
 
-    public var syncNowEnabled: Bool { visible && !syncing }
+    /// Sync now runs while this Mac can sync: not while one runs, not when the sign-in has to be redone, the
+    /// keychain is locked or the runner cannot be read (the status line says which).
+    public var syncNowEnabled: Bool { visible && !syncing && syncNowUnavailableReason == nil }
 
+    /// Why Sync now is unavailable (the same words as the status line), nil when it is available or running.
+    public var syncNowUnavailableReason: String? {
+        guard visible, !syncing else { return nil }
+        if readFailed { return Copy.text(.menuBarRunnerNotRunning) }
+        if signIn?.needsPairAgain == true { return Copy.text(.menuBarPairAgain) }
+        if signIn?.needsSignInAgain == true { return Copy.text(.menuBarSignInAgain) }
+        if signIn == .locked { return Copy.text(.statusKeychainLocked) }
+        return nil
+    }
+
+    /// The title of Sync now in the Scenery menu: "Syncing…" while it runs.
+    public var syncNowTitle: String { Copy.text(syncing ? .menuBarSyncing : .menuBarSyncNow) }
+
+    /// The tool lines under "Action needed: N": the first five, by name with their Status word.
+    static let toolLineLimit = 5
+    private var toolItems: [(item: MenuItem, status: String)] {
+        guard visible else { return [] }
+        return app.actionNeededRows.prefix(Self.toolLineLimit).map { row in
+            (MenuItem(id: "tool:" + row.id, title: row.name, action: .tool(row.ids.first ?? row.id)), row.status.word)
+        }
+    }
     /// The whole menu, top to bottom.
     public var entries: [MenuEntry] {
         var out = [MenuEntry(kind: .status, title: statusLine, enabled: false, item: nil),
@@ -131,15 +174,19 @@ public final class MenuBarModel: ObservableObject {
         if let signInItem { out.append(MenuEntry(kind: .item, title: signInItem.title, enabled: true, item: signInItem)) }
         if let needsYouItem {
             out.append(MenuEntry(kind: .needsYou, title: needsYouItem.title, enabled: true, item: needsYouItem))
+            for tool in toolItems {
+                out.append(MenuEntry(kind: .tool, title: tool.item.title, enabled: true, item: tool.item, detail: tool.status))
+            }
         } else {
             out.append(MenuEntry(kind: .needsYou, title: Copy.text(.menuBarNothingNeedsYou), enabled: false, item: nil))
         }
         out.append(MenuEntry(kind: .separator, title: "", enabled: false, item: nil))
         out += [MenuEntry(kind: .syncNow, title: Copy.text(.menuBarSyncNow), enabled: syncNowEnabled, item: nil),
-                MenuEntry(kind: .openScenery, title: Copy.text(.menuBarOpenScenery), enabled: true, item: nil),
+                MenuEntry(kind: .openScenery, title: Copy.text(.menuBarOpenScenery), enabled: true, item: nil,
+                          keyEquivalent: "o"),
                 MenuEntry(kind: .openPortal, title: Copy.text(.openPortal), enabled: true, item: nil),
                 MenuEntry(kind: .separator, title: "", enabled: false, item: nil),
-                MenuEntry(kind: .quit, title: Copy.text(.menuQuit), enabled: true, item: nil)]
+                MenuEntry(kind: .quit, title: Copy.text(.menuQuit), enabled: true, item: nil, keyEquivalent: "q")]
         return out
     }
 
@@ -310,7 +357,7 @@ public final class MenuBarModel: ObservableObject {
         case .settings:
             // The Settings window, in front of the main one.
             app.showSettings()
-        case .needsYou:
+        case .needsYou, .tool:
             // Nothing saved yet: scan first (unstructured, so cancelling this navigation never reaches the
             // inventory process: the executor turns a cancelled task into SIGTERM and the scan would fail).
             if app.saved == nil {
@@ -322,7 +369,12 @@ public final class MenuBarModel: ObservableObject {
             }
             // Nothing saved even after a rescan: the window stays where it is.
             guard app.showResultsForMenuBar() else { return }
-            app.selectSidebar(.category(.needsYou))
+            // A tool line opens that tool's page; one the scan does not list yet (or the count line) opens the list.
+            if case .tool(let id) = item.action, app.scanListsItem(id) {
+                app.reviewTool(id)
+            } else {
+                app.selectSidebar(.category(.needsYou))
+            }
         }
     }
 

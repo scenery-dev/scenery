@@ -42,12 +42,15 @@ private struct Rig {
     let menu: MenuBarModel
     var shown: ShownCounter
 
-    init(status file: String, record: EnableRecord? = nil, scan: Bool = false) throws {
+    init(status file: String, record: EnableRecord? = nil, scan: Bool = false, snapshot: InventorySnapshot? = nil) throws {
         folder = tempFolder()
         if scan {
             _ = try ScanStore(folder: folder).save(InventorySnapshot(
                 inventory: try Fixtures.inventory("inventory-unmanaged.json"),
                 raw: try Fixtures.data("inventory-unmanaged.json")))
+        }
+        if let snapshot {
+            _ = try ScanStore(folder: folder).save(snapshot)
         }
         if let record { try EnableRecordStore(folder: folder).save(record) }
         handover = FakeHandoverClient(status: .success(try Fixtures.status(file)))
@@ -81,6 +84,109 @@ private func held(_ id: String = "skill:shared:notes", _ name: String = "notes")
 
 @MainActor
 struct MenuBarModelTests {
+
+    // MARK: Task 13: the Action needed menu, the dot, Sync now
+
+    @Test func dotFollowsActionNeeded() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", snapshot: try TeamsMarks.snapshot())
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.app.needsYouCount == 2)
+        #expect(r.menu.showsDot)
+        #expect(r.menu.entries.contains { $0.kind == .needsYou && $0.title == "Action needed: 2" })
+        let lines = r.menu.entries.filter { $0.kind == .tool }.map { "\($0.title) \($0.detail)" }
+        #expect(lines == ["db-admin Held", "notes Held"])
+        // The held rows resolved: no number, no dot, no lines.
+        let done = try Rig(status: "status-user-agent-signed-in.json", snapshot: try TeamsMarks.snapshot(dropping: ["db-admin", "notes"]))
+        defer { cleanUp(done.folder) }
+        await done.app.start()
+        #expect(done.app.needsYouCount == 0)
+        #expect(!done.menu.showsDot)
+        #expect(!done.menu.entries.contains { $0.kind == .tool })
+    }
+
+    /// The dot is not the runner's own attention list: an item the scan does not make Held leaves it off.
+    @Test func dotIgnoresTheRunnersAttentionListWhenTheCountIsZero() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", snapshot: try TeamsMarks.snapshot(dropping: ["db-admin", "notes"]))
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(!r.menu.showsDot)
+        r.attention([], signIn: .ended)
+        await r.menu.reload()
+        #expect(r.menu.showsDot, "sign in again")
+        r.attention([], signIn: .revoked)
+        await r.menu.reload()
+        #expect(r.menu.showsDot, "pair again")
+        r.attention([], signIn: .ok)
+        await r.menu.reload()
+        #expect(!r.menu.showsDot)
+    }
+
+    @Test func iconIsTemplate() {
+        #expect(MenuBarModel.iconIsTemplate)
+    }
+
+    @Test func toolLinesAreAtMostFive() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention((1...8).map { held("skill:shared:s\($0)", "s\($0)") })
+        await r.menu.reload()
+        #expect(r.menu.entries.filter { $0.kind == .tool }.count == 5)
+        #expect(r.menu.entries.first { $0.kind == .needsYou }?.title == "Action needed: 8")
+    }
+
+    @Test func aToolLineOpensThatToolsPage() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", snapshot: try TeamsMarks.snapshot())
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let line = try #require(r.menu.entries.first { $0.kind == .tool && $0.title == "db-admin" })
+        r.app.route = .welcome
+        r.menu.open(try #require(line.item))
+        await r.menu.settle()
+        #expect(r.shown.count == 1)
+        #expect(r.app.route == .results)
+        #expect(r.app.detail?.name == "db-admin")
+    }
+
+    @Test func syncNowIsUnavailableSignedOutOrWithTheRunnerStopped() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        #expect(r.menu.syncNowEnabled && r.menu.syncNowUnavailableReason == nil)
+        for (state, reason) in [(SignInState.ended, "Sign in again to keep syncing"),
+                                (.revoked, "Pair this Mac again to keep syncing"),
+                                (.locked, "The Mac's keychain is locked")] {
+            r.attention([], signIn: state)
+            await r.menu.reload()
+            #expect(!r.menu.syncNowEnabled && r.menu.syncNowUnavailableReason == reason, "\(state)")
+            let before = r.runner.calls.filter { $0 == .syncNow }.count
+            await r.menu.syncNow()
+            #expect(r.runner.calls.filter { $0 == .syncNow }.count == before, "\(state): nothing is asked")
+        }
+        r.runner.syncAttentionResult = .failure(.unreadableOutput(exitCode: 1, stderr: "x"))
+        await r.menu.reload()
+        #expect(!r.menu.syncNowEnabled && r.menu.syncNowUnavailableReason == "The runner isn't running")
+        #expect(r.menu.entries.first { $0.kind == .syncNow }?.enabled == false)
+    }
+
+    @Test func syncNowTitleSaysSyncingWhileItRuns() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "ok"))
+        let menu = r.menu
+        var during = ""
+        r.runner.onSyncNow = { during = menu.syncNowTitle }
+        #expect(menu.syncNowTitle == "Sync now")
+        await menu.syncNow()
+        #expect(during == "Syncing…")
+        #expect(menu.syncNowTitle == "Sync now")
+    }
     @Test func hidden_in_free_mode() async throws {
         let r = try Rig(status: "status-none.json")
         defer { cleanUp(r.folder) }
@@ -93,7 +199,7 @@ struct MenuBarModelTests {
         await r.menu.settle()
         #expect(r.attentionCalls == 0, "free mode asks the runner nothing")
         #expect(r.observer.starts == 0, "and listens for nothing")
-        #expect(!r.menu.needsAttention)
+        #expect(!r.menu.showsDot)
         #expect(r.menu.items.isEmpty)
     }
 
@@ -127,11 +233,11 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention([])
         await r.menu.reload()
-        #expect(!r.menu.needsAttention)
+        #expect(!r.menu.showsDot)
         r.attention([held()])
         await r.menu.reload()
-        #expect(r.menu.needsAttention)
-        #expect(r.menu.items.map(\.title) == ["Action needed (1)"])
+        #expect(r.menu.showsDot)
+        #expect(r.menu.items.map(\.title) == ["Action needed: 1"])
     }
 
     @Test func dot_when_sign_in_is_unreadable() async throws {
@@ -141,7 +247,8 @@ struct MenuBarModelTests {
             await r.app.start()
             r.attention([], signIn: state)
             await r.menu.reload()
-            #expect(r.menu.needsAttention, "\(state)")
+            // The dot is Action needed above zero, sign in again or pair again; a locked keychain is in the status line.
+            #expect(r.menu.showsDot == (state != .locked), "\(state)")
             // One actionable line (a locked keychain has nothing to click: the status line says it).
             #expect(r.menu.items.map(\.title) == (state == .locked ? [] : ["Sign in again…"]), "\(state)")
         }
@@ -151,7 +258,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.runner.syncAttentionResult = .failure(.unreadableOutput(exitCode: 1, stderr: "locked"))
         await r.menu.reload()
-        #expect(r.menu.needsAttention)
+        #expect(!r.menu.showsDot, "the dot is the sidebar's number plus sign-in; the status line says the runner is down")
         #expect(r.menu.statusLine == "The runner isn't running")
     }
 
@@ -162,7 +269,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention([], signIn: .revoked)
         await r.menu.reload()
-        #expect(r.menu.needsAttention)
+        #expect(r.menu.showsDot)
         #expect(r.menu.statusLine == "Pair this Mac again to keep syncing")
         #expect(r.menu.items.map(\.title) == ["Pair this Mac again…"])
         #expect(r.menu.items.first?.action == .settings)
@@ -212,7 +319,7 @@ struct MenuBarModelTests {
         #expect(r.app.signInNotice?.text == Copy.text(.signInNoticeEnded))
         #expect(r.app.runnerSection?.signInAgainVisible == true)
         #expect(r.menu.visible && r.app.isTeamsMode)
-        #expect(r.menu.needsAttention)
+        #expect(r.menu.showsDot)
         #expect(r.menu.items.map(\.title) == ["Sign in again…"])
         #expect(!r.handover.calls.contains(.removeAgent))
 
@@ -456,7 +563,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention((1...11).map { held("skill:shared:s\($0)", "s\($0)") })
         await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == ["Action needed (11)"])
+        #expect(r.menu.items.map(\.title) == ["Action needed: 11"])
     }
 
     @Test func the_two_copies_of_one_tool_count_once() async throws {
@@ -465,7 +572,7 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention([held("skill:claude-code:notes"), held("skill:shared:notes")])
         await r.menu.reload()
-        #expect(r.menu.items.map(\.title) == ["Action needed (1)"])
+        #expect(r.menu.items.map(\.title) == ["Action needed: 1"])
     }
 
     @Test func menu_layout_is_in_the_documented_order() async throws {
@@ -475,11 +582,13 @@ struct MenuBarModelTests {
         r.attention([held()])
         await r.menu.reload()
         let kinds = r.menu.entries.map(\.kind)
-        #expect(kinds == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery, .openPortal,
+        #expect(kinds == [.status, .separator, .needsYou, .tool, .separator, .syncNow, .openScenery, .openPortal,
                           .separator, .quit])
         let line = try #require(r.menu.entries.first { $0.kind == .needsYou })
-        #expect(line.title == "Action needed (1)" && line.enabled && line.item?.action == .needsYou)
+        #expect(line.title == "Action needed: 1" && line.enabled && line.item?.action == .needsYou)
         #expect(r.menu.entries.first { $0.kind == .quit }?.title == "Quit Scenery")
+        #expect(r.menu.entries.first { $0.kind == .quit }?.keyEquivalent == "q")
+        #expect(r.menu.entries.first { $0.kind == .openScenery }?.keyEquivalent == "o")
         r.attention([])
         await r.menu.reload()
         #expect(r.menu.entries.map(\.kind) == [.status, .separator, .needsYou, .separator, .syncNow, .openScenery,
@@ -495,9 +604,9 @@ struct MenuBarModelTests {
         await r.app.start()
         r.attention([held()], signIn: .unreadable)
         await r.menu.reload()
-        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .item, .needsYou, .separator, .syncNow,
+        #expect(r.menu.entries.map(\.kind) == [.status, .separator, .item, .needsYou, .tool, .separator, .syncNow,
                                                 .openScenery, .openPortal, .separator, .quit])
-        #expect(r.menu.items.map(\.title) == ["Sign in again…", "Action needed (1)"])
+        #expect(r.menu.items.map(\.title) == ["Sign in again…", "Action needed: 1"])
     }
 
     /// The menu's N and the sidebar row's count are one number, from the same fixtures the runner contract records.
@@ -519,7 +628,7 @@ struct MenuBarModelTests {
         let blocked = Set(inventory.items.filter { $0.sync?.state == .blocked }.map(\.name))
         let expected = ["notes"]
         #expect(app.needsYouCount == expected.count)
-        #expect(menu.items.map(\.title) == ["Action needed (\(expected.count))"])
+        #expect(menu.items.map(\.title) == ["Action needed: \(expected.count)"])
         let rows = ResultsSections.rows(inventory, category: .needsYou, managementAllowed: false,
                                         teamsMode: true, attention: app.syncAttention)
         #expect(Set(rows.map(\.name)).isSuperset(of: ["notes", "parked"]))
@@ -588,7 +697,7 @@ struct MenuBarModelTests {
         _ = id
     }
 
-    /// The menu's two clickable lines: "Action needed (N)" and the sign-in line (two different pages).
+    /// The menu's two clickable lines: "Action needed: N" and the sign-in line (two different pages).
     private func twoClicks(_ r: Rig) async throws -> (MenuItem, MenuItem) {
         let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
         r.attention([held(id, "alpha")], signIn: .unreadable)
@@ -766,6 +875,28 @@ struct MenuBarModelTests {
         await r.app.signOut()
         #expect(r.loginItem.calls == [false])
         #expect(!r.menu.visible, "and the menu bar item goes with Teams mode")
+    }
+
+    /// Carried from the Task 12 review: a runner remains after sign-out and no scan is saved, so the list scans
+    /// (the same call the launch path makes) rather than showing the first-scan page with nothing running.
+    @Test func sign_out_with_a_runner_left_and_no_saved_scan_starts_the_scan() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        let okScan = r.runner.inventoryResult
+        r.runner.inventoryResult = .failure(.launchFailed("no"))
+        r.runner.signOutResult = .success(SignOutResult(schema: 1, signedOut: true, sessionRevoked: true,
+                                                        daemonNotified: true, registry: devRegistry, message: "m",
+                                                        exitCode: 0))
+        // The app's own agent is removed, but a runner is still on this Mac (the status still names one).
+        r.handover.statusAfterRemove = try Fixtures.status("status-user-agent-signed-in.json")
+        await r.app.start()
+        #expect(r.app.saved == nil)
+        r.runner.inventoryResult = okScan
+        let before = r.runner.calls.filter { $0 == .inventory }.count
+        await r.app.signOut()
+        #expect(r.app.route == .results, "the status still names a runner")
+        #expect(r.runner.calls.filter { $0 == .inventory }.count == before + 1, "sign-out scans")
+        #expect(r.app.saved != nil && !r.app.isBusy)
     }
 
     @Test func a_failed_sign_out_leaves_the_login_item_alone() async throws {

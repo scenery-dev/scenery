@@ -9,6 +9,7 @@ enum MainMenu {
             item(.menuAbout, #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
             .separator(),
             item(.menuSettings, #selector(AppDelegate.openSettings), ",", target: target),
+            item(.menuBarSyncNow, #selector(AppDelegate.syncNow), "", target: target),
             .separator(),
             item(.menuHide, #selector(NSApplication.hide(_:)), "h"),
             item(.menuHideOthers, #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -24,6 +25,8 @@ enum MainMenu {
             item(.menuCopy, #selector(NSText.copy(_:)), "c"),
             item(.menuPaste, #selector(NSText.paste(_:)), "v"),
             item(.menuSelectAll, #selector(AppDelegate.selectAllTools(_:)), "a", target: target),
+            .separator(),
+            item(.menuFind, #selector(AppDelegate.focusSearch), "f", target: target),
         ]))
         let view = submenu(Copy.text(.menuView), [
             item(.menuRefresh, #selector(AppDelegate.scanAgain), "r", target: target),
@@ -34,6 +37,7 @@ enum MainMenu {
             .separator(),
             item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
             .separator(),
+            item(.portalOpenMyTools, #selector(AppDelegate.openMyTools), "", target: target),
             item(.portalLinkShare, #selector(AppDelegate.openShare), "", target: target),
             item(.portalLinkRequestMcp, #selector(AppDelegate.openRequestMcp), "", target: target),
             .separator(),

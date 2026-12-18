@@ -87,6 +87,7 @@ public enum CopyKey: String, CaseIterable {
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYouCount, menuBarNothingNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
     case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarSyncNow, menuBarOpenScenery
+    case portalMenuTitle, portalOpenMyTools, searchPlaceholder, searchNoMatches, menuFind
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, signInNoticeEnded
     case statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
@@ -535,8 +536,13 @@ public enum Copy {
         case .chooseCopyKeptNoPath: return "Kept the %@ copy of %@. The other copy is in your backups. Restore original setup puts it back."
         case .openInPortal: return "Open in portal"
         case .openPortal: return "Open the portal"
-        case .portalLinkShare: return "Share with your team"
-        case .portalLinkRequestMcp: return "Request an MCP server"
+        case .portalLinkShare: return "Share a tool\u{2026}"
+        case .portalLinkRequestMcp: return "Request an MCP server\u{2026}"
+        case .portalMenuTitle: return "Portal"
+        case .portalOpenMyTools: return "Open My tools"
+        case .searchPlaceholder: return "Search"
+        case .searchNoMatches: return "Nothing matches \u{201C}%@\u{201D}"
+        case .menuFind: return "Find"
         case .runnerSignInAgain: return "Sign in again"
         case .runnerSigningInAgain: return "Signing in\u{2026}"
         case .opensInBrowser: return "Opens in your browser"
@@ -570,7 +576,7 @@ public enum Copy {
         case .holdFixAskIT: return "Ask IT about this skill in the portal."
         case .menuBarLabel: return "Scenery"
         case .menuBarLabelAttention: return "Scenery, needs your attention"
-        case .menuBarNeedsYouCount: return "Action needed (%d)"
+        case .menuBarNeedsYouCount: return "Action needed: %d"
         case .menuBarNothingNeedsYou: return "No action needed"
         case .menuBarSynced: return "Synced %@"
         case .menuBarNotSyncedYet: return "Not synced yet"

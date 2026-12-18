@@ -19,7 +19,19 @@ extension AppModel {
 
     /// The open catalog's rows, by name. An item installed on this page shows Undo in place of Install.
     public var catalogRows: [CatalogRow] {
+        ResultsSections.filter(currentSource.map { CatalogPresenter.rows($0, undoable: Set(installUndo.keys)) } ?? [],
+                               query: searchText)
+    }
+
+    /// The catalog's rows before the toolbar search is applied.
+    public var catalogRowsBeforeSearch: [CatalogRow] {
         currentSource.map { CatalogPresenter.rows($0, undoable: Set(installUndo.keys)) } ?? []
+    }
+
+    func pruneMarketSelection() {
+        guard !marketSelection.isEmpty else { return }
+        let keep = Set(catalogRows.map(\.id))
+        if !marketSelection.isSubset(of: keep) { marketSelection = marketSelection.intersection(keep) }
     }
 
     /// The open catalog detail page, or nil when none is open or the item is gone.

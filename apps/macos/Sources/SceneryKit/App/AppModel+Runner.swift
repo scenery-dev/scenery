@@ -257,20 +257,27 @@ extension AppModel {
     /// never the app's), takes off the agent only when the app installed it,
     /// and goes where the launch rule says. Skills, plugins and backups are not touched.
     func signOut() async {
+        guard await signOutRun() else { return }
+        // A runner remains and no scan is saved: the list scans, as at launch (the sign-out's busy state is over).
+        await scanIfListHasNoScan()
+    }
+
+    /// The sign-out itself; true when it went through (the route was decided again).
+    private func signOutRun() async -> Bool {
         presentations.dismiss(.signOutConfirm)
-        guard canSignOut, beginRunnerWork(.signingOut) else { return }
+        guard canSignOut, beginRunnerWork(.signingOut) else { return false }
         defer { endRunnerWork() }
         let result: SignOutResult
         do {
             result = try await runner.signOut(registry: status?.registry)
         } catch {
             runnerMessage = failureText(error)
-            return
+            return false
         }
         // Its data could not be read: nothing was signed out, so nothing else changes.
         guard result.exitCode == 0 else {
             runnerMessage = Copy.format(.runnerSignOutFailed, result.message)
-            return
+            return false
         }
         var removal = AppAgentRemoval.notTheApps
         if let handover {
@@ -292,6 +299,7 @@ extension AppModel {
         } else {
             launchNotice = Copy.text(.runnerSignedOut)
         }
+        return true
     }
 
     // MARK: Restore original setup, in Settings

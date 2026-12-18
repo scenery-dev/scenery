@@ -9,7 +9,7 @@ import SwiftUI
 /// a catalog's Refresh and menu, Add Repository…) at its trailing edge; each is also in the View menu.
 /// Nothing here sets an autosave name, so the window, toolbar and split never write preferences.
 @MainActor
-final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
+final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearchFieldDelegate {
     static let defaultSize = NSSize(width: 1100, height: 680)
     static let minimumSize = NSSize(width: WelcomeWindowSizing.mainMinimumSize.width, height: WelcomeWindowSizing.mainMinimumSize.height)
     static let sidebarWidth: CGFloat = 240
@@ -18,16 +18,15 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
     enum Item {
         static let back = NSToolbarItem.Identifier("scenery.back")
         static let refresh = NSToolbarItem.Identifier("scenery.refresh")
-        static let share = NSToolbarItem.Identifier("scenery.share")
-        static let requestMcp = NSToolbarItem.Identifier("scenery.request-mcp")
+        static let portal = NSToolbarItem.Identifier("scenery.portal")
+        static let search = NSToolbarItem.Identifier("scenery.search")
         static let refreshRepository = NSToolbarItem.Identifier("scenery.refresh-repository")
         static let repositoryMenu = NSToolbarItem.Identifier("scenery.repository-menu")
 
         static func of(_ action: ToolbarAction) -> NSToolbarItem.Identifier {
             switch action {
             case .refresh: return refresh
-            case .shareWithTeam: return share
-            case .requestMcp: return requestMcp
+            case .portalMenu: return portal
             case .refreshRepository: return refreshRepository
             case .repositoryMenu: return repositoryMenu
             }
@@ -197,13 +196,19 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
         var wanted: [NSToolbarItem.Identifier] = model.canGoBack ? [Item.back] : []
         wanted.append(.flexibleSpace)
         wanted += model.toolbarActions.map(Item.of)
+        if model.showsSearch { wanted.append(Item.search) }
         if toolbar.items.map(\.itemIdentifier) != wanted {
             while !toolbar.items.isEmpty { toolbar.removeItem(at: toolbar.items.count - 1) }
             for (i, id) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: id, at: i) }
         }
+        // The field shows the model's query (a page change clears it) unless it already says the same.
+        if model.showsSearch, searchItem.searchField.stringValue != model.searchQuery {
+            searchItem.searchField.stringValue = model.searchQuery
+        }
         for item in toolbar.items {
             guard let action = model.toolbarActions.first(where: { Item.of($0) == item.itemIdentifier }) else { continue }
             item.isEnabled = model.toolbarActionEnabled(action)
+            if action == .portalMenu, let menuItem = item as? NSMenuToolbarItem { menuItem.menu = portalMenu() }
             if action == .repositoryMenu, let menuItem = item as? NSMenuToolbarItem {
                 menuItem.menu = repositoryMenu()
             }
@@ -217,7 +222,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.back, .flexibleSpace] + ToolbarAction.allCases.map(Item.of)
+        [Item.back, .flexibleSpace, Item.search] + ToolbarAction.allCases.map(Item.of)
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -230,10 +235,17 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
             return item
         case Item.refresh:
             return symbolItem(id, "arrow.clockwise", Copy.text(.toolbarRefreshLabel), #selector(refresh))
-        case Item.share:
-            return titledItem(id, Copy.text(.portalLinkShare), #selector(openShare), hint: true)
-        case Item.requestMcp:
-            return titledItem(id, Copy.text(.portalLinkRequestMcp), #selector(openRequestMcp), hint: true)
+        case Item.portal:
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.title = PortalMenu.title
+            item.label = PortalMenu.title
+            item.paletteLabel = PortalMenu.title
+            item.toolTip = PortalMenu.title
+            item.showsIndicator = true
+            item.menu = portalMenu()
+            return item
+        case Item.search:
+            return searchItem
         case Item.refreshRepository:
             return symbolItem(id, "arrow.clockwise", Copy.text(.refreshRepository), #selector(refreshRepository))
         case Item.repositoryMenu:
@@ -251,6 +263,83 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
         }
     }
 
+    /// The Portal menu: links out to the portal, each marked with the arrow that leaves the app.
+    private func portalMenu() -> NSMenu {
+        let menu = NSMenu()
+        for (i, entry) in PortalMenu.items.enumerated() {
+            let item = NSMenuItem(title: entry.title, action: #selector(openPortalItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
+            item.toolTip = entry.title + " (" + Copy.text(.opensInBrowser) + ")"
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func openPortalItem(_ sender: NSMenuItem) {
+        guard PortalMenu.items.indices.contains(sender.tag) else { return }
+        model?.openPortal(PortalMenu.items[sender.tag].page)
+    }
+
+    // MARK: Search
+
+    /// One search item, reused every time the toolbar is rebuilt, so what is typed survives a rebuild.
+    private lazy var searchItem: NSSearchToolbarItem = {
+        let item = NSSearchToolbarItem(itemIdentifier: Item.search)
+        item.label = Copy.text(.searchPlaceholder)
+        item.paletteLabel = Copy.text(.searchPlaceholder)
+        item.preferredWidthForSearchField = 200
+        let field = item.searchField
+        // The field's own width (the item's preferred width alone left it about 315 points wide).
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        field.placeholderString = Copy.text(.searchPlaceholder)
+        field.setAccessibilityLabel(Copy.text(.searchPlaceholder))
+        field.delegate = self
+        field.target = self
+        field.action = #selector(searchChanged(_:))
+        field.sendsSearchStringImmediately = true
+        return item
+    }()
+
+    /// Cmd-F: the field takes the keyboard.
+    func focusSearch() {
+        guard model?.showsSearch == true, toolbar?.items.contains(where: { $0.itemIdentifier == Item.search }) == true else { return }
+        window.makeFirstResponder(searchItem.searchField)
+    }
+
+    @objc private func searchChanged(_ sender: NSSearchField) {
+        model?.setSearchQuery(sender.stringValue)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSSearchField, field === searchItem.searchField else { return }
+        model?.setSearchQuery(field.stringValue)
+    }
+
+    /// Esc in the field clears the query and gives the keyboard back to the table.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === searchItem.searchField, selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        searchItem.searchField.stringValue = ""
+        model?.setSearchQuery("")
+        focusTable()
+        return true
+    }
+
+    /// The page's tool table takes the keyboard (never the sidebar's list).
+    private func focusTable() {
+        guard let table = Self.firstTable(in: window.contentView) else { return }
+        window.makeFirstResponder(table)
+    }
+
+    private static func firstTable(in view: NSView?) -> ToolNSTableView? {
+        guard let view else { return nil }
+        if let table = view as? ToolNSTableView { return table }
+        for sub in view.subviews { if let found = firstTable(in: sub) { return found } }
+        return nil
+    }
+
     /// An icon button with its label for VoiceOver, the tooltip and the overflow menu.
     private func symbolItem(_ id: NSToolbarItem.Identifier, _ symbol: String, _ label: String,
                             _ action: Selector) -> NSToolbarItem {
@@ -259,22 +348,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
         item.label = label
         item.paletteLabel = label
         item.toolTip = label
-        item.target = self
-        item.action = action
-        item.isBordered = true
-        // The shell sets isEnabled from the model; AppKit's own validation would override it.
-        item.autovalidates = false
-        return item
-    }
-
-    /// A bordered button with a text title (sentence case).
-    private func titledItem(_ id: NSToolbarItem.Identifier, _ title: String, _ action: Selector,
-                            hint: Bool = false) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.title = title
-        item.label = title
-        item.paletteLabel = title
-        item.toolTip = hint ? title + " (" + Copy.text(.opensInBrowser) + ")" : nil
         item.target = self
         item.action = action
         item.isBordered = true
@@ -305,8 +378,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
         guard let model, model.canScanAgain else { return }
         Task { @MainActor in await model.adoptAll() }
     }
-    @objc private func openShare() { model?.openPortal(.shareSkills) }
-    @objc private func openRequestMcp() { model?.openPortal(.requestMcp) }
     @objc private func refreshRepository() {
         guard let model, model.canRefreshRepository, let id = model.currentSource?.id else { return }
         Task { @MainActor in await model.refreshRepository(id) }

@@ -575,8 +575,8 @@ struct TeamsRowActionTests {
         #expect(Copy.text(.openInPortal) == "Open in portal")
         #expect(Copy.text(.openPortal) == "Open the portal")
         #expect(Copy.text(.runnerSignInAgain) == "Sign in again")
-        #expect(Copy.text(.portalLinkShare) == "Share with your team")
-        #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server")
+        #expect(Copy.text(.portalLinkShare) == "Share a tool\u{2026}")
+        #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server\u{2026}")
     }
 
     // MARK: Sign in again: server, cancel, outcome

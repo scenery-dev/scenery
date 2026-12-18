@@ -4,8 +4,8 @@ import Foundation
 public enum ToolbarAction: Equatable, CaseIterable {
     /// Refresh (scans this Mac again; also View > Refresh, Cmd-R).
     case refresh
-    /// Teams mode, the tools list: the portal's share and request pages.
-    case shareWithTeam, requestMcp
+    /// Teams mode, the tools list: the Portal menu (`PortalMenu.items`), links out to the portal.
+    case portalMenu
     /// A repository's catalog: Refresh Repository (Shift-Cmd-R) and the "..." menu (View on GitHub, Remove
     /// Repository…). Add Repository… is the sidebar's row and the View menu (Shift-Cmd-N).
     case refreshRepository, repositoryMenu
@@ -79,17 +79,20 @@ extension AppModel {
             if catalogDetail == nil { out += [.refreshRepository, .repositoryMenu] }
         } else {
             let list = detail == nil && sidebarSelection != .needsYou && sidebarSelection != .archive
-            if list && isTeamsMode { out += [.shareWithTeam, .requestMcp] }
             out.append(.refresh)
+            if list && isTeamsMode { out.append(.portalMenu) }
         }
         return out
     }
+
+    /// The Portal menu's items work (View menu entries follow the toolbar: Teams, on a tools list).
+    public var portalMenuAvailable: Bool { toolbarActions.contains(.portalMenu) }
 
     /// Whether a toolbar action can run now (the same rules as its menu item).
     public func toolbarActionEnabled(_ action: ToolbarAction) -> Bool {
         switch action {
         case .refresh: return canScanAgain
-        case .shareWithTeam, .requestMcp: return true
+        case .portalMenu: return true
         case .refreshRepository, .repositoryMenu: return canRefreshRepository
         }
     }
@@ -142,4 +145,22 @@ public enum LaunchReveal {
     public static let cap: TimeInterval = 1.5
 
     public static func windowReady(isStarting: Bool, waited: TimeInterval) -> Bool { !isStarting || waited >= cap }
+}
+
+/// One link out of the toolbar's Portal menu (also in the View menu).
+public struct PortalMenuItem: Equatable {
+    public let title: String
+    public let page: PortalPage
+    /// The SF Symbol drawn beside it: it leaves the app.
+    public let symbol: String
+}
+
+public enum PortalMenu {
+    public static var title: String { Copy.text(.portalMenuTitle) }
+
+    public static var items: [PortalMenuItem] {
+        [PortalMenuItem(title: Copy.text(.portalOpenMyTools), page: .mySkills, symbol: "arrow.up.right"),
+         PortalMenuItem(title: Copy.text(.portalLinkShare), page: .shareSkills, symbol: "arrow.up.right"),
+         PortalMenuItem(title: Copy.text(.portalLinkRequestMcp), page: .requestMcp, symbol: "arrow.up.right")]
+    }
 }

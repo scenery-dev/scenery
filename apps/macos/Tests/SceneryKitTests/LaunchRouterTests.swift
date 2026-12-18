@@ -443,9 +443,13 @@ struct HandoverAppModelTests {
         #expect(m.uninstallOutcome?.exitCode == 0)
         #expect(m.route == .uninstallOutcome && m.windowTitle == "Restore original setup")
         #expect(m.uninstallOutcome?.text.contains("Scenery uninstalled.") == true)
+        #expect(ScanStore(folder: folder).load() == nil, "the restore removed the saved scan")
         m.closeUninstallOutcome()
-        #expect(m.route == .results, "a runner is still here, so Done lands on the list, which scans again")
-        #expect(ScanStore(folder: folder).load() == nil)
+        #expect(m.route == .results, "a runner is still here, so Done lands on the list")
+        // The list has no scan: Done starts one, as the launch path does, instead of leaving the first-scan page idle.
+        await m.firstScanTask?.value
+        #expect(runner.calls.contains(.inventory), "Done scans")
+        #expect(m.saved != nil && !m.isBusy)
         #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }
 

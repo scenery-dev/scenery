@@ -13,10 +13,12 @@ struct ArchiveView: View {
     @State private var selection: Set<String> = []
 
     var body: some View {
-        let list = model.archiveListRows
+        let all = model.archiveListRows
+        let list = model.shownArchiveListRows
         let busy = model.isBusy
+        let noMatch = model.searchActive && list.isEmpty && !all.isEmpty
         let showsTable = model.archiveError == nil && model.archive != nil && !list.isEmpty
-        let showsEmpty = model.archiveError == nil && model.archive != nil && list.isEmpty
+        let showsEmpty = model.archiveError == nil && model.archive != nil && all.isEmpty
         VStack(alignment: .leading, spacing: showsTable ? 0 : Theme.Metric.gapLarge) {
             if showsTable {
                 NoticeBlock { notices }
@@ -27,6 +29,8 @@ struct ArchiveView: View {
             }
             if showsTable {
                 table(list, busy: busy)
+            } else if model.archiveError == nil && model.archive != nil && noMatch {
+                SearchNoMatchesView(line: model.searchNoMatchLine)
             } else if showsEmpty {
                 Spacer(minLength: 0)
                 Text(Copy.text(.archiveEmpty))
@@ -41,6 +45,10 @@ struct ArchiveView: View {
         }
         .frame(width: width, alignment: .leading)
         .frame(maxHeight: showsTable ? nil : .infinity)
+        // A selection never holds a row that is not showing.
+        .onChange(of: model.searchQuery) { _ in
+            selection = selection.intersection(Set(model.shownArchiveListRows.map(\.id)))
+        }
     }
 
     @ViewBuilder private var notices: some View {

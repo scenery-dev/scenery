@@ -1,4 +1,5 @@
 import AppKit
+import SceneryKit
 
 /// The menu bar icon: a TEMPLATE image (black, alpha only; made once by `scripts/make-icon.swift` from the
 /// brand artwork, 18 pt at 1x/2x/3x), so macOS tints it for light and dark menu bars and for the highlighted
@@ -30,7 +31,7 @@ enum MenuBarIcon {
             }
             return true
         }
-        icon.isTemplate = true
+        icon.isTemplate = MenuBarModel.iconIsTemplate
         return icon
     }
 }

@@ -20,9 +20,13 @@ struct CatalogView: View {
                 VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) { notices }
                     .padding(.horizontal, Theme.Metric.pagePadding)
                     .padding(.top, Theme.Metric.pagePadding)
-                Spacer(minLength: 0)
-                empty
-                Spacer(minLength: 0)
+                if model.searchActive && !model.catalogRowsBeforeSearch.isEmpty {
+                    SearchNoMatchesView(line: model.searchNoMatchLine)
+                } else {
+                    Spacer(minLength: 0)
+                    empty
+                    Spacer(minLength: 0)
+                }
             } else {
                 NoticeBlock { notices }
                 table(rows)

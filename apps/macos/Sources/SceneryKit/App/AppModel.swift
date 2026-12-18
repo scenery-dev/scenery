@@ -56,6 +56,7 @@ public final class AppModel: ObservableObject {
     /// The sidebar row on the results screen. Not saved; every launch starts on All.
     @Published public var sidebarSelection: SidebarCategory = .all {
         didSet {
+            searchText = ""
             pruneSelection()
             // Picking a category always shows the table of it.
             detailItemID = nil
@@ -153,9 +154,20 @@ public final class AppModel: ObservableObject {
     /// The selected rows of the tool table (row ids). Not saved. Cleared after a Remove that ran, pruned to
     /// rows still listed whenever the scan or the sidebar filter changes.
     @Published public var selection: Set<String> = []
+    /// The toolbar search's text (`AppModel+Search`). Not saved; dropped when the page changes. Narrowing it drops
+    /// the selected rows that stop showing.
+    @Published var searchText = "" {
+        didSet {
+            guard searchText != oldValue else { return }
+            pruneSelection()
+            pruneMarketSelection()
+        }
+    }
     /// The item whose detail page is open (a page, not a sheet). Not saved.
     @Published public internal(set) var detailItemID: String?
     private var pendingBulkRemove = false
+    /// The scan `closeUninstallOutcome` started (tests wait on it).
+    var firstScanTask: Task<Void, Never>?
     @Published public internal(set) var lastSummary: ActionSummary?
     /// Teams mode: what "Use this copy instead" did (the runner's words, the backups, the portal for a catalog skill).
     @Published public internal(set) var useCopyNotice: UseCopyNotice?
@@ -189,7 +201,9 @@ public final class AppModel: ObservableObject {
     /// The last market report: loaded from the app's cache at launch, replaced after every market command.
     @Published public internal(set) var marketReport: MarketReport?
     /// Non-nil: the catalog of that repository is the screen.
-    @Published public internal(set) var marketSourceID: String?
+    @Published public internal(set) var marketSourceID: String? {
+        didSet { if marketSourceID != oldValue { searchText = "" } }
+    }
     /// The catalog item whose detail page is open (a page, not a sheet).
     @Published public internal(set) var catalogDetailItemID: String?
     /// The selected catalog rows (item ids): the catalog table's selection, which Tool > Install works on.
@@ -438,7 +452,13 @@ public final class AppModel: ObservableObject {
             : LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
         isStarting = false
         Task { await retryPendingLeads() }
-        // A Teams Mac with no saved scan: the list's first scan starts by itself (its normal busy state).
+        await scanIfListHasNoScan()
+    }
+
+    /// A Mac with a runner and no saved scan: the list's first scan starts by itself (its normal busy state), so the
+    /// first-scan page never shows with nothing running. Used at launch, after Done on the restore page and after
+    /// sign-out.
+    func scanIfListHasNoScan() async {
         if route == .results, saved == nil { await scan() }
     }
 
@@ -683,7 +703,10 @@ public final class AppModel: ObservableObject {
     /// (their menus and keys are the same ones), none on the Archive.
     public var listedRows: [RowPresentation] { visibleRows }
 
-    var visibleRows: [RowPresentation] {
+    var visibleRows: [RowPresentation] { ResultsSections.filter(rowsBeforeSearch, query: searchText) }
+
+    /// The rows the page lists before the toolbar search is applied.
+    var rowsBeforeSearch: [RowPresentation] {
         guard let inventory = saved?.snapshot.inventory, sidebarSelection != .archive else { return [] }
         let rows = ResultsSections.rows(inventory, category: sidebarSelection == .needsYou ? .all : sidebarSelection,
                                         managementAllowed: managementAllowed, actionsAllowed: rowActionsAllowed,
@@ -2028,7 +2051,10 @@ public final class AppModel: ObservableObject {
     public func closeUninstallOutcome() {
         uninstallOutcome = nil
         route = LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
+        // A runner remains and the restore removed the saved scan: the list scans, as at launch.
+        if route == .results, saved == nil { firstScanTask = Task { await scanIfListHasNoScan() } }
     }
+
 
     /// After a restore: no report, no remembered choices, nothing skipped.
     private func forgetAdoption() {

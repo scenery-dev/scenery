@@ -153,6 +153,30 @@ enum SnapshotRenderer {
             WindowShot(name: "window-results-min", size: minimum) { try await c.model(inventory: try c.freeNeededInventory()) },
             WindowShot(name: "window-results-teams") { try await teams() },
             WindowShot(name: "window-results-teams-min", size: minimum) { try await teams() },
+            WindowShot(name: "window-results-teams-search") {
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.setLastSync(Date().addingTimeInterval(-14 * 86_400))
+                m.setSearchQuery("no")
+                return m
+            },
+            WindowShot(name: "window-results-teams-nomatch") {
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.setSearchQuery("zzz")
+                return m
+            },
+            WindowShot(name: "window-results-free-search") {
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.setSearchQuery("no")
+                return m
+            },
+            WindowShot(name: "window-action-needed-search") {
+                let m = try await c.model(inventory: try c.freeNeededInventory())
+                m.selectSidebar(.category(.needsYou))
+                m.setSearchQuery("zzz")
+                return m
+            },
             WindowShot(name: "window-action-needed") {
                 let m = try await c.model(inventory: try c.freeNeededInventory())
                 m.selectSidebar(.category(.needsYou))
@@ -1411,6 +1435,16 @@ enum SnapshotRenderer {
                 // What the menu bar model hands over from `sync attention`: the sidebar's first row appears.
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 return root(m)
+            },
+            Scenario(name: "menubar-teams", fit: true) {
+                // The Teams menu bar item with the marks inventory: two held skills, synced two weeks ago.
+                let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                m.setLastSync(Date().addingTimeInterval(-14 * 86_400))
+                let menu = MenuBarModel(app: m, runner: FixtureRunner(inventoryFile: "inventory-teams.json", localFile: "local-manage-keep.json",
+                                                                      disableFile: nil, later: []),
+                                        observer: SnapshotObserver(), showWindow: {})
+                return AnyView(MenuBarSnapshotView(entries: menu.entries, dot: menu.showsDot))
             },
             Scenario(name: "results-teams-marks") {
                 // Teams All tools with every mark: online, local only, syncing, warning, critical.

@@ -67,7 +67,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func updateButton() {
         guard let button = statusItem?.button else { return }
-        let badge = model.needsAttention
+        let badge = model.showsDot
         if shownBadge != badge {
             button.image = MenuBarIcon.image(badge: badge)
             shownBadge = badge
@@ -103,8 +103,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 menu.addItem(item)
+            case .tool:
+                menu.addItem(toolLine(entry))
             case .item, .needsYou:
-                // "No action needed" has no item behind it: a plain disabled line. No key equivalents anywhere.
+                // "No action needed" has no item behind it: a plain disabled line.
                 if entry.item == nil {
                     let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
                     line.isEnabled = false
@@ -125,12 +127,31 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func action(_ entry: MenuEntry, _ selector: Selector, represented: MenuItem? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: entry.title, action: selector, keyEquivalent: "")
+        let item = NSMenuItem(title: entry.title, action: selector, keyEquivalent: entry.keyEquivalent)
+        item.keyEquivalentModifierMask = .command
         item.target = self
         item.isEnabled = entry.enabled
         item.representedObject = represented
         return item
     }
+
+    /// A tool line: the name, and its Status word at the right edge (a right tab stop, so it works on macOS 12).
+    private func toolLine(_ entry: MenuEntry) -> NSMenuItem {
+        let item = action(entry, #selector(itemClicked(_:)), represented: entry.item)
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .right, location: Self.toolLineWidth)]
+        let font = NSFont.menuFont(ofSize: 0)
+        let text = NSMutableAttributedString(string: entry.title + "\t",
+                                             attributes: [.font: font, .paragraphStyle: style])
+        text.append(NSAttributedString(string: entry.detail, attributes: [
+            .font: font, .paragraphStyle: style, .foregroundColor: NSColor.secondaryLabelColor]))
+        item.attributedTitle = text
+        item.setAccessibilityLabel(entry.title + ", " + entry.detail)
+        return item
+    }
+
+    /// Where the Status word's right edge sits, in points from the line's start.
+    private static let toolLineWidth: CGFloat = 250
 
     @objc private func itemClicked(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? MenuItem else { return }

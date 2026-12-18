@@ -13,9 +13,9 @@ struct ResultsView: View {
         let inventory = scan.snapshot.inventory
         GeometryReader { geo in
             if showsToolTable {
-                toolTablePage(model.listedRows, width: geo.size.width)
+                toolTablePage(width: geo.size.width)
             } else if showsActionNeededTable {
-                actionNeededPage(model.actionNeededRows, width: geo.size.width)
+                actionNeededPage(model.shownActionNeededRows, width: geo.size.width)
             } else if showsActionNeededEmpty {
                 actionNeededEmptyPage(width: geo.size.width)
             } else if showsArchive {
@@ -111,7 +111,7 @@ struct ResultsView: View {
     private var showsToolTable: Bool {
         let other = otherPageShowing || model.sidebarSelection == .needsYou || model.sidebarSelection == .archive
         guard !other, model.saved != nil else { return false }
-        return !model.listRows(model.listedRows).isEmpty
+        return !model.listRows(model.listedRowsBeforeSearch).isEmpty
     }
 
     /// The Archive: its own table page.
@@ -159,8 +159,27 @@ struct ResultsView: View {
         .frame(width: width, alignment: .leading)
     }
 
-    private func toolTablePage(_ live: [RowPresentation], width: CGFloat) -> some View {
-        let list = model.listRows(live)
+    @ViewBuilder private func toolTablePage(width: CGFloat) -> some View {
+        let list = model.shownListRows
+        if list.isEmpty && model.searchActive {
+            noMatchPage(width: width) { listNotices }
+        } else {
+            toolTablePage(list, width: width)
+        }
+    }
+
+    /// The query matches no row on this page: the notices, then one quiet centred line naming the query, in place
+    /// of the table. Used by every table page.
+    private func noMatchPage<Notices: View>(width: CGFloat, @ViewBuilder notices: () -> Notices) -> some View {
+        VStack(spacing: 0) {
+            NoticeBlock { notices() }
+            SearchNoMatchesView(line: model.searchNoMatchLine)
+        }
+        .frame(width: width, alignment: .leading)
+        .frame(maxHeight: .infinity)
+    }
+
+    private func toolTablePage(_ list: [ListRow], width: CGFloat) -> some View {
         let margin: CGFloat = 8
         let tableWidth = width - 2 * margin
         let full = ToolColumns.allTools(teamsMode: model.isTeamsMode, minimum: false, anyRemovedRow: false)
@@ -241,7 +260,15 @@ struct ResultsView: View {
 
     /// Action needed: the notices, then the table, one row per tool that waits on the user (the title and the count
     /// are in the window's title bar).
-    private func actionNeededPage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
+    @ViewBuilder private func actionNeededPage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
+        if live.isEmpty && model.searchActive {
+            noMatchPage(width: width) { actionNeededNotices }
+        } else {
+            actionNeededTablePage(live, width: width)
+        }
+    }
+
+    private func actionNeededTablePage(_ live: [ActionNeededRow], width: CGFloat) -> some View {
         let margin: CGFloat = 8
         let rows = sorted(Self.actionNeededTableRows(live, teamsMode: model.isTeamsMode, busy: isBusy,
                                                      withMenu: Set(model.listedRowIDs)))
@@ -388,5 +415,23 @@ struct ResultsView: View {
                     .foregroundColor(Theme.textMuted)
             }
         }
+    }
+}
+
+/// One quiet centred line when the toolbar search matches nothing on a table page; it names the query.
+struct SearchNoMatchesView: View {
+    let line: String
+
+    var body: some View {
+        VStack {
+            Spacer(minLength: 0)
+            Text(line)
+                .font(.system(size: 13))
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+        }
+        .frame(maxHeight: .infinity)
     }
 }
