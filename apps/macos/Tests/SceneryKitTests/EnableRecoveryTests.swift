@@ -247,7 +247,7 @@ struct EnableLaunchRecoveryTests {
         let m = model(h, folder)
         await m.start()
         #expect(h.calls == [.status])
-        #expect(m.route == .welcome)
+        #expect(m.route == .results)
         #expect(m.launchNotice == nil)
         #expect(EnableRecordStore(folder: folder).load()?.agentExisted == false)
     }
@@ -260,7 +260,7 @@ struct EnableLaunchRecoveryTests {
         let m = model(h, folder)
         await m.start()
         #expect(h.calls == [.status])
-        #expect(m.route == .welcome)
+        #expect(m.route == .results)
         #expect(EnableRecordStore(folder: folder).load() == nil)
     }
 
@@ -275,7 +275,7 @@ struct EnableLaunchRecoveryTests {
         await m.start()
         #expect(Date().timeIntervalSince(start) < 2)
         #expect(fallback.calls == [.status])
-        #expect(m.route == .welcome)
+        #expect(m.route == .results)
     }
 
     /// The runner's status is too slow: the plist fallback routes the
@@ -314,7 +314,7 @@ struct EnableLaunchRecoveryTests {
         await m.start()
         #expect(failing.calls == [.status])
         #expect(fallback.calls == [.status])
-        #expect(m.route == .welcome)
+        #expect(m.route == .results)
         #expect(EnableRecordStore(folder: folder).load() != nil)
 
         // Next launch, the runner answers: not signed in, so the agent goes.
@@ -396,7 +396,7 @@ struct PkgStatusTests {
         let s = makeStatus(presence: .fullRunner, installKind: .pkg, mdm: false)
         #expect(!LaunchRouter.restoreOnStatusVisible(s))
         #expect(LaunchRouter.restoreOnStatusVisible(makeStatus(presence: .fullRunner, installKind: .userAgent)))
-        #expect(Copy.text(.statusManagedByIT) == "IT manages Scenery on this Mac. To remove it, ask IT.")
+        #expect(Copy.text(.statusManagedByIT) == "IT controls Scenery on this Mac. To remove it, ask IT.")
         #expect(Copy.text(.statusRestoreConfirmBody).contains("data folder"))
     }
 }

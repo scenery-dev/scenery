@@ -168,6 +168,19 @@ struct PageBanners: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .scnNotice(tone: .warning)
+        } else if let notice = model.runnerListNotice {
+            // One typed line and one button: the runner facts the Status page used to carry.
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(notice.text)
+                    .font(Theme.Font.small)
+                    .foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button(notice.buttonTitle) { model.openRunnerNotice() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: notice.needsAction ? .warning : .info)
         }
     }
 }

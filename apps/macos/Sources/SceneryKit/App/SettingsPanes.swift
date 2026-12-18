@@ -19,6 +19,12 @@ public enum SettingsPanes {
         }
     }
 
+    /// The pane Cmd-1, Cmd-2... selects (1 is the first pane of the mode); nil when there is no such pane.
+    public static func pane(forShortcut number: Int, teamsMode: Bool) -> SettingsPane? {
+        let all = panes(teamsMode: teamsMode)
+        return all.indices.contains(number - 1) ? all[number - 1] : nil
+    }
+
     /// The SF Symbol of the pane's toolbar item.
     public static func symbol(_ pane: SettingsPane) -> String {
         switch pane {
@@ -27,6 +33,18 @@ public enum SettingsPanes {
         case .account: return "person.crop.circle"
         case .runner: return "terminal"
         }
+    }
+}
+
+/// A notice above the list that points at a Settings pane.
+public struct RunnerListNotice: Equatable {
+    public let text: String
+    public let pane: SettingsPane
+    /// Amber only where the user must act (not signed in, runner stopped); an outdated runner is information.
+    public var needsAction: Bool { pane == .account || text == Copy.text(.runnerNoticeStopped) }
+
+    public var buttonTitle: String {
+        Copy.text(pane == .account ? .openAccountSettings : .openRunnerSettings)
     }
 }
 
@@ -112,7 +130,9 @@ public enum RunnerChecks {
         case .unknown: word = StatusWord(word: Copy.text(.checkNotChecked), tone: .busy)
         case .ok: word = StatusWord(word: Copy.text(.runnerCheckOk), tone: .none)
         }
-        return CheckLine(label: row.label, detail: row.detail, status: word)
+        // The runner's words are shown as given, with a capital first letter.
+        let detail = row.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        return CheckLine(label: row.label, detail: detail, status: word)
     }
 
     public static func summarize(_ rows: [CheckRow], limit: Int = 5) -> ChecksSummary {

@@ -10,32 +10,32 @@ private func savedScan() throws -> SavedScan {
 
 struct LaunchRouterTests {
     @Test func no_install_no_scan_is_welcome() throws {
-        #expect(LaunchRouter.route(status: try Fixtures.status("status-none.json"), saved: nil) == .welcome)
-        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-none.json"), saved: nil, teamsMode: false) == .welcome)
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: nil, teamsMode: false) == .welcome)
         #expect(LaunchRouter.enableVisible(try Fixtures.status("status-none.json")))
         #expect(LaunchRouter.managementAllowed(try Fixtures.status("status-free-mode.json")))
     }
 
     @Test func no_install_with_scan_is_results() throws {
-        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: try savedScan()) == .results)
+        #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: try savedScan(), teamsMode: false) == .results)
     }
 
     @Test func user_agent_install_opens_the_list_and_hides_enable() throws {
         let s = try Fixtures.status("status-user-agent-signed-in.json")
-        #expect(LaunchRouter.route(status: s, saved: nil) == .welcome)
-        #expect(LaunchRouter.route(status: s, saved: try savedScan()) == .results)
+        #expect(LaunchRouter.route(status: s, saved: nil, teamsMode: true) == .results)
+        #expect(LaunchRouter.route(status: s, saved: try savedScan(), teamsMode: true) == .results)
         #expect(!LaunchRouter.enableVisible(s))
         #expect(!LaunchRouter.managementAllowed(s))
         #expect(LaunchRouter.restoreOnStatusVisible(s))
         // An agent with no state.db yet (fresh install) still counts.
         let fresh = makeStatus(presence: .none, installKind: .userAgent)
-        #expect(LaunchRouter.route(status: fresh, saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: fresh, saved: nil, teamsMode: true) == .results)
         #expect(!LaunchRouter.managementAllowed(fresh))
     }
 
     @Test func pkg_mdm_hides_restore() throws {
         let s = try pkgMdmStatus()
-        #expect(LaunchRouter.route(status: s, saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: s, saved: nil, teamsMode: true) == .results)
         #expect(!LaunchRouter.restoreOnStatusVisible(s))
         #expect(!LaunchRouter.enableVisible(s))
     }
@@ -50,8 +50,8 @@ struct LaunchRouterTests {
     }
 
     @Test func status_error_falls_back_to_free_mode() throws {
-        #expect(LaunchRouter.route(status: nil, saved: nil) == .welcome)
-        #expect(LaunchRouter.route(status: nil, saved: try savedScan()) == .results)
+        #expect(LaunchRouter.route(status: nil, saved: nil, teamsMode: false) == .welcome)
+        #expect(LaunchRouter.route(status: nil, saved: try savedScan(), teamsMode: false) == .results)
         #expect(LaunchRouter.managementAllowed(nil))
         #expect(LaunchRouter.enableVisible(nil))
     }
@@ -444,7 +444,7 @@ struct HandoverAppModelTests {
         #expect(m.route == .uninstallOutcome && m.windowTitle == "Restore original setup")
         #expect(m.uninstallOutcome?.text.contains("Scenery uninstalled.") == true)
         m.closeUninstallOutcome()
-        #expect(m.route == .welcome, "the saved scan is gone, so Done lands on Welcome")
+        #expect(m.route == .results, "a runner is still here, so Done lands on the list, which scans again")
         #expect(ScanStore(folder: folder).load() == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }

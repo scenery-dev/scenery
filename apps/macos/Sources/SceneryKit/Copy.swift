@@ -97,6 +97,7 @@ public enum CopyKey: String, CaseIterable {
     case settingsPaneGeneral, settingsPaneAccount, settingsYourTeamTitle, settingsConnectRow, settingsConnectBody, connectButton
     case accountSignInEnded, accountRowPortal, accountRowOrganization, accountSignOutTitle, accountSignOutBody
     case runnerChecksTitle, runnerRestartRow, runnerRestartBody, runnerRunAgain, runnerMoreWarningOne, runnerMoreWarningMany
+    case runnerNoticeNotSignedIn, runnerNoticeStopped, openRunnerSettings, openAccountSettings, restoreRunning
     case runnerPassedOne, runnerPassedMany, runnerChecksJoin, runnerShowAll, runnerShowFewer
     // What Scenery did, on an item's page
     case detailSceneryLabel, detailNoteManaged, detailNoteNeedsChoice
@@ -536,7 +537,7 @@ public enum Copy {
         case .openPortal: return "Open the portal"
         case .portalLinkShare: return "Share with your team"
         case .portalLinkRequestMcp: return "Request an MCP server"
-        case .runnerSignInAgain: return "Sign in again\u{2026}"
+        case .runnerSignInAgain: return "Sign in again"
         case .runnerSigningInAgain: return "Signing in\u{2026}"
         case .opensInBrowser: return "Opens in your browser"
         case .runnerSignInAgainNoServer:
@@ -621,6 +622,11 @@ public enum Copy {
         case .runnerPassedOne: return "1 check passed"
         case .runnerPassedMany: return "%d checks passed"
         case .runnerChecksJoin: return "%@ and %@"
+        case .runnerNoticeNotSignedIn: return "Scenery is not signed in on this Mac. Sign in to keep syncing."
+        case .runnerNoticeStopped: return "The Scenery runner is not running on this Mac, so syncing is paused."
+        case .openRunnerSettings: return "Open Runner settings"
+        case .openAccountSettings: return "Open Account settings"
+        case .restoreRunning: return "Putting everything back\u{2026}"
         case .runnerShowAll: return "Show all"
         case .runnerShowFewer: return "Show fewer"
         case .teamsLockHelp: return "A Scenery Teams and Enterprise feature. Contact us for details."
@@ -844,7 +850,7 @@ public enum Copy {
         case .restoreButton: return "Restore original setup\u{2026}"
         case .restoreConfirmTitle: return "Restore original setup?"
         case .restoreConfirmBody:
-            return "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened."
+            return "Every skill and plugin Scenery looks after goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened."
         case .restoreConfirmButton: return "Restore"
         case .restoreRefused: return "Scenery looks after this Mac through sync. Use Restore original setup in Settings."
         case .restoreNothing: return "There was nothing to restore."
@@ -900,15 +906,15 @@ public enum Copy {
         case .statusSignedInAsOrg: return "Signed in as %@ · %@"
         case .statusManaging: return "Managed by Scenery: %@ · %@ · %@"
         case .statusRunnerOutdated:
-            return "The Scenery runner on this Mac is older than this app. Update it before using this app to manage your AI tools."
+            return "The Scenery runner on this Mac is older than this app. Update it before using this app to change your AI tools."
         case .statusRunnerVersionUnknown:
-            return "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to manage your AI tools."
+            return "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to change your AI tools."
         case .statusBackups: return "Backups: %@"
         case .statusInstalled: return "Scenery is set up on this Mac."
         case .statusInstalledBrew: return "Scenery is set up on this Mac (installed with Homebrew)."
         case .statusInstalledPkg: return "Scenery is set up on this Mac (installed with the Scenery installer)."
         case .statusRestoreConfirmBody:
-            return "Scenery stops and puts back the original setup of the AI tools it manages. Its data folder may stay on this Mac. What the runner reports is shown when it finishes."
+            return "Scenery stops and puts back the original setup of the AI tools it looks after. Its data folder may stay on this Mac. What the runner reports is shown when it finishes."
         case .statusExitCode: return "Exit code %d"
         case .enableRecordFailed:
             return "Scenery could not save its progress in its own folder, so nothing was changed. Try again."
@@ -925,7 +931,7 @@ public enum Copy {
         case .enableLeftoverNotRemoved:
             return "An earlier sign-in to Scenery did not finish, and Scenery could not remove the background agent it had set up. It will try again next time you open Scenery."
         case .checkingThisMac: return "Checking this Mac…"
-        case .statusManagedByIT: return "IT manages Scenery on this Mac. To remove it, ask IT."
+        case .statusManagedByIT: return "IT controls Scenery on this Mac. To remove it, ask IT."
         case .registryNotice: return "Uses %@"
         case .statusRestoreFailed:
             return "Restore original setup did not finish. The list is updated."
@@ -1227,7 +1233,7 @@ public enum Copy {
         case .checkLastSync: return "Synced recently"
         case .checkToolsInSync: return "Organization tools installed"
         case .checkSkillsHeld: return "Skills held back"
-        case .checkAutoManage: return "Skills managed automatically"
+        case .checkAutoManage: return "Skills looked after automatically"
         case .checkUploadQueue: return "Activity uploads"
         case .checkSignInHelper: return "Sign-in helper"
         case .checkVersionMatch: return "Runner matches this app"

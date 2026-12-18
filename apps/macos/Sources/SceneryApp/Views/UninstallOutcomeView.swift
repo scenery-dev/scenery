@@ -12,6 +12,9 @@ struct UninstallOutcomeView: View {
         PageScreen(column: PageMetric.formColumn) { width in
             if let outcome = model.uninstallOutcome {
                 outcomePage(outcome, width: width)
+            } else {
+                PageHeader(title: Copy.text(.windowTitleRestore), width: width,
+                           busyText: Copy.text(.restoreRunning)) { EmptyView() }
             }
         }
     }

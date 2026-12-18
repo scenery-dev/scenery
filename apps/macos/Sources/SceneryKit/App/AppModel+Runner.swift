@@ -281,7 +281,7 @@ extension AppModel {
         runnerCheck = nil
         runnerSync = nil
         await refreshStatus()
-        route = LaunchRouter.route(status: status, saved: saved)
+        route = LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
         // The user may land on Welcome, Results or Status: the app-level notice shows on all of them.
         if removal == .failed {
             launchNotice = Copy.text(.runnerSignedOutAgentKept)

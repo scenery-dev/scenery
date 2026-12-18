@@ -14,6 +14,21 @@ private final class SettingsTabController: NSTabViewController {
     }
 }
 
+/// The Settings window itself: Cmd-1, Cmd-2, Cmd-3 select the panes while it is key (the main menu's own shortcuts
+/// are not touched: this only sees key equivalents while the Settings window is the key window).
+private final class SettingsNSWindow: NSWindow {
+    var onPaneShortcut: ((Int) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers, let number = Int(chars),
+           onPaneShortcut?(number) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// The Settings window (app menu > Settings…, Cmd-,): one toolbar pane per `SettingsPane` (General and Scenery for
 /// Teams, or General, Account and Runner), 600 wide, titled with the selected pane's name and as tall as that pane's
 /// content; Cmd-1... switch panes. One instance, brought to the front when it is already open. Minimize and zoom are
@@ -34,11 +49,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     init(model: AppModel) {
         self.model = model
-        window = NSWindow(
+        let settingsWindow = SettingsNSWindow(
             contentRect: NSRect(origin: .zero, size: NSSize(width: Self.width, height: Self.defaultHeight)),
             styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
+        window = settingsWindow
         super.init()
+        settingsWindow.onPaneShortcut = { [weak self] number in
+            guard let self, let model = self.model,
+                  let pane = SettingsPanes.pane(forShortcut: number, teamsMode: model.runnerControlsVisible) else { return false }
+            self.select(pane)
+            return true
+        }
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
@@ -74,6 +96,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
         if firstTime { window.center() }
         if window.isMiniaturized { window.deminiaturize(nil) }
+        // First time: stay invisible until the selected pane has measured itself, so the window appears at its real
+        // height instead of growing from the default.
+        if heights[selection.pane] == nil && !window.isVisible {
+            window.alphaValue = 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.reveal() }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         report()
@@ -133,8 +161,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let old = window.frame
         var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: Self.width, height: content))
         frame.origin = NSPoint(x: old.minX, y: old.maxY - frame.height)
-        guard frame != old else { return }
-        window.setFrame(frame, display: true, animate: window.isVisible)
+        let hidden = window.alphaValue == 0
+        if frame != old { window.setFrame(frame, display: true, animate: window.isVisible && !hidden) }
+        if heights[pane] != nil { reveal() }
+    }
+
+    private func reveal() {
+        window.alphaValue = 1
     }
 
     private func report() {

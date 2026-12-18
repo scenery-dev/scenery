@@ -286,7 +286,7 @@ struct RestoreTests {
         #expect(Copy.text(.restoreConfirmTitle) == "Restore original setup?")
         // The confirm does not promise the data folder goes: the report says what happened.
         #expect(Copy.text(.restoreConfirmBody)
-            == "Every skill and plugin Scenery manages goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened.")
+            == "Every skill and plugin Scenery looks after goes back to where it was, with your latest edits. Scenery removes its own data folder on this Mac when nothing in it needs keeping. The report says what happened.")
         #expect(!Copy.text(.restoreConfirmBody).contains("files on this Mac are removed"))
         #expect(Copy.text(.restoreConfirmButton) == "Restore")
         #expect(Copy.text(.restoreRefused)

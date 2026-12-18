@@ -19,6 +19,8 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
     var removeResult = AgentRemoval(schema: 1, removed: true, presence: .none, message: "")
     /// `status()` waits this long first (nanoseconds).
     var statusDelay: UInt64 = 0
+    /// `fullUninstall()` waits this long first (nanoseconds).
+    var uninstallDelay: UInt64 = 0
     private var removedAgent = false
     private var registries: [URL] = []
     /// Hands `signIn` a handle of the test's own (one that blocks until cancelled, say).
@@ -105,6 +107,7 @@ final class FakeHandoverClient: HandoverClient, @unchecked Sendable {
 
     func fullUninstall() async throws -> CommandOutput {
         record(.fullUninstall)
+        if uninstallDelay > 0 { try? await Task.sleep(nanoseconds: uninstallDelay) }
         return try uninstallResult.get()
     }
 }

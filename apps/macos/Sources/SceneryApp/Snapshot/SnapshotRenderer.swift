@@ -416,17 +416,29 @@ enum SnapshotRenderer {
         func marketUninstall(_ itemIDs: [String]) async throws -> MarketCommandResult { try answer() }
     }
 
+    nonisolated static func edited(_ s: RunnerStatus, signIn: SignInState, signedIn: Bool, kind: InstallKind, running: Bool) -> RunnerStatus {
+        RunnerStatus(schema: s.schema, presence: s.presence, signedIn: signedIn, user: s.user, org: s.org,
+                     registry: s.registry, daemonRunning: running, installKind: kind, mdmManaged: s.mdmManaged,
+                     managed: s.managed, lastSync: s.lastSync, backupLocation: s.backupLocation,
+                     daemonVersion: s.daemonVersion, signIn: signIn)
+    }
+
     private struct FixtureHandover: HandoverClient {
         let statusFile: String
         /// Canned answers for the states that need a runner reply (nothing here runs a real command).
         var installFailure: String?
         var signInWaitsForever = false
         var uninstallOutput: String?
+        /// Changes the fixture's answer (a state no recorded fixture has).
+        var edit: (@Sendable (RunnerStatus) -> RunnerStatus)?
         private struct Waiting: SignInHandle {
             func wait() async -> Int32 { try? await Task.sleep(nanoseconds: 3_600_000_000_000); return 1 }
             func cancel() {}
         }
-        func status() async throws -> RunnerStatus { try SnapshotRenderer.decode(RunnerStatus.self, statusFile) }
+        func status() async throws -> RunnerStatus {
+            let status = try SnapshotRenderer.decode(RunnerStatus.self, statusFile)
+            return edit?(status) ?? status
+        }
         func installAgent() async throws -> CommandOutput {
             CommandOutput(exitCode: installFailure == nil ? 0 : 1, terminatedBySignal: false, stdout: Data(),
                           stderr: Data((installFailure ?? "").utf8))
@@ -1438,6 +1450,32 @@ enum SnapshotRenderer {
                 // The server ended the session: the notice asks to sign in again.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-ended.json", appAgent: true)
+                return root(m)
+            },
+            Scenario(name: "results-teams-notice-runner-outdated") {
+                // The runner is older than this app: the notice points at the Runner pane.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-brew-old-daemon.json",
+                                          appAgent: true)
+                return root(m)
+            },
+            Scenario(name: "results-teams-notice-not-signed-in") {
+                // A pkg or Homebrew runner with no sign-in: the notice points at the Account pane.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true, handover: { h in
+                    var h = h
+                    h.edit = { SnapshotRenderer.edited($0, signIn: SignInState.none, signedIn: false, kind: .brew, running: true) }
+                    return h
+                })
+                return root(m)
+            },
+            Scenario(name: "results-teams-notice-runner-stopped") {
+                // The runner is not running: the notice points at the Runner pane.
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true, handover: { h in
+                    var h = h
+                    h.edit = { SnapshotRenderer.edited($0, signIn: .ok, signedIn: true, kind: .userAgent, running: false) }
+                    return h
+                })
                 return root(m)
             },
             Scenario(name: "results-teams-sign-in-revoked") {

@@ -434,9 +434,12 @@ public final class AppModel: ObservableObject {
         marketReport = marketStore?.load()
         status = await readStatus()
         await finishLeftoverEnable()
-        route = leftoverAgent ? (saved == nil ? .welcome : .results) : LaunchRouter.route(status: status, saved: saved)
+        route = leftoverAgent ? (saved == nil ? .welcome : .results)
+            : LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
         isStarting = false
         Task { await retryPendingLeads() }
+        // A Teams Mac with no saved scan: the list's first scan starts by itself (its normal busy state).
+        if route == .results, saved == nil { await scan() }
     }
 
     /// An Enable that never finished (quit, crash): when the runner says it
@@ -601,7 +604,28 @@ public final class AppModel: ObservableObject {
         signInNotice?.opensSettings == true && !settingsWindowOpen
     }
 
-    /// The sign-in notice's button: the Settings window (its Runner section).
+    /// The one notice of the runner family on the list (after the sign-in notices): the runner is older than this
+    /// app, it is not signed in (pkg or Homebrew), or it is not running, in that priority. Teams mode only.
+    public var runnerListNotice: RunnerListNotice? {
+        guard isTeamsMode, signInNotice == nil, let s = status, s.detailsKnown else { return nil }
+        if runnerOutdated, let text = StatusPresentation.make(s, bundledRunnerVersion: bundledRunnerVersion).notice {
+            return RunnerListNotice(text: text, pane: .runner)
+        }
+        if s.signIn == SignInState.none, s.installKind == .pkg || s.installKind == .brew {
+            return RunnerListNotice(text: Copy.text(.runnerNoticeNotSignedIn), pane: .account)
+        }
+        if !s.daemonRunning { return RunnerListNotice(text: Copy.text(.runnerNoticeStopped), pane: .runner) }
+        return nil
+    }
+
+    /// That notice's button: the Settings window on the pane that fixes it.
+    public func openRunnerNotice() {
+        guard let notice = runnerListNotice else { return }
+        requestedSettingsPane = notice.pane
+        openSettings()
+    }
+
+    /// The sign-in notice's button: the Settings window (its Account pane).
     public func openSignInNotice() {
         guard signInNotice?.opensSettings == true else { return }
         requestedSettingsPane = .account
@@ -1872,6 +1896,12 @@ public final class AppModel: ObservableObject {
     /// Install the agent and sign in. Success shows Status; any failure
     /// stays on the Enable screen with free mode unchanged.
     public func signInForSync() async {
+        await signInForSyncRun()
+        // Teams mode begins with a list: with no saved scan its first scan starts now.
+        if enable?.phase == .done, saved == nil, !isBusy { await scan() }
+    }
+
+    private func signInForSyncRun() async {
         guard let enable, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
@@ -1884,7 +1914,7 @@ public final class AppModel: ObservableObject {
             // A notice about having signed out is no longer true.
             launchNotice = nil
             status = enable.finalStatus ?? status
-            route = saved == nil ? .welcome : .results
+            route = .results
         } else {
             await refreshStatus()
             // An agent of the app's that could not be removed stays
@@ -1949,7 +1979,9 @@ public final class AppModel: ObservableObject {
     public func runStatusRestore() async {
         presentations.dismiss(.statusRestoreConfirm)
         guard let handover, !isBusy, restoreOnStatusVisible else { return }
-        // Asked for from Settings: what the runner printed shows on a page of the main window.
+        // Asked for from Settings: the restore has a page of its own in the main window while it runs, and what
+        // the runner printed shows on it. A failure to run it returns to where the user was.
+        let routeBefore = route
         route = .uninstallOutcome
         onShowMainWindow?()
         isBusy = true
@@ -1984,14 +2016,18 @@ public final class AppModel: ObservableObject {
             }
         } catch {
             self.error = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
+            route = routeBefore == .uninstallOutcome ? (saved == nil ? .welcome : .results) : routeBefore
         }
         await refreshStatus()
     }
 
+    /// The restore is running and has printed nothing yet: its page shows a busy state, never Welcome.
+    public var restoreRunning: Bool { route == .uninstallOutcome && uninstallOutcome == nil }
+
     /// Closes the uninstall output and goes where the launch rule says.
     public func closeUninstallOutcome() {
         uninstallOutcome = nil
-        route = LaunchRouter.route(status: status, saved: saved)
+        route = LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
     }
 
     /// After a restore: no report, no remembered choices, nothing skipped.

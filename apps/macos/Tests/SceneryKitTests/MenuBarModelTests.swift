@@ -341,11 +341,11 @@ struct MenuBarModelTests {
     @Test func opening_needs_you_with_no_saved_scan_rescans_and_leaves_the_window_if_nothing_comes() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
+        r.runner.inventoryResult = .failure(.launchFailed("no"))
         await r.app.start()
         r.attention([held("skill:shared:notes", "notes")])
         await r.menu.reload()
         r.app.route = .welcome
-        r.runner.inventoryResult = .failure(.launchFailed("no"))
         r.menu.open(try #require(r.menu.items.first))
         await r.menu.settle()
         #expect(r.runner.calls.contains(.inventory))
@@ -376,7 +376,10 @@ struct MenuBarModelTests {
     @Test func opening_needs_you_with_no_saved_scan_rescans_first() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
+        let okScan = r.runner.inventoryResult
+        r.runner.inventoryResult = .failure(.launchFailed("no"))
         await r.app.start()
+        r.runner.inventoryResult = okScan
         #expect(r.app.saved == nil)
         let id = try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }!.id
         r.attention([held(id)])
@@ -630,7 +633,10 @@ struct MenuBarModelTests {
     @Test func a_superseding_click_does_not_cancel_the_rescan() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
+        let okScan = r.runner.inventoryResult
+        r.runner.inventoryResult = .failure(.launchFailed("no"))
         await r.app.start()
+        r.runner.inventoryResult = okScan
         #expect(r.app.saved == nil)
         let id = try #require(try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }?.id)
         r.attention([held(id, "alpha")], signIn: .unreadable)
@@ -645,7 +651,7 @@ struct MenuBarModelTests {
         await r.menu.settle()
         #expect(!r.runner.inventoryObservedCancellation, "the rescan is not cancelled with the navigation")
         #expect(r.app.error == nil)
-        #expect(r.runner.calls.filter { $0 == .inventory }.count == 1)
+        #expect(r.runner.calls.filter { $0 == .inventory }.count == 2, "the failed launch scan, then one rescan")
         #expect(opened == 1, "the newer click decides the page")
     }
 

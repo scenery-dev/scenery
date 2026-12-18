@@ -329,7 +329,7 @@ struct AdoptionTests {
         let m = model(runner, folder, handover: h)
         await m.start()
         await m.adoptAll()
-        #expect(runner.calls == [.inventory])
+        #expect(runner.calls == [.inventory, .inventory], "the Teams launch scan, then the scan")
         #expect(m.adoptionReport == nil)
     }
 

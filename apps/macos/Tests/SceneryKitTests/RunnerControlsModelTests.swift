@@ -75,7 +75,7 @@ struct RunnerControlsModelTests {
         r.runner.syncStatusResult = .success(try Fixtures.syncStatus("sync-status-signed-in.json"))
         await r.model.start()
         await r.model.runCheck()
-        #expect(r.runner.calls == [.doctor(devRegistry), .syncStatus])
+        #expect(r.runner.calls.filter { $0 != .inventory } == [.doctor(devRegistry), .syncStatus])
         #expect(r.model.runnerCheck != nil)
         #expect(r.model.runnerSync?.toolErrorCount == 1)
         #expect(r.model.runnerWork == nil)
@@ -105,7 +105,7 @@ struct RunnerControlsModelTests {
         #expect(await eventually { r.model.runnerWork == .restarting })
         #expect(r.model.isBusy)
         await r.model.runCheck()
-        #expect(r.runner.calls == [.restartRunner])
+        #expect(r.runner.calls.filter { $0 != .inventory } == [.restartRunner])
         gate.open()
         await task.value
         #expect(r.statusCalls() == before + 1)
@@ -145,7 +145,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         await r.model.start()
         await r.model.restartRunner()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
 
     @Test func sign_out_passes_the_status_registry() async throws {
@@ -155,7 +155,7 @@ struct RunnerControlsModelTests {
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
         await r.model.signOut()
-        #expect(r.runner.calls == [.signOut(devRegistry)])
+        #expect(r.runner.calls.filter { $0 != .inventory } == [.signOut(devRegistry)])
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOut), "shown on whichever screen the user lands on")
         #expect(r.model.runnerMessage == nil)
     }
@@ -172,8 +172,8 @@ struct RunnerControlsModelTests {
         #expect(r.records.load() == nil)
         #expect(!r.model.handedOver)
         #expect(r.model.status?.hasRunner == false)
-        #expect(r.model.route == LaunchRouter.route(status: r.model.status, saved: r.model.saved))
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == LaunchRouter.route(status: r.model.status, saved: r.model.saved, teamsMode: r.model.status?.hasRunner == true))
+        #expect(r.model.route == .results)
     }
 
     /// A runner the app did not install (hand-run `daemon install`) offers no
@@ -187,9 +187,9 @@ struct RunnerControlsModelTests {
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
         await r.model.signOut()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
         #expect(!r.handover.calls.contains(.removeAgent))
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
     }
 
     @Test func brew_signed_out_keeps_runner_section_without_sign_out() async throws {
@@ -206,11 +206,11 @@ struct RunnerControlsModelTests {
         await r.model.start()
         #expect(r.model.runnerSection?.signOutVisible == false, "Homebrew's runner: no Sign out")
         await r.model.signOut()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
         #expect(!r.handover.calls.contains(.removeAgent))
         #expect(r.model.runnerControlsVisible)
         #expect(r.model.runnerSection?.signOutVisible == false)
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
     }
 
     @Test func sign_out_offline_says_so() async throws {
@@ -254,7 +254,7 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.handover.calls == before)
         #expect(r.records.load() != nil)
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
         #expect(r.model.runnerMessage == Copy.format(.runnerSignOutFailed, "unreadable"))
         #expect(r.model.runnerWork == nil)
     }
@@ -268,7 +268,7 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.handover.calls == before)
         #expect(r.records.load() != nil)
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
         #expect(r.model.runnerMessage == Copy.message(for: .unreadableOutput(exitCode: 2, stderr: "")))
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
     }
@@ -314,13 +314,13 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
         #expect(r.model.canOpenSettings)
         var opened = 0
         r.model.onOpenSettings = { opened += 1 }
         r.model.openSettings()
         // The Settings window opens; the main window stays as it is.
-        #expect(opened == 1 && r.model.route == .welcome)
+        #expect(opened == 1 && r.model.route == .results)
     }
 
     @Test func launch_with_kept_record_and_signed_in_writes_nothing() async throws {
@@ -334,9 +334,9 @@ struct RunnerControlsModelTests {
         }
         let before = listing()
         await r.model.start()
-        #expect(listing() == before)
+        #expect(listing().filter { $0.key != "last-inventory.json" } == before, "only the first scan's saved list is new")
         #expect(r.records.load()?.agentExisted == false)
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
     }
 
     // MARK: Fix round 1
@@ -406,7 +406,7 @@ struct RunnerControlsModelTests {
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
         await r.model.signOut()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
 
     @Test func sign_out_is_not_offered_for_the_pkg_runner() async throws {
@@ -419,7 +419,7 @@ struct RunnerControlsModelTests {
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
         await r.model.signOut()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
 
     @Test func sign_out_landing_on_welcome_leaves_the_text_in_the_app_notice() async throws {
@@ -429,7 +429,7 @@ struct RunnerControlsModelTests {
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
         await r.model.signOut()
-        #expect(r.model.route == .welcome)
+        #expect(r.model.route == .results)
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOut))
     }
 
@@ -438,7 +438,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         await r.model.start()
         await r.model.refreshRunner()
-        #expect(r.runner.calls.isEmpty)
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
 
     @Test func refresh_runner_alone_in_free_mode_records_no_call() async throws {
@@ -502,7 +502,7 @@ struct RunnerViewFacingTests {
         #expect(!section.checkVisible && !section.restartVisible && !section.signOutVisible)
         #expect(section.brewRestartCommand == nil)
         await r.model.runCheck()
-        #expect(r.runner.calls.isEmpty, "no check without the runner's own server")
+        #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty, "no check without the runner's own server")
         let before = r.statusCalls()
         await r.model.refreshRunner()
         #expect(r.statusCalls() == before + 1)

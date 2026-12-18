@@ -36,6 +36,9 @@ struct RootView: View {
         case .results:
             if let scan = model.saved {
                 ResultsView(model: model, scan: scan)
+            } else if model.status?.hasRunner == true {
+                // A Teams Mac never shows the free Welcome: the list's first scan runs by itself.
+                FirstScanView(model: model)
             } else {
                 WelcomeView(model: model, onScan: startScan)
             }
@@ -46,11 +49,8 @@ struct RootView: View {
                 WelcomeView(model: model, onScan: startScan)
             }
         case .uninstallOutcome:
-            if model.uninstallOutcome != nil {
-                UninstallOutcomeView(model: model)
-            } else {
-                WelcomeView(model: model, onScan: startScan)
-            }
+            // While the restore runs the page shows its own busy state; never Welcome.
+            UninstallOutcomeView(model: model)
         case .enableSync:
             if let enable = model.enable {
                 EnableSyncView(model: model, enable: enable)
@@ -71,4 +71,19 @@ struct RootView: View {
     }
 
     private func startScan() { Task { await model.adoptAll() } }
+}
+
+/// The Teams list before its first scan has finished: the title, the progress line and any notice or error.
+struct FirstScanView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        PageScreen(column: PageMetric.listColumn) { width in
+            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
+                PageHeader(title: model.windowTitle, width: width,
+                           busyText: model.isBusy ? Copy.text(.checkingThisMac) : nil) { EmptyView() }
+                PageBanners(model: model)
+            }
+        }
+    }
 }

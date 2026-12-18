@@ -50,7 +50,7 @@ struct AccountPane: View {
                 .disabled(busy)
         case .signInAgain:
             Button(Copy.text(.runnerSignInAgain)) { Task { await model.signInAgain() } }
-                .scnButton(.primary, isDefault: true)
+                .scnButton(.primary, isDefault: true, leavesApp: true)
                 .disabled(busy)
         case .cancelSignIn:
             // The browser sign-in is open: the way out.

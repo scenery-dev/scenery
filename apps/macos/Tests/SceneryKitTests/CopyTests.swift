@@ -187,7 +187,7 @@ struct CopyTests {
             (.checkLastSync, "Synced recently"),
             (.checkToolsInSync, "Organization tools installed"),
             (.checkSkillsHeld, "Skills held back"),
-            (.checkAutoManage, "Skills managed automatically"),
+            (.checkAutoManage, "Skills looked after automatically"),
             (.checkUploadQueue, "Activity uploads"),
             (.checkSignInHelper, "Sign-in helper"),
             (.checkVersionMatch, "Runner matches this app"),
