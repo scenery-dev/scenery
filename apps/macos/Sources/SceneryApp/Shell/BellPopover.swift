@@ -45,6 +45,8 @@ struct BellPopoverView: View {
         }
         .padding(6)
         .frame(width: Self.width)
+        // Solid, so nothing behind the window shows through the system's translucent popover material.
+        .background(Theme.surface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ActionNeededBell.label)
     }

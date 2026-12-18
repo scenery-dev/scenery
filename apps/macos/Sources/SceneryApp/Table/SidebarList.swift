@@ -289,7 +289,7 @@ private func sidebarLabel(size: CGFloat, weight: NSFont.Weight = .regular) -> NS
     return label
 }
 
-/// A row: a 14 pt symbol in `accent`, the title at 13 pt, and at the end an 12 pt
+/// A row: a 14 pt symbol in `accent`, the title at 13 pt, and at the end a 12 pt
 /// count in `textSecondary`, right aligned. Laid out by hand.
 final class SidebarRowCellView: NSTableCellView {
     private let icon = NSImageView()

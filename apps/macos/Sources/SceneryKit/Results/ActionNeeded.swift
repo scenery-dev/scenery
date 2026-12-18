@@ -86,8 +86,6 @@ public enum ActionNeeded {
         }.map(\.element)
     }
 
-    /// Teams: what waits on the user is a tool whose Status is Held (any hold, or a sync the security check refused).
-    /// A revoked, rejected, turned-off or syncing tool is in All tools with its word, not here.
     /// The order the Action needed page lists its rows in when it opens (its default sort: name, ascending), and
     /// so the order of the toolbar bell's popover. `rows` order breaks ties. The page's own column sort is applied on
     /// top of this.
@@ -98,6 +96,8 @@ public enum ActionNeeded {
         }.map(\.element)
     }
 
+    /// Teams: what waits on the user is a tool whose Status is Held (any hold, or a sync the security check refused).
+    /// A revoked, rejected, turned-off or syncing tool is in All tools with its word, not here.
     private static func teamsRows(_ visible: Inventory, full: Inventory, actionsAllowed: Bool, market: [String: PluginMarketState],
                                   attention: [SyncAttentionItem]) -> [ActionNeededRow] {
         let held = Copy.text(.statusHeldWord)

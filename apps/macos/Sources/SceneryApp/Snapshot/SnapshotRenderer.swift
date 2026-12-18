@@ -2057,7 +2057,7 @@ struct DrawnMenu: View {
 struct BellPopoverSnapshot: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        BellPopoverView(model: model, close: {}).background(Theme.surface)
+        BellPopoverView(model: model, close: {})
     }
 }
 #endif
