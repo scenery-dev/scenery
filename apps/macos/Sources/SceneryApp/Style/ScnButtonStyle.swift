@@ -144,7 +144,12 @@ struct ScnNativeButtonStyle: ButtonStyle {
         }
 
         private func boxed<S: InsettableShape>(_ shape: S) -> some View {
-            configuration.label
+            HStack(spacing: 4) {
+                configuration.label
+                if leavesApp {
+                    Image(systemName: "arrow.up.right").font(.system(size: fontSize)).accessibilityHidden(true)
+                }
+            }
                 .font(.system(size: fontSize, weight: kind == .primary ? .medium : .regular))
                 .foregroundColor(foreground)
                 .padding(.horizontal, small ? 8 : 12)

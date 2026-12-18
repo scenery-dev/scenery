@@ -241,8 +241,10 @@ public enum DetailPresenter {
         if teamsState {
             if row.status.word == Copy.text(.statusHeldWord) {
                 page.whyWord = ActionNeeded.teamsWhy(row.sync).word
-                page.heldReason = duplicate?.publishedID != nil || row.sync?.reason != "slug_collision"
+                let sentence = duplicate?.publishedID != nil || row.sync?.reason != "slug_collision"
                     ? page.holdLines.first : Copy.text(.detailHeldCopiesDiffer)
+                // A hold with no line of its own still says why, in the status table's word.
+                page.heldReason = sentence ?? page.whyWord
             }
             if row.status.word == Copy.text(.statusRevokedWord) {
                 page.revokedLine = Copy.format(.detailRevokedLine, row.kind == .mcp ? row.kindLabel : row.kindLabel.lowercased())
@@ -408,12 +410,16 @@ public struct DetailFact: Equatable {
     public let value: String
     public let mono: Bool
     public let status: StatusWord?
+    /// A path fact: the place its own Show in Finder button names for VoiceOver ("Shared"); nil otherwise.
+    public let revealLabel: String?
 
-    public init(label: String, value: String, mono: Bool = false, status: StatusWord? = nil) {
+    public init(label: String, value: String, mono: Bool = false, status: StatusWord? = nil,
+                revealLabel: String? = nil) {
         self.label = label
         self.value = value
         self.mono = mono
         self.status = status
+        self.revealLabel = revealLabel
     }
 }
 
@@ -426,7 +432,8 @@ public struct DetailFactGroup: Equatable {
 public enum DetailActionRole: Equatable { case primary, secondary, destructive, link, more }
 
 public struct DetailAction: Equatable {
-    public let action: RowMenuAction
+    /// Nil for the `.more` button: its choices are `DetailPresentation.moreEntries`.
+    public let action: RowMenuAction?
     public let title: String
     public let role: DetailActionRole
 }
@@ -479,7 +486,7 @@ extension DetailPresentation {
         }
         guard revokedLine == nil else { return out }
         if !moreEntries.isEmpty {
-            out.append(DetailAction(action: .separator, title: Copy.text(.detailMoreActions), role: .more))
+            out.append(DetailAction(action: nil, title: Copy.text(.detailMoreActions), role: .more))
         }
         if let first = fixes.first { out.append(primary(first)) }
         return out
@@ -488,7 +495,9 @@ extension DetailPresentation {
     /// Teams: what the "..." menu holds: the other fixes, Use this copy, Share with team and Remove.
     public var moreEntries: [RowMenuEntry] {
         guard teamsState, revokedLine == nil else { return [] }
-        var out = fixes.dropFirst().map { RowMenuEntry($0.action, $0.title, destructive: $0.role == .destructive) }
+        var out = fixes.dropFirst().compactMap { f in
+            f.action.map { RowMenuEntry($0, f.title, destructive: f.role == .destructive) }
+        }
         if has(.useCopy) { out.append(RowMenuEntry(.row(.useCopy), RowMenu.title(.useCopy))) }
         if has(.shareWithTeam) { out.append(RowMenuEntry(.row(.shareWithTeam), Copy.text(.shareWithTeam))) }
         if has(.remove) { out.append(RowMenuEntry(.row(.remove), Copy.text(.removeEllipsis), destructive: true)) }
@@ -519,9 +528,8 @@ extension DetailPresentation {
         } else {
             var mac = [fact(.factWhere, whereText)]
             for copy in installedIn {
-                mac.append(installedIn.count > 1
-                    ? DetailFact(label: copy.clientLabel, value: copy.path, mono: true)
-                    : fact(.factPath, copy.path, mono: true))
+                mac.append(DetailFact(label: installedIn.count > 1 ? copy.clientLabel : Copy.text(.factPath),
+                                      value: copy.path, mono: true, revealLabel: copy.clientLabel))
             }
             if let scannedText { mac.append(fact(.factScanned, scannedText)) }
             groups.append(DetailFactGroup(title: Copy.text(.factThisMac), facts: mac))

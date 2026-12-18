@@ -103,7 +103,7 @@ struct ItemDetailView<Banners: View>: View {
             case .destructive:
                 Button(title(action)) { run(action) }.scnButton(.destructive)
             case .link:
-                Button(title(action)) { run(action) }.scnButton(.link, leavesApp: true)
+                Button(title(action)) { run(action) }.scnButton(.secondary, leavesApp: true)
             case .secondary:
                 Button(title(action)) { run(action) }.scnButton(.secondary)
             }
@@ -132,7 +132,7 @@ struct ItemDetailView<Banners: View>: View {
         }
     }
 
-    private var facts: some View { DetailFactsColumn(groups: detail.factGroups) }
+    private var facts: some View { DetailFactsColumn(groups: detail.factGroups, onReveal: onReveal) }
 
     private func value(_ text: String) -> some View {
         Text(text).font(Theme.Font.body).foregroundColor(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)

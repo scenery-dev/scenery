@@ -11,7 +11,7 @@ struct StatusLabel: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if status.tone != .none {
                 dot
-                    .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 1 }
+                    .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 3.5 }
                     .accessibilityHidden(true)
             }
             Text(status.word)

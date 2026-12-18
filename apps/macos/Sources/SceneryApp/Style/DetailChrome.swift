@@ -373,7 +373,7 @@ struct ToolDetailHeader<Meta: View, Actions: View>: View {
                         .font(Theme.Font.title)
                         .foregroundColor(Theme.text)
                         .lineLimit(2)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(name)
                         .accessibilityAddTraits(.isHeader)
@@ -401,6 +401,7 @@ struct ToolDetailHeader<Meta: View, Actions: View>: View {
 /// The facts column: titled groups of label and value rows. Paths are mono and cut in the middle.
 struct DetailFactsColumn: View {
     let groups: [DetailFactGroup]
+    var onReveal: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -411,13 +412,25 @@ struct DetailFactsColumn: View {
                         .foregroundColor(Theme.textSecondary)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(Array(group.facts.enumerated()), id: \.offset) { _, fact in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(fact.label)
                                 .font(Theme.Font.body)
                                 .foregroundColor(Theme.textSecondary)
                                 .lineLimit(1)
-                                .frame(width: 88, alignment: .leading)
+                                .frame(width: 70, alignment: .leading)
                             value(fact).frame(maxWidth: .infinity, alignment: .leading)
+                            if let place = fact.revealLabel {
+                                Button { onReveal(fact.value) } label: {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(Theme.textSecondary)
+                                        .frame(width: 18, height: 18)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .help(Copy.text(.showInFinder))
+                                .accessibilityLabel(Copy.format(.detailShowInFinderFor, place))
+                            }
                         }
                         .accessibilityElement(children: .combine)
                     }

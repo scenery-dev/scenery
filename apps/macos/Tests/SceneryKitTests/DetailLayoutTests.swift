@@ -128,3 +128,62 @@ struct DetailLayoutTests {
         #expect(page.moreEntries.first?.destructive == true)
     }
 }
+
+@MainActor
+struct DetailFixTests {
+    /// F2: the Why fact of a held page is the word the Action needed table shows for the same tool.
+    @Test func heldWhyFactEqualsActionNeededWhy() throws {
+        let held = ItemSync(state: .held, reason: "slug_collision", skillId: "sk-notes", own: false)
+        func copy(_ client: String, _ path: String) -> InventoryItem {
+            let b = makeItem(kind: .skill, client: client, name: "notes", state: .unmanaged)
+            return InventoryItem(id: b.id, kind: .skill, client: client, name: "notes", path: path, contentHash: nil,
+                                 state: .unmanaged, enabled: nil, marketplace: nil, protected: false,
+                                 paidOnly: false, check: b.check, sync: held)
+        }
+        let items = [copy("claude-code", "~/.claude/skills/notes"), copy("shared", "~/.agents/skills/notes")]
+        let page = try #require(DetailPresenter.make(copies: items, managementAllowed: false, teamsMode: true))
+        let inventory = Inventory(schema: 1, runnerVersion: "", scannedAt: "", items: items)
+        let rows = ActionNeeded.rows(inventory, teamsMode: true, managementAllowed: false)
+        let why = try #require(rows.first { $0.name == "notes" }).why.word
+        let fact = try #require(page.factGroups.flatMap(\.facts).first { $0.label == "Why" })
+        #expect(why == "Copies differ")
+        #expect(fact.value == why)
+    }
+
+    /// F7: a held tool with no hold line still says why, from the status table's word.
+    @Test func heldWithoutALineStillHasAReason() throws {
+        let held = ItemSync(state: .held, reason: nil, skillId: "sk", own: false)
+        let b = makeItem(kind: .skill, client: "shared", name: "x", state: .unmanaged)
+        let item = InventoryItem(id: b.id, kind: .skill, client: "shared", name: "x", path: "~/.agents/skills/x",
+                                 contentHash: nil, state: .unmanaged, enabled: nil, marketplace: nil,
+                                 protected: false, paidOnly: false, check: b.check, sync: held)
+        let page = try #require(DetailPresenter.make(copies: [item], managementAllowed: false, teamsMode: true))
+        #expect(page.heldReason?.isEmpty == false)
+        #expect(page.headerActions.first { $0.role == .more }?.action == nil)
+    }
+
+    /// F6: every free path fact carries its own Show in Finder.
+    @Test func freePathFactsCanBeRevealed() throws {
+        let page = try #require(DetailPresenter.make(
+            copies: [makeItem(client: "shared", name: "a", state: .managed)], managementAllowed: true))
+        let path = try #require(page.factGroups.flatMap(\.facts).first { $0.mono })
+        #expect(path.revealLabel == "Shared")
+    }
+
+    /// F3: the real fixture's scan date reaches the page through the model.
+    @Test func scannedDateShowsFromTheRealFixture() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let file = "inventory-managed.json"
+        _ = try ScanStore(folder: folder).save(
+            InventorySnapshot(inventory: try Fixtures.inventory(file), raw: try Fixtures.data(file)))
+        let m = AppModel(runner: ScriptedRunner([try Fixtures.inventory(file)]),
+                         scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: nil, home: folder.url, presentations: steadyCoordinator())
+        await m.start()
+        m.showDetail("skill:shared:fetcher")
+        let detail = try #require(m.detail)
+        #expect(try #require(Fixtures.inventory(file).scannedDate) != nil as Date?)
+        let scanned = detail.factGroups.flatMap(\.facts).first { $0.label == "Scanned" }
+        #expect(scanned?.value == "Dec 2, 2026")
+    }
+}
