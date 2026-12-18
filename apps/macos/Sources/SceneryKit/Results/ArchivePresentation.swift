@@ -44,7 +44,7 @@ public enum ArchivePresenter {
         if now.timeIntervalSince(date) < 60 { return Copy.text(.archiveRemovedJustNow) }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        return Copy.format(.archiveRemovedAt, formatter.localizedString(for: date, relativeTo: now))
+        return formatter.localizedString(for: date, relativeTo: now)
     }
 
     private static func absolute(_ date: Date) -> String {

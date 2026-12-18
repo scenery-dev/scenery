@@ -26,8 +26,8 @@ public enum CopyKey: String, CaseIterable {
     case detailNotRemovableClaudePlugin, detailNotRemovableClient, detailNotRemovableNotInstalled, detailBlockedNote
     case detailClaudePluginRestart
     // Archive
-    case sidebarArchive, archiveTitle, archiveCountOne, archiveCountMany, archiveEmpty, archiveTeamsLine
-    case archiveAddBack, archiveAddBackLabel, archiveRemovedAt, archiveRemovedJustNow, archiveRemovedUnknown, archiveLoadFailed, archiveLoading
+    case sidebarArchive, archiveEmpty, archiveTeamsLine
+    case archiveAddBack, archiveAddBackLabel, archiveRemovedJustNow, archiveRemovedUnknown, archiveLoadFailed, archiveLoading
     case addedBackOne, openArchive, ok, addBackRefusedTitle, showBackupInFinder
 
     // Welcome
@@ -327,14 +327,10 @@ public enum Copy {
         case .detailNotRemovableClient: return "Scenery does not manage this client's folder yet, so it cannot remove this copy."
         case .detailBlockedNote: return "Your company blocked this tool. It is not in your AI clients."
         case .sidebarArchive: return "Archive"
-        case .archiveTitle: return "Archive"
-        case .archiveCountOne: return "1 tool"
-        case .archiveCountMany: return "%d tools"
         case .archiveEmpty: return "Nothing has been removed from this Mac"
         case .archiveTeamsLine: return "Skills that are in the Scenery portal are not listed here. Add them again from the portal."
         case .archiveAddBack: return "Add back"
         case .archiveAddBackLabel: return "Add %@ back"
-        case .archiveRemovedAt: return "%@"
         case .archiveRemovedJustNow: return "Just now"
         case .archiveRemovedUnknown: return "Earlier"
         case .archiveLoadFailed: return "Scenery could not read the Archive."

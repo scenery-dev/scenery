@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import SceneryApp
 @testable import SceneryKit
 
 /// The Archive (what was removed from this Mac, and Add back), the notice a Remove leaves, Remove on every removable
@@ -111,6 +112,20 @@ struct ArchiveTests {
         #expect(entries.map(\.title) == ["Add back", "Show backup in Finder"])
         #expect(entries.map(\.action) == [.addBack, .showInFinder])
         #expect(RowMenu.archiveEntries(canUndo: true).map(\.action) == [.undo])
+        // No backup path: Show backup in Finder is dimmed, Add back is not.
+        #expect(RowMenu.archiveEntries(canUndo: false, hasBackup: false).map(\.enabled) == [true, false])
+        #expect(entries.map(\.enabled) == [true, true])
+    }
+
+    /// The Removed cell keeps the removal time in full as its hover text; the help is not the relative words.
+    @Test func removedCellKeepsTheAbsoluteDateAsItsTooltip() throws {
+        let report = try Fixtures.archive("local-archive.json")
+        let rows = ArchivePresenter.rows(report).map(ArchiveListRow.archived)
+        let table = ArchiveView.tableRows(rows, busy: false)
+        let help = try #require(table.first?.cellHelp["removed"])
+        #expect(!help.isEmpty && help != table.first?.sortText("removed"), "the date in full, not the relative words")
+        #expect(table.first?.cells["removed"] == .text(ArchivePresenter.rows(report)[0].removedText, secondary: false,
+                                                       truncation: .byTruncatingTail))
     }
 
     @Test func removedColumnIsRelative() {
@@ -175,6 +190,26 @@ struct ArchiveTests {
         #expect(refusal.title == "notes is already on this Mac")
         #expect(refusal.message == (try Fixtures.report("local-restore-one-name-taken.json").results[0].message))
         #expect(Copy.text(.ok) == "OK")
+    }
+
+    /// OK and Escape (the system closing the sheet) both leave the coordinator idle and the Archive as it was.
+    @Test func closingTheRefusalSheetChangesNothing() async throws {
+        for byEscape in [false, true] {
+            let folder = tempFolder(); defer { cleanUp(folder) }
+            let f = try FakeRunnerClient(inventory: "inventory-managed.json")
+            f.archiveResult = .success(try Fixtures.archive("local-archive.json"))
+            f.restoreOneResult = .success(try local("local-restore-one-name-taken.json"))
+            let m = await freeModel(f, folder)
+            await m.loadArchive()
+            let before = m.archiveListRows
+            await m.addBack("skill:shared:notes")
+            #expect(m.presentations.current?.presentation.kind == .addBackRefused)
+            if byEscape { m.presentations.dismiss(.addBackRefused) } else { m.closeAddBackRefused() }
+            viewReportsDismissed(m.presentations)
+            #expect(m.presentations.isIdle && m.presentations.current == nil)
+            #expect(m.archiveListRows == before, "nothing was added back")
+            #expect(m.actionMessage == nil && m.addBackNotice == nil)
+        }
     }
 
     @Test func name_taken_in_a_summary_is_the_runners_words_not_a_rescan_notice() throws {

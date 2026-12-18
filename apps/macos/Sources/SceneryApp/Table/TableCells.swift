@@ -38,11 +38,11 @@ final class TextCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ text: String, color: NSColor, truncation: NSLineBreakMode) {
+    func configure(_ text: String, color: NSColor, truncation: NSLineBreakMode, help: String? = nil) {
         label.stringValue = text
         label.textColor = color
         label.lineBreakMode = truncation
-        label.toolTip = nil
+        label.toolTip = help
     }
 }
 

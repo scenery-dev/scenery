@@ -39,6 +39,8 @@ struct ToolTableRow: Equatable, Identifiable {
     var button: RowButton?
     /// False for a row with nothing to offer in a menu: no "..." button.
     var hasMenu = true
+    /// Hover text of a text cell, by column id (the Archive's Removed column: the removal time in full).
+    var cellHelp: [String: String] = [:]
     /// Tool name, used by type-to-select.
     var name: String
 
@@ -75,8 +77,19 @@ struct ToolTable: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        Self.removeScrollPocket(from: scroll)
         context.coordinator.update(self)
         return scroll
+    }
+
+    /// macOS 26 gives a scroll view that has a vertical scroller and a header a "scroll pocket" (a glass blur over
+    /// the header). The table draws its own opaque header with a hairline, so it needs no pocket, and the pocket
+    /// stops AppKit from drawing the window's contents off-screen (`cacheDisplay`, so also the snapshots) whenever
+    /// SwiftUI content such as a notice shares the hosting view with the table: the whole page came out blank.
+    /// Older systems have no such property, so nothing happens there.
+    static func removeScrollPocket(from scroll: NSScrollView) {
+        let setter = NSSelectorFromString("setAllowedPocketEdges:")
+        if scroll.responds(to: setter) { scroll.setValue(0, forKey: "allowedPocketEdges") }
     }
 
     /// The configured table (also what the tests drive without a window).
@@ -226,7 +239,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         case .text(let text, let secondary, let truncation):
             let cell = reuse(tableView, "text") { TextCellView() }
             cell.configure(text, color: data.dimmed ? TableTone.tertiary : (secondary ? TableTone.secondary : TableTone.text),
-                           truncation: truncation)
+                           truncation: truncation, help: data.cellHelp[id])
             return cell
         case .status(let status):
             let cell = reuse(tableView, "status") { StatusCellView() }

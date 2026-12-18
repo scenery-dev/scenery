@@ -83,11 +83,12 @@ public enum RowMenu {
         return out
     }
 
-    /// An Archive row's menu: Add back and the backup folder, or (after Add back) Undo.
-    public static func archiveEntries(canUndo: Bool) -> [RowMenuEntry] {
+    /// An Archive row's menu: Add back and the backup folder (dimmed when the row names none), or (after Add back)
+    /// Undo.
+    public static func archiveEntries(canUndo: Bool, hasBackup: Bool = true) -> [RowMenuEntry] {
         if canUndo { return [RowMenuEntry(.undo, Copy.text(.undo))] }
         return [RowMenuEntry(.addBack, Copy.text(.archiveAddBack)),
-                RowMenuEntry(.showInFinder, Copy.text(.showBackupInFinder))]
+                RowMenuEntry(.showInFinder, Copy.text(.showBackupInFinder), enabled: hasBackup)]
     }
 
     /// A tool removed with Undo still offered: its menu is Undo.

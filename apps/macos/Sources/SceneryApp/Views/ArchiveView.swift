@@ -61,8 +61,8 @@ struct ArchiveView: View {
             onOpen: { _ in }, onDelete: { NSSound.beep() },
             menu: { ids in
                 // Add back and the backup folder; a tool already added back has its Undo button only.
-                guard let first = ids.first, case .archived? = byID[first] else { return [] }
-                return RowMenu.archiveEntries(canUndo: false)
+                guard let first = ids.first, case .archived(let r)? = byID[first] else { return [] }
+                return RowMenu.archiveEntries(canUndo: false, hasBackup: !r.backup.isEmpty)
             },
             onPerform: { action, ids in
                 for id in ids {
@@ -103,7 +103,7 @@ struct ArchiveView: View {
                     button: RowButton(title: Copy.text(.archiveAddBack),
                                       accessibilityLabel: Copy.format(.archiveAddBackLabel, r.name),
                                       action: .addBack, enabled: !busy),
-                    name: r.name)
+                    cellHelp: r.removedHelp.isEmpty ? [:] : ["removed": r.removedHelp], name: r.name)
             case .addedBack(let a):
                 let cells: [String: TableCellValue] = [
                     "name": .name(a.name, symbol: symbol(a.row.kindLabel)),
