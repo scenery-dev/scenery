@@ -72,14 +72,6 @@ struct SplitCompareView: View {
     /// Files the person picked; nil keeps the first.
     @State private var selected: String?
 
-    /// Whether the diff has a file list (the sheet is wider then).
-    static func hasFileList(_ state: CopyDiffState, left: CopyColumn, right: CopyColumn) -> Bool {
-        guard case .ready(let diff) = state,
-              let pair = diff.pair(left: left.id, leftName: left.title, right: right.id, rightName: right.title)
-        else { return false }
-        return pair.files.count > 1
-    }
-
     /// A guess at the diff's height so a short diff does not leave a tall empty area; a long one scrolls at 360 pt.
     static func estimatedHeight(_ state: CopyDiffState, left: CopyColumn, right: CopyColumn) -> CGFloat {
         guard case .ready(let diff) = state,
@@ -89,10 +81,12 @@ struct SplitCompareView: View {
         for f in pair.files {
             if case .split(let r) = f.body { rows = max(rows, r.count) } else { rows = max(rows, 3) }
         }
-        let list = pair.files.count > 1 ? CGFloat(pair.files.count) * 42 + 14 : 0
+        let list = pair.files.count > 1 ? CGFloat(min(pair.files.count, 3)) * fileRowHeight : 0
         let extras: CGFloat = (pair.unchangedCount > 0 ? 28 : 0) + (pair.truncatedNote != nil ? 34 : 0)
-        return min(360, max(60, CGFloat(rows) * 18 + 44, list) + extras)
+        return min(300, CGFloat(rows) * 18 + 70 + list + extras)
     }
+
+    static let fileRowHeight: CGFloat = 28
 
     var body: some View {
         switch state {
@@ -127,10 +121,10 @@ struct SplitCompareView: View {
             if pair.files.isEmpty {
                 Text(Copy.text(.compareNoDifferences)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             } else if let file {
-                HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     if pair.files.count > 1 {
                         fileList(pair, current: file)
-                        Rectangle().fill(Theme.hairline).frame(width: Theme.Metric.hairline)
+                        Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
                     }
                     fileDiff(file)
                 }
@@ -149,17 +143,20 @@ struct SplitCompareView: View {
         }
     }
 
+    /// Several files differ: one row each above the diff, the selected one tinted. Three rows show, the rest scroll.
     private func fileList(_ pair: CopyPair, current: CopyPair.File) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let rows = VStack(alignment: .leading, spacing: 0) {
             ForEach(pair.files) { file in
                 let on = file.path == current.path
                 Button { selected = file.path } label: {
-                    VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(file.path).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
                             .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 8)
                         Text(file.statusText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .frame(height: Self.fileRowHeight)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(on ? Theme.accentTint : Color.clear)
                     .contentShape(Rectangle())
@@ -168,10 +165,14 @@ struct SplitCompareView: View {
                 .accessibilityLabel("\(file.path), \(file.statusText)")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
-        .padding(6)
-        .frame(width: 200, alignment: .topLeading)
+        return Group {
+            if pair.files.count > 3 {
+                ScrollView { rows }.frame(height: 3 * Self.fileRowHeight)
+            } else {
+                rows
+            }
+        }
     }
 
     private func fileDiff(_ file: CopyPair.File) -> some View {
@@ -185,6 +186,18 @@ struct SplitCompareView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
+            if case .split = file.body {
+                HStack(spacing: 0) {
+                    Text(left.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
+                    Rectangle().fill(Theme.hairline).frame(width: Theme.Metric.hairline)
+                    Text(right.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
+                }
+                .font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                .padding(.vertical, 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+                Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
+            }
             switch file.body {
             case .split(let rows):
                 SplitRowsView(rows: rows, missing: file.missing, leftName: left.title, rightName: right.title)
@@ -296,7 +309,7 @@ struct SplitRowsView: View {
                         .font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                 } else {
-                    Color.clear
+                    Hatch()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -310,6 +323,23 @@ struct SplitRowsView: View {
         case .added, .removed: return Copy.format(.copyDiffOnlyLine, name, cell.number, cell.text)
         case .context: return Copy.format(.compareContextLine, cell.number, cell.text)
         }
+    }
+}
+
+/// Diagonal hairlines: the empty side opposite a line the other copy lacks, so it does not read as a blank line.
+private struct Hatch: View {
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            var x: CGFloat = -size.height
+            while x < size.width {
+                path.move(to: CGPoint(x: x, y: size.height))
+                path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                x += 6
+            }
+            context.stroke(path, with: .color(Theme.hairline), lineWidth: 1)
+        }
+        .accessibilityHidden(true)
     }
 }
 

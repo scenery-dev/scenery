@@ -35,7 +35,8 @@ struct CopyChoiceSheet: View {
     /// Reads how the copies differ; the sheet works without it and Keep never waits for it.
     let loadDiff: (() async -> CopyDiffState)?
     @State private var diff: CopyDiffState
-    @State private var selected: String
+    @State private var choice: CopyChoice
+    @FocusState private var groupFocused: Bool
     /// With three or more copies: the one the first copy is shown against.
     @State private var against: String
 
@@ -48,9 +49,11 @@ struct CopyChoiceSheet: View {
         self.onShow = onShow
         self.loadDiff = loadDiff
         _diff = State(initialValue: diff)
-        let first = options.first { $0.isCurrent && $0.canKeep } ?? options.first { $0.canKeep } ?? options[0]
-        _selected = State(initialValue: first.id)
-        _against = State(initialValue: (options.dropFirst().first { $0.id == first.id } ?? options.dropFirst().first)?.id ?? first.id)
+        // Nothing is selected unless one copy is really the one in use now.
+        _choice = State(initialValue: CopyChoice(options: options.map {
+            .init(id: $0.id, title: $0.title, canKeep: $0.canKeep, isCurrent: $0.isCurrent)
+        }))
+        _against = State(initialValue: options.dropFirst().first?.id ?? options[0].id)
     }
 
     private var isChoosing: Bool { if case .choose = mode { return true } else { return false } }
@@ -60,11 +63,6 @@ struct CopyChoiceSheet: View {
     }
     private var leftColumn: CopyColumn { CopyColumn(id: left.id, title: left.title) }
     private var rightColumn: CopyColumn { CopyColumn(id: right.id, title: right.title) }
-    private var chosen: CopyOption { options.first { $0.id == selected } ?? options[0] }
-
-    /// 620 pt; 860 pt when the diff lists several files (the paid mock draws 1020 pt, which is wider than the 900 pt
-    /// minimum window).
-    private var width: CGFloat { SplitCompareView.hasFileList(diff, left: leftColumn, right: rightColumn) ? 860 : 620 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -91,7 +89,7 @@ struct CopyChoiceSheet: View {
             buttons
         }
         .scnSheet()
-        .frame(width: width)
+        .frame(width: 620)
         .task { if let loadDiff { diff = await loadDiff() } }
     }
 
@@ -117,10 +115,11 @@ struct CopyChoiceSheet: View {
         }
         .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.hairline, lineWidth: Theme.Metric.hairline))
         .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
+        .modifier(RadioGroupKeys(enabled: isChoosing, choice: $choice, focused: $groupFocused))
     }
 
     private func row(_ o: CopyOption) -> some View {
-        let on = isChoosing && o.id == selected
+        let on = isChoosing && o.id == choice.selected
         return HStack(alignment: .top, spacing: 10) {
             if isChoosing { Radio(on: on, enabled: o.canKeep) }
             VStack(alignment: .leading, spacing: 3) {
@@ -147,10 +146,10 @@ struct CopyChoiceSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(on ? Theme.accentTint : Color.clear)
         .contentShape(Rectangle())
-        .onTapGesture { if isChoosing && o.canKeep { selected = o.id } }
+        .onTapGesture { if isChoosing { choice.select(o.id) } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Copy.format(.copyDiffColumnLabel, o.title))
-        .accessibilityValue(on ? "Selected" : "")
+        .accessibilityLabel(Copy.format(.copyDiffColumnLabel, o.title) + ", " + o.path)
+        .accessibilityValue(isChoosing ? (on ? Copy.text(.copyChoiceSelected) + ", " : "") + choice.position(of: o.id) : "")
         .accessibilityAddTraits(isChoosing && o.canKeep ? .isButton : [])
     }
 
@@ -164,10 +163,11 @@ struct CopyChoiceSheet: View {
                 Button(Copy.text(.cancel), role: .cancel, action: onCancel)
                     .scnButton(.secondary)
                     .keyboardShortcut(.cancelAction)
-                Button(Copy.format(.chooseCopyKeep, chosen.title)) { onKeep(chosen.id) }
+                // Return keeps the selected copy; with none selected the button is disabled and Return does nothing.
+                Button(choice.keepTitle) { if let id = choice.selected { onKeep(id) } }
                     .scnButton(.primary, isDefault: true)
-                    .disabled(!chosen.canKeep)
-                    .accessibilityLabel(Copy.format(.chooseCopyKeepLabel, chosen.title))
+                    .disabled(!choice.canKeep)
+                    .accessibilityLabel(choice.chosen.map { Copy.format(.chooseCopyKeepLabel, $0.title) } ?? choice.keepTitle)
             }
         case .compare(let canUse, let canRemove, let onUse, let onRemove, let onDone):
             HStack(spacing: Theme.Metric.gapSmall) {
@@ -175,7 +175,7 @@ struct CopyChoiceSheet: View {
                 if canRemove {
                     Button(Copy.text(.removeDuplicateEllipsis), role: .destructive, action: onRemove).scnButton(.destructive)
                 } else if canUse {
-                    Button(Copy.text(.useCopy), action: onUse).scnButton(.secondary)
+                    Button(Copy.text(.useCopyButton), action: onUse).scnButton(.secondary)
                 }
                 Button(Copy.text(.done), action: onDone).scnButton(.primary, isDefault: true)
             }
@@ -185,6 +185,38 @@ struct CopyChoiceSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .opacity(0).frame(width: 0, height: 0)
                     .accessibilityHidden(true))
+        }
+    }
+}
+
+/// The copies as one radio group: it takes keyboard focus, the arrow keys move the choice, and Space picks the
+/// first copy when none is selected. A focus ring shows around it.
+private struct RadioGroupKeys: ViewModifier {
+    let enabled: Bool
+    @Binding var choice: CopyChoice
+    var focused: FocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .focusable()
+                .focused(focused)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .up, .left: choice.move(by: -1)
+                    case .down, .right: choice.move(by: 1)
+                    @unknown default: break
+                    }
+                }
+                .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card)
+                    .stroke(Theme.accent, lineWidth: 2).opacity(focused.wrappedValue ? 1 : 0).allowsHitTesting(false))
+                .background(
+                    Button("") { if choice.selected == nil { choice.move(by: 1) } }
+                        .keyboardShortcut(.space, modifiers: [])
+                        .disabled(!focused.wrappedValue)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true))
+        } else {
+            content
         }
     }
 }
@@ -230,13 +262,14 @@ private struct CheckLabel: View {
 extension CopyChoiceSheet {
     /// Free mode: the copies a conflict names, read from the scan.
     static func options(for group: ConflictGroup, inventory: Inventory?) -> [CopyOption] {
-        group.candidates.map { id in
+        let current = Set(group.choice(inventory: inventory).options.filter(\.isCurrent).map(\.id))
+        return group.candidates.map { id in
             let item = inventory?.items.first { $0.id == id }
             let row = item.map { RowPresenter.make($0, managementAllowed: true) }
             return CopyOption(
                 id: id, title: item.map { ResultsSections.clientTitle($0.client) } ?? id, path: item?.path ?? "",
                 check: row.map { CheckWord.make($0.verdict) }, notes: [], canKeep: true,
-                isCurrent: item?.state == .managed)
+                isCurrent: current.contains(id))
         }
     }
 

@@ -43,3 +43,32 @@ struct WordDiffTests {
         #expect(d.new.map { slice(new, $0) } == ["uno"])
     }
 }
+
+extension WordDiffTests {
+    @Test func crlfEndingIsNotAWord() {
+        let old = "keep this\r"
+        let new = "keep that\r"
+        let d = WordDiff.changed(old: old, new: new)
+        #expect(d.old == [5..<9] && d.new == [5..<9], "only the last word differs, the carriage return is whitespace")
+        #expect(WordDiff.changed(old: "same\r", new: "same").old.isEmpty)
+    }
+
+    @Test func whitespaceOnlyChangeTintsNothing() {
+        let d = WordDiff.changed(old: "a  b", new: "a b")
+        #expect(d.old.isEmpty && d.new.isEmpty)
+        let tabs = WordDiff.changed(old: "a\tb", new: "a b")
+        #expect(tabs.old.isEmpty && tabs.new.isEmpty)
+    }
+
+    @Test func veryLongLine() {
+        let words = (0..<20_000).map { "w\($0)" }
+        let old = words.joined(separator: " ")
+        var changed = words
+        changed[10_000] = "CHANGED"
+        let new = changed.joined(separator: " ")
+        let d = WordDiff.changed(old: old, new: new)
+        #expect(d.old.count == 1 && d.new.count == 1)
+        let u = Array(new.utf16)
+        #expect(String(decoding: u[d.new[0]], as: UTF16.self) == "CHANGED")
+    }
+}

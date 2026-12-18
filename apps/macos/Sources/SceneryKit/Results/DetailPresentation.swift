@@ -493,14 +493,13 @@ extension DetailPresentation {
         return out
     }
 
-    /// Teams: what the "..." menu holds: the other fixes, Use this copy, Share with team and Remove.
+    /// Teams: what the "..." menu holds: the other fixes, Use this copy and Remove.
     public var moreEntries: [RowMenuEntry] {
         guard teamsState, revokedLine == nil else { return [] }
         var out = fixes.dropFirst().compactMap { f in
             f.action.map { RowMenuEntry($0, f.title, destructive: f.role == .destructive) }
         }
         if has(.useCopy) { out.append(RowMenuEntry(.row(.useCopy), RowMenu.title(.useCopy))) }
-        if has(.shareWithTeam) { out.append(RowMenuEntry(.row(.shareWithTeam), Copy.text(.shareWithTeam))) }
         if has(.remove) { out.append(RowMenuEntry(.row(.remove), Copy.text(.removeEllipsis), destructive: true)) }
         return out
     }

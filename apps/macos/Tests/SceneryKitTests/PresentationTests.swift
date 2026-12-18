@@ -395,7 +395,6 @@ struct BusyPresentationTests {
         #expect(m.isBusy)
         m.openLeadForm(demo: false)
         m.openLeadForm(demo: true)
-        await m.perform(.shareWithTeam, on: ["skill:shared:notes"])
         await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
         #expect(m.presentations.current == nil && m.presentations.queue.isEmpty)
         runner.resume()

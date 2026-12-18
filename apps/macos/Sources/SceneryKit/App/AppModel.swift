@@ -1290,7 +1290,7 @@ public final class AppModel: ObservableObject {
         case .useCopy:
             requestUseCopy(ids)
             return false
-        case .shareWithTeam, .teamsFeature:
+        case .teamsFeature:
             // Teams offers live in Settings and Welcome: nothing opens from a row.
             return false
         case .manage:

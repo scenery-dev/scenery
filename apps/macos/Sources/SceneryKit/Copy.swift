@@ -66,6 +66,7 @@ public enum CopyKey: String, CaseIterable {
     case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
     case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
     case copyDiffOneLine, copyDiffManyLines, done, compareBody
+    case chooseCopyKeepSelected, copyChoiceSelected, copyChoicePosition, useCopyButton
     // The diff inside the choose-a-copy sheets
     case copyDiffHeading, copyDiffLoading, copyDiffUnavailable
     case copyDiffOnlyIn, copyDiffShowFile, copyDiffHideFile, copyDiffNotInCopy, copyDiffPickCopy, copyDiffColumnLabel, copyDiffOnlyLine
@@ -476,6 +477,10 @@ public enum Copy {
         case .copyDiffOneLine: return "1 line differs"
         case .copyDiffManyLines: return "%d lines differ"
         case .done: return "Done"
+        case .chooseCopyKeepSelected: return "Keep selected copy"
+        case .copyChoiceSelected: return "Selected"
+        case .copyChoicePosition: return "%d of %d"
+        case .useCopyButton: return "Use this copy\u{2026}"
         case .compareBody: return "This is read-only. Nothing changes until you choose an action."
         case .copyDiffHeading: return "What differs"
         case .copyDiffLoading: return "Comparing the copies"

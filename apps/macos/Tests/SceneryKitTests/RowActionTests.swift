@@ -142,23 +142,13 @@ struct RowActionTests {
         #expect(f.calls == [.inventory])
     }
 
-    @Test func share_with_team_opens_nothing() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let f = try fake(local: "local-disable.json")
-        let m = await scanned(f, folder)
-        await m.perform(.shareWithTeam, on: ["skill:shared:notes"])
-        #expect(m.presentations.current == nil)
-        #expect(f.calls == [.inventory])
-    }
-
     @Test func protected_plugin_has_no_action_path() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-disable.json")
         let m = await scanned(f, folder)
         let official = "plugin:claude-code:github@claude-plugins-official"
-        for action in [RowAction.turnOn, .remove, .manage, .shareWithTeam] {
+        for action in [RowAction.turnOn, .remove, .manage] {
             await m.perform(action, on: [official])
         }
         #expect(f.calls == [.inventory])
@@ -368,7 +358,7 @@ struct TeamsRowActionTests {
 
     @Test func free_mode_managed_skill_offers_remove_as_its_state_button() {
         let r = RowPresenter.make(makeItem(kind: .skill, name: "x", state: .managed), managementAllowed: true)
-        #expect(r.actions == [.remove, .shareWithTeam] && r.moreActions == [.details, .remove, .shareWithTeam])
+        #expect(r.actions == [.remove] && r.moreActions == [.details, .remove])
     }
 
     @Test func remove_runs_local_remove_and_rescans() async throws {

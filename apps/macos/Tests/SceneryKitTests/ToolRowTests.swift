@@ -30,7 +30,7 @@ struct ToolRowTests {
     @Test func merged_state_remove_when_every_copy_is_managed() {
         let r = row([makeItem(client: "claude-code", name: "n", state: .managed),
                      makeItem(client: "shared", name: "n", state: .managed)])
-        #expect(r.moreActions == [.details, .remove, .shareWithTeam])
+        #expect(r.moreActions == [.details, .remove])
     }
 
     @Test func merged_state_enable_when_scenery_turned_it_off() {

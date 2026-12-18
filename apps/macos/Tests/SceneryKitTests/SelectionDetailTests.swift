@@ -226,7 +226,7 @@ struct DetailAndHiddenTests {
         #expect(d.verdict == .none && d.findings.isEmpty && d.notFullyCheckedNote == nil)
         #expect(!d.failing && d.nextSteps.isEmpty)
         #expect(d.stateWords == Copy.text(.detailStateOn))
-        #expect(d.moreActions == [.details, .remove, .shareWithTeam])
+        #expect(d.moreActions == [.details, .remove])
     }
 
     @Test func detail_of_not_checked_and_incomplete_items() throws {

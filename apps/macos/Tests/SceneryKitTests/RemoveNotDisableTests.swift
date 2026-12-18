@@ -41,8 +41,8 @@ struct RemoveNotDisableTests {
 
     @Test func a_managed_skill_offers_remove_as_its_state_button_and_no_disable() {
         let r = free(makeItem(kind: .skill, client: "shared", name: "x", state: .managed))
-        #expect(r.actions == [.remove, .shareWithTeam])
-        #expect(r.moreActions == [.details, .remove, .shareWithTeam])
+        #expect(r.actions == [.remove])
+        #expect(r.moreActions == [.details, .remove])
     }
 
     @Test func a_turned_off_skill_keeps_enable_with_remove_in_its_menu() {

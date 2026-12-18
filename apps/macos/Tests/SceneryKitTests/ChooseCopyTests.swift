@@ -364,3 +364,62 @@ struct ChooseCopyTests {
         #expect(Copy.format(.chooseCopyKeep, "Claude Code") == "Keep Claude Code copy")
     }
 }
+
+/// The chooser's selection: changed with the keyboard alone, never chosen for the user.
+struct CopyChoiceTests {
+    private func teams(synced: Bool, second: Bool = false) -> ChooseCopyPresentation {
+        ChooseCopyPresentation(name: "notes", copies: [
+            .init(id: "skill:claude-code:notes", client: "Claude Code", path: "~/.claude/skills/notes", modified: nil),
+            .init(id: "skill:shared:notes", client: "Shared", path: "~/.agents/skills/notes", modified: nil, synced: synced),
+        ])
+    }
+
+    @Test func arrowKeysChangeTheChoiceAndTheButtonFollows() {
+        var c = ConflictGroup(candidates: ["skill:claude-code:notes", "skill:shared:notes"])
+            .choice(inventory: try? Fixtures.inventory("inventory-stray.json"))
+        #expect(c.selected == "skill:shared:notes", "the managed copy is the one in use")
+        #expect(c.keepTitle == "Keep Shared copy")
+        c.move(by: -1)
+        #expect(c.selected == "skill:claude-code:notes" && c.keepTitle == "Keep Claude Code copy")
+        c.move(by: -1)
+        #expect(c.selected == "skill:claude-code:notes", "it stops at the first copy")
+        c.move(by: 1)
+        #expect(c.selected == "skill:shared:notes")
+    }
+
+    @Test func freeModeWithNoManagedCopySelectsNothing() throws {
+        var c = ConflictGroup(candidates: ["skill:claude-code:notes", "skill:shared:notes"])
+            .choice(inventory: try Fixtures.inventory("inventory-unmanaged.json"))
+        #expect(c.selected == nil && c.chosen == nil)
+        #expect(c.keepTitle == "Keep selected copy" && !c.canKeep, "disabled, so Return does nothing")
+        c.move(by: 1)
+        #expect(c.selected == "skill:claude-code:notes" && c.canKeep && c.keepTitle == "Keep Claude Code copy")
+    }
+
+    @Test func teamsSelectsOnlyTheSyncedCopy() {
+        let synced = teams(synced: true).choice
+        #expect(synced.selected == "skill:shared:notes" && synced.canKeep)
+        var none = teams(synced: false).choice
+        #expect(none.selected == nil && !none.canKeep && none.keepTitle == "Keep selected copy")
+        none.select("skill:shared:notes")
+        #expect(none.selected == "skill:shared:notes")
+        none.move(by: -1)
+        #expect(none.selected == "skill:claude-code:notes")
+    }
+
+    @Test func aStrayThatCannotBeKeptIsNeverSelected() {
+        var c = teams(synced: true).choice
+        c.select("skill:claude-code:notes")
+        #expect(c.selected == "skill:shared:notes")
+        c.move(by: -1)
+        #expect(c.selected == "skill:shared:notes", "arrow keys skip a copy that cannot be kept")
+    }
+
+    @Test func backwardFromNothingPicksTheLastAndPositionsRead() {
+        var c = CopyChoice(options: ["a", "b", "c"].map { .init(id: $0, title: $0.uppercased(), canKeep: true, isCurrent: false) })
+        c.move(by: -1)
+        #expect(c.selected == "c")
+        #expect(c.position(of: "a") == "1 of 3" && c.position(of: "c") == "3 of 3")
+        #expect(Copy.text(.copyChoiceSelected) == "Selected" && Copy.text(.useCopyButton) == "Use this copy\u{2026}")
+    }
+}

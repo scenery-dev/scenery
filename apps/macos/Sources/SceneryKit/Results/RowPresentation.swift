@@ -5,7 +5,7 @@ import Foundation
 /// `update` and `finishInstall` are for an installed market plugin: its catalog item has a newer
 /// version, or an AI client on this Mac could still get it.
 public enum RowAction: Equatable {
-    case manage, turnOn, remove, shareWithTeam, teamsFeature, details, update, finishInstall
+    case manage, turnOn, remove, teamsFeature, details, update, finishInstall
     /// Teams mode only: open the item's page in the portal, and pick the copy to keep of a held pair
     /// (`chooseCopy` only offers the choice; the model hands the ids to the sheet that makes it).
     case chooseCopy, openInPortal
@@ -217,7 +217,6 @@ public enum RowPresenter {
             acts.append(.openInPortal)
         }
         if all.contains(.remove), !isDuplicate { acts.append(.remove) }
-        if all.contains(.shareWithTeam) { acts.append(.shareWithTeam) }
         // The state text of a copy that offers the primary action, else the first copy's.
         var source = primary.flatMap { p in rows.first { $0.actions.contains(p) } } ?? first
         // Teams mode: the state shown is the worst copy's, but a row that offers Enable keeps it.
@@ -375,7 +374,7 @@ public enum RowPresenter {
             guard managementAllowed else { return item.state == .disabled ? [.turnOn] : [] }
             switch item.state {
             case .unmanaged: return [.manage]
-            case .managed: return [.remove, .shareWithTeam]
+            case .managed: return [.remove]
             case .disabled: return [.turnOn, .remove]
             case .synced, .unknown: return []
             }

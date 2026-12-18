@@ -108,7 +108,7 @@ struct TeamsStatePresenterTests {
         #expect(free == RowPresenter.make(plain, managementAllowed: true))
         #expect(free.sync == nil)
         #expect(free.stateText == "In Scenery" || free.stateText == Copy.text(.stateManaged))
-        #expect(free.actions == [.remove, .shareWithTeam])
+        #expect(free.actions == [.remove])
         let mcp = RowPresenter.make(teamsItem(.approved, kind: .mcp, name: "g"), managementAllowed: true)
         #expect(mcp.stateText == "Teams feature")
     }

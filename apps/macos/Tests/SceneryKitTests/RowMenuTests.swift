@@ -14,7 +14,7 @@ private func titles(_ e: [RowMenuEntry]) -> [String] { e.map { $0.action == .sep
 
 struct RowMenuTests {
     @Test func freeManagedSkill() {
-        let e = RowMenu.entries(for: [mk("a", actions: [.remove, .shareWithTeam])], teamsMode: false)
+        let e = RowMenu.entries(for: [mk("a", actions: [.remove])], teamsMode: false)
         #expect(titles(e) == ["Open", "Show in Finder", "-", "Remove"])
         #expect(e.last?.destructive == true && e.last?.enabled == true)
     }
