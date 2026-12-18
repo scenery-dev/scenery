@@ -43,6 +43,7 @@ extension AppModel {
         cardCameFromDetailID = nil
         clearPluginPlan()
         marketSelection = []
+        selection = []  // the tool list's selection is not on this page
         forgetUndo()
         marketSourceID = id
     }
@@ -205,7 +206,7 @@ extension AppModel {
 
     /// The menu for these catalog rows (right-click, "..." and the Tool menu): Open, then what Install, Update or
     /// Undo does for them. Several rows: "Install (N)" over the skills among them that can be installed or
-    /// updated, with an ellipsis when an update among them asks first.
+    /// updated, with an ellipsis when an update or a finding among them asks first.
     public func catalogMenuEntries(for ids: [String]) -> [RowMenuEntry] {
         guard !ids.isEmpty else { return [] }
         var out = [RowMenuEntry(.open, Copy.text(.rowMenuOpen))]
@@ -231,7 +232,10 @@ extension AppModel {
         let skills = ids.compactMap { items[$0] }.filter { $0.kind == "skill" }
         let install = skills.filter { $0.state == .available }.map(\.id)
         let update = skills.filter { $0.state == .updateAvailable }.map(\.id)
-        return (install, update, install.count + update.count, !update.isEmpty)
+        // The ellipsis follows the single-row rule: an update or a finding among them asks first.
+        let finding = Set(catalogRows.filter { $0.button == .installAsk }.map(\.id))
+        let asks = !update.isEmpty || install.contains(where: finding.contains)
+        return (install, update, install.count + update.count, asks)
     }
 
     /// One entry of a catalog row menu, run on these rows (ids in list order).
@@ -258,13 +262,24 @@ extension AppModel {
         }
         let plan = installPlan(ids)
         guard plan.count > 0, marketplaceVisible, !isBusy else { return }
+        // A plugin installs from its own page: say so when the selection had some.
+        let leftOut = ids.filter { catalogItemsByID[$0]?.kind == "plugin" }.count
         // An update among them cannot be undone: the whole run asks first.
         if !plan.update.isEmpty {
+            pluginsLeftOut = leftOut
             presentations.present(.marketUpdateConfirm(MarketUpdateRequest(install: plan.install, update: plan.update,
                                                                            fromSelection: true)))
             return
         }
         if await installOrUpdate(install: plan.install, update: [], accept: false) { marketSelection = [] }
+        noteLeftOutPlugins(leftOut)
+    }
+
+    /// One line after a bulk install that skipped plugins: how many, and where a plugin installs from.
+    private func noteLeftOutPlugins(_ count: Int) {
+        guard count > 0 else { return }
+        let line = Copy.format(.catalogPluginsLeftOut, count)
+        actionMessage = [actionMessage, line].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     // MARK: Cache
@@ -475,7 +490,8 @@ extension AppModel {
     /// Yes to the Update confirmation: the updates (and the installs ticked with them).
     func runUpdate(_ r: MarketUpdateRequest) async {
         let ran = await installOrUpdate(install: r.install, update: r.update, accept: false)
-        if ran && r.fromSelection { marketSelection = [] }
+        if ran && r.fromSelection { marketSelection = []; noteLeftOutPlugins(pluginsLeftOut) }
+        pluginsLeftOut = 0
     }
 
     /// Uninstall (a skill's catalog page) cannot be undone in the app: only Install brings it back, as the
@@ -491,12 +507,6 @@ extension AppModel {
         guard !isBusy, installUndo[itemID] != nil else { return }
         await uninstall([itemID])
         if catalogDetailItemID == itemID { reloadPluginPlan() }
-    }
-
-    /// Tool > Install on several rows: "Install (2)", or "Install (2)\u{2026}" when an update or a finding asks first.
-    public var marketBulkTitle: String {
-        let plan = installPlan(selectedCatalogRowIDs)
-        return Copy.format(plan.asks ? .catalogInstallManyAsk : .catalogInstallMany, plan.count)
     }
 
     func marketUninstallConfirmation(_ ids: [String]) -> Confirmation {
@@ -539,9 +549,6 @@ extension AppModel {
         let plugins = Set((marketReport?.sources.flatMap(\.items) ?? []).filter { $0.kind == "plugin" }.map(\.id))
         return (ids.filter(plugins.contains), ids.filter { !plugins.contains($0) })
     }
-
-    /// Installs the selected rows that can be installed and updates the ones that can be updated, then clears the selection.
-    public func installSelection() async { await installRows(selectedCatalogRowIDs) }
 
     /// "Install anyway": the same ids again, accepting the findings the user just read.
     public func confirmInstallAnyway() async {

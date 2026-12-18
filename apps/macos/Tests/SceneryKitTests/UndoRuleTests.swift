@@ -162,10 +162,13 @@ struct UndoRuleTests {
         m.showRepository(repo)
         let tidy = fetcherItem
         m.marketSelection = [tidy]
-        #expect(m.marketBulkTitle == "Install (1)", "an install alone runs at once")
+        func bulkTitle() -> String? { m.catalogMenuEntries(for: m.selectedCatalogRowIDs).last?.title }
+        // The fetcher has a finding: like its own button, it asks first, so the count carries the ellipsis.
+        #expect(bulkTitle() == "Install\u{2026}")
         m.marketSelection = [tidy, proofreadItem]
-        #expect(m.marketBulkTitle == "Install (2)\u{2026}")
-        await m.installSelection()
+        #expect(bulkTitle() == "Install (2)\u{2026}")
+        m.marketSelection = [tidy, proofreadItem]
+        await m.performCatalogSelection(.install)
         let ask = MarketUpdateRequest(install: [tidy], update: [proofreadItem], fromSelection: true)
         #expect(current(m) == .marketUpdateConfirm(ask))
         #expect(m.confirmation(for: .marketUpdateConfirm(ask))?.title == "Install 1 and update 1 skills?")

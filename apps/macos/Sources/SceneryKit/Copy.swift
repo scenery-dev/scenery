@@ -180,7 +180,7 @@ public enum CopyKey: String, CaseIterable {
     case catalogCountCommands, catalogCountAgents, catalogCountSkills, catalogCountHooks, catalogCountMcp
     case installFindingsTitleOne, installFindingsTitleMany, installFindingsBody, installAnyway
     case catalogContentsOnly, planColumnClient, planColumnChanges, catalogCheckNote, catalogInstallNamed, catalogUpdateNamed, catalogKindInPlugin, catalogOwnerLabel, catalogRepositoryLabel, catalogCommitLabel, planAbsentLine, catalogInstallsToLabel, catalogSourceLabel, catalogNotInstalled
-    case catalogPluginSkills
+    case catalogPluginSkills, catalogPluginsLeftOut
     case addRepositoryField, catalogEmptyHint, removeRepositoryMenu, catalogMcpShort
     case detailInstalledFrom
     case suggestedRepositories, suggestedAnthropicSkills, suggestedMattPocockSkills, suggestedVercelAgentSkills, suggestedAddLabel
@@ -977,6 +977,7 @@ public enum Copy {
         case .catalogInstallsToLabel: return "Installs to"
         case .catalogSourceLabel: return "Source"
         case .catalogPluginSkills: return "Skills in this plugin"
+        case .catalogPluginsLeftOut: return "Plugins left out: %d. A plugin installs from its own page."
         case .addRepositoryField: return "Repository"
         case .removeRepositoryMenu: return "Remove Repository…"
         case .catalogMcpShort: return "MCP"

@@ -193,6 +193,8 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var catalogDetailItemID: String?
     /// The selected catalog rows (item ids): the catalog table's selection, which Tool > Install works on.
     @Published public var marketSelection: Set<String> = []
+    /// Plugins in a bulk install that waits on its confirmation (named once it ran).
+    var pluginsLeftOut = 0
     /// Non-nil while Add repository downloads ("Downloading owner/repo…").
     @Published public internal(set) var addRepositoryProgress: String?
     /// Why the last add failed, shown inside the Add sheet.
@@ -694,7 +696,7 @@ public final class AppModel: ObservableObject {
 
     /// Tool > Remove: the row menu's Remove for the selection is there and enabled.
     public var toolRemoveEnabled: Bool {
-        toolMenuEnabled && menuEntries(for: selectedRows.map(\.id)).contains { $0.action == .row(.remove) && $0.enabled }
+        toolRowsMenuEnabled && menuEntries(for: selectedRows.map(\.id)).contains { $0.action == .row(.remove) && $0.enabled }
     }
 
     /// Selects every listed row (Edit > Select All).
@@ -743,7 +745,8 @@ public final class AppModel: ObservableObject {
     /// Delete and Command-Delete: removes the removable selected rows. False when none can be removed (the table beeps).
     @discardableResult
     public func removeSelected() async -> Bool {
-        guard !isBusy, let delete = RowMenu.deleteKeyAction(for: selectedRows, teamsMode: isTeamsMode) else { return false }
+        // Only the rows of the table that is showing: a selection kept from another page is never removed from here.
+        guard !isBusy, toolTableShowing, let delete = RowMenu.deleteKeyAction(for: selectedRows, teamsMode: isTeamsMode) else { return false }
         let wanted = Set(delete.ids)
         await removeRows(selectedRows.filter { !wanted.isDisjoint(with: $0.ids) })
         return true

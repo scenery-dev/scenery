@@ -428,11 +428,68 @@ struct MarketModelTests {
         // A row that cannot be installed has Open only.
         #expect(titles([notesItem]) == ["Open"])
         // Several: Install (N) over the skills that can be installed; a plugin is not counted.
-        #expect(titles([proofreadItem, pluginItem, notesItem, fetcherItem]) == ["Open", "", "Install (2)"])
+        // The fetcher has a finding, so it asks first like its own button: the count carries the ellipsis.
+        #expect(titles([proofreadItem, pluginItem, notesItem, fetcherItem]) == ["Open", "", "Install (2)\u{2026}"])
+        #expect(titles([proofreadItem, pluginItem, notesItem]) == ["Open", "", "Install (1)"])
         #expect(titles([notesItem, pluginItem]) == ["Open"])
         m.marketSelection = [proofreadItem, pluginItem, notesItem]
-        #expect(m.marketBulkTitle == "Install (1)")
         #expect(m.selectedCatalogRowIDs.count == 3 && m.catalogToolMenuEnabled)
+    }
+
+    /// F1: a selection kept from the tool list must never be what Tool > Remove acts on while a catalog shows.
+    @Test func tool_remove_never_reaches_hidden_tools_on_a_catalog_page() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let runner = try scripted()
+        let m = try await model(runner, try FakeMarketClient(), folder, cache: "market-add.json")
+        let removable = try #require(m.visibleRows.first { $0.actions.contains(.remove) })
+        m.selection = [removable.id]
+        #expect(m.toolRemoveEnabled, "on the tool list the selected tool can be removed")
+        m.showRepository(repo)
+        #expect(m.selection.isEmpty, "opening a repository leaves the tool list's selection behind")
+        // Even a selection that is still there (set by hand) is not on this page.
+        m.selection = [removable.id]
+        m.marketSelection = [proofreadItem]
+        #expect(m.catalogTableShowing && m.toolMenuEnabled)
+        #expect(!m.toolRemoveEnabled && !m.toolRowsMenuEnabled)
+        #expect(await m.removeSelected() == false)
+        #expect(!runner.calls.contains { if case .remove = $0 { return true } else { return false } })
+        #expect(m.presentations.current == nil)
+        // Going back to a tool list leaves the catalog's selection behind.
+        m.selectSidebar(.category(.all))
+        #expect(m.marketSelection.isEmpty)
+    }
+
+    /// Every Tool menu entry on a catalog page is about catalog rows: Open, Install, Update or Undo, never Remove.
+    @Test func tool_menu_on_a_catalog_page_targets_only_catalog_rows() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(try scripted(), try FakeMarketClient(), folder, cache: "market-add.json")
+        m.showRepository(repo)
+        for selected in [[proofreadItem], [proofreadItem, fetcherItem], [pluginItem]] {
+            m.marketSelection = Set(selected)
+            let actions = m.catalogMenuEntries(for: m.selectedCatalogRowIDs).map(\.action)
+            #expect(m.selectedCatalogRowIDs == catalogOrder(m, selected))
+            #expect(!actions.contains(.row(.remove)) && !actions.contains(.showInFinder))
+            #expect(actions.allSatisfy { [.open, .install, .undo, .row(.update)].contains($0) || $0 == .separator })
+        }
+    }
+
+    private func catalogOrder(_ m: AppModel, _ ids: [String]) -> [String] { m.catalogRows.map(\.id).filter(ids.contains) }
+
+    /// F2: a bulk install that skips a plugin says so, once.
+    @Test func bulk_install_names_the_plugins_it_left_out() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let market = try FakeMarketClient()
+        let m = try await model(try scripted(), market, folder, cache: "market-add.json")
+        m.showRepository(repo)
+        m.marketSelection = [proofreadItem, pluginItem]
+        await m.performCatalogAction(.install, ids: m.selectedCatalogRowIDs)
+        #expect(market.calls == [.install([proofreadItem], false)])
+        #expect(m.actionMessage?.contains("Plugins left out: 1. A plugin installs from its own page.") == true)
+        // Without a plugin among them there is no such line.
+        m.actionMessage = nil
+        m.marketSelection = [fetcherItem, notesItem]
+        await m.performCatalogAction(.install, ids: m.selectedCatalogRowIDs)
+        #expect(m.actionMessage?.contains("left out") != true)
     }
 }
 
@@ -663,7 +720,7 @@ struct PluginModelTests {
         m.showRepository(repo)
         // Selected with a skill, a plugin is left out: it installs from its own page, one at a time.
         m.marketSelection = [planID, proofreadItem]
-        await m.installSelection()
+        await m.performCatalogSelection(.install)
         #expect(market.calls == [.install([proofreadItem], false)])
         #expect(m.catalogDetailItemID == nil)
     }
