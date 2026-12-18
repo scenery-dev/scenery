@@ -139,12 +139,21 @@ public enum WelcomeWindowSizing {
     }
 }
 
-/// When the main window first appears on a normal launch: once the launch route is known, so a window that will be
-/// Welcome-sized is never shown at the full size first; a slow check still shows one after `cap` seconds.
+/// When the main window first appears on a normal launch: once the launch route is known (the app watches
+/// `isStarting`), so a window that will be Welcome-sized is never shown at the full size first; a slow check still
+/// shows one after `cap` seconds.
 public enum LaunchReveal {
     public static let cap: TimeInterval = 1.5
 
-    public static func windowReady(isStarting: Bool, waited: TimeInterval) -> Bool { !isStarting || waited >= cap }
+    /// What a Dock click, Finder open or Spotlight open does while the app runs without a window.
+    public enum Reopen: Equatable {
+        /// The launch has not decided the window's size yet: leave it to the pending reveal (showing it now would
+        /// draw it big and then shrink it).
+        case waitForReveal
+        case showNow
+    }
+
+    public static func reopen(isStarting: Bool) -> Reopen { isStarting ? .waitForReveal : .showNow }
 }
 
 /// One link out of the toolbar's Portal menu (also in the View menu).

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SceneryKit
 import SwiftUI
 
@@ -39,6 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
     private var launchedAsLoginItem = false
     private var windowClosing: NSObjectProtocol?
+    /// The pending first reveal of the window (see `revealWhenReady`).
+    private var revealObservation: AnyCancellable?
+    private var revealCap: Task<Void, Never>?
     /// The Settings window: made on the first Settings… and reused after.
     private var settings: SingleWindowSlot<SettingsWindow>?
 
@@ -127,17 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
         }
 
-        if presentation == .window {
-            // Shown once the launch route is known, so a Welcome-sized window does not open big and then shrink.
-            Task { @MainActor [weak self] in
-                var waited: TimeInterval = 0
-                while !LaunchReveal.windowReady(isStarting: model.isStarting, waited: waited) {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                    waited += 0.05
-                }
-                self?.showWindow()
-            }
-        }
+        if presentation == .window { revealWhenReady() }
         let loginLaunch = launchedAsLoginItem
         Task { @MainActor [weak self] in
             await model.start()
@@ -191,8 +185,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// The app is opened again (Dock, Finder, Spotlight) while it runs in the menu bar.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showWindow() }
+        if !flag {
+            switch LaunchReveal.reopen(isStarting: model?.isStarting == true) {
+            case .waitForReveal: revealWhenReady()
+            case .showNow: showWindow()
+            }
+        }
         return true
+    }
+
+    /// Shows the window once the launch route is known (`isStarting` goes false), or after `LaunchReveal.cap`
+    /// seconds if the check is slow: observed, not polled. Asked again (a Dock click meanwhile) it is the same one.
+    private func revealWhenReady() {
+        guard revealObservation == nil, let model else { return }
+        guard model.isStarting else { return showWindow() }
+        let reveal: @MainActor () -> Void = { [weak self] in
+            guard let self, self.revealObservation != nil else { return }
+            self.revealObservation = nil
+            self.revealCap?.cancel()
+            self.revealCap = nil
+            self.showWindow()
+        }
+        revealObservation = model.$isStarting.filter { !$0 }.first().sink { _ in
+            MainActor.assumeIsolated { reveal() }
+        }
+        revealCap = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(LaunchReveal.cap * 1_000_000_000))
+            if !Task.isCancelled { reveal() }
+        }
     }
 
     // MARK: View menu

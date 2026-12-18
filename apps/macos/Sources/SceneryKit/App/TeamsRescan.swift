@@ -4,7 +4,7 @@ import Foundation
 /// update) would otherwise show until the user pressed Refresh.
 ///
 /// - Once per launch, as soon as the first status is known: one rescan, in free mode too (a read only: nothing is
-///   managed).
+///   managed). Not when the launch itself scanned (no saved scan): that read is the launch's.
 /// - Teams mode only: on the runner's change notification (`dev.scenery.agent.changed`, heard by `MenuBarModel`), while a window
 ///   shows, no sheet is up and the app runs nothing else: one rescan. Coalesced like the menu's reload: one runs,
 ///   any number of notifications meanwhile become one more.
@@ -28,6 +28,8 @@ public final class TeamsRescan {
     public func launchStatusKnown() {
         guard !launchDone else { return }
         launchDone = true
+        // The launch has just read the inventory itself (no saved scan, so it scanned): a second read is redundant.
+        if app.launchScanStarted { return }
         request()
     }
 

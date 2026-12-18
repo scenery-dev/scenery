@@ -117,7 +117,8 @@ struct CopyTests {
         }
         for key: CopyKey in [.removeDuplicateConfirmBody, .removeDuplicateConfirmBodyMany] {
             #expect(!Copy.text(key).contains("Restore original setup"), "\(key)")
-            #expect(Copy.text(key).contains("There is no Undo for this. The copy stays in Scenery's backups."), "\(key)")
+            let stays = key == .removeDuplicateConfirmBody ? "The copy stays" : "The copies stay"
+            #expect(Copy.text(key).contains("There is no Undo for this. \(stays) in Scenery's backups."), "\(key)")
         }
         #expect(Copy.text(.uninstallConfirmBody).contains("Only Install in the Marketplace"))
         #expect(Copy.text(.updateConfirmBody).contains("cannot go back"))

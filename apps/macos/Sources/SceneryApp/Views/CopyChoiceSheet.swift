@@ -151,6 +151,8 @@ struct CopyChoiceSheet: View {
         .accessibilityLabel(Copy.format(.copyDiffColumnLabel, o.title) + ", " + o.path)
         .accessibilityValue(isChoosing ? (on ? Copy.text(.copyChoiceSelected) + ", " : "") + choice.position(of: o.id) : "")
         .accessibilityAddTraits(isChoosing && o.canKeep ? .isButton : [])
+        // Selecting is an action of its own (VoiceOver's press), not only the tap gesture above.
+        .accessibilityAction { if isChoosing { choice.select(o.id) } }
     }
 
     // MARK: Buttons

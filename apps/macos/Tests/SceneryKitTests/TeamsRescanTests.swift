@@ -47,6 +47,26 @@ struct TeamsRescanTests {
         #expect(scans(f) == 1)
     }
 
+    /// No saved scan: the launch's first scan runs on its own (start() does not wait for it), and the launch's
+    /// rescan is then skipped, so the inventory is read once.
+    @Test func the_first_scan_does_not_hold_up_start_and_is_not_read_twice() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try runner()
+        let h = try FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
+                         handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
+                         home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator())
+        await m.start()
+        #expect(m.route == .results && !m.isStarting && m.launchScanStarted)
+        #expect(scans(f) == 0, "start() returned before the scan ran")
+        let rescan = TeamsRescan(app: m, windowVisible: { true })
+        rescan.launchStatusKnown()
+        await rescan.settle()
+        await m.launchScanTask?.value
+        #expect(scans(f) == 1, "one read at launch, not two")
+        #expect(m.saved != nil)
+    }
+
     /// A list saved by an older build never stays: free mode reads the inventory once at launch, and manages
     /// nothing. A runner change starts nothing in free mode.
     @Test func free_mode_rescans_once_at_launch_and_manages_nothing() async throws {

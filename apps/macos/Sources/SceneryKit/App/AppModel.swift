@@ -467,8 +467,17 @@ public final class AppModel: ObservableObject {
             : LaunchRouter.route(status: status, saved: saved, teamsMode: status?.hasRunner == true)
         isStarting = false
         Task { await retryPendingLeads() }
-        await scanIfListHasNoScan()
+        // A Mac with a runner and no saved scan: its first scan starts now and runs on its own, so the menu bar item
+        // and the rest of the launch do not wait for it (it is the launch's one read: `TeamsRescan` skips its own).
+        if route == .results, saved == nil {
+            launchScanStarted = true
+            launchScanTask = Task { await scan() }
+        }
     }
+
+    /// The launch started the first scan itself (there was no saved scan). Tests and the launch wait on the task.
+    public internal(set) var launchScanStarted = false
+    public internal(set) var launchScanTask: Task<Void, Never>?
 
     /// A Mac with a runner and no saved scan: the list's first scan starts by itself (its normal busy state), so the
     /// first-scan page never shows with nothing running. Used at launch, after Done on the restore page and after
@@ -1432,9 +1441,14 @@ public final class AppModel: ObservableObject {
         do {
             let result = isTeamsMode ? try await runner.compareCopy(id: ask.id)
                                      : try await runner.compareLocalCopy(id: ask.id)
-            guard result.exitCode == 0,
-                  let diff = CopyDiffPresentation.make(result.report, label: { byID[$0].map { ResultsSections.clientTitle($0.client) } })
-            else { return .unavailable }
+            guard result.exitCode == 0 else { return .unavailable }
+            // The line diffs are computed off the main actor (a 10,000-line file pair takes most of a second).
+            let labels = byID.mapValues { ResultsSections.clientTitle($0.client) }
+            let report = result.report
+            let diff = await Task.detached(priority: .userInitiated) {
+                CopyDiffPresentation.make(report, label: { labels[$0] })
+            }.value
+            guard let diff else { return .unavailable }
             return .ready(diff)
         } catch {
             return .unavailable
@@ -1526,7 +1540,9 @@ public final class AppModel: ObservableObject {
         defer { isBusy = false }
         do {
             let r = try await runner.compareCopy(id: id)
-            guard var sheet = ComparePresentation.make(r.report) else {
+            let report = r.report
+            let made = await Task.detached(priority: .userInitiated) { ComparePresentation.make(report) }.value
+            guard var sheet = made else {
                 actionMessage = r.report.message.isEmpty ? Copy.text(.errorUnreadable) : r.report.message
                 return
             }

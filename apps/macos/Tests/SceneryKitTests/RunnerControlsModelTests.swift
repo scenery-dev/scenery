@@ -57,6 +57,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-none.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let handoverBefore = r.handover.calls
         await r.model.refreshRunner()
         await r.model.runCheck()
@@ -74,6 +75,7 @@ struct RunnerControlsModelTests {
         r.runner.doctorResult = .success(try Fixtures.doctor("doctor-signed-in.json"))
         r.runner.syncStatusResult = .success(try Fixtures.syncStatus("sync-status-signed-in.json"))
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.runCheck()
         #expect(r.runner.calls.filter { $0 != .inventory } == [.doctor(devRegistry), .syncStatus])
         #expect(r.model.runnerCheck != nil)
@@ -87,6 +89,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.runner.doctorResult = .failure(.unreadableOutput(exitCode: 1, stderr: "x"))
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.runCheck()
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
         #expect(r.model.runnerMessage == Copy.message(for: .unreadableOutput(exitCode: 1, stderr: "x")))
@@ -100,6 +103,7 @@ struct RunnerControlsModelTests {
         r.runner.restartResult = .success(restarted())
         r.runner.restartGate = gate
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let before = r.statusCalls()
         let task = Task { await r.model.restartRunner() }
         #expect(await eventually { r.model.runnerWork == .restarting })
@@ -117,6 +121,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         r.runner.restartResult = .success(restarted(running: false))
         await r.model.restartRunner()
         #expect(r.model.runnerMessage == Copy.text(.runnerRestartNotAnswering))
@@ -144,6 +149,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-brew-old-daemon.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.restartRunner()
         #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
@@ -154,6 +160,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok())
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.runner.calls.filter { $0 != .inventory } == [.signOut(devRegistry)])
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOut), "shown on whichever screen the user lands on")
@@ -166,6 +173,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok())
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.records.load() != nil, "kept while signed in")
         await r.model.signOut()
         #expect(r.handover.calls.contains(.removeAgent))
@@ -183,6 +191,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .success(ok())
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.runnerSection?.signOutVisible == false)
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
@@ -204,6 +213,7 @@ struct RunnerControlsModelTests {
             RunnerStatus.self, from: JSONSerialization.data(withJSONObject: edited))
         r.runner.onSignOut = { r.handover.statusResult = .success(status) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.runnerSection?.signOutVisible == false, "Homebrew's runner: no Sign out")
         await r.model.signOut()
         #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
@@ -219,6 +229,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok(false))
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.model.launchNotice == "Signed out on this Mac. The session on the server ends when it expires.")
     }
@@ -229,6 +240,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok(false, signedOut: false))
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOutNotSignedIn))
         #expect(r.handover.calls.contains(.removeAgent))
@@ -240,6 +252,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok())
         r.handover.removeResult = AgentRemoval(schema: 1, removed: false, presence: .fullRunner, message: "x", exitCode: 1)
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.records.load() != nil)
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOutAgentKept))
@@ -250,6 +263,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .success(ok(false, signedOut: false, exit: 1, message: "unreadable"))
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let before = r.handover.calls
         await r.model.signOut()
         #expect(r.handover.calls == before)
@@ -265,6 +279,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok(false, signedOut: false, exit: 1,
                                               message: "\u{1B}[1mcannot open /Users/ada/Library/db\u{1B}[0m\nsecond line"))
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.model.runnerMessage == Copy.format(.runnerSignOutFailed, "cannot open ~/Library/db"))
         r.runner.signOutResult = .success(ok(false, signedOut: false, exit: 1, message: " \u{1B}[0m\n"))
@@ -277,6 +292,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.runner.signOutResult = .failure(.unreadableOutput(exitCode: 2, stderr: ""))
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let before = r.handover.calls
         await r.model.signOut()
         #expect(r.handover.calls == before)
@@ -299,6 +315,7 @@ struct RunnerControlsModelTests {
             defer { cleanUp(r.folder) }
             r.handover.statusResult = .success(with(registry))
             await r.model.start()
+            await r.model.launchScanTask?.value  // the launch scan runs on its own now
             #expect(r.model.runnerSection?.signOutVisible == true)
             #expect(r.model.runnerSection?.signOutNote == Copy.text(.runnerSignOutNoServer), "\(String(describing: registry))")
             r.model.requestSignOut()
@@ -309,6 +326,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.runnerSection?.signOutNote == nil)
     }
 
@@ -316,6 +334,7 @@ struct RunnerControlsModelTests {
         let mine = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(mine.folder) }
         await mine.model.start()
+        await mine.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(mine.model.runnerSection?.signOutVisible == true)
         mine.model.requestSignOut()
         #expect(mine.model.presentations.current?.presentation == .signOutConfirm)
@@ -327,6 +346,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.route == .results)
         #expect(r.model.canOpenSettings)
         var opened = 0
@@ -347,6 +367,7 @@ struct RunnerControlsModelTests {
         }
         let before = listing()
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(listing().filter { $0.key != "last-inventory.json" } == before, "only the first scan's saved list is new")
         #expect(r.records.load()?.agentExisted == false)
         #expect(r.model.route == .results)
@@ -364,6 +385,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false, completed: true))
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.runFullRunnerRestore()
         #expect(r.records.load() == nil)
         let (h, m) = try r.relaunch(status: "status-user-agent-not-signed-in.json")
@@ -378,6 +400,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.handover.calls.contains(.removeAgent))
         #expect(r.model.launchNotice == Copy.text(.signedOutElsewhereRemoved))
         #expect(r.model.launchNotice != Copy.text(.enableLeftoverRemoved))
@@ -390,6 +413,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.handover.removeResult = try Fixtures.removal("remove-agent-nothing.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.launchNotice == Copy.text(.signedOutElsewhereNothing))
     }
 
@@ -398,6 +422,7 @@ struct RunnerControlsModelTests {
         defer { cleanUp(r.folder) }
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.launchNotice == Copy.text(.enableLeftoverRemoved))
     }
 
@@ -416,6 +441,7 @@ struct RunnerControlsModelTests {
         r.handover.statusResult = .success(try edited("status-user-agent-signed-in.json") { $0["registry"] = NSNull() })
         r.runner.signOutResult = .success(ok())
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
         await r.model.signOut()
@@ -428,6 +454,7 @@ struct RunnerControlsModelTests {
         r.handover.statusResult = .success(try pkgMdmStatus())
         r.runner.signOutResult = .success(ok())
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.runnerSection?.signOutVisible == false, "the pkg's runner is IT's: no Sign out")
         r.model.requestSignOut()
         #expect(r.model.presentations.current == nil)
@@ -441,6 +468,7 @@ struct RunnerControlsModelTests {
         r.runner.signOutResult = .success(ok())
         r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.signOut()
         #expect(r.model.route == .results)
         #expect(r.model.launchNotice == Copy.text(.runnerSignedOut))
@@ -450,6 +478,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-user-agent-not-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         await r.model.refreshRunner()
         #expect(r.runner.calls.filter { $0 != .inventory }.isEmpty)
     }
@@ -458,6 +487,7 @@ struct RunnerControlsModelTests {
         let r = try Rig(status: "status-none.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let before = r.handover.calls
         await r.model.refreshRunner()
         #expect(r.runner.calls.isEmpty && r.handover.calls == before)
@@ -470,6 +500,7 @@ struct RunnerViewFacingTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(r.model.confirmation(for: .restartRunnerConfirm)?.isIrreversible == false)
         #expect(r.model.confirmation(for: .signOutConfirm)?.isIrreversible == true)
         #expect(r.model.confirmation(for: .restoreConfirm)?.isIrreversible == true)
@@ -480,6 +511,7 @@ struct RunnerViewFacingTests {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         let restart = try #require(r.model.confirmation(for: .restartRunnerConfirm))
         #expect(restart.defaultChoice == .confirm)
         #expect(restart.choice(for: .returnKey) == .confirm)
@@ -494,10 +526,12 @@ struct RunnerViewFacingTests {
         let free = try Rig(status: "status-none.json")
         defer { cleanUp(free.folder) }
         await free.model.start()
+        await free.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(free.model.settingsFreeCardsVisible)
         let paid = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(paid.folder) }
         await paid.model.start()
+        await paid.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(!paid.model.settingsFreeCardsVisible)
     }
 
@@ -507,6 +541,7 @@ struct RunnerViewFacingTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         r.model.handedOver = true
         r.model.status = nil
         let section = try #require(r.model.runnerSection)
@@ -529,6 +564,7 @@ struct RunnerViewFacingTests {
         r.runner.restartResult = .success(restarted())
         r.runner.signOutResult = .success(ok())
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         #expect(!r.model.supportCopied)
         func copy() { #expect(r.model.copySupportText() == r.model.supportText); #expect(r.model.supportCopied) }
         copy(); await r.model.refreshRunner(); #expect(!r.model.supportCopied)
@@ -541,6 +577,7 @@ struct RunnerViewFacingTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
+        await r.model.launchScanTask?.value  // the launch scan runs on its own now
         r.handover.statusDelay = 400_000_000
         let task = Task { await r.model.refreshRunner() }
         #expect(await eventually { r.model.runnerWork == .refreshing })

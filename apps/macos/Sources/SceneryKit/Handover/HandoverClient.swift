@@ -118,11 +118,7 @@ struct HandoverRunner: Sendable {
     let executor: CommandExecutor
     let baseEnvironment: [String: String]
 
-    var environment: [String: String] {
-        var env = baseEnvironment
-        env["SCENERY_REGISTRY_URL"] = registry.absoluteString
-        return env
-    }
+    var environment: [String: String] { RunnerEnvironment.forRunner(base: baseEnvironment, registry: registry) }
 
     func run(_ args: [String], timeout: TimeInterval) async throws -> CommandOutput {
         try await executor.run(helper, args, environment: environment, timeout: timeout)

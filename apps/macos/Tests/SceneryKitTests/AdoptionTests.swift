@@ -265,6 +265,7 @@ struct AdoptionTests {
         let runner = ScriptedRunner([fresh(), adopted()], manage: manageAB())
         let m = model(runner, folder)
         await m.start()
+        await m.launchScanTask?.value
         var seen: [String] = []
         let task = Task { @MainActor in await m.adoptAll() }
         while !task.isCancelled && (m.isBusy || seen.isEmpty) {
@@ -327,6 +328,7 @@ struct AdoptionTests {
         let runner = ScriptedRunner([fresh()])
         let m = model(runner, folder, handover: h)
         await m.start()
+        await m.launchScanTask?.value
         await m.adoptAll()
         #expect(runner.calls == [.inventory, .inventory], "the Teams launch scan, then the scan")
         #expect(m.adoptionReport == nil)

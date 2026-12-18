@@ -746,7 +746,7 @@ public enum Copy {
         case .removeDuplicateConfirmBody:
             return "Scenery keeps your published copy and takes the copy at %@ out of your AI clients. That copy goes to Scenery's backups. There is no Undo for this. The copy stays in Scenery's backups."
         case .removeDuplicateConfirmBodyMany:
-            return "Scenery keeps your published copy and takes the other %d copies out of your AI clients. They go to Scenery's backups. There is no Undo for this. The copy stays in Scenery's backups."
+            return "Scenery keeps your published copy and takes the other %d copies out of your AI clients. They go to Scenery's backups. There is no Undo for this. The copies stay in Scenery's backups."
         case .uninstallConfirmTitle: return "Uninstall %@?"
         case .uninstallConfirmBody:
             return "Scenery removes %@ from every AI client on this Mac. Only Install in the Marketplace brings it back, as the version the repository has then. If you changed it, your changes are kept in the Archive."

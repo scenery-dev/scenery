@@ -640,6 +640,7 @@ struct MenuBarModelTests {
         let okScan = r.runner.inventoryResult
         r.runner.inventoryResult = .failure(.launchFailed("no"))
         await r.app.start()
+        await r.app.launchScanTask?.value
         r.runner.inventoryResult = okScan
         #expect(r.app.saved == nil)
         let id = try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }!.id
@@ -898,6 +899,7 @@ struct MenuBarModelTests {
         let okScan = r.runner.inventoryResult
         r.runner.inventoryResult = .failure(.launchFailed("no"))
         await r.app.start()
+        await r.app.launchScanTask?.value
         r.runner.inventoryResult = okScan
         #expect(r.app.saved == nil)
         let id = try #require(try Fixtures.inventory("inventory-unmanaged.json").items.first { $0.kind == .skill }?.id)

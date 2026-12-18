@@ -28,11 +28,7 @@ public struct ProcessRunnerClient: RunnerClient, MarketClient {
         self.baseEnvironment = baseEnvironment
     }
 
-    private var environment: [String: String] {
-        var env = baseEnvironment
-        env["SCENERY_REGISTRY_URL"] = registry.absoluteString
-        return env
-    }
+    private var environment: [String: String] { RunnerEnvironment.forRunner(base: baseEnvironment, registry: registry) }
 
     public func inventory() async throws -> InventorySnapshot {
         let out = try await executor.run(

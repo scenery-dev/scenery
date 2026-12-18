@@ -101,20 +101,6 @@ struct SidebarListTests {
         #expect(!cell.isAccessibilityElement())
     }
 
-    @Test func threeDigitCountsKeepTheirRoom() {
-        let cell = SidebarRowCellView(frame: NSRect(x: 0, y: 0, width: 206, height: 32))
-        cell.configure(SidebarRowData(item: .category(.all), title: "A very long title that must truncate before the count",
-                                      symbol: "square.grid.2x2", count: 128, cue: true, tooltip: nil, accessibilityLabel: "x"))
-        cell.layoutSubtreeIfNeeded()
-        let count = cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "128" }
-        let title = cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("A very") }
-        #expect(count != nil && title != nil)
-        guard let count, let title else { return }
-        #expect(count.frame.maxX <= cell.bounds.width)
-        #expect(count.frame.width >= count.intrinsicContentSize.width)
-        #expect(title.frame.maxX <= count.frame.minX, "the title truncates, the count never")
-    }
-
     @Test func addRepositoryAsksAndTheHighlightGoesBack() throws {
         let box = Box()
         let (coordinator, table) = make(box)

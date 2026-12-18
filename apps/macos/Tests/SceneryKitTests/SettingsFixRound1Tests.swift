@@ -72,6 +72,7 @@ struct SettingsFixRound1Tests {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try model(try Fixtures.status(file), folder)
         await m.start()
+        await m.launchScanTask?.value
         #expect(m.route == .results)
         #expect(m.saved != nil, "the first scan ran by itself")
         #expect(!m.isBusy)

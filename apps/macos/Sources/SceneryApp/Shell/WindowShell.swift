@@ -47,6 +47,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
     private var sidebarItem: NSSplitViewItem?
     private var toolbar: NSToolbar?
     private var subscription: AnyCancellable?
+    private var chromeSync: TurnCoalescer?
     /// The user hid the sidebar from the View menu; it stays hidden across screens.
     private var userCollapsed = false
     /// What the shell last set the sidebar to; a difference means the user dragged the divider.
@@ -114,9 +115,12 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
         window.toolbar = toolbar
         window.toolbarStyle = .unified
 
-        subscription = model.objectWillChange.sink { [weak self] _ in
-            // `objectWillChange` fires before the change lands; read after it.
-            DispatchQueue.main.async { self?.syncChrome() }
+        let chrome = TurnCoalescer { [weak self] in self?.syncChrome() }
+        chromeSync = chrome
+        subscription = model.objectWillChange.sink { _ in
+            // `objectWillChange` fires before the change lands; read after it, once per run loop turn however many
+            // properties changed in it.
+            MainActor.assumeIsolated { chrome.request() }
         }
         sidebar.isCollapsed = true
         appliedCollapsed = true

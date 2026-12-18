@@ -46,6 +46,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var shown: [SettingsPane] = []
     private var heights: [SettingsPane: CGFloat] = [:]
     private var subscription: AnyCancellable?
+    /// The window follows the selected pane's height one run loop turn after the pane reports it (never inside layout).
+    private lazy var fitSoon = TurnCoalescer { [weak self] in
+        guard let self else { return }
+        self.fit(self.selection.pane)
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -149,7 +154,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private func paneHeight(_ pane: SettingsPane, _ height: CGFloat) {
         guard height > 0, heights[pane] != height else { return }
         heights[pane] = height
-        if pane == selection.pane { fit(pane) }
+        // Reported from a layout pass: the window is resized one run loop turn later, not inside it.
+        if pane == selection.pane { fitSoon.request() }
     }
 
     /// The window is as tall as the selected pane's content (at most what the screen's visible area holds), its top

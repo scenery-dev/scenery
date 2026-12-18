@@ -51,7 +51,9 @@ public enum LineDiffResult: Equatable {
 /// Lines are compared exactly (a line ending or a missing final newline is a change). The two files together may
 /// have at most `lineCap` lines; beyond that the work could take seconds, so the caller shows a note instead.
 public enum LineDiff {
-    /// Lines in the old and the new file together.
+    /// Lines in the old and the new file together. Past it the file is not diffed: the compare sheet says "File too
+    /// large to compare here." for it (the rest of the files still diff). Measured on a debug build, two fully
+    /// different 5,000-line files take about 0.8 s, so the diffs are built off the main actor.
     public static let lineCap = 10_000
 
     public static func lines(_ text: String) -> [TextLine] {

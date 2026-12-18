@@ -76,12 +76,11 @@ struct WelcomeLayoutTests {
         #expect(S.clamped(CGSize(width: 700, height: 500), preferred: nil) == CGSize(width: 900, height: 560))
     }
 
-    @Test func launchRevealWaitsForTheRoute() {
+    @Test func aDockClickDuringTheLaunchWaitDoesNotShowTheWindowEarly() {
         typealias R = LaunchReveal
-        #expect(!R.windowReady(isStarting: true, waited: 0.2))
-        #expect(R.windowReady(isStarting: false, waited: 0.2))
-        // A slow check still shows a window.
-        #expect(R.windowReady(isStarting: true, waited: R.cap))
+        #expect(R.reopen(isStarting: true) == .waitForReveal)
+        #expect(R.reopen(isStarting: false) == .showNow)
+        #expect(R.cap == 1.5)
     }
 
     @Test func sizingDecision() {
