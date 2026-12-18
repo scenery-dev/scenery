@@ -238,14 +238,23 @@ final class SidebarNSTableView: NSTableView {
         coordinator.choose(item)
         // A click is "go to that page": its table takes the keyboard (now if it is already there, else when it
         // appears). "Add repository…" opens a sheet and leaves the page and the keyboard alone.
-        guard item != .addRepository else { return }
+        guard item != .addRepository else { handsKeyboardToPage = false; return }
         handsKeyboardToPage = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.handsKeyboardToPage, let window = self.window,
-                  window.firstResponder === self,
-                  let table = window.contentView?.firstDescendant(of: ToolNSTableView.self) else { return }
-            window.makeFirstResponder(table)
+        // Looked for after the page had a turn to build (and once more a turn later); a page with no table
+        // leaves the keyboard in the sidebar, which forgets the click.
+        func handOver(attempt: Int) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.handsKeyboardToPage, let window = self.window, window.firstResponder === self else { return }
+                if let table = window.contentView?.firstDescendant(of: ToolNSTableView.self) {
+                    window.makeFirstResponder(table)
+                } else if attempt < 1 {
+                    handOver(attempt: attempt + 1)
+                } else {
+                    self.handsKeyboardToPage = false
+                }
+            }
         }
+        handOver(attempt: 0)
     }
 
     override func resignFirstResponder() -> Bool {

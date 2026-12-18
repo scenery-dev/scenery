@@ -196,11 +196,11 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var installUndo: [String: InstallUndo] = [:]
     /// Free mode: tools added back from the Archive on this visit; they stay in the Archive list, "Added back",
     /// with Undo. Same lifetime as `removedRows`. In memory only.
-    @Published public internal(set) var addedBackRows: [AddedBackRow] = []
+    @Published public internal(set) var addedBackRows: [AddedBackRow] = [] { didSet { pruneArchiveSelection() } }
     // MARK: Archive state (logic in AppModel+Archive.swift)
 
     /// The last `scenery local archive` list; nil until the Archive page is first opened (never read at launch).
-    @Published public internal(set) var archive: LocalArchiveReport?
+    @Published public internal(set) var archive: LocalArchiveReport? { didSet { pruneArchiveSelection() } }
     /// The list is being read.
     @Published public internal(set) var archiveLoading = false
     /// Why the last read of the list failed; nil when it worked.

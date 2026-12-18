@@ -61,6 +61,13 @@ extension AppModel {
 
     // MARK: The Archive's selection, menu and keys
 
+    /// The selection never holds a row that is not in the list: an id that leaves and returns is not selected again.
+    func pruneArchiveSelection() {
+        guard !archiveSelection.isEmpty else { return }
+        let keep = archiveSelection.intersection(Set(archiveListRows.map(\.id)))
+        if keep != archiveSelection { archiveSelection = keep }
+    }
+
     /// The Archive's table is the screen (rows listed, the page itself, no tool page over it).
     public var archiveTableShowing: Bool {
         resultsShowing && detail == nil && !catalogShowing && sidebarSelection == .archive && archiveError == nil

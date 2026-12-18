@@ -204,10 +204,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.revealObservation = nil
             self.revealCap?.cancel()
             self.revealCap = nil
+            // The shell fits the window to the known route (Welcome shrinks it) first, then it is shown.
+            self.shell?.syncChrome()
             self.showWindow()
         }
+        // The sink runs in willSet, when isStarting still reads true: reveal one main turn later, after it landed.
         revealObservation = model.$isStarting.filter { !$0 }.first().sink { _ in
-            MainActor.assumeIsolated { reveal() }
+            DispatchQueue.main.async { MainActor.assumeIsolated { reveal() } }
         }
         revealCap = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(LaunchReveal.cap * 1_000_000_000))
@@ -286,8 +289,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Edit > Select All: text being edited handles it; anywhere else (the table, the sidebar) it selects every row
     /// of the page's table (`KeyboardRouting.selectAll`).
     @objc func selectAllTools(_ sender: Any?) {
+        // Only with the main window in front: a sheet or the Settings window has its own Select All.
+        let mainKey = NSApp.keyWindow != nil && NSApp.keyWindow === shell?.window && shell?.window.attachedSheet == nil
         let holder = ToolNSTableView.holder(of: NSApp.keyWindow?.firstResponder)
-        switch KeyboardRouting.selectAll(holder: holder, pageTableShowing: model?.pageTableShowing == true) {
+        switch KeyboardRouting.selectAll(holder: holder, pageTableShowing: mainKey && model?.pageTableShowing == true) {
         case .pageTable: model?.selectAllRows()
         case .responderChain: _ = NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender)
         }

@@ -85,7 +85,7 @@ public enum NoticePresenter {
         let action = facts.results
             .filter { allowed.contains($0.key) }
             .max { a, b in
-                // A page note always loses; otherwise the older one loses, and a tie goes to the later case.
+                // A page note always loses; otherwise the older one loses, and a tie goes to the earlier case.
                 if (a.key == .pageNote) != (b.key == .pageNote) { return a.key == .pageNote }
                 return a.value == b.value ? a.key.rawValue > b.key.rawValue : a.value < b.value
             }?.key

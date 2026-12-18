@@ -139,6 +139,19 @@ struct ArchiveSelectionTests {
         #expect(m.selection.isEmpty, "the tool lists' selection is not touched")
     }
 
+    @Test func an_id_that_leaves_and_returns_is_not_selected_again() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try fake(["a", "b"])
+        let m = await model(f, folder)
+        m.archiveSelection = ["skill:shared:a", "skill:shared:b"]
+        f.archiveResult = .success(LocalArchiveReport(presence: .freeMode, items: [tool("b")]))
+        await m.loadArchive()
+        #expect(m.archiveSelection == ["skill:shared:b"], "a left with the list")
+        f.archiveResult = .success(LocalArchiveReport(presence: .freeMode, items: [tool("a"), tool("b")]))
+        await m.loadArchive()
+        #expect(m.archiveSelection == ["skill:shared:b"], "a came back unselected")
+    }
+
     @Test func the_selection_goes_when_the_page_changes() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = await model(try fake(["a"]), folder)

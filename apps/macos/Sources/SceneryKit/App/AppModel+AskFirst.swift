@@ -75,7 +75,14 @@ extension AppModel {
     func turnOnConfirmation(_ ids: [String]) -> Confirmation {
         let (count, name) = removedTools(ids)
         let one = count == 1 && name != nil
-        let canRemove = managementAllowed
+        // True for THIS row: the row offers Remove, or (Teams) it is turned off by sync and Remove comes with it
+        // once it is on. A tool the app cannot remove has no way back.
+        let rows = itemRowsByID
+        let items = Dictionary((saved?.snapshot.inventory.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let eligible = ids.filter { rows[$0]?.actions.contains(.turnOn) == true }
+        let canRemove = managementAllowed && !eligible.isEmpty && eligible.allSatisfy { id in
+            rows[id]?.actions.contains(.remove) == true || (isTeamsMode && items[id]?.sync?.state == .turnedOff)
+        }
         let body = one ? Copy.format(canRemove ? .turnOnConfirmBody : .turnOnConfirmBodyStays, name ?? "")
             : Copy.text(canRemove ? .turnOnConfirmBodyMany : .turnOnConfirmBodyStaysMany)
         return Confirmation(

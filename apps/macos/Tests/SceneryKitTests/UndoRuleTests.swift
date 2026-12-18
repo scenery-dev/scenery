@@ -88,6 +88,25 @@ struct UndoRuleTests {
 
     // MARK: Turn on
 
+    /// "Remove takes it out of them again" must be true for THIS row: a row that offers Remove keeps the default
+    /// button; a tool the app cannot remove (a plugin Claude Code installed) or a full runner is irreversible.
+    @Test func turn_on_is_reversible_only_where_this_row_can_be_removed() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-disabled.json", local: "local-enable.json")
+        let m = await freeModel(f, folder)
+        let rows = m.itemRowsByID
+        let removable = "skill:shared:pdf-tools"
+        #expect(rows[removable]?.actions.contains(.turnOn) == true && rows[removable]?.actions.contains(.remove) == true)
+        let yes = try #require(m.confirmation(for: .turnOnConfirm([removable])))
+        #expect(!yes.isIrreversible && yes.defaultChoice == .confirm && yes.message.contains("Remove takes it out of them again"))
+        // An id with no Turn on row at all is not "reversible" either.
+        let none = try #require(m.confirmation(for: .turnOnConfirm(["skill:shared:nothing"])))
+        #expect(none.isIrreversible)
+        m.lastPresence = .fullRunner
+        let full = try #require(m.confirmation(for: .turnOnConfirm([removable])))
+        #expect(full.isIrreversible && full.message.contains("cannot remove it here"))
+    }
+
     @Test func turn_on_asks_first_and_cancel_runs_nothing() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-disabled.json", local: "local-enable.json")
