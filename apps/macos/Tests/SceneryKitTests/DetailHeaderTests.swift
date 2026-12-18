@@ -16,8 +16,8 @@ struct DetailHeaderTests {
     @Test func free_mode_headline_is_a_few_words() {
         let on = makeItem(client: "shared", name: "a", state: .managed)
         let page = DetailPresenter.make(on, managementAllowed: true)
-        #expect(page.headline == "On")
-        #expect(page.subtitle == "Skill · On")
+        #expect(page.headline == "Installed")
+        #expect(page.subtitle == "Skill · Installed")
         #expect(page.notes.isEmpty)
 
         let off = makeItem(client: "shared", name: "b", state: .disabled)
@@ -34,7 +34,7 @@ struct DetailHeaderTests {
         let bad = makeItem(client: "shared", name: "f", state: .managed, status: .findings, worst: .critical,
                            findings: [makeFinding("pipes a download to a shell")])
         let page = DetailPresenter.make(bad, managementAllowed: true)
-        #expect(page.subtitle == "Skill · On · Failed the basic check")
+        #expect(page.subtitle == "Skill · Installed · Failed the basic check")
         // No findings never reads as safe or clean.
         let ok = DetailPresenter.make(makeItem(client: "shared", name: "g", state: .managed), managementAllowed: true)
         for word in ["safe", "clean", "fine"] { #expect(!ok.subtitle.lowercased().contains(word)) }
@@ -42,7 +42,7 @@ struct DetailHeaderTests {
 
     @Test func the_mcp_lock_and_claude_codes_own_plugin_explain_themselves() {
         let mcp = DetailPresenter.make(makeItem(kind: .mcp, name: "gh"), managementAllowed: true)
-        #expect(mcp.subtitle == "MCP server · Teams feature")
+        #expect(mcp.subtitle == "MCP server · Listed only")
         #expect(mcp.notes == [Copy.text(.detailTeamsFeatureNote)])
         let plugin = makeItem(id: "plugin:claude-code:p@m", kind: .plugin, name: "p@m", enabled: true)
         // Free mode: Remove, and one sentence that Claude Code notices it after a restart.
@@ -59,12 +59,12 @@ struct DetailHeaderTests {
         let synced = DetailPresenter.make(teamsItem("a", .synced), managementAllowed: false, teamsMode: true)
         #expect(synced.headline == "Online")
         let review = DetailPresenter.make(teamsItem("b", .inReview), managementAllowed: false, teamsMode: true)
-        #expect(review.subtitle == "Skill · Waiting for IT review")
+        #expect(review.subtitle == "Skill · Waiting for IT")
         let held = DetailPresenter.make(teamsItem("c", .held, reason: "secrets_detected"), managementAllowed: false,
                                         teamsMode: true)
         #expect(held.headline == "Contains a secret")
         let blocked = DetailPresenter.make(teamsItem("d", .blocked), managementAllowed: false, teamsMode: true)
-        #expect(blocked.headline == "Blocked by your company")
+        #expect(blocked.headline == "Revoked")
         #expect(blocked.notes == ["It is not in your AI clients."])
     }
 
@@ -81,7 +81,7 @@ struct DetailHeaderTests {
 
     @Test func header_strings_are_exact() {
         let expected: [(CopyKey, String)] = [
-            (.detailHeadBlocked, "Blocked by your company"), (.detailHeadDuplicate, "Duplicate"),
+            (.detailHeadBlocked, "Revoked"), (.detailHeadDuplicate, "Duplicate"),
             (.detailHeadNotAdded, "Not added yet"), (.detailHeadCopiesDiffer, "Copies differ"),
             (.detailSectionDetails, "Details"), (.detailMcpServers, "MCP servers"),
             (.detailShowInFinderFor, "Show the %@ copy in Finder"), (.catalogStateUpdate, "Update available"),

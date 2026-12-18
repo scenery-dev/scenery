@@ -69,7 +69,7 @@ struct RowPresentationTests {
     @Test func plugin_on_offers_remove_in_free_mode() throws {
         let r = try row("inventory-unmanaged.json", "plugin:claude-code:acme-toolkit@acme")
         #expect(r.actions == [.remove] && r.removable)
-        #expect(r.stateText == "On")
+        #expect(r.stateText == "Installed")
     }
 
     @Test func plugin_turned_off_in_settings_has_no_turn_on() throws {
@@ -100,7 +100,7 @@ struct RowPresentationTests {
     @Test func other_clients_plugins_are_listed_only() {
         let on = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: true), managementAllowed: true)
         #expect(on.actions.isEmpty)
-        #expect(on.stateText == "On · listed only")
+        #expect(on.stateText == "Installed · listed only")
         let unknown = RowPresenter.make(makeItem(kind: .plugin, client: "cursor", enabled: nil), managementAllowed: true)
         #expect(unknown.stateText == "listed only")
     }
@@ -108,7 +108,7 @@ struct RowPresentationTests {
     @Test func mcp_row_is_teams_feature_only() throws {
         let r = try row("inventory-unmanaged.json", "mcp:claude-code:github")
         #expect(r.actions == [.teamsFeature])
-        #expect(r.stateText == "Teams feature")
+        #expect(r.stateText == "listed only")
     }
 
     /// On Teams the user already has MCP: no lock, no label, nothing to upgrade to.
@@ -119,14 +119,14 @@ struct RowPresentationTests {
         #expect(mcp.stateText.isEmpty)
         #expect(mcp.menuActions == [.details])
         let paid = RowPresenter.make(makeItem(kind: .skill, paidOnly: true), managementAllowed: false, teamsMode: true)
-        #expect(!paid.actions.contains(.teamsFeature) && paid.stateText != "Teams feature")
+        #expect(!paid.actions.contains(.teamsFeature) && paid.stateText != "listed only")
     }
 
     @Test func free_mode_mcp_row_keeps_the_teams_lock() throws {
         let mcp = RowPresenter.make(try item("inventory-unmanaged.json", "mcp:claude-code:github"),
                                     managementAllowed: true, teamsMode: false)
         #expect(mcp.actions == [.teamsFeature])
-        #expect(mcp.stateText == "Teams feature")
+        #expect(mcp.stateText == "listed only")
     }
 
     /// Under a full runner: no skill Manage, Turn off or Remove; Turn on

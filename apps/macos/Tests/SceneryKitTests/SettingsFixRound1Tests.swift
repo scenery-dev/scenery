@@ -168,7 +168,7 @@ struct SettingsFixRound1Tests {
 
     @Test func paneStringsAvoidBannedWords() {
         let prefixes = ["settings", "account", "runner", "check", "status", "connect", "signIn", "pair", "restore"]
-        for key in CopyKey.allCases where prefixes.contains(where: { key.rawValue.hasPrefix($0) }) && ![CopyKey.statusManagedLabel, .statusManaging].contains(key) { // those two are dead keys (Task 15)
+        for key in CopyKey.allCases where prefixes.contains(where: { key.rawValue.hasPrefix($0) }) {
             let text = Copy.text(key).lowercased()
             let bad = text.contains("manage") || text.contains("disable") || text.contains("enable")
             #expect(!bad, "\(key): \(text)")

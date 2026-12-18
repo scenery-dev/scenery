@@ -176,7 +176,7 @@ struct RowActionTests {
         #expect(row.stateText == "built in · left alone")
         #expect(row.actions.isEmpty)
         let other = RowPresenter.make(makeItem(kind: .mcp, name: "github", paidOnly: true), managementAllowed: true)
-        #expect(other.stateText == "Teams feature")
+        #expect(other.stateText == "listed only")
         #expect(other.actions == [.teamsFeature])
     }
 
@@ -575,8 +575,8 @@ struct TeamsRowActionTests {
         #expect(Copy.text(.openInPortal) == "Open in portal")
         #expect(Copy.text(.openPortal) == "Open the portal")
         #expect(Copy.text(.runnerSignInAgain) == "Sign in again")
-        #expect(Copy.text(.portalLinkShare) == "Share a tool\u{2026}")
-        #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server\u{2026}")
+        #expect(Copy.text(.portalLinkShare) == "Share a tool")
+        #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server")
     }
 
     // MARK: Sign in again: server, cancel, outcome

@@ -486,7 +486,7 @@ struct StatusPresentationTests {
         let p = StatusPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"), now: now)
         #expect(p.account == "Signed in as ada@example.com · Example Co")
         #expect(p.notice == nil)
-        #expect(p.managed == "Managed by Scenery: 1 skill · 0 plugins · 1 MCP server")
+        #expect(p.managed == "Looked after by Scenery: 1 skill · 0 plugins · 1 MCP server")
         #expect(p.backups == "Backups: ~/Library/Application Support/Scenery/restore-backups")
     }
 
@@ -514,7 +514,7 @@ struct StatusPresentationTests {
         #expect(p.notice == Copy.text(.statusRunnerVersionUnknown))
         #expect(!(p.notice ?? "").contains("on this Mac is older than this app"))
         let free = StatusPresentation.make(try Fixtures.status("status-free-mode.json"), now: now)
-        #expect(free.managed == "Managed by Scenery: 3 skills · 0 plugins · 0 MCP servers")
+        #expect(free.managed == "Looked after by Scenery: 3 skills · 0 plugins · 0 MCP servers")
         let signedIn = try Fixtures.status("status-user-agent-signed-in.json")
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.9.0", now: now).notice == nil)
         #expect(StatusPresentation.make(signedIn, bundledRunnerVersion: "2.10.0", now: now).notice
@@ -569,8 +569,8 @@ struct HandoverCopyTests {
     @Test func enable_screen_copy() {
         #expect(Copy.text(.enableStep1) == "Sign in")
         #expect(Copy.text(.enableLine1) == "Your browser opens so you can sign in to Scenery.")
-        #expect(Copy.text(.enableLine2) == "The originals on this Mac are backed up before anything is managed.")
-        #expect(Copy.text(.enableLine3) == "Scenery then manages the AI tools counted above.")
+        #expect(Copy.text(.enableLine2) == "The originals on this Mac are backed up before Scenery looks after them.")
+        #expect(Copy.text(.enableLine3) == "Scenery then looks after the AI tools counted above.")
         #expect(Copy.text(.enableLine4) == "Restore original setup puts everything back and stops Scenery.")
         #expect(Copy.text(.enableForTeams) == "For people whose company already uses Scenery.")
         #expect(Copy.text(.enableSignIn) == "Sign in")

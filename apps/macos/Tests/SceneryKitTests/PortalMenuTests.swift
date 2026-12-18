@@ -48,7 +48,7 @@ struct PortalMenuTests {
 
     @Test func portalItems() {
         #expect(PortalMenu.title == "Portal")
-        #expect(PortalMenu.items.map(\.title) == ["Open My tools", "Share a tool\u{2026}", "Request an MCP server\u{2026}"])
+        #expect(PortalMenu.items.map(\.title) == ["Open My tools", "Share a tool", "Request an MCP server"])
         #expect(PortalMenu.items.allSatisfy { $0.symbol == "arrow.up.right" })
         #expect(PortalMenu.items.map(\.page) == [.mySkills, .shareSkills, .requestMcp])
     }

@@ -118,7 +118,7 @@ struct AdoptionTests {
         #expect(report.needsChoice.isEmpty)
         #expect(report.backupFolder == backup)
         #expect(m.saved?.snapshot.inventory.items.first { $0.id == "skill:shared:a" }?.state == .managed)
-        #expect(m.adoptionNotice == "Scenery now manages 2 skills. The originals are backed up. 1 has findings.")
+        #expect(m.adoptionNotice == "Scenery now looks after 2 skills. The originals are backed up. 1 has findings.")
         // Action needed lists it with its finding; All tools lists it too, on, with the critical mark.
         let needed = m.actionNeededRows
         #expect(needed.map(\.name) == ["a"] && needed.first?.button == .reviewFinding)
@@ -275,7 +275,7 @@ struct AdoptionTests {
         }
         await task.value
         #expect(seen.first == "Scanning this Mac…")
-        #expect(Copy.format(.progressManagingMany, 2) == "Taking over 2 skills…")
+        #expect(Copy.format(.progressManagingMany, 2) == "Adding 2 skills…")
     }
 
     // MARK: Launch, restore, paid presence

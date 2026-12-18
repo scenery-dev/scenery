@@ -331,7 +331,7 @@ struct StateControlTests {
         #expect(try row("inventory-disabled.json", acme).actions == [.turnOn, .remove])
         #expect(try row(u, userOff).stateText == "Off in Claude Code")
         #expect(try row(u, userOff).moreActions == [.details, .remove])
-        #expect(try row(u, github).stateText == "Teams feature")
+        #expect(try row(u, github).stateText == "listed only")
         #expect(try row(u, github).actions == [.teamsFeature])
         #expect(try row(u, official).stateText == "built in · left alone")
     }
@@ -366,9 +366,9 @@ struct StateControlTests {
     }
 
     @Test func copy_has_no_old_labels() {
-        for key in CopyKey.allCases where key != .conflictTitle && key != .holdFixChoose && key != .chooseCopy
+        for key in CopyKey.allCases where key != .holdFixChoose && key != .chooseCopy
             && key != .chooseCopyTitle && key != .duplicateFixPair && key != .actionChooseCopy && key != .actionWhyCopyDiffers {
-            // "Choose the one to keep" stays (conflictTitle); the Teams hold line "Choose the copy to keep."
+            // The Teams hold line "Choose the copy to keep."
             // (holdFixChoose) and the button "Choose a copy" (chooseCopy) and the sheet title "Choose the copy of %@ to keep" (chooseCopyTitle) are the exact texts the brief requires, and "Choose" there is not the old
             // "Select..." menu label this test guards against.
             let t = Copy.text(key)
@@ -492,7 +492,6 @@ struct ReviewFixWaveTests {
 
     @Test func the_warning_icon_has_words_for_assistive_technology() {
         #expect(Copy.text(.failedCheckLabel) == "Failed the basic check")
-        #expect(Copy.text(.failedCheckHelp).hasPrefix("Failed the basic check"))
     }
 
     @Test func opening_a_detail_page_works_while_busy() async throws {

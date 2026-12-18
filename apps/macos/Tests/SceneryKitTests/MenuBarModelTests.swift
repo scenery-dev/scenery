@@ -218,7 +218,7 @@ struct MenuBarModelTests {
         await r.menu.reload()
         let kinds = r.menu.entries.map(\.kind)
         let more = try #require(r.menu.entries.first { $0.kind == .more })
-        #expect(more.title == "3 more in Action needed" && !more.enabled)
+        #expect(more.title == "3 more need action" && !more.enabled)
         #expect(kinds.firstIndex(of: .more) == (kinds.lastIndex(of: .tool) ?? -2) + 1)
         r.attention((1...5).map { held("skill:shared:s\($0)", "s\($0)") })
         await r.menu.reload()

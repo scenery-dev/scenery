@@ -146,7 +146,7 @@ struct FinalFixAppTests {
         func t(_ code: String, _ d: String? = nil) -> [String] { PluginCardPresenter.lossTexts(Loss(code: code, detail: d)) }
         #expect(t("settings_loose") == ["Its settings were written in a way that had to be read loosely; check them"])
         #expect(t("settings_unreadable") == ["Its settings could not be read and were left out"])
-        #expect(t("shared_skill_visible") == ["Other clients that read the shared skills folder will also list it as a skill"])
+        #expect(t("shared_skill_visible") == ["Other clients that read the shared skills folder also list it as a skill"])
         #expect(t("shell_runs") == ["Its shell lines run in this client after it asks, whatever tool limits it had"])
         #expect(t("tool_list", "only its built-in tools") == ["Its tool list is not kept: it can use only this client's built-in tools"])
     }

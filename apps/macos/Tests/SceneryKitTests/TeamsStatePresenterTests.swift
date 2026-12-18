@@ -36,8 +36,8 @@ struct TeamsStatePresenterTests {
         let table: [(SyncState, String?, String?)] = [
             (.synced, nil, nil), (.approved, nil, nil), (.tracked, nil, nil), (.notSent, nil, nil),
             (.unknown, nil, nil),
-            (.inReview, nil, "Waiting for IT review"), (.rejected, nil, "Not approved by IT"),
-            (.blocked, nil, "Blocked by IT"), (.failed, nil, "Couldn't sync"), (.turnedOff, nil, "Turned off"),
+            (.inReview, nil, "Waiting for IT"), (.rejected, nil, "Rejected"),
+            (.blocked, nil, "Revoked"), (.failed, nil, "Couldn't sync"), (.turnedOff, nil, "Turned off"),
             (.held, "slug_collision", "Copies differ"), (.held, "secrets_detected", "Contains a secret"),
             (.held, "contains_symlink", "Links to a file elsewhere"), (.held, "pack_refused", "Links to a file elsewhere"),
             (.held, "suspicious", "Flagged by the check"), (.held, "duplicate_slug", "Same name as another skill"),
@@ -110,7 +110,7 @@ struct TeamsStatePresenterTests {
         #expect(free.stateText == "In Scenery" || free.stateText == Copy.text(.stateManaged))
         #expect(free.actions == [.remove])
         let mcp = RowPresenter.make(teamsItem(.approved, kind: .mcp, name: "g"), managementAllowed: true)
-        #expect(mcp.stateText == "Teams feature")
+        #expect(mcp.stateText == "listed only")
     }
 
     @Test func teams_fixture_rows() throws {

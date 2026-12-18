@@ -51,7 +51,7 @@ struct ActionSummaryTests {
             ItemNotice(id: "plugin:claude-code:github@claude-plugins-official",
                        text: "Built in. Scenery leaves it alone."),
             ItemNotice(id: "mcp:claude-code:github",
-                       text: "MCP servers are a Scenery for teams feature. Nothing was changed."),
+                       text: "MCP servers are part of Scenery for Teams. Nothing was changed."),
         ])
     }
 
@@ -111,7 +111,7 @@ struct ActionSummaryTests {
     @Test func lines_use_names_and_copy() throws {
         let lines = ActionSummarizer.lines(try summary("local-manage-conflict.json"))
         #expect(lines.contains("Done: 2 items."))
-        #expect(lines.contains("Not managed yet: copies of notes differ"))
+        #expect(lines.contains("Not added yet: copies of notes differ"))
         #expect(ActionSummarizer.displayName("plugin:claude-code:acme-toolkit@acme") == "acme-toolkit@acme")
     }
 

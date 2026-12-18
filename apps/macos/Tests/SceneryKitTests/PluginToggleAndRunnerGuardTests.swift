@@ -104,7 +104,7 @@ struct OldDaemonGuardTests {
         #expect(m.runnerOutdated)
         #expect(!m.managementAllowed && !m.enableVisible && !m.restoreAvailable)
         let p = StatusPresentation.make(try #require(m.status), bundledRunnerVersion: m.bundledRunnerVersion)
-        #expect(p.notice == "The Scenery runner on this Mac has not reported its version: it is older than this app, or it has not started yet. Update it or start it before using this app to change your AI tools.")
+        #expect(p.notice == "The Scenery runner on this Mac has not reported its version: start or update it to change your AI tools here.")
         let inventory = try #require(m.saved).snapshot.inventory
         let rows = ResultsSections.rows(inventory, managementAllowed: m.managementAllowed, actionsAllowed: m.rowActionsAllowed)
         #expect(rows.allSatisfy { $0.actions.isEmpty })

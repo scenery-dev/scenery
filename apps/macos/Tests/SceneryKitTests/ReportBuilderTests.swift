@@ -28,7 +28,7 @@ struct ReportBuilderTests {
         #expect(html.contains("2026-12-02"))
         #expect(html.contains(Copy.text(.reportMeaning)))
         #expect(Copy.text(.reportMeaning)
-            == "This is what the Scenery basic check found on one Mac. It looks for dangerous commands and data exfiltration only; it does not catch prompt injection. Scenery for teams adds the full scan, IT review and the MCP gateway.")
+            == "This is what the Scenery basic check found on one Mac. It looks for dangerous commands and data exfiltration only; it does not catch prompt injection. Scenery for Teams adds the full scan, IT review and the MCP gateway.")
         #expect(html.contains("Basic check: no known indicators"))
     }
 

@@ -102,7 +102,7 @@ struct HandoverDecodingTests {
                     #expect(RowPresenter.make(item, managementAllowed: allowed).actions.isEmpty)
                 }
                 if want == .synced {
-                    #expect(RowPresenter.make(item, managementAllowed: true).stateText == "managed by Scenery sync")
+                    #expect(RowPresenter.make(item, managementAllowed: true).stateText == "synced by Scenery")
                 }
             }
         }

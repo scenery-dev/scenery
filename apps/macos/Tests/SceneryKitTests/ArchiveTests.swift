@@ -483,7 +483,6 @@ struct ArchiveTests {
             (.archiveAddBack, "Add back"),
             (.addedBackOne, "Added %@ back. It is in All tools again."),
             (.openArchive, "Open the Archive"),
-            (.resultsTitle, "On this Mac"),
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
         let banned = ["Enable", "Disable", "Manage"]

@@ -104,14 +104,14 @@ struct SettingsSidebarTests {
 
     @Test func setup_message_words() {
         #expect(SetupSummary.message(managed: 12, withFindings: 0, needsChoice: 0)
-            == "Scenery now manages 12 skills. The originals are backed up.")
+            == "Scenery now looks after 12 skills. The originals are backed up.")
         #expect(SetupSummary.message(managed: 1, withFindings: 0, needsChoice: 0)
-            == "Scenery now manages 1 skill. The original is backed up.")
+            == "Scenery now looks after 1 skill. The original is backed up.")
         #expect(SetupSummary.message(managed: 3, withFindings: 2, needsChoice: 1)
-            == "Scenery now manages 3 skills. The originals are backed up. 2 have findings. 1 needs your choice.")
+            == "Scenery now looks after 3 skills. The originals are backed up. 2 have findings. 1 needs your choice.")
         #expect(SetupSummary.message(managed: 0, withFindings: 1, needsChoice: 2)
             == "Scenery checked this Mac. 1 has findings. 2 need your choice.")
-        #expect(SetupSummary.message(managed: 0, withFindings: 0, needsChoice: 0) == "Scenery is not managing any skills yet.")
+        #expect(SetupSummary.message(managed: 0, withFindings: 0, needsChoice: 0) == "Scenery is not looking after any skills yet.")
     }
 
     @Test func settings_message_comes_from_the_saved_scan_not_the_notice() async throws {
@@ -156,7 +156,6 @@ struct SettingsSidebarTests {
     }
 
     @Test func teams_lock_text() {
-        #expect(Copy.text(.teamsLockHelp) == "A Scenery Teams and Enterprise feature. Contact us for details.")
         // The row still carries the label for the context menu and the upgrade action.
         let r = RowPresenter.make(makeItem(kind: .mcp, name: "gh"), managementAllowed: true)
         #expect(r.actions == [.teamsFeature])

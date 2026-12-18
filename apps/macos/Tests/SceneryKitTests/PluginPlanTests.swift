@@ -59,7 +59,7 @@ struct PluginPlanTests {
         #expect(claude.detail.isEmpty)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == "Commands, MCP servers" && !codex.muted)
-        #expect(flat(codex.delivered) == ["Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill", "MCP server writing-lint: ~/.codex/config.toml"])
+        #expect(flat(codex.delivered) == ["Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder also list it as a skill", "MCP server writing-lint: ~/.codex/config.toml"])
         #expect(codex.detail.contains("proofread: you already have this skill; Scenery leaves it as it is"))
     }
 
@@ -119,7 +119,7 @@ struct PluginPlanTests {
         #expect(lines[0].status == Copy.text(.pluginResultInstalled) && !lines[0].muted)
         let codex = try #require(lines.first { $0.id == .codex })
         #expect(codex.status == Copy.text(.pluginResultPartial) && !codex.muted)
-        #expect(flat(codex.delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
+        #expect(flat(codex.delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder also list it as a skill"])
         #expect(lines.first { $0.id == .cursor }?.status == Copy.text(.planNotOnThisMac))
         let failed = ClientResult(client: .codex, result: "failed", reason: nil, message: "Disk full", skipped: [])
         let partial = ClientResult(client: .cursor, result: "partial", reason: nil, message: "", skipped: [
@@ -137,7 +137,7 @@ struct PluginPlanTests {
         let p = try #require(inv.items.first { $0.kind == .plugin })
         let lines = PluginCardPresenter.installedLines(try #require(p.clients))
         #expect(lines.count == 2 && lines[0].status == Copy.text(.planInstalled) && !lines[0].muted)
-        #expect(lines[1].status == Copy.text(.pluginResultPartial) && flat(lines[1].delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder will also list it as a skill"])
+        #expect(lines[1].status == Copy.text(.pluginResultPartial) && flat(lines[1].delivered) == ["MCP server writing-lint: ~/.codex/config.toml", "Command edit: ~/.agents/skills/writing-edit", "  Run it as $writing-edit", "  Other clients that read the shared skills folder also list it as a skill"])
         let off = InventoryClient(client: .codex, result: "installed", enabled: false, path: nil, skipped: [])
         #expect(PluginCardPresenter.installedLines([off])[0].status == Copy.text(.pluginClientOff))
     }

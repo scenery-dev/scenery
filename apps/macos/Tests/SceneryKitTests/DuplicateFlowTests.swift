@@ -172,8 +172,8 @@ struct DuplicatePresentationTests {
         let d = try notesDetail(try teamsInventory(synced: true))
         #expect(d.stateReason == "Duplicate: another copy of this skill is already published.")
         #expect(d.holdLines == [
-            "This copy is not in use: ~/.claude/skills/notes. Remove duplicate moves it to your backups, and "
-                + "Restore original setup brings it back. To keep its changes instead, compare it with the published copy."])
+            "This copy is not in use: ~/.claude/skills/notes. Remove duplicate moves it to your backups. "
+                + "To keep its changes instead, compare it with the published copy."])
         #expect(d.actions.contains(.removeDuplicate) && d.actions.contains(.compareCopy) && d.actions.contains(.useCopy))
     }
 
@@ -439,7 +439,7 @@ struct DuplicateFlowModelTests {
         #expect(!f.calls.contains(.chooseCopy(published)), "nothing runs before the answer")
         let c = try #require(m.confirmation(for: .removeDuplicateConfirm(pair)))
         #expect(c.title == "Remove the duplicate of notes?")
-        #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("Only Restore original setup"))
+        #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("The app cannot undo this") && !c.message.contains("Restore original setup"))
         #expect(c.confirmLabel == "Remove duplicate" && c.isIrreversible && c.defaultChoice == nil)
         await m.answer(.cancel, to: .removeDuplicateConfirm(pair))
         viewReportsDismissed(m.presentations)

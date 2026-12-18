@@ -85,7 +85,6 @@ struct LayoutReviewTests {
                              .removeDuplicateEllipsis, .catalogUpdateEllipsis, .catalogUninstallEllipsis] {
             #expect(Copy.text(key).hasSuffix("\u{2026}"), "\(key)")
         }
-        #expect(Copy.format(.bulkTitle, Copy.text(.remove), 2) == "Remove (2)\u{2026}")
         #expect(Copy.format(.catalogInstallManyAsk, 2) == "Install (2)\u{2026}")
         // The sheets' confirm buttons are named after the action, with no ellipsis; Undo and Install run at once.
         for key: CopyKey in [.removeDuplicate, .manage, .enable, .catalogUpdate, .catalogUninstall, .undo,

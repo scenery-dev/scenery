@@ -55,7 +55,7 @@ struct CopyTests {
             (.partsShowFewerFor, "Show fewer parts for %@"),
             (.lossSettingsLoose, "Its settings were written in a way that had to be read loosely; check them"),
             (.lossSettingsUnreadable, "Its settings could not be read and were left out"),
-            (.lossSharedSkillVisible, "Other clients that read the shared skills folder will also list it as a skill"),
+            (.lossSharedSkillVisible, "Other clients that read the shared skills folder also list it as a skill"),
             (.lossShellRuns, "Its shell lines run in this client after it asks, whatever tool limits it had"),
             (.toolListBuiltInOnly, "it can use only this client's built-in tools"),
             (.partConfigMcp, "MCP server %@: %@"), (.partConfigHook, "Hook %@: %@"),
@@ -82,12 +82,8 @@ struct CopyTests {
         // A Remove that runs at once (it can be undone) has no ellipsis; one that asks first keeps it.
         #expect(Copy.text(.remove) == "Remove")
         #expect(Copy.text(.removeEllipsis) == "Remove\u{2026}")
-        #expect(Copy.format(.bulkTitleNow, Copy.text(.remove), 2) == "Remove (2)")
-        #expect(Copy.format(.bulkTitle, Copy.text(.remove), 2) == "Remove (2)\u{2026}")
         #expect(Copy.text(.undo) == "Undo")
         #expect(Copy.text(.removedState) == "Removed")
-        #expect(Copy.text(.removedStateHelp) == "Removed from every AI client on this Mac. Undo adds it back from the Archive.")
-        #expect(Copy.format(.removeNamed, "notes") == "Remove notes")
         #expect(Copy.format(.undoRemoveNamed, "notes") == "Undo removing notes")
     }
 
@@ -105,13 +101,16 @@ struct CopyTests {
         #expect(Copy.format(.updateConfirmTitleMany, 2) == "Update 2 skills?")
         #expect(Copy.format(.addBackConfirmTitle, "notes") == "Add notes back to this Mac?")
         #expect(Copy.text(.addedBackState) == "Added back")
-        #expect(Copy.text(.addedBackStateHelp) == "Added back to this Mac. Undo removes it again, to the Archive.")
         #expect(Copy.format(.undoInstallNamed, "notes") == "Undo installing notes")
         #expect(Copy.format(.undoAddBackNamed, "notes") == "Undo adding notes back")
-        // Every sheet of the rule says the only way back (or that there is none in the app).
-        for key: CopyKey in [.manageConfirmBody, .manageConfirmBodyMany, .removeDuplicateConfirmBody,
-                             .removeDuplicateConfirmBodyMany] {
+        // The Add to Scenery sheets say the only way back (or that there is none in the app); the Remove duplicate
+        // sheets no longer point at Restore original setup and say the app cannot undo it.
+        for key: CopyKey in [.manageConfirmBody, .manageConfirmBodyMany] {
             #expect(Copy.text(key).contains("Restore original setup"), "\(key)")
+        }
+        for key: CopyKey in [.removeDuplicateConfirmBody, .removeDuplicateConfirmBodyMany] {
+            #expect(!Copy.text(key).contains("Restore original setup"), "\(key)")
+            #expect(Copy.text(key).contains("cannot undo"), "\(key)")
         }
         #expect(Copy.text(.uninstallConfirmBody).contains("Only Install in the Marketplace"))
         #expect(Copy.text(.updateConfirmBody).contains("cannot go back"))
@@ -217,9 +216,9 @@ struct CopyTests {
     @Test func teams_state_strings_are_exact() {
         let expected: [(CopyKey, String)] = [
             (.syncChipPortal, "Portal"), (.syncChipLocal, "Local"),
-            (.syncReasonTurnedOff, "Turned off"), (.syncReasonBlocked, "Blocked by IT"),
-            (.syncReasonFailed, "Couldn't sync"), (.syncReasonRejected, "Not approved by IT"),
-            (.syncReasonInReview, "Waiting for IT review"),
+            (.syncReasonTurnedOff, "Turned off"), (.syncReasonBlocked, "Revoked"),
+            (.syncReasonFailed, "Couldn't sync"), (.syncReasonRejected, "Rejected"),
+            (.syncReasonInReview, "Waiting for IT"),
             (.holdWhyCopiesDiffer, "copies differ"), (.holdWhySecret, "contains a secret"),
             (.holdWhyLink, "links to a file elsewhere"), (.holdWhySuspicious, "flagged by the check"),
             (.holdWhyDuplicate, "same name as another skill"), (.holdWhyUnreadable, "can't be read"),
@@ -240,5 +239,67 @@ struct CopyTests {
             (.statusSignInUnavailable, "Sign-in can't be read"), (.statusKeychainLocked, "The Mac's keychain is locked"),
         ]
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
+    }
+
+    // Keys that quote a runner string or a path and so may keep a banned word. Keep this at 3 or fewer.
+    private static let bannedWordAllowlist: Set<CopyKey> = []
+
+    @Test func bannedWords() throws {
+        // The verbs are banned in any case; "Passed" and "Safe" only as capitalised status words ("1 check passed" is a sentence).
+        let banned = try NSRegularExpression(
+            pattern: #"\b(manage|manages|managed|managing|enable|enables|enabled|disable|disables|disabled)\b|Teams feature|\b(Passed|Safe)\b"#,
+            options: [])
+        let lower = try NSRegularExpression(
+            pattern: #"\b(manage|manages|managed|managing|enable|enables|enabled|disable|disables|disabled)\b"#,
+            options: [.caseInsensitive])
+        #expect(Self.bannedWordAllowlist.count <= 3)
+        for key in CopyKey.allCases where !Self.bannedWordAllowlist.contains(key) {
+            let text = Copy.text(key)
+            let range = NSRange(text.startIndex..., in: text)
+            #expect(banned.firstMatch(in: text, range: range) == nil, "\(key): \(text)")
+            #expect(lower.firstMatch(in: text, range: range) == nil, "\(key): \(text)")
+        }
+    }
+
+    private static func isShortLabelKey(_ key: CopyKey) -> Bool {
+        let name = "\(key)"
+        let prefixes = ["menu", "column", "sidebar", "status", "check", "action", "button", "subtitle"]
+        return prefixes.contains { name.hasPrefix($0) } || name.hasSuffix("Title")
+    }
+
+    /// Label-looking keys that are really full-sentence messages (a notice, a note, an empty state, a body
+    /// of text). They keep their sentence punctuation and capitals; every other label-looking key is held to the rules.
+    private static let fullSentenceKeys: Set<CopyKey> = [
+        .actionNoFile, .actionNoFileSave, .statusInstalled, .statusInstalledBrew, .statusInstalledPkg,
+        .statusManagedByIT, .statusRestoreConfirmBody, .statusRestoreFailed, .statusRunnerOutdated,
+        .statusRunnerVersionUnknown, .statusKeychainLocked,
+    ]
+
+    /// The standard macOS menu items keep the system's own capitalisation.
+    private static let systemMenuKeys: Set<CopyKey> = [.menuHideOthers, .menuShowAll, .menuSelectAll]
+
+    @Test func noTrailingPeriodOnShortLabels() {
+        for key in CopyKey.allCases where Self.isShortLabelKey(key) && !Self.fullSentenceKeys.contains(key) {
+            let text = Copy.text(key)
+            #expect(!text.hasSuffix("."), "\(key): \(text)")
+        }
+    }
+
+    @Test func sentenceCaseTitles() {
+        let allowed: Set<String> = ["Scenery", "Teams", "MCP", "Claude", "Code", "Codex", "Cursor", "GitHub", "Finder",
+                                    "IT", "Mac", "AI", "VS", "Gemini", "CLI", "Windsurf", "Antigravity"]
+        for key in CopyKey.allCases
+        where Self.isShortLabelKey(key) && !Self.fullSentenceKeys.contains(key) && !Self.systemMenuKeys.contains(key) {
+            let text = Copy.text(key)
+            var startsSentence = true
+            for word in text.split(separator: " ") {
+                defer { startsSentence = word.hasSuffix(".") || word.hasSuffix("?") }
+                if startsSentence { continue }
+                var bare = word.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
+                if bare.hasSuffix("'s") || bare.hasSuffix("\u{2019}s") { bare = String(bare.dropLast(2)) }
+                guard let first = bare.first, first.isUppercase else { continue }
+                #expect(allowed.contains(bare), "\(key): \(text) (\(bare))")
+            }
+        }
     }
 }
