@@ -65,7 +65,7 @@ struct SidebarFilterTests {
         let all = manageableIDs(inventory)
         let skills = manageableIDs(ResultsSections.filtered(inventory, by: .skills))
         let plugins = manageableIDs(ResultsSections.filtered(inventory, by: .plugins))
-        // Only skills can be managed here: under Plugins or MCP Servers nothing is on screen to manage.
+        // Only skills can be managed here: under Plugins or MCP servers nothing is on screen to manage.
         #expect(skills == all)
         #expect(plugins.isEmpty)
         #expect(manageableIDs(ResultsSections.filtered(inventory, by: .mcp)).isEmpty)

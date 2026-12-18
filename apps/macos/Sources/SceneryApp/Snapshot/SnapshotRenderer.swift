@@ -14,6 +14,9 @@ import SwiftUI
 enum SnapshotRenderer {
     static let argument = "--render-snapshots"
 
+    /// True while the tool draws: the sidebar then fills opaque (`NSVisualEffectView` does not draw in `cacheDisplay`).
+    static var isDrawing = false
+
     /// The directory after the argument, or nil when the argument is absent.
     static func requestedDirectory(_ arguments: [String]) -> URL? {
         guard let i = arguments.firstIndex(of: argument), arguments.indices.contains(i + 1) else { return nil }
@@ -40,6 +43,8 @@ enum SnapshotRenderer {
 
     /// Returns the exit code.
     static func run(into directory: URL) async -> Int32 {
+        isDrawing = true
+        defer { isDrawing = false }
         let fm = FileManager.default
         let scratch = directory.appendingPathComponent(".snapshot-scratch", isDirectory: true)
         do {

@@ -342,13 +342,20 @@ final class ToolNSTableView: NSTableView {
     override var acceptsFirstResponder: Bool { true }
 
     /// The table takes the keyboard when it appears (after Back too), so Select All and Delete reach it, unless
-    /// a text field (the toolbar search) has it.
+    /// a text field (the toolbar search) or another list (the sidebar, whose arrow keys must keep working) has it.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window, !(window.firstResponder is NSText) else { return }
+            guard let self, let window = self.window, Self.mayTakeKeyboard(from: window.firstResponder) else { return }
             window.makeFirstResponder(self)
         }
+    }
+
+    /// False while a text field or any other table or outline view (`NSOutlineView` is an `NSTableView`) has it. A
+    /// tool table that is being replaced (the page changed under it) may hand the keyboard to its successor.
+    static func mayTakeKeyboard(from responder: NSResponder?) -> Bool {
+        if responder is ToolNSTableView { return true }
+        return !(responder is NSText) && !(responder is NSTableView)
     }
 
     /// Select All takes the rows that can be selected (the system one gives up when the delegate refuses any row).

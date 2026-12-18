@@ -12,7 +12,7 @@ import SwiftUI
 final class WindowShell: NSObject, NSToolbarDelegate {
     static let defaultSize = NSSize(width: 1100, height: 680)
     static let minimumSize = NSSize(width: 900, height: 560)
-    static let sidebarWidth: CGFloat = 248
+    static let sidebarWidth: CGFloat = 240
     static let sidebarMinWidth: CGFloat = 200
 
     enum Item {
@@ -36,6 +36,14 @@ final class WindowShell: NSObject, NSToolbarDelegate {
             case .status: return status
             }
         }
+    }
+
+    private static var drawsForSnapshot: Bool {
+        #if DEBUG
+        return SnapshotRenderer.isDrawing
+        #else
+        return false
+        #endif
     }
 
     let window: NSWindow
@@ -65,7 +73,12 @@ final class WindowShell: NSObject, NSToolbarDelegate {
 
     func install(model: AppModel) {
         self.model = model
-        let sidebar = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: SidebarView(model: model)))
+        let sidebarController = NSHostingController(rootView: SidebarView(model: model))
+        // The system sidebar material (and on macOS 26 its glass) does not draw in `cacheDisplay`; the snapshot tool
+        // gets a plain split item and the sidebar's own opaque `Theme.sidebar` fill instead.
+        let sidebar = Self.drawsForSnapshot
+            ? NSSplitViewItem(viewController: sidebarController)
+            : NSSplitViewItem(sidebarWithViewController: sidebarController)
         sidebar.minimumThickness = Self.sidebarMinWidth
         sidebar.maximumThickness = 400
         sidebar.canCollapse = true

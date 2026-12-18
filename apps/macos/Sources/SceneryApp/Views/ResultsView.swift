@@ -229,7 +229,7 @@ struct ResultsView: View {
         if ResultsSections.visible(inventory).items.isEmpty {
             EmptyStateCard(symbol: "tray", line: Copy.text(.emptyInventory))
         } else {
-            EmptyStateCard(symbol: SidebarView.symbols[model.sidebarSelection] ?? "tray",
+            EmptyStateCard(symbol: SidebarItems.symbol(.category(model.sidebarSelection)) ?? "tray",
                            line: Copy.format(.sidebarEmpty, model.sidebarSelection.title))
         }
     }

@@ -263,7 +263,7 @@ public enum Copy {
         case .sidebarNeedsYou: return "Action needed"
         case .sidebarSkills: return "Skills"
         case .sidebarPlugins: return "Plugins"
-        case .sidebarMcp: return "MCP Servers"
+        case .sidebarMcp: return "MCP servers"
         case .sidebarLabel: return "Categories"
         case .sidebarEmpty: return "Nothing under %@ on this Mac."
         case .sidebarEmptyHint: return "Refresh after you add something."
