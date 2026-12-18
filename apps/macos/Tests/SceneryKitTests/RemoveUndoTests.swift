@@ -241,7 +241,13 @@ struct RemoveUndoTests {
         f.restoreOneResult = .success(try local("local-restore-one-name-taken.json"))
         await m.undoRemove(row.id)
         let words = try Fixtures.report("local-restore-one-name-taken.json").results[0].message
-        #expect(m.actionMessage == words)
+        // The name-taken refusal is a sheet now (Task 8), not the inline notice; the runner's words are its text.
+        #expect(m.actionMessage == nil)
+        guard case .addBackRefused(let refusal)? = m.presentations.current?.presentation else {
+            Issue.record("expected the refusal sheet"); return
+        }
+        #expect(refusal.message == words)
+        m.closeAddBackRefused()
         #expect(m.removedRows.map(\.id) == [row.id], "still in the Archive")
         // Not in the Archive any more: the row goes.
         f.restoreOneResult = .success(LocalCommandResult(report: LocalReport(

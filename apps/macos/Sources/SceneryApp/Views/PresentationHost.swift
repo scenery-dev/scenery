@@ -69,6 +69,8 @@ struct PresentationHost: ViewModifier {
                 ConfirmationSheet(confirmation: confirmation,
                                   onAnswer: { choice in Task { await model.answer(choice, to: p) } })
             }
+        case .addBackRefused(let refusal):
+            AddBackRefusedSheet(refusal: refusal, onClose: { model.closeAddBackRefused() })
         case .addRepository:
             AddRepositorySheet(
                 linkedIds: model.marketReport?.sources.map(\.id) ?? [],

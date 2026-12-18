@@ -18,6 +18,8 @@ struct ResultsView: View {
                 actionNeededPage(model.actionNeededRows, width: geo.size.width)
             } else if showsActionNeededEmpty {
                 actionNeededEmptyPage(width: geo.size.width)
+            } else if showsArchive {
+                ArchiveView(model: model, width: geo.size.width)
             } else {
             let contentWidth = max(0, geo.size.width - 2 * Theme.Metric.pagePadding)
             // Lists read in a capped column, leading-aligned like the detail page.
@@ -62,8 +64,6 @@ struct ResultsView: View {
                             useCopyNotice
                             removeNotice
                         }
-                    } else if model.sidebarSelection == .archive {
-                        ArchiveView(model: model, width: listWidth)
                     } else {
                         emptyPage(inventory, width: listWidth)
                     }
@@ -113,6 +113,9 @@ struct ResultsView: View {
         guard !other, model.saved != nil else { return false }
         return !model.listRows(model.listedRows).isEmpty
     }
+
+    /// The Archive: its own table page.
+    private var showsArchive: Bool { !otherPageShowing && model.sidebarSelection == .archive }
 
     private var onActionNeeded: Bool { !otherPageShowing && model.sidebarSelection == .needsYou }
 

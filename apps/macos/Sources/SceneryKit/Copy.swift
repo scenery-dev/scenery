@@ -28,7 +28,7 @@ public enum CopyKey: String, CaseIterable {
     // Archive
     case sidebarArchive, archiveTitle, archiveCountOne, archiveCountMany, archiveEmpty, archiveTeamsLine
     case archiveAddBack, archiveAddBackLabel, archiveRemovedAt, archiveRemovedJustNow, archiveRemovedUnknown, archiveLoadFailed, archiveLoading
-    case addedBackOne, openArchive
+    case addedBackOne, openArchive, ok, addBackRefusedTitle, showBackupInFinder
 
     // Welcome
     case welcomeTitle
@@ -330,17 +330,20 @@ public enum Copy {
         case .archiveTitle: return "Archive"
         case .archiveCountOne: return "1 tool"
         case .archiveCountMany: return "%d tools"
-        case .archiveEmpty: return "Nothing has been removed from this Mac."
+        case .archiveEmpty: return "Nothing has been removed from this Mac"
         case .archiveTeamsLine: return "Skills that are in the Scenery portal are not listed here. Add them again from the portal."
         case .archiveAddBack: return "Add back"
         case .archiveAddBackLabel: return "Add %@ back"
-        case .archiveRemovedAt: return "Removed %@"
-        case .archiveRemovedJustNow: return "Removed just now"
-        case .archiveRemovedUnknown: return "Removed earlier"
+        case .archiveRemovedAt: return "%@"
+        case .archiveRemovedJustNow: return "Just now"
+        case .archiveRemovedUnknown: return "Earlier"
         case .archiveLoadFailed: return "Scenery could not read the Archive."
         case .archiveLoading: return "Reading the Archive…"
         case .addedBackOne: return "Added %@ back. It is in All tools again."
         case .openArchive: return "Open the Archive"
+        case .ok: return "OK"
+        case .addBackRefusedTitle: return "%@ is already on this Mac"
+        case .showBackupInFinder: return "Show backup in Finder"
         case .sidebarCountOne: return "1 item"
         case .sidebarCountMany: return "%d items"
 

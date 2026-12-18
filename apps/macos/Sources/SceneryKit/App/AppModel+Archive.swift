@@ -36,6 +36,9 @@ extension AppModel {
         archiveLoading = false
     }
 
+    /// OK on the name-taken sheet.
+    public func closeAddBackRefused() { presentations.dismiss(.addBackRefused) }
+
     /// The Remove notice's Archive button.
     public func openArchive() {
         selectSidebar(.category(.archive))
@@ -120,6 +123,7 @@ extension AppModel {
     /// The run behind Add back and Undo: `restore-one`, the rescan, then the Archive read again. A refusal shows the
     /// runner's own words.
     func restoreArchived(_ id: String) async -> AddBackOutcome {
+        let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
         var result: LocalCommandResult?
         let ran = await run(needsFile: false, quiet: { r in
             r.exitCode == 0 && !r.report.results.isEmpty && r.report.results.allSatisfy { $0.result == .restored }
@@ -138,7 +142,12 @@ extension AppModel {
                       results.allSatisfy({ [.nameTaken, .notFound, .refused].contains($0.result) }) {
                 lastSummary = nil
                 let words = results.map(\.message).filter { !$0.isEmpty }
-                actionMessage = words.isEmpty ? Copy.text(.noticeNotFound) : words.joined(separator: " ")
+                let sentence = words.isEmpty ? Copy.text(.noticeNotFound) : words.joined(separator: " ")
+                if results.contains(where: { $0.result == .nameTaken }) {
+                    presentations.present(.addBackRefused(AddBackRefusal(name: name, message: sentence)))
+                } else {
+                    actionMessage = sentence
+                }
                 outcome = .refused
             } else {
                 outcome = .refused

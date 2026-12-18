@@ -1799,6 +1799,17 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))
             },
+            Scenario(name: "sheet-add-back-refused", fit: true) {
+                // Add back refused because the name is in use: the runner's sentence and OK.
+                let m = try await c.model(inventory: "inventory-managed.json",
+                                          restoreOne: "local-restore-one-name-taken.json")
+                m.selectSidebar(.category(.archive))
+                await m.archiveTask?.value
+                await m.addBack("skill:shared:notes")
+                guard case .addBackRefused(let refusal)? = m.presentations.current?.presentation
+                else { throw CocoaError(.fileReadUnknown) }
+                return sheet(AddBackRefusedSheet(refusal: refusal, onClose: {}))
+            },
             Scenario(name: "sheet-use-copy-confirm", fit: true) {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)

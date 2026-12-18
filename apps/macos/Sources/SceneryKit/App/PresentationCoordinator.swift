@@ -22,6 +22,8 @@ public enum Presentation: Equatable {
     /// Uninstall or Update, and (Teams) Add back.
     case manageConfirm([String]), turnOnConfirm([String]), removeDuplicateConfirm([String])
     case marketUninstallConfirm([String]), marketUpdateConfirm(MarketUpdateRequest), addBackConfirm(String)
+    /// Add back refused because the name is in use: a sheet with the runner's sentence and OK.
+    case addBackRefused(AddBackRefusal)
 
     public enum Kind: Equatable {
         case upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
@@ -29,7 +31,7 @@ public enum Presentation: Equatable {
         case addRepository, installFindings, removeRepositoryConfirm
         case restartRunnerConfirm, signOutConfirm, pairAgain
         case manageConfirm, turnOnConfirm, removeDuplicateConfirm, marketUninstallConfirm, marketUpdateConfirm
-        case addBackConfirm
+        case addBackConfirm, addBackRefused
     }
 
     public var kind: Kind {
@@ -56,8 +58,21 @@ public enum Presentation: Equatable {
         case .marketUninstallConfirm: return .marketUninstallConfirm
         case .marketUpdateConfirm: return .marketUpdateConfirm
         case .addBackConfirm: return .addBackConfirm
+        case .addBackRefused: return .addBackRefused
         }
     }
+}
+
+/// The sheet an Add back refused for a taken name shows.
+public struct AddBackRefusal: Equatable {
+    public let name: String
+    /// The runner's own sentence.
+    public let message: String
+    public init(name: String, message: String) {
+        self.name = name
+        self.message = message
+    }
+    public var title: String { Copy.format(.addBackRefusedTitle, name) }
 }
 
 /// What a Marketplace Update confirmation runs: the skills to update, and (Install (N) with updates among the

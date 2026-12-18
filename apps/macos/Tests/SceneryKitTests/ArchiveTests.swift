@@ -71,7 +71,7 @@ struct ArchiveTests {
         #expect(f.calls == [.archive])
         #expect(m.archiveRows.map(\.name) == ["notes"])
         #expect(m.archiveRows.first?.kindLabel == "Skill")
-        #expect(m.archiveRows.first?.removedText.hasPrefix("Removed ") == true)
+        #expect(m.archiveRows.first?.removedText.hasPrefix("Removed") == false)
         // Nothing to tick on the Archive, and the kind lists stay out of it.
         #expect(m.listedRowIDs.isEmpty)
         #expect(ResultsSections.rows(m.saved!.snapshot.inventory, category: .archive, managementAllowed: true).isEmpty)
@@ -88,7 +88,7 @@ struct ArchiveTests {
         let m = await freeModel(f, folder)
         await m.loadArchive()
         #expect(m.archive != nil && m.archiveRows.isEmpty && m.archiveError == nil)
-        #expect(Copy.text(.archiveEmpty) == "Nothing has been removed from this Mac.")
+        #expect(Copy.text(.archiveEmpty) == "Nothing has been removed from this Mac")
         f.archiveResult = .failure(.unreadableOutput(exitCode: 1, stderr: "locked"))
         await m.loadArchive()
         #expect(m.archiveError == .unreadableOutput(exitCode: 1, stderr: "locked"))
@@ -97,10 +97,27 @@ struct ArchiveTests {
 
     @Test func removed_times_read_in_words() {
         let now = RunnerJSON.parseDate("2026-12-14T10:00:00Z")!
-        #expect(ArchivePresenter.removedText(nil, now: now) == "Removed earlier")
-        #expect(ArchivePresenter.removedText(now.addingTimeInterval(-20), now: now) == "Removed just now")
+        #expect(ArchivePresenter.removedText(nil, now: now) == "Earlier")
+        #expect(ArchivePresenter.removedText(now.addingTimeInterval(-20), now: now) == "Just now")
         let twoDays = ArchivePresenter.removedText(now.addingTimeInterval(-2 * 86_400), now: now)
-        #expect(twoDays.hasPrefix("Removed ") && twoDays.contains("2"))
+        #expect(twoDays.contains("2"))
+    }
+
+    @Test func columns() {
+        let columns = ToolColumns.archive()
+        #expect(columns.map(\.id) == ["name", "kind", "removed", "actions"])
+        #expect(columns.map(\.width) == [nil, 130, 160, 112])
+        let entries = RowMenu.archiveEntries(canUndo: false)
+        #expect(entries.map(\.title) == ["Add back", "Show backup in Finder"])
+        #expect(entries.map(\.action) == [.addBack, .showInFinder])
+        #expect(RowMenu.archiveEntries(canUndo: true).map(\.action) == [.undo])
+    }
+
+    @Test func removedColumnIsRelative() {
+        let now = RunnerJSON.parseDate("2026-12-14T10:00:00Z")!
+        let text = ArchivePresenter.removedText(now.addingTimeInterval(-14 * 86_400), now: now)
+        #expect(text == "2 weeks ago")
+        #expect(!text.contains("Removed"))
     }
 
     // MARK: Add back
@@ -137,9 +154,27 @@ struct ArchiveTests {
         await m.loadArchive()
         await m.addBack("skill:shared:notes")
         let words = try Fixtures.report("local-restore-one-name-taken.json").results[0].message
-        #expect(m.actionMessage == words)
+        #expect(m.actionMessage == nil, "the sheet says it, not the inline notice")
+        #expect(m.presentations.current?.presentation == .addBackRefused(AddBackRefusal(name: "notes", message: words)))
         #expect(m.addBackNotice == nil && m.lastSummary == nil && m.error == nil)
         #expect(m.archiveRows.map(\.id) == ["skill:shared:notes"], "still in the Archive")
+    }
+
+    @Test func nameTakenIsSheet() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let f = try FakeRunnerClient(inventory: "inventory-managed.json")
+        f.archiveResult = .success(try Fixtures.archive("local-archive.json"))
+        f.restoreOneResult = .success(try local("local-restore-one-name-taken.json"))
+        let m = await freeModel(f, folder)
+        await m.loadArchive()
+        await m.addBack("skill:shared:notes")
+        guard case .addBackRefused(let refusal)? = m.presentations.current?.presentation else {
+            Issue.record("expected the refusal sheet"); return
+        }
+        #expect(m.addBackNotice == nil && m.actionMessage == nil)
+        #expect(refusal.title == "notes is already on this Mac")
+        #expect(refusal.message == (try Fixtures.report("local-restore-one-name-taken.json").results[0].message))
+        #expect(Copy.text(.ok) == "OK")
     }
 
     @Test func name_taken_in_a_summary_is_the_runners_words_not_a_rescan_notice() throws {
@@ -409,7 +444,7 @@ struct ArchiveTests {
     @Test func archive_and_notice_texts_are_exact() {
         let expected: [(CopyKey, String)] = [
             (.sidebarArchive, "Archive"),
-            (.archiveEmpty, "Nothing has been removed from this Mac."),
+            (.archiveEmpty, "Nothing has been removed from this Mac"),
             (.archiveAddBack, "Add back"),
             (.addedBackOne, "Added %@ back. It is in All tools again."),
             (.openArchive, "Open the Archive"),
