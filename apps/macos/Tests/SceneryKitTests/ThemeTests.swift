@@ -72,6 +72,32 @@ struct ThemeTests {
         }
     }
 
+    /// Text sits on the diff tints (the line tint, and the stronger tint on the changed words) over the surface.
+    @Test func diffTextContrast() {
+        typealias T = Theme.Tokens
+        func over(_ tint: ThemeShade, _ base: UInt32) -> UInt32 {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let t = Double((tint.hex >> shift) & 0xFF), b = Double((base >> shift) & 0xFF)
+                return UInt32((t * tint.alpha + b * (1 - tint.alpha)).rounded())
+            }
+            return channel(16) << 16 | channel(8) << 8 | channel(0)
+        }
+        for dark in [false, true] {
+            let surface = T.surface.shade(dark: dark).hex
+            let text = T.text.shade(dark: dark).hex
+            for (name, token) in [("addBackground", T.addBackground), ("removeBackground", T.removeBackground),
+                                  ("addWord", T.addWord), ("removeWord", T.removeWord)] {
+                let r = contrastRatio(text, over(token.shade(dark: dark), surface))
+                #expect(r >= 4.5, "text on \(name) dark \(dark) ratio \(r)")
+            }
+            // The gutter signs are text too: on the line tint they must read.
+            for (name, sign, tint) in [("positive", T.positive, T.addBackground), ("danger", T.danger, T.removeBackground)] {
+                let r = contrastRatio(sign.shade(dark: dark).hex, over(tint.shade(dark: dark), surface))
+                #expect(r >= 4.5, "\(name) sign on its tint dark \(dark) ratio \(r)")
+            }
+        }
+    }
+
     @Test func fontWeightsAreRegularOrMedium() {
         #expect(!Theme.Font.scale.isEmpty)
         for entry in Theme.Font.scale {

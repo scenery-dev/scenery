@@ -440,7 +440,7 @@ struct DuplicateFlowModelTests {
         let c = try #require(m.confirmation(for: .removeDuplicateConfirm(pair)))
         #expect(c.title == "Remove the duplicate of notes?")
         #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("Only Restore original setup"))
-        #expect(c.confirmLabel == "Remove duplicate" && c.isDestructive && c.defaultChoice == .cancel)
+        #expect(c.confirmLabel == "Remove duplicate" && c.isIrreversible && c.defaultChoice == nil)
         await m.answer(.cancel, to: .removeDuplicateConfirm(pair))
         viewReportsDismissed(m.presentations)
         #expect(current(m) == nil)
@@ -451,7 +451,7 @@ struct DuplicateFlowModelTests {
         #expect(f.calls.contains(.chooseCopy(published)))
     }
 
-    @Test func use_asks_first_with_cancel_the_default() async throws {
+    @Test func use_asks_first_with_no_default() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let f = try fake(synced: true)
         let m = try await model(folder, f)
@@ -460,7 +460,8 @@ struct DuplicateFlowModelTests {
         guard case .useCopyConfirm(let request) = p else { Issue.record("no confirmation"); return }
         #expect(request.heldID == stray && request.own == true)
         let c = try #require(m.confirmation(for: p))
-        #expect(c.defaultChoice == .cancel && c.choice(for: .escape) == .cancel && !c.isDestructive)
+        #expect(c.defaultChoice == nil && c.choice(for: .returnKey) == nil && c.choice(for: .escape) == .cancel
+            && c.isIrreversible)
         #expect(c.title == "Use this copy of notes instead?")
         #expect(c.confirmLabel == "Use this copy")
         #expect(c.message == "The content of this copy (~/.claude/skills/notes) replaces the published copy's content "

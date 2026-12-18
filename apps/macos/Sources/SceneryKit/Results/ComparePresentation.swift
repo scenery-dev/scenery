@@ -57,6 +57,7 @@ public struct ComparePresentation: Equatable {
     public let others: [Other]
     /// Said once under the file list when the runner left some text out.
     public let truncatedNote: String?
+    let report: SyncCompareReport
     /// The bottom bar offers "Remove duplicate" (the published copy is the user's own) and "Use this copy
     /// instead" (there is a published copy): set by the model from the row's actions.
     public var canRemoveDuplicate = false
@@ -71,7 +72,13 @@ public struct ComparePresentation: Equatable {
             name: name, hereID: here.id, herePath: here.path,
             others: r.against.map { other(of: $0) },
             truncatedNote: r.truncated || r.against.contains { $0.files.contains(where: \.truncated) }
-                ? Copy.text(.compareTruncatedNote) : nil)
+                ? Copy.text(.compareTruncatedNote) : nil,
+            report: r)
+    }
+
+    /// The same comparison for the one copy sheet: this copy first, then the others, each named by `label`.
+    public func copyDiff(label: (String) -> String?) -> CopyDiffPresentation? {
+        CopyDiffPresentation.make(report, label: label)
     }
 
     private static func other(of c: SyncCompareReport.Counterpart) -> Other {

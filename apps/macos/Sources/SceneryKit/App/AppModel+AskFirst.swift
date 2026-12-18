@@ -64,7 +64,7 @@ extension AppModel {
         return Confirmation(
             title: one ? Copy.format(.manageConfirmTitle, name ?? "") : Copy.format(.manageConfirmTitleMany, count),
             message: one ? Copy.format(.manageConfirmBody, name ?? "") : Copy.text(.manageConfirmBodyMany),
-            confirmLabel: Copy.text(.manage), cancelLabel: Copy.text(.cancel), isDestructive: false, cancelIsDefault: true)
+            confirmLabel: Copy.text(.manage), cancelLabel: Copy.text(.cancel), isIrreversible: false)
     }
 
     func turnOnConfirmation(_ ids: [String]) -> Confirmation {
@@ -73,7 +73,7 @@ extension AppModel {
         return Confirmation(
             title: one ? Copy.format(.turnOnConfirmTitle, name ?? "") : Copy.format(.turnOnConfirmTitleMany, count),
             message: one ? Copy.format(.turnOnConfirmBody, name ?? "") : Copy.text(.turnOnConfirmBodyMany),
-            confirmLabel: Copy.text(.enable), cancelLabel: Copy.text(.cancel), isDestructive: false, cancelIsDefault: true)
+            confirmLabel: Copy.text(.enable), cancelLabel: Copy.text(.cancel), isIrreversible: false)
     }
 
     func removeDuplicateConfirmation(_ ids: [String]) -> Confirmation {
@@ -92,7 +92,7 @@ extension AppModel {
         let name = archive?.items.first { $0.id == id }?.name ?? ActionSummarizer.displayName(id)
         return Confirmation(title: Copy.format(.addBackConfirmTitle, name), message: Copy.format(.addBackConfirmBody, name),
                             confirmLabel: Copy.text(.archiveAddBack), cancelLabel: Copy.text(.cancel),
-                            isDestructive: false, cancelIsDefault: true)
+                            isIrreversible: false)
     }
 }
 

@@ -2,7 +2,6 @@ import Foundation
 
 /// Every sheet the window can show (confirmations are sheets too), with what it shows.
 public enum Presentation: Equatable {
-    case upgrade(UpgradeReason)
     case leadForm(LeadFlow)
     case leadOutcome(LeadOutcome)
     case conflict(ConflictGroup)
@@ -26,7 +25,7 @@ public enum Presentation: Equatable {
     case addBackRefused(AddBackRefusal)
 
     public enum Kind: Equatable {
-        case upgrade, leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
+        case leadForm, leadOutcome, conflict, chooseCopy, compareCopy, useCopyConfirm
         case removeConfirm, restoreConfirm, statusRestoreConfirm
         case addRepository, installFindings, removeRepositoryConfirm
         case restartRunnerConfirm, signOutConfirm, pairAgain
@@ -36,7 +35,6 @@ public enum Presentation: Equatable {
 
     public var kind: Kind {
         switch self {
-        case .upgrade: return .upgrade
         case .leadForm: return .leadForm
         case .leadOutcome: return .leadOutcome
         case .conflict: return .conflict

@@ -134,26 +134,21 @@ struct RowActionTests {
         let m = await scanned(f, folder)
         let mcp = "mcp:claude-code:github"
         await m.perform(.teamsFeature, on: [mcp])
-        #expect(m.upgradePrompt == .mcp(name: "github"))
-        m.dismissUpgrade()
-        viewReportsDismissed(m.presentations)
-        #expect(m.upgradePrompt == nil)
+        #expect(m.presentations.current == nil)
         for action in [RowAction.turnOn, .remove, .manage] {
             await m.perform(action, on: [mcp])
-            #expect(m.upgradePrompt == .mcp(name: "github"))
-            m.dismissUpgrade()
-            viewReportsDismissed(m.presentations)
+            #expect(m.presentations.current == nil)
         }
         #expect(f.calls == [.inventory])
     }
 
-    @Test func share_with_team_opens_upgrade() async throws {
+    @Test func share_with_team_opens_nothing() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try fake(local: "local-disable.json")
         let m = await scanned(f, folder)
         await m.perform(.shareWithTeam, on: ["skill:shared:notes"])
-        #expect(m.upgradePrompt == .shareWithTeam(name: "notes"))
+        #expect(m.presentations.current == nil)
         #expect(f.calls == [.inventory])
     }
 
@@ -167,7 +162,7 @@ struct RowActionTests {
             await m.perform(action, on: [official])
         }
         #expect(f.calls == [.inventory])
-        #expect(m.upgradePrompt == nil)
+        #expect(m.presentations.current == nil)
     }
 
     @Test func ineligible_ids_are_dropped_from_a_bulk_call() async throws {
@@ -225,10 +220,6 @@ struct RowActionTests {
         #expect(!busy.isBusy)
     }
 
-    @Test func upgrade_copy_is_exact() {
-        #expect(Copy.text(.upgradeMcp) == "Managing MCP servers is part of Scenery for teams.")
-        #expect(Copy.text(.upgradeShare) == "Sharing skills with your team is part of Scenery for teams.")
-    }
 }
 
 /// Holds `disable` until the test says so.

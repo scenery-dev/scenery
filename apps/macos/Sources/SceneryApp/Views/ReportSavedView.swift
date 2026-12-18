@@ -38,6 +38,6 @@ struct ReportSavedView: View {
             }
         }
         .scnSheet()
-        .frame(minWidth: 460)
+        .frame(width: 460)
     }
 }

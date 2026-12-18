@@ -2,7 +2,8 @@ import SceneryKit
 import SwiftUI
 
 /// Shown when the basic check found something in what the user is installing. The check can miss things and a
-/// finding is not proof of harm; the choice is the user's. Return and Escape cancel: installing needs a click.
+/// finding is not proof of harm; the choice is the user's. Cancel is the default (Return) and trails; Install
+/// anyway is the secondary button before it, so installing needs a click.
 struct InstallFindingsSheet: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let items: [CatalogItem]
@@ -29,37 +30,24 @@ struct InstallFindingsSheet: View {
     }
 
     var body: some View {
+        let confirmation = Confirmation.installAnyway(names: items.map(\.name))
         VStack(alignment: .leading, spacing: 12) {
-            ScnDialogTitle(items.count == 1
-                ? Copy.format(.installFindingsTitleOne, items[0].name)
-                : Copy.format(.installFindingsTitleMany, items.count))
-            Text(Copy.text(.installFindingsBody))
-                .font(Theme.Font.small)
-                .foregroundColor(Theme.textMuted)
+            ScnDialogTitle(confirmation.title)
+            Text(confirmation.message)
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if items.reduce(0, { $0 + $1.check.findings.count }) > 3 {
                 ScrollView { list }.frame(height: 340).panel(contrast)
             } else {
                 list.panel(contrast)
             }
-            HStack(spacing: Theme.Metric.gapSmall) {
-                // Return cancels too (installing needs a deliberate click): not drawn, only its shortcut.
-                Button(Copy.text(.cancel), action: onCancel)
-                    .keyboardShortcut(.defaultAction)
-                    .opacity(0)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
-                Spacer()
-                // Cancel at the leading side of the group (Escape); Install anyway trailing, never the default.
-                Button(Copy.text(.cancel), role: .cancel, action: onCancel)
-                    .buttonStyle(ScnButtonStyle(.secondary))
-                    .keyboardShortcut(.cancelAction)
-                Button(Copy.text(.installAnyway), action: onInstall)
-                    .buttonStyle(ScnButtonStyle(.primary))
+            ConfirmationButtons(confirmation: confirmation) { choice in
+                if choice == .confirm { onInstall() } else { onCancel() }
             }
         }
         .scnSheet()
-        .frame(minWidth: 540, maxWidth: 620)
+        .frame(width: 480)
     }
 }
 

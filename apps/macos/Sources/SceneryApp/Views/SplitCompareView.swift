@@ -1,116 +1,113 @@
 import SceneryKit
 import SwiftUI
 
-/// One copy as a column of the side-by-side comparison: what its header says and what its buttons do.
+/// One copy as the diff names it.
 struct CopyColumn: Identifiable {
     let id: String
-    /// "Claude Code", "Shared, in use now".
+    /// "Claude Code", "Shared".
     let title: String
-    /// `~`-masked.
-    let path: String
-    /// Extra lines under the path (the basic check, when it was last changed, ...).
-    let details: AnyView
-    let canKeep: Bool
-    let onKeep: () -> Void
-    /// Show in Finder; nil when the sheet has none.
-    let onShow: (() -> Void)?
 }
 
-/// The two columns of a choose-a-copy sheet: each column is one copy, its header on top with that copy's own
-/// Keep this one button, and under both the side-by-side diff of the files that differ. With three or more
-/// copies a menu in each header picks the copy that column shows. The headers never wait for the diff.
+/// How a diff line is drawn, in the standard colours: red for what the other side lacks (a "−" in the 14 pt gutter),
+/// green for what this side adds (a "+"). The sign stays, so colour is never the only signal. Increase Contrast
+/// uses the stronger tint for the whole line. Text stays `text`.
+enum DiffStyle {
+    static let gutter: CGFloat = 14
+
+    static func sign(_ kind: DiffLineKind) -> String {
+        switch kind {
+        case .added: return "+"
+        case .removed: return "\u{2212}"
+        case .context: return ""
+        }
+    }
+
+    static func signColor(_ kind: DiffLineKind) -> Color {
+        switch kind {
+        case .added: return Theme.positive
+        case .removed: return Theme.danger
+        case .context: return Theme.textTertiary
+        }
+    }
+
+    static func line(_ kind: DiffLineKind, strong: Bool) -> Color {
+        switch kind {
+        case .added: return strong ? Theme.addWord : Theme.addBackground
+        case .removed: return strong ? Theme.removeWord : Theme.removeBackground
+        case .context: return .clear
+        }
+    }
+
+    static func word(_ kind: DiffLineKind) -> Color {
+        switch kind {
+        case .added: return Theme.addWord
+        case .removed: return Theme.removeWord
+        case .context: return .clear
+        }
+    }
+
+    /// The text with the changed words on the stronger tint. `ranges` are UTF-16 offsets into `text`.
+    static func attributed(_ text: String, kind: DiffLineKind, ranges: [Range<Int>]) -> AttributedString {
+        let shown = DiffView.visible(text)
+        var out = AttributedString(shown)
+        let count = shown.utf16.count
+        for r in ranges {
+            let lo = min(r.lowerBound, count), hi = min(r.upperBound, count)
+            guard lo < hi else { continue }
+            let a = shown.utf16.index(shown.utf16.startIndex, offsetBy: lo)
+            let b = shown.utf16.index(shown.utf16.startIndex, offsetBy: hi)
+            if let range = Range(a..<b, in: out) { out[range].backgroundColor = word(kind) }
+        }
+        return out
+    }
+}
+
+/// How two copies differ: a list of the files that differ (only when more than one does), then the selected file as
+/// a split diff, the left copy on the left (red) and the right copy on the right (green). Headers and Keep never
+/// wait for it: it says it is loading, or that it could not be shown.
 struct SplitCompareView: View {
-    let columns: [CopyColumn]
     let state: CopyDiffState
-    @State private var leftIndex = 0
-    @State private var rightIndex = 1
-    /// Files the person opened or closed; nil keeps the default (the first file open).
-    @State private var open: Set<String>?
+    let left: CopyColumn
+    let right: CopyColumn
+    /// Files the person picked; nil keeps the first.
+    @State private var selected: String?
+
+    /// Whether the diff has a file list (the sheet is wider then).
+    static func hasFileList(_ state: CopyDiffState, left: CopyColumn, right: CopyColumn) -> Bool {
+        guard case .ready(let diff) = state,
+              let pair = diff.pair(left: left.id, leftName: left.title, right: right.id, rightName: right.title)
+        else { return false }
+        return pair.files.count > 1
+    }
+
+    /// A guess at the diff's height so a short diff does not leave a tall empty area; a long one scrolls at 360 pt.
+    static func estimatedHeight(_ state: CopyDiffState, left: CopyColumn, right: CopyColumn) -> CGFloat {
+        guard case .ready(let diff) = state,
+              let pair = diff.pair(left: left.id, leftName: left.title, right: right.id, rightName: right.title)
+        else { return 28 }
+        var rows = 0
+        for f in pair.files {
+            if case .split(let r) = f.body { rows = max(rows, r.count) } else { rows = max(rows, 3) }
+        }
+        let list = pair.files.count > 1 ? CGFloat(pair.files.count) * 42 + 14 : 0
+        let extras: CGFloat = (pair.unchangedCount > 0 ? 28 : 0) + (pair.truncatedNote != nil ? 34 : 0)
+        return min(360, max(60, CGFloat(rows) * 18 + 44, list) + extras)
+    }
 
     var body: some View {
-        let l = columns[safe: leftIndex] ?? columns[0]
-        let r = columns[safe: rightIndex] ?? columns[min(1, columns.count - 1)]
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 0) {
-                header(l, index: $leftIndex, other: rightIndex)
-                Rectangle().fill(Theme.border).frame(width: Theme.Metric.borderWidth)
-                header(r, index: $rightIndex, other: leftIndex)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Theme.sectionHeaderBackground)
-            .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.border, lineWidth: Theme.Metric.borderWidth))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
-            ScrollView {
-                diffArea(l, r)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(2)
-            }
-        }
-    }
-
-    // MARK: Headers
-
-    private func header(_ c: CopyColumn, index: Binding<Int>, other: Int) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if columns.count > 2 {
-                Picker(Copy.text(.copyDiffPickCopy), selection: Binding(
-                    get: { index.wrappedValue },
-                    set: { new in
-                        // Both columns never show the same copy: choosing the other column's copy swaps them.
-                        if new == other { swapColumns() } else { index.wrappedValue = new; open = nil }
-                    })) {
-                    ForEach(Array(columns.enumerated()), id: \.offset) { i, col in Text(col.title).tag(i) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityLabel(Copy.text(.copyDiffPickCopy))
-            } else {
-                Text(c.title).font(Theme.Font.body.weight(.semibold)).foregroundColor(Theme.text)
-            }
-            Text(c.path).font(Theme.Font.mono).foregroundColor(Theme.textMuted)
-                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            c.details
-            Spacer(minLength: 0)
-            HStack(spacing: Theme.Metric.gapSmall) {
-                Spacer(minLength: 0)
-                if let show = c.onShow {
-                    Button(Copy.text(.showInFinder), action: show)
-                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                        .accessibilityLabel(Copy.format(.chooseCopyRevealLabel, c.title))
-                }
-                if c.canKeep {
-                    Button(Copy.text(.chooseCopyKeep), action: c.onKeep)
-                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                        .accessibilityLabel(Copy.format(.chooseCopyKeepLabel, c.title))
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Copy.format(.copyDiffColumnLabel, c.title))
-    }
-
-    private func swapColumns() {
-        (leftIndex, rightIndex) = (rightIndex, leftIndex)
-        open = nil
-    }
-
-    // MARK: The diff
-
-    @ViewBuilder private func diffArea(_ l: CopyColumn, _ r: CopyColumn) -> some View {
         switch state {
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(.copyDiffLoading)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                Text(Copy.text(.copyDiffLoading)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         case .unavailable:
             unavailable
         case .ready(let diff):
-            if let pair = diff.pair(left: l.id, leftName: l.title, right: r.id, rightName: r.title) {
-                ready(pair, left: l, right: r)
+            if let pair = diff.pair(left: left.id, leftName: left.title, right: right.id, rightName: right.title) {
+                ready(pair)
             } else {
                 unavailable
             }
@@ -119,84 +116,99 @@ struct SplitCompareView: View {
 
     private var unavailable: some View {
         Text(Copy.text(.copyDiffUnavailable))
-            .font(Theme.Font.small).foregroundColor(Theme.textMuted)
+            .font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func ready(_ pair: CopyPair, left: CopyColumn, right: CopyColumn) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func ready(_ pair: CopyPair) -> some View {
+        let file = pair.files.first { $0.path == selected } ?? pair.files.first
+        return VStack(alignment: .leading, spacing: 8) {
             if pair.files.isEmpty {
-                Text(Copy.text(.compareNoDifferences)).font(Theme.Font.small).foregroundColor(Theme.textMuted)
-            }
-            ForEach(pair.files) { file in
-                fileBlock(file, pair: pair, left: left, right: right)
+                Text(Copy.text(.compareNoDifferences)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+            } else if let file {
+                HStack(alignment: .top, spacing: 0) {
+                    if pair.files.count > 1 {
+                        fileList(pair, current: file)
+                        Rectangle().fill(Theme.hairline).frame(width: Theme.Metric.hairline)
+                    }
+                    fileDiff(file)
+                }
+                .overlay(RoundedRectangle(cornerRadius: Theme.Metric.card).stroke(Theme.hairline, lineWidth: Theme.Metric.hairline))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.card))
             }
             if pair.unchangedCount > 0 {
                 Text(pair.unchangedCount == 1 ? Copy.text(.compareUnchangedOne)
                      : Copy.format(.compareUnchangedMany, pair.unchangedCount))
-                    .font(Theme.Font.note).foregroundColor(Theme.textMuted)
+                    .font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
             }
             if let note = pair.truncatedNote {
-                Text(note).font(Theme.Font.note).foregroundColor(Theme.textMuted)
+                Text(note).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func isOpen(_ file: CopyPair.File, in pair: CopyPair) -> Bool {
-        open?.contains(file.path) ?? (file.path == pair.files.first?.path)
-    }
-
-    private func toggle(_ file: CopyPair.File, in pair: CopyPair) {
-        var set = open ?? Set(pair.files.first.map { [$0.path] } ?? [])
-        if set.contains(file.path) { set.remove(file.path) } else { set.insert(file.path) }
-        open = set
-    }
-
-    private func fileBlock(_ file: CopyPair.File, pair: CopyPair, left: CopyColumn, right: CopyColumn) -> some View {
-        let expanded = isOpen(file, in: pair)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { toggle(file, in: pair) } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Theme.textMuted)
-                        .frame(width: 12)
-                        .accessibilityHidden(true)
-                    Image(systemName: file.symbol)
-                        .font(.system(size: 12))
-                        .foregroundColor(Theme.textMuted)
-                        .accessibilityHidden(true)
-                    Text(file.path).font(Theme.Font.mono).foregroundColor(Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    Text(file.statusText).font(Theme.Font.note).foregroundColor(Theme.textMuted)
+    private func fileList(_ pair: CopyPair, current: CopyPair.File) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(pair.files) { file in
+                let on = file.path == current.path
+                Button { selected = file.path } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.path).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(file.statusText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(on ? Theme.accentTint : Color.clear)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.sectionHeaderBackground)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(file.path), \(file.statusText)")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(file.path), \(file.statusText)")
-            .accessibilityHint(Copy.format(expanded ? .copyDiffHideFile : .copyDiffShowFile, file.path))
-            .accessibilityAddTraits(expanded ? .isSelected : [])
-            if expanded {
-                ScnRowDivider()
-                switch file.body {
-                case .split(let rows):
-                    SplitRowsView(rows: rows, missing: file.missing, leftName: left.title, rightName: right.title)
-                case .message(let content):
-                    FileContentView(content: content, hereLabel: left.title, otherLabel: right.title)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        .frame(width: 200, alignment: .topLeading)
+    }
+
+    private func fileDiff(_ file: CopyPair.File) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(file.path).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text(file.differsText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
+            switch file.body {
+            case .split(let rows):
+                SplitRowsView(rows: rows, missing: file.missing, leftName: left.title, rightName: right.title)
+            case .message(let content):
+                FileContentView(content: content, hereLabel: left.title, otherLabel: right.title)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
-        .scnCard(padding: EdgeInsets())
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+extension CopyPair.File {
+    /// "1 line differs", "3 lines differ"; the status ("Changed", "Only in ...") for a file with no text lines.
+    var differsText: String {
+        let n = changedLineCount
+        if n == 0 { return statusText }
+        return n == 1 ? Copy.text(.copyDiffOneLine) : Copy.format(.copyDiffManyLines, n)
     }
 }
 
 /// The aligned rows of one file: two equal columns divided by a hairline, long lines wrapped inside their column.
+/// A removed line paired with an added one gets the stronger tint on the words that differ; a line with no partner
+/// gets it on the whole line.
 struct SplitRowsView: View {
     let rows: [SplitRow]
     /// The column the file is not in: its first row says so.
@@ -212,18 +224,19 @@ struct SplitRowsView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if let header = row.header {
                     Text(header)
-                        .font(Theme.Font.mono)
-                        .foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.monoSmall)
+                        .foregroundColor(Theme.textTertiary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.sectionHeaderBackground)
+                        .background(Theme.raised)
                         .accessibilityHidden(true)
                 } else {
                     let first = index == (rows.firstIndex { $0.header == nil } ?? 0)
+                    let words = Self.words(row)
                     HStack(alignment: .top, spacing: 0) {
-                        cell(row.left, name: leftName, note: first && missing == .left)
-                        Rectangle().fill(Theme.border).frame(width: Theme.Metric.borderWidth)
-                        cell(row.right, name: rightName, note: first && missing == .right)
+                        cell(row.left, ranges: words.left, name: leftName, note: first && missing == .left)
+                        Rectangle().fill(Theme.hairline).frame(width: Theme.Metric.hairline)
+                        cell(row.right, ranges: words.right, name: rightName, note: first && missing == .right)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -232,27 +245,40 @@ struct SplitRowsView: View {
         .padding(.vertical, 2)
     }
 
-    @ViewBuilder private func cell(_ cell: SplitCell?, name: String, note: Bool) -> some View {
+    /// The changed words of each side of one row.
+    static func words(_ row: SplitRow) -> (left: [Range<Int>], right: [Range<Int>]) {
+        func whole(_ c: SplitCell?) -> [Range<Int>] {
+            guard let c, c.kind != .context, !c.text.isEmpty else { return [] }
+            return [0..<c.text.utf16.count]
+        }
+        if let l = row.left, let r = row.right, l.kind == .removed, r.kind == .added {
+            let d = WordDiff.changed(old: l.text, new: r.text)
+            return (d.old, d.new)
+        }
+        return (whole(row.left), whole(row.right))
+    }
+
+    @ViewBuilder private func cell(_ cell: SplitCell?, ranges: [Range<Int>], name: String, note: Bool) -> some View {
         if let cell {
             HStack(alignment: .top, spacing: 0) {
                 Text(String(cell.number))
-                    .font(Theme.Font.mono).foregroundColor(Theme.textFaint)
-                    .frame(width: 36, alignment: .trailing)
-                    .padding(.trailing, 4)
+                    .font(Theme.Font.monoSmall).foregroundColor(Theme.textTertiary)
+                    .frame(width: 32, alignment: .trailing)
+                    .padding(.horizontal, 4)
                     .accessibilityHidden(true)
-                Text(sign(cell.kind))
-                    .font(Theme.Font.mono.weight(.bold))
-                    .foregroundColor(signColor(cell.kind))
-                    .frame(width: 14, alignment: .center)
+                Text(DiffStyle.sign(cell.kind))
+                    .font(Theme.Font.monoSmall)
+                    .foregroundColor(DiffStyle.signColor(cell.kind))
+                    .frame(width: DiffStyle.gutter, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(DiffView.visible(cell.text))
-                        .font(Theme.Font.mono).foregroundColor(Theme.text)
+                    Text(DiffStyle.attributed(cell.text, kind: cell.kind, ranges: ranges))
+                        .font(Theme.Font.monoSmall).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     if cell.missingNewline {
                         Text("\\ " + Copy.text(.compareNoNewline))
-                            .font(Theme.Font.mono).foregroundColor(Theme.textMuted)
+                            .font(Theme.Font.monoSmall).foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -260,47 +286,22 @@ struct SplitRowsView: View {
             }
             .padding(.vertical, 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(tint(cell.kind))
+            .background(DiffStyle.line(cell.kind, strong: contrast == .increased))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label(cell, name: name))
         } else {
             Group {
                 if note {
                     Text(Copy.text(.copyDiffNotInCopy))
-                        .font(Theme.Font.small).foregroundColor(Theme.textMuted)
+                        .font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                 } else {
                     Color.clear
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Theme.sectionHeaderBackground.opacity(0.6))
+            .background(Theme.raised.opacity(0.6))
             .accessibilityHidden(!note)
-        }
-    }
-
-    private func sign(_ kind: DiffLineKind) -> String {
-        switch kind {
-        case .added: return "+"
-        case .removed: return "-"
-        case .context: return " "
-        }
-    }
-
-    private func signColor(_ kind: DiffLineKind) -> Color {
-        switch kind {
-        case .added: return Theme.green
-        case .removed: return Theme.red
-        case .context: return Theme.textFaint
-        }
-    }
-
-    private func tint(_ kind: DiffLineKind) -> Color {
-        let strong = contrast == .increased
-        switch kind {
-        case .added: return Theme.green.opacity(strong ? 0.28 : 0.14)
-        case .removed: return Theme.red.opacity(strong ? 0.28 : 0.14)
-        case .context: return .clear
         }
     }
 
@@ -312,6 +313,86 @@ struct SplitRowsView: View {
     }
 }
 
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+/// A unified diff: hunk headers, then each line with its old and new line numbers, a sign (− removed, + added) and
+/// the text in SF Mono on a red or green tint. Scrolls both ways; each line's text can be selected.
+struct DiffView: View {
+    let hunks: [DiffHunk]
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView([.vertical, .horizontal]) {
+                // A plain VStack: the diff is capped (`LineDiff.lineCap`), and a lazy stack in a two-way scroll view
+                // leaves rows undrawn.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(hunks.enumerated()), id: \.offset) { _, hunk in
+                        Text(hunk.header)
+                            .font(Theme.Font.monoSmall)
+                            .foregroundColor(Theme.textTertiary)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.raised)
+                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                            row(line)
+                            if line.missingNewline {
+                                Text("\\ " + Copy.text(.compareNoNewline))
+                                    .font(Theme.Font.monoSmall)
+                                    .foregroundColor(Theme.textSecondary)
+                                    .padding(.leading, 96)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
+            }
+        }
+    }
+
+    private func row(_ line: DiffLine) -> some View {
+        HStack(spacing: 0) {
+            number(line.oldNumber)
+            number(line.newNumber)
+            Text(DiffStyle.sign(line.kind))
+                .font(Theme.Font.monoSmall)
+                .foregroundColor(DiffStyle.signColor(line.kind))
+                .frame(width: DiffStyle.gutter, alignment: .center)
+                .accessibilityHidden(true)
+            Text(Self.visible(line.text))
+                .font(Theme.Font.monoSmall)
+                .foregroundColor(Theme.text)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .textSelection(.enabled)
+                .padding(.trailing, 12)
+        }
+        .padding(.vertical, 1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DiffStyle.line(line.kind, strong: contrast == .increased))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibility(line))
+    }
+
+    private func number(_ n: Int?) -> some View {
+        Text(n.map(String.init) ?? "")
+            .font(Theme.Font.monoSmall)
+            .foregroundColor(Theme.textTertiary)
+            .frame(width: 40, alignment: .trailing)
+            .padding(.trailing, 4)
+            .accessibilityHidden(true)
+    }
+
+    /// A carriage return at the end of a line (CRLF) is shown, so a line-ending change can be seen.
+    static func visible(_ text: String) -> String {
+        text.hasSuffix("\r") ? String(text.dropLast()) + "\u{240D}" : text
+    }
+
+    private func accessibility(_ line: DiffLine) -> String {
+        switch line.kind {
+        case .added: return Copy.format(.compareAddedLine, line.newNumber ?? 0, line.text)
+        case .removed: return Copy.format(.compareRemovedLine, line.oldNumber ?? 0, line.text)
+        case .context: return Copy.format(.compareContextLine, line.newNumber ?? 0, line.text)
+        }
+    }
 }

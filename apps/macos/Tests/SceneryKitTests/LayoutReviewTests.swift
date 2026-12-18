@@ -25,8 +25,8 @@ struct LayoutReviewTests {
 
     // MARK: Confirmation sheets
 
-    /// Cancel first (leading, the cancel role), the confirm last (trailing); a destructive confirm is never
-    /// the Return default, a routine one is.
+    /// Cancel first (leading, the cancel role), the confirm last (trailing); an irreversible confirm has no
+    /// default (Return does nothing), a routine one is the default.
     private func expectMacOrder(_ c: SceneryKit.Confirmation, destructive: Bool, _ comment: Comment) {
         let buttons = c.buttons
         #expect(buttons.count == 2, comment)
@@ -35,12 +35,12 @@ struct LayoutReviewTests {
         #expect(c.choice(for: .escape) == .cancel, comment)
         if destructive {
             #expect(buttons.last?.role == .destructive, comment)
-            #expect(buttons.last?.isDefault == false, comment)
-            #expect(c.choice(for: .returnKey) == .cancel, comment)
+            #expect(buttons.filter(\.isDefault).isEmpty, comment)
+            #expect(c.choice(for: .returnKey) == nil, comment)
         } else {
             #expect(buttons.last?.role == .confirm, comment)
+            #expect(buttons.filter(\.isDefault).count == 1, comment)
         }
-        #expect(buttons.filter(\.isDefault).count == 1, comment)
     }
 
     @Test func every_confirmation_has_mac_button_order_and_roles() async throws {

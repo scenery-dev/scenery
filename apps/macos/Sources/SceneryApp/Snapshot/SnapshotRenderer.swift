@@ -720,6 +720,31 @@ enum SnapshotRenderer {
         return ResultsSections.clientTitle(client)
     }
 
+    private static func conflictSheet(_ candidates: [String], _ inventory: Inventory, diff: CopyDiffState) -> CopyChoiceSheet {
+        CopyChoiceSheet(
+            title: Copy.format(.chooseCopyTitle, ActionSummarizer.displayName(candidates.first ?? "")),
+            text: Copy.text(candidates.count > 2 ? .chooseCopyBodyMany : .chooseCopyBody),
+            options: CopyChoiceSheet.options(for: ConflictGroup(candidates: candidates), inventory: inventory),
+            mode: .choose(onKeep: { _ in }, onCancel: {}), onShow: { _ in }, diff: diff)
+    }
+
+    private static func chooseSheet(_ choice: ChooseCopyPresentation, diff: CopyDiffState) -> CopyChoiceSheet {
+        CopyChoiceSheet(
+            title: Copy.format(.chooseCopyTitle, choice.name),
+            text: Copy.text(choice.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody),
+            options: CopyChoiceSheet.options(for: choice),
+            mode: .choose(onKeep: { _ in }, onCancel: {}), onShow: { _ in }, diff: diff)
+    }
+
+    private static func compareSheet(_ p: ComparePresentation) -> CopyChoiceSheet {
+        CopyChoiceSheet(
+            title: Copy.format(.compareTitle, p.name), text: Copy.text(.compareBody),
+            options: CopyChoiceSheet.options(for: p, label: { Self.clientLabel($0) }),
+            mode: .compare(canUse: p.canUse, canRemove: p.canRemoveDuplicate, onUse: {}, onRemove: {}, onDone: {}),
+            onShow: { _ in },
+            diff: p.copyDiff(label: { Self.clientLabel($0) }).map { .ready($0) } ?? .unavailable)
+    }
+
     private static func sheet<V: View>(_ v: V) -> AnyView {
         AnyView(v)
     }
@@ -1627,9 +1652,6 @@ enum SnapshotRenderer {
                 await m.restore()
                 return root(m)
             },
-            Scenario(name: "sheet-upgrade", fit: true) {
-                sheet(UpgradeSheet(reason: .mcp(name: "github"), onRequestDemo: {}, onEnableSync: {}, onClose: {}))
-            },
             Scenario(name: "sheet-lead-form", fit: true) {
                 let m = try await c.model()
                 m.openLeadForm(demo: false)
@@ -1648,9 +1670,7 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-conflict", fit: true) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
-                    onKeep: { _ in }, onCancel: {}))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .loading))
             },
             Scenario(name: "sheet-choose-copy", fit: true) {
                 let items = try inventory("inventory-teams.json").items
@@ -1658,7 +1678,7 @@ enum SnapshotRenderer {
                 guard let choice = ChooseCopyPresentation.make(
                     ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items,
                     modified: { $0.client == "shared" ? when : nil }) else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
+                return sheet(Self.chooseSheet(choice, diff: .loading))
             },
             Scenario(name: "sheet-choose-copy-mixed", fit: true) {
                 // The user's own synced copy beside a differing stray folder: only the synced copy can be kept.
@@ -1669,7 +1689,7 @@ enum SnapshotRenderer {
                     .init(id: "skill:shared:notes", client: "Shared", path: "~/.agents/skills/notes",
                           modified: when, synced: true),
                 ])
-                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {}))
+                return sheet(Self.chooseSheet(choice, diff: .loading))
             },
             Scenario(name: "sheet-choose-copy-diff", fit: true) {
                 // Teams: two copies, the first file of the diff open under the list.
@@ -1680,8 +1700,7 @@ enum SnapshotRenderer {
                     modified: { $0.client == "shared" ? when : nil }),
                     let diff = CopyDiffPresentation.make(try longCompare(), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
-                                             diff: .ready(diff)))
+                return sheet(Self.chooseSheet(choice, diff: .ready(diff)))
             },
             Scenario(name: "sheet-choose-copy-diff-three", fit: true) {
                 // Three copies: the first against a menu of the others.
@@ -1693,16 +1712,14 @@ enum SnapshotRenderer {
                 ])
                 guard let diff = CopyDiffPresentation.make(try longCompare(extraCopy: true), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
-                                             diff: .ready(diff)))
+                return sheet(Self.chooseSheet(choice, diff: .ready(diff)))
             },
             Scenario(name: "sheet-choose-copy-diff-unavailable", fit: true) {
                 let items = try inventory("inventory-teams.json").items
                 guard let choice = ChooseCopyPresentation.make(
                     ids: ["skill:claude-code:notes", "skill:shared:notes"], items: items, modified: { _ in nil })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ChooseCopySheet(presentation: choice, onKeep: { _ in }, onShow: { _ in }, onCancel: {},
-                                             diff: .unavailable))
+                return sheet(Self.chooseSheet(choice, diff: .unavailable))
             },
             Scenario(name: "sheet-conflict-diff", fit: true) {
                 // Free mode: the copies `local compare` found different.
@@ -1711,9 +1728,7 @@ enum SnapshotRenderer {
                 guard let diff = CopyDiffPresentation.make(try decode(SyncCompareReport.self, "local-compare.json"),
                                                            label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
-                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
             Scenario(name: "sheet-conflict-diff-onlyone", fit: true) {
                 // Free mode: a file that is in one copy only, the other column says so.
@@ -1721,18 +1736,14 @@ enum SnapshotRenderer {
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 guard let diff = CopyDiffPresentation.make(try longCompare(onlyInOne: true), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
-                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
-            Scenario(name: "sheet-conflict-diff-min", size: CGSize(width: 760, height: 640)) {
+            Scenario(name: "sheet-conflict-diff-min", size: CGSize(width: 900, height: 560)) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
                 guard let diff = CopyDiffPresentation.make(try longCompare(), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
-                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .ready(diff)))
             },
             Scenario(name: "sheet-conflict-managed", fit: true) {
                 // Free mode: a different copy of a skill Scenery already manages (the managed copy is in use now).
@@ -1741,16 +1752,12 @@ enum SnapshotRenderer {
                 guard let diff = CopyDiffPresentation.make(
                     try decode(SyncCompareReport.self, "local-compare-managed.json"), label: { Self.clientLabel($0) })
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-stray.json"),
-                    onKeep: { _ in }, onCancel: {}, diff: .ready(diff)))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-stray.json"), diff: .ready(diff)))
             },
             Scenario(name: "sheet-conflict-loading", fit: true) {
                 let report = try decode(LocalReport.self, "local-manage-conflict.json")
                 let candidates = report.results.first(where: { !$0.candidates.isEmpty })?.candidates ?? []
-                return sheet(ConflictSheet(
-                    group: ConflictGroup(candidates: candidates), inventory: try inventory("inventory-unmanaged.json"),
-                    onKeep: { _ in }, onCancel: {}, diff: .loading))
+                return sheet(Self.conflictSheet(candidates, try inventory("inventory-unmanaged.json"), diff: .loading))
             },
             Scenario(name: "sheet-confirm-remove-duplicate", fit: true) {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
@@ -1806,19 +1813,19 @@ enum SnapshotRenderer {
                 else { throw CocoaError(.fileReadUnknown) }
                 p.canRemoveDuplicate = true
                 p.canUse = true
-                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}))
+                return sheet(Self.compareSheet(p))
             },
             Scenario(name: "sheet-compare-long", fit: true) {
                 // A longer file: two hunks, a CRLF line, a missing final newline, and an unchanged-files fold.
                 guard var p = ComparePresentation.make(try longCompare()) else { throw CocoaError(.fileReadUnknown) }
                 p.canRemoveDuplicate = true
                 p.canUse = true
-                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}))
+                return sheet(Self.compareSheet(p))
             },
             Scenario(name: "sheet-compare-binary", fit: true) {
                 guard let p = ComparePresentation.make(try decode(SyncCompareReport.self, "sync-compare.json"))
                 else { throw CocoaError(.fileReadUnknown) }
-                return sheet(CompareSheet(presentation: p, onUse: {}, onRemove: {}, onClose: {}, selected: "icon.png"))
+                return sheet(Self.compareSheet(p))
             },
             Scenario(name: "sheet-confirm-remove", fit: true) {
                 let m = try await c.model(inventory: "inventory-managed.json")

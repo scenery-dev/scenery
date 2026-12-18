@@ -76,7 +76,7 @@ struct PairAgainSheet: View {
             }
         }
         .scnSheet()
-        .frame(minWidth: 460)
+        .frame(width: 460)
     }
 
     private func submit() {

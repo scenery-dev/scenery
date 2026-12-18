@@ -457,13 +457,13 @@ struct RunnerViewFacingTests {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
-        #expect(r.model.confirmation(for: .restartRunnerConfirm)?.isDestructive == false)
-        #expect(r.model.confirmation(for: .signOutConfirm)?.isDestructive == true)
-        #expect(r.model.confirmation(for: .restoreConfirm)?.isDestructive == true)
+        #expect(r.model.confirmation(for: .restartRunnerConfirm)?.isIrreversible == false)
+        #expect(r.model.confirmation(for: .signOutConfirm)?.isIrreversible == true)
+        #expect(r.model.confirmation(for: .restoreConfirm)?.isIrreversible == true)
     }
 
-    /// Return confirms a routine action; a destructive sheet still cancels on Return.
-    @Test func return_confirms_restart_and_cancels_sign_out() async throws {
+    /// Return confirms a routine action; an irreversible sheet has no default: Return does nothing.
+    @Test func return_confirms_restart_and_does_nothing_on_sign_out() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
         await r.model.start()
@@ -472,8 +472,8 @@ struct RunnerViewFacingTests {
         #expect(restart.choice(for: .returnKey) == .confirm)
         #expect(restart.choice(for: .escape) == .cancel)
         let signOut = try #require(r.model.confirmation(for: .signOutConfirm))
-        #expect(signOut.defaultChoice == .cancel)
-        #expect(signOut.choice(for: .returnKey) == .cancel)
+        #expect(signOut.defaultChoice == nil)
+        #expect(signOut.choice(for: .returnKey) == nil)
     }
 
     /// Paid mode: the Teams pitch and the free report are not shown in Settings.

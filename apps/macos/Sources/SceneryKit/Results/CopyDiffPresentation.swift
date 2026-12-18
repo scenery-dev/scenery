@@ -94,6 +94,12 @@ public struct CopyPair: Equatable {
         public let missing: CopyDiffPresentation.Column?
         public let body: Body
         public var id: String { path }
+
+        /// Lines that differ in a split body: a removed or an added line each count once.
+        public var changedLineCount: Int {
+            guard case .split(let rows) = body else { return 0 }
+            return rows.filter { $0.left?.kind == .removed || $0.right?.kind == .added }.count
+        }
     }
 
     public let files: [File]

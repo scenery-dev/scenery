@@ -31,11 +31,11 @@ struct PresentationCoordinatorTests {
 
     @Test func second_waits_until_the_first_is_reported_gone() {
         let c = steadyCoordinator()
-        c.present(.upgrade(.mcp(name: "x")))
+        c.present(.addRepository)
         c.present(.restoreConfirm)
-        #expect(c.current?.presentation == .upgrade(.mcp(name: "x")))
+        #expect(c.current?.presentation == .addRepository)
         #expect(c.queue == [.restoreConfirm])
-        c.dismiss(.upgrade)
+        c.dismiss(.addRepository)
         // Closed by the model but not yet gone on screen: nothing new shows.
         #expect(c.current == nil)
         #expect(c.closingID != nil)
@@ -119,7 +119,7 @@ struct PresentationCoordinatorTests {
 
     @Test func system_dismissal_clears_and_moves_on() {
         let c = steadyCoordinator()
-        c.present(.upgrade(.mcp(name: "x")))
+        c.present(.addRepository)
         c.present(.restoreConfirm)
         // The binding went false without a button in the model running.
         c.didDismiss(c.current!.id)
@@ -129,7 +129,7 @@ struct PresentationCoordinatorTests {
     @Test func dismissing_another_kind_does_nothing() {
         let c = steadyCoordinator()
         c.present(.restoreConfirm)
-        c.dismiss(.upgrade)
+        c.dismiss(.addRepository)
         #expect(c.current?.presentation == .restoreConfirm)
         #expect(c.closingID == nil)
     }
@@ -251,32 +251,6 @@ struct PresentationChainTests {
         viewReportsDismissed(m.presentations)
         m.openLeadForm(demo: true)
         #expect(m.leadFlow != nil)
-    }
-
-    @Test func upgrade_request_demo_opens_the_form_after_it_closes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-disable.json")
-        let m = model(f, folder)
-        await m.start(); await m.scan()
-        await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
-        #expect(m.upgradePrompt == .mcp(name: "github"))
-        m.requestDemoFromUpgrade()
-        #expect(m.upgradePrompt == nil && m.leadFlow == nil)
-        viewReportsDismissed(m.presentations)
-        #expect(m.leadFlow?.form.demoRequested == true)
-    }
-
-    @Test func upgrade_enable_changes_screen_after_it_closes() async throws {
-        let folder = tempFolder(); defer { cleanUp(folder) }
-        let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-disable.json")
-        let m = model(f, folder, handover: FakeHandoverClient(status: .success(makeStatus())))
-        await m.start(); await m.scan()
-        await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
-        m.enableFromUpgrade()
-        #expect(m.upgradePrompt == nil)
-        #expect(m.route == .results)
-        viewReportsDismissed(m.presentations)
-        #expect(m.route == .enableSync)
     }
 
     @Test func enable_request_demo_opens_the_form() async throws {
@@ -428,9 +402,7 @@ struct BusyPresentationTests {
         await run.value
         #expect(!m.isBusy)
         await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
-        #expect(m.upgradePrompt == .mcp(name: "github"))
-        m.dismissUpgrade()
-        viewReportsDismissed(m.presentations)
+        #expect(m.presentations.current == nil)
         m.openLeadForm(demo: true)
         #expect(m.leadFlow != nil)
     }
@@ -487,12 +459,13 @@ struct ConfirmationTests {
         #expect(restore.confirmLabel == Copy.text(.restoreConfirmButton))
         let status = try #require(m.confirmation(for: .statusRestoreConfirm))
         #expect(status.message == Copy.text(.statusRestoreConfirmBody))
+        // Nothing here can be undone from the app: no default button, Return does nothing, Escape cancels.
         for c in [remove, restore, status] {
-            #expect(c.defaultChoice == .cancel)
-            #expect(c.choice(for: .returnKey) == .cancel)
+            #expect(c.defaultChoice == nil)
+            #expect(c.choice(for: .returnKey) == nil)
             #expect(c.choice(for: .escape) == .cancel)
         }
-        #expect(m.confirmation(for: .upgrade(.mcp(name: "github"))) == nil)
+        #expect(m.confirmation(for: .addRepository) == nil)
     }
 
     @Test func return_on_remove_does_not_remove() async throws {
@@ -503,7 +476,10 @@ struct ConfirmationTests {
         await m.requestRemove(["skill:shared:fetcher"])
         let shown = try #require(m.presentations.current?.presentation)
         let confirmation = try #require(m.confirmation(for: shown))
-        await m.answer(confirmation.choice(for: .returnKey), to: shown)
+        // Return has no choice on an irreversible confirmation: nothing is answered, so nothing runs.
+        #expect(confirmation.choice(for: .returnKey) == nil)
+        #expect(m.pendingRemove != nil && f.calls == [.inventory], "the sheet still waits")
+        await m.answer(.cancel, to: shown)
         #expect(m.pendingRemove == nil)
         #expect(f.calls == [.inventory])
         viewReportsDismissed(m.presentations)
@@ -518,7 +494,9 @@ struct ConfirmationTests {
         let m = await scanned(f, folder)
         m.requestRestore()
         let shown = try #require(m.presentations.current?.presentation)
-        await m.answer(try #require(m.confirmation(for: shown)).choice(for: .returnKey), to: shown)
+        #expect(try #require(m.confirmation(for: shown)).choice(for: .returnKey) == nil)
+        #expect(m.pendingRestore, "Return did not answer the sheet")
+        await m.answer(.cancel, to: shown)
         #expect(!m.pendingRestore)
         #expect(!f.calls.contains(.restore))
     }

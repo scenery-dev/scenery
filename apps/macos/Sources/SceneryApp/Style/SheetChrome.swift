@@ -1,12 +1,12 @@
 import SceneryKit
 import SwiftUI
 
-/// Sheet surface: surface background, 24pt padding. Sheets draw their own
+/// Sheet surface: surface background, 20pt padding. Sheets draw their own
 /// buttons; the keyboard shortcuts stay on the buttons themselves.
 private struct ScnSheet: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(24)
+            .padding(20)
             .background(Theme.surface)
     }
 }
@@ -15,13 +15,13 @@ extension View {
     func scnSheet() -> some View { modifier(ScnSheet()) }
 }
 
-/// A sheet's or card's dialog title (20pt heavy).
+/// A sheet's or card's dialog title (15 medium, sentence case, no period).
 struct ScnDialogTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text)
-            .font(Theme.Font.dialogTitle)
+            .font(Theme.Font.heading)
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
@@ -34,7 +34,7 @@ struct ScnFieldLabel: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text)
-            .font(Theme.Font.small.weight(.semibold))
+            .font(Theme.Font.bodyMedium)
             .foregroundColor(Theme.text)
             .accessibilityHidden(true)
     }

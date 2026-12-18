@@ -4,23 +4,26 @@ public enum ConfirmationChoice: Equatable { case confirm, cancel }
 
 public enum ConfirmationKey: Equatable { case returnKey, escape }
 
-/// A confirmation sheet's texts and keys. Escape always cancels. Return
-/// cancels a destructive sheet (only a click confirms it) and confirms a
-/// routine one.
+/// A confirmation sheet's texts and keys. Escape always cancels.
+///
+/// - An irreversible action (it cannot be undone from the app) has no default button: Return does nothing, only a
+///   click confirms, and the action is drawn as a red-text bordered button.
+/// - A reversible action keeps Return on the action (the trailing button), after Cancel.
+/// - Install with findings is the one sheet whose default is Cancel: "Install anyway" comes first, Cancel trails.
 public struct Confirmation: Equatable {
     public let title: String
     public let message: String
     public let confirmLabel: String
     public let cancelLabel: String
-    /// Drawn as a destructive button (data loss, removal). A routine action is not.
-    public let isDestructive: Bool
+    /// The action cannot be undone from the app: no default button, drawn as a destructive button.
+    public let isIrreversible: Bool
 
-    /// Cancel is the default (Return) although the action is not destructive (it changes content, with backups).
+    /// Cancel is the default (Return) and trails the group: only the install-with-findings sheet.
     public let cancelIsDefault: Bool
 
-    public init(title: String, message: String, confirmLabel: String, cancelLabel: String, isDestructive: Bool = true,
+    public init(title: String, message: String, confirmLabel: String, cancelLabel: String, isIrreversible: Bool = true,
                 cancelIsDefault: Bool = false) {
-        self.isDestructive = isDestructive
+        self.isIrreversible = isIrreversible
         self.cancelIsDefault = cancelIsDefault
         self.title = title
         self.message = message
@@ -28,23 +31,37 @@ public struct Confirmation: Equatable {
         self.cancelLabel = cancelLabel
     }
 
-    /// The button drawn as the default one (Return).
-    public var defaultChoice: ConfirmationChoice { isDestructive || cancelIsDefault ? .cancel : .confirm }
+    /// The button Return presses; nil when Return does nothing (an irreversible action).
+    public var defaultChoice: ConfirmationChoice? {
+        if isIrreversible { return nil }
+        return cancelIsDefault ? .cancel : .confirm
+    }
 
-    public func choice(for key: ConfirmationKey) -> ConfirmationChoice {
+    /// What a key does: nil when it does nothing.
+    public func choice(for key: ConfirmationKey) -> ConfirmationChoice? {
         switch key {
         case .returnKey: return defaultChoice
         case .escape: return .cancel
         }
     }
 
-    /// The sheet's buttons in Mac order, leading to trailing: Cancel (the cancel role, Escape), then the
-    /// confirming button at the trailing edge. A destructive confirm is drawn destructive and is never the Return
-    /// default (Return then cancels, as Escape does); a routine confirm is the default.
+    /// The sheet's buttons, leading to trailing. Normally Cancel (the cancel role, Escape) then the action at the
+    /// trailing edge. When Cancel is the default the action comes first and Cancel trails.
     public var buttons: [ConfirmationButton] {
-        [ConfirmationButton(label: cancelLabel, choice: .cancel, role: .cancel, isDefault: defaultChoice == .cancel),
-         ConfirmationButton(label: confirmLabel, choice: .confirm, role: isDestructive ? .destructive : .confirm,
-                            isDefault: defaultChoice == .confirm)]
+        let cancel = ConfirmationButton(label: cancelLabel, choice: .cancel, role: .cancel, isDefault: defaultChoice == .cancel)
+        let confirm = ConfirmationButton(label: confirmLabel, choice: .confirm, role: isIrreversible ? .destructive : .confirm,
+                                         isDefault: defaultChoice == .confirm)
+        return cancelIsDefault ? [confirm, cancel] : [cancel, confirm]
+    }
+
+    /// The basic check found something in what is about to be installed. The check can miss things and a finding
+    /// is not proof of harm, so Cancel is the default and installing needs a click.
+    public static func installAnyway(names: [String]) -> Confirmation {
+        Confirmation(
+            title: names.count == 1 ? Copy.format(.installFindingsTitleOne, names[0])
+                : Copy.format(.installFindingsTitleMany, names.count),
+            message: Copy.text(.installFindingsBody), confirmLabel: Copy.text(.installAnyway),
+            cancelLabel: Copy.text(.cancel), isIrreversible: false, cancelIsDefault: true)
     }
 }
 

@@ -13,8 +13,12 @@ public struct ChooseCopyPresentation: Equatable {
         public let modified: Date?
         /// The user's own copy that Scenery keeps in sync (the other copies are held strays).
         public let synced: Bool
+        /// The basic check's word for this copy ("No findings", "Critical"...).
+        public let check: StatusWord
 
-        public init(id: String, client: String, path: String, modified: Date?, synced: Bool = false) {
+        public init(id: String, client: String, path: String, modified: Date?, synced: Bool = false,
+                    check: StatusWord = CheckWord.make(.none)) {
+            self.check = check
             self.id = id
             self.client = client
             self.path = path
@@ -40,7 +44,8 @@ public struct ChooseCopyPresentation: Equatable {
             name: first.name,
             copies: found.map {
                 Candidate(id: $0.id, client: ResultsSections.clientTitle($0.client), path: $0.path, modified: modified($0),
-                          synced: $0.sync?.state == .synced && $0.sync?.own == true)
+                          synced: $0.sync?.state == .synced && $0.sync?.own == true,
+                          check: CheckWord.make(RowPresenter.make($0, managementAllowed: true).verdict))
             })
     }
 

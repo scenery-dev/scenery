@@ -51,7 +51,7 @@ struct LeadFormView: View {
             }
         }
         .scnSheet()
-        .frame(minWidth: 460)
+        .frame(width: 460)
     }
 
     /// Micro label above a portal-styled field; the label doubles as the

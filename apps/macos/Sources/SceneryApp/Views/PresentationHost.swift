@@ -34,34 +34,41 @@ struct PresentationHost: ViewModifier {
 
     @ViewBuilder private func sheet(_ p: Presentation) -> some View {
         switch p {
-        case .upgrade(let reason):
-            UpgradeSheet(reason: reason,
-                         onRequestDemo: { model.requestDemoFromUpgrade() },
-                         onEnableSync: { model.enableFromUpgrade() },
-                         onClose: { model.dismissUpgrade() })
         case .leadForm:
             LeadFormView(model: model)
         case .leadOutcome(let outcome):
             ReportSavedView(outcome: outcome, onClose: { model.closeLeadOutcome() })
         case .conflict(let group):
-            ConflictSheet(
-                group: group, inventory: model.saved?.snapshot.inventory,
-                onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
-                onCancel: { model.cancelConflicts() },
+            CopyChoiceSheet(
+                title: Copy.format(.chooseCopyTitle, ActionSummarizer.displayName(group.candidates.first ?? "")),
+                text: Copy.text(group.candidates.count > 2 ? .chooseCopyBodyMany : .chooseCopyBody),
+                options: CopyChoiceSheet.options(for: group, inventory: model.saved?.snapshot.inventory),
+                mode: .choose(onKeep: { keep in Task { await model.resolveConflict(group, keep: keep) } },
+                              onCancel: { model.cancelConflicts() }),
+                onShow: { model.showCopyInFinder($0) },
                 loadDiff: { await model.compareCopies(ids: group.candidates) })
         case .chooseCopy(let sheet):
-            ChooseCopySheet(
-                presentation: sheet,
-                onKeep: { id in Task { await model.keepCopy(id) } },
+            CopyChoiceSheet(
+                title: Copy.format(.chooseCopyTitle, sheet.name),
+                text: Copy.text(sheet.hasSeveralOthers ? .chooseCopyBodyMany : .chooseCopyBody),
+                options: CopyChoiceSheet.options(for: sheet),
+                mode: .choose(onKeep: { id in Task { await model.keepCopy(id) } },
+                              onCancel: { model.cancelChooseCopy() }),
                 onShow: { model.showCopyInFinder($0) },
-                onCancel: { model.cancelChooseCopy() },
                 loadDiff: { await model.compareCopies(ids: sheet.copies.map(\.id)) })
         case .compareCopy(let sheet):
-            CompareSheet(
-                presentation: sheet,
-                onUse: { model.compareUseCopy() },
-                onRemove: { Task { await model.compareRemoveDuplicate() } },
-                onClose: { model.closeCompare() })
+            let items = model.saved?.snapshot.inventory.items ?? []
+            let label: (String) -> String? = { id in items.first { $0.id == id }.map { ResultsSections.clientTitle($0.client) } }
+            CopyChoiceSheet(
+                title: Copy.format(.compareTitle, sheet.name),
+                text: Copy.text(.compareBody),
+                options: CopyChoiceSheet.options(for: sheet, label: label),
+                mode: .compare(canUse: sheet.canUse, canRemove: sheet.canRemoveDuplicate,
+                               onUse: { model.compareUseCopy() },
+                               onRemove: { Task { await model.compareRemoveDuplicate() } },
+                               onDone: { model.closeCompare() }),
+                onShow: { model.showCopyInFinder($0) },
+                diff: sheet.copyDiff(label: label).map { .ready($0) } ?? .unavailable)
         case .removeConfirm, .restoreConfirm, .statusRestoreConfirm, .removeRepositoryConfirm,
              .restartRunnerConfirm, .signOutConfirm, .useCopyConfirm, .manageConfirm, .turnOnConfirm,
              .removeDuplicateConfirm, .marketUninstallConfirm, .marketUpdateConfirm, .addBackConfirm:

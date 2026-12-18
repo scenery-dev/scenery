@@ -65,6 +65,7 @@ public enum CopyKey: String, CaseIterable {
     case compareNotText, compareWithheld, compareSizeHere, compareSizeOther, compareTooLarge, compareTruncated, compareTruncatedNote
     case compareLinkTo, compareNoLink, compareFolder, compareExecOnly, compareNoNewline, compareSelectFile
     case compareAddedLine, compareRemovedLine, compareContextLine, compareNoDifferences
+    case copyDiffOneLine, copyDiffManyLines, done, compareBody
     // The diff inside the choose-a-copy sheets
     case copyDiffHeading, copyDiffLoading, copyDiffUnavailable
     case copyDiffOnlyIn, copyDiffShowFile, copyDiffHideFile, copyDiffNotInCopy, copyDiffPickCopy, copyDiffColumnLabel, copyDiffOnlyLine
@@ -136,7 +137,7 @@ public enum CopyKey: String, CaseIterable {
     case windowTitleWelcome, windowTitleStatus, windowTitleEnable, windowTitleRestore
     case toolbarRefreshLabel, toolbarRepositoryMenu, statusAccountLabel, statusManagedLabel, statusBackupsLabel
     case statusManagedCounts, welcomeWhatHappens, catalogFindingCritical, catalogFindingWarning
-    case upgradeMcp, upgradeShare, requestDemo, enableSync, close
+    case requestDemo, enableSync, close
 
     // Restore original setup
     case restoreButton, restoreConfirmTitle, restoreConfirmBody, restoreConfirmButton
@@ -472,6 +473,10 @@ public enum Copy {
         case .compareRemovedLine: return "Removed, line %d: %@"
         case .compareContextLine: return "Line %d: %@"
         case .compareNoDifferences: return "Only unchanged files."
+        case .copyDiffOneLine: return "1 line differs"
+        case .copyDiffManyLines: return "%d lines differ"
+        case .done: return "Done"
+        case .compareBody: return "This is read-only. Nothing changes until you choose an action."
         case .copyDiffHeading: return "What differs"
         case .copyDiffLoading: return "Comparing the copies"
         case .copyDiffUnavailable: return "The differences could not be shown. You can still choose a copy."
@@ -496,13 +501,13 @@ public enum Copy {
         case .holdWhyOther: return "held by Scenery"
         case .chooseCopy: return "Choose a copy\u{2026}"
         case .chooseCopyTitle: return "Choose the copy of %@ to keep"
-        case .chooseCopyBody: return "The other copy is moved to your backups. Restore original setup puts it back."
-        case .chooseCopyKeep: return "Keep this one"
+        case .chooseCopyBody: return "The two copies differ. Scenery keeps the one you choose and backs up the other. Nothing is merged."
+        case .chooseCopyKeep: return "Keep %@ copy"
         case .chooseCopyKeepLabel: return "Keep the %@ copy"
         case .chooseCopyRevealLabel: return "Show the %@ copy in Finder"
         case .chooseCopyModified: return "Last changed %@"
         case .chooseCopyKept: return "Kept the %@ copy of %@. The other copy is in your backups (%@). Restore original setup puts it back."
-        case .chooseCopyBodyMany: return "The other copies are moved to your backups. Restore original setup puts them back."
+        case .chooseCopyBodyMany: return "The copies differ. Scenery keeps the one you choose and backs up the others. Nothing is merged."
         case .chooseCopyKeptMany: return "Kept the %@ copy of %@. The other copies are in your backups (%@). Restore original setup puts them back."
         case .chooseCopyKeptManyNoPath: return "Kept the %@ copy of %@. The other copies are in your backups. Restore original setup puts them back."
         case .chooseCopyKeptManyCount: return "Kept the %@ copy of %@. The other copies are in your backups (%d folders). Restore original setup puts them back."
@@ -766,8 +771,6 @@ public enum Copy {
         case .removedMixedMany: return "Removed %d tools. Skills you added are in the Archive. Tools from the Marketplace can be installed again from there."
         case .removedTeamsOne: return "Removed %@. You can add it again from the Scenery portal."
         case .removedTeamsMany: return "Removed %d tools. You can add them again from the Scenery portal."
-        case .upgradeMcp: return "Managing MCP servers is part of Scenery for teams."
-        case .upgradeShare: return "Sharing skills with your team is part of Scenery for teams."
         case .requestDemo: return "Request a demo\u{2026}"
         case .enableSync: return "Enable sync with Scenery"
         case .close: return "Close"
@@ -958,10 +961,10 @@ public enum Copy {
         case .catalogCountSkills: return "Skills"
         case .catalogCountHooks: return "Hooks"
         case .catalogCountMcp: return "MCP servers"
-        case .installFindingsTitleOne: return "%@ has check findings"
-        case .installFindingsTitleMany: return "%d skills have check findings"
+        case .installFindingsTitleOne: return "Install %@ anyway?"
+        case .installFindingsTitleMany: return "Install %d tools anyway?"
         case .installFindingsBody:
-            return "The basic check found what is listed below. A basic check can miss things, and a finding is not proof of harm. You decide."
+            return "The basic check found this. It can miss things, and a finding is not proof of harm."
         case .installAnyway: return "Install anyway"
         case .catalogContentsOnly: return "Contents only"
         case .planColumnClient: return "Client and what it gets"

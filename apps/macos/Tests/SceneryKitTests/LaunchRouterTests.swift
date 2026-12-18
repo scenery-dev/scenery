@@ -196,7 +196,7 @@ struct HandoverAppModelTests {
         #expect(m.managementAllowed)
     }
 
-    /// Signed in to Teams: the MCP row has no lock and nothing opens the upgrade sheet.
+    /// Signed in to Teams: the MCP row has no lock and nothing opens from it.
     @Test func teams_mode_mcp_row_offers_no_upgrade() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -210,7 +210,7 @@ struct HandoverAppModelTests {
         #expect(m.detail?.actions.contains(.teamsFeature) == false)
         #expect(m.detail?.stateWords.isEmpty == true)
         await m.perform(.teamsFeature, on: [mcp])
-        #expect(m.upgradePrompt == nil)
+        #expect(m.presentations.current == nil)
     }
 
     @Test func free_mode_is_not_teams_mode() async throws {
@@ -221,7 +221,8 @@ struct HandoverAppModelTests {
         await m.start()
         #expect(!m.isTeamsMode)
         await m.perform(.teamsFeature, on: ["mcp:claude-code:github"])
-        #expect(m.upgradePrompt == .mcp(name: "github"))
+        // Teams offers live in Settings and Welcome: nothing opens from a row.
+        #expect(m.presentations.current == nil)
     }
 
     private func teamsModel(_ statusFile: String = "status-user-agent-signed-in.json",
@@ -437,19 +438,6 @@ struct HandoverAppModelTests {
                          registry: s.registry, daemonRunning: true, installKind: s.installKind, mdmManaged: false,
                          managed: s.managed, lastSync: nil, backupLocation: nil, signIn: .unreadable)
         #expect(!StatusPresentation.make(s).account.hasPrefix("Signed in"))
-    }
-
-    @Test func upgrade_sheet_enable_opens_the_enable_screen() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        try saveScan(folder)
-        let m = model(try FakeRunnerClient(), FakeHandoverClient(status: .success(makeStatus())), folder)
-        await m.start()
-        m.presentations.present(.upgrade(.mcp(name: "github")))
-        m.enableFromUpgrade()
-        #expect(m.upgradePrompt == nil)
-        viewReportsDismissed(m.presentations)
-        #expect(m.route == .enableSync)
     }
 
     @Test func status_restore_runs_full_uninstall_and_clears_on_exit_0() async throws {

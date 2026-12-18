@@ -1,7 +1,5 @@
 import Foundation
 
-public enum UpgradeReason: Equatable { case mcp(name: String), shareWithTeam(name: String) }
-
 public struct LeadFlow: Equatable {
     public var form: LeadForm
     public let savesReport: Bool
@@ -390,11 +388,6 @@ public final class AppModel: ObservableObject {
     // MARK: What is on screen (read from the coordinator)
 
     private var shown: Presentation? { presentations.current?.presentation }
-
-    /// The "part of Scenery for teams" sheet.
-    public var upgradePrompt: UpgradeReason? {
-        if case .upgrade(let r) = shown { return r } else { return nil }
-    }
 
     /// The lead form; setting it edits the form on screen, nil closes it.
     public var leadFlow: LeadFlow? {
@@ -1297,27 +1290,16 @@ public final class AppModel: ObservableObject {
         case .useCopy:
             requestUseCopy(ids)
             return false
-        case .shareWithTeam:
-            if let row = ids.compactMap({ byId[$0] }).first(where: { $0.actions.contains(.shareWithTeam) }) {
-                presentations.present(.upgrade(.shareWithTeam(name: row.name)))
-            }
-            return false
-        case .teamsFeature:
-            promptForMcp(ids.compactMap { byId[$0] })
+        case .shareWithTeam, .teamsFeature:
+            // Teams offers live in Settings and Welcome: nothing opens from a row.
             return false
         case .manage:
             let eligible = ids.filter { byId[$0]?.actions.contains(.manage) == true }
-            if eligible.isEmpty {
-                promptForMcp(ids.compactMap { byId[$0] })
-                return false
-            }
+            if eligible.isEmpty { return false }
             return await manage(ids: eligible)
         case .turnOn, .remove:
             let eligible = ids.filter { byId[$0]?.actions.contains(action) == true }
-            guard !eligible.isEmpty else {
-                promptForMcp(ids.compactMap { byId[$0] })
-                return false
-            }
+            guard !eligible.isEmpty else { return false }
             if action == .turnOn { return await turnOn(eligible) }
             return await remove(eligible)
         case .update, .finishInstall:
@@ -1393,10 +1375,19 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private func itemPath(_ id: String) -> String? { saved?.snapshot.inventory.items.first { $0.id == id }?.path }
+
     /// Reveals that copy's folder in Finder. Nothing is run and the sheet stays.
     public func showCopyInFinder(_ id: String) {
-        guard case .chooseCopy(let sheet)? = shown, let copy = sheet.copies.first(where: { $0.id == id }) else { return }
-        revealCopy(ChooseCopyPresentation.expand(copy.path, home: home))
+        let path: String?
+        switch shown {
+        case .chooseCopy(let sheet)?: path = sheet.copies.first { $0.id == id }?.path
+        case .conflict(let group)?: path = group.candidates.contains(id) ? itemPath(id) : nil
+        case .compareCopy(let sheet)?: path = (sheet.hereID == id || sheet.others.contains { $0.id == id }) ? itemPath(id) : nil
+        default: path = nil
+        }
+        guard let path else { return }
+        revealCopy(ChooseCopyPresentation.expand(path, home: home))
     }
 
     /// `scenery sync choose --keep <id>`: keeps that copy; the runner moves the other to the restore backups.
@@ -1511,7 +1502,7 @@ public final class AppModel: ObservableObject {
         Confirmation(title: Copy.format(.useCopyTitle, r.name),
                      message: Copy.format(r.own ? .useCopyBodyOwn : .useCopyBodyCatalog, r.path),
                      confirmLabel: Copy.text(.useCopyConfirm), cancelLabel: Copy.text(.cancel),
-                     isDestructive: false, cancelIsDefault: true)
+                     isIrreversible: true)
     }
 
     /// `sync choose --use <held id>`: the runner backs both copies up, then this copy's content becomes the skill's.
@@ -1557,22 +1548,6 @@ public final class AppModel: ObservableObject {
             if let catalogID = item.source?.itemId { out[item.id] = catalogID }
         }
         return out
-    }
-
-    /// An MCP row that is not built in opens the teams prompt; anything else
-    /// (a built-in or protected row, an unknown id) does nothing.
-    private func promptForMcp(_ rows: [RowPresentation]) {
-        if let row = rows.first(where: { $0.actions.contains(.teamsFeature) }) {
-            presentations.present(.upgrade(.mcp(name: row.name)))
-        }
-    }
-
-    public func dismissUpgrade() { presentations.dismiss(.upgrade) }
-
-    /// The teams prompt's "Request a demo": the form opens once the prompt has closed.
-    public func requestDemoFromUpgrade() {
-        presentations.dismiss(.upgrade)
-        openLeadForm(demo: true)
     }
 
     /// The text of the confirmation shown before a Remove. In Teams mode the skill can be added again from the
@@ -1715,7 +1690,7 @@ public final class AppModel: ObservableObject {
         case .restartRunnerConfirm:
             return Confirmation(title: Copy.text(.restartConfirmTitle), message: Copy.text(.restartConfirmBody),
                                 confirmLabel: Copy.text(.restartConfirmButton), cancelLabel: Copy.text(.cancel),
-                                isDestructive: false)
+                                isIrreversible: false)
         case .signOutConfirm:
             return signOutConfirmation
         case .removeRepositoryConfirm(let id):
@@ -1735,6 +1710,8 @@ public final class AppModel: ObservableObject {
             return marketUpdateConfirmation(r)
         case .addBackConfirm(let id):
             return addBackConfirmation(id)
+        case .installFindings(let items):
+            return Confirmation.installAnyway(names: items.map(\.name))
         default:
             return nil
         }
@@ -1896,13 +1873,6 @@ public final class AppModel: ObservableObject {
         guard let handover, !isBusy, enableVisible else { return }
         enable = EnableModel(client: handover, bundleURL: bundleURL, home: home, records: enableRecords)
         route = .enableSync
-    }
-
-    /// The teams prompt's "Enable sync with Scenery".
-    public func enableFromUpgrade() {
-        presentations.dismiss(.upgrade)
-        // The screen changes once the prompt has closed.
-        presentations.whenIdle { [weak self] in self?.openEnable() }
     }
 
     /// The Enable screen's "Request a demo": back to the scan, then the form.

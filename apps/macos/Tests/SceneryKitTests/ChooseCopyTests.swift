@@ -174,7 +174,7 @@ struct ChooseCopyTests {
         #expect(presented(m)?.copies.count == 3 && presented(m)?.hasSeveralOthers == true)
         await m.keepCopy("skill:shared:notes")
         #expect(m.actionMessage == "Kept the Shared copy of notes. The other copies are in your backups (~/b/1, ~/b/2). Restore original setup puts them back.")
-        #expect(Copy.text(.chooseCopyBodyMany) == "The other copies are moved to your backups. Restore original setup puts them back.")
+        #expect(Copy.text(.chooseCopyBodyMany) == "The copies differ. Scenery keeps the one you choose and backs up the others. Nothing is merged.")
     }
 
     @Test func three_copies_with_no_backup_path_say_so_without_empty_brackets() async throws {
@@ -360,7 +360,7 @@ struct ChooseCopyTests {
 
     @Test func the_new_title_is_the_briefs_exact_text() {
         #expect(Copy.format(.chooseCopyTitle, "notes") == "Choose the copy of notes to keep")
-        #expect(Copy.text(.chooseCopyBody) == "The other copy is moved to your backups. Restore original setup puts it back.")
-        #expect(Copy.text(.chooseCopyKeep) == "Keep this one")
+        #expect(Copy.text(.chooseCopyBody) == "The two copies differ. Scenery keeps the one you choose and backs up the other. Nothing is merged.")
+        #expect(Copy.format(.chooseCopyKeep, "Claude Code") == "Keep Claude Code copy")
     }
 }
