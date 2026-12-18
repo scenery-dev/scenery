@@ -298,6 +298,36 @@ impl AppState {
             .unwrap_or_else(|| registry_id.to_string())
     }
 
+    /// The local folder a computer's install row sits under, found by the
+    /// installation id the backend keeps for it. The backend may name an edit
+    /// by another id than the one the tool was installed under (the author's
+    /// private original instead of the share copy installed from My tools);
+    /// the installation id is the same for both.
+    ///
+    /// `installation_id` is not unique in the table: every row that carries it
+    /// is returned as `(skill_id, install_root)`, ordered by `skill_id`, so the
+    /// caller can pick by the record's own stored path.
+    pub fn installed_folders_for_installation(
+        &self,
+        installation_id: &str,
+    ) -> Vec<(String, String)> {
+        let Ok(conn) = Connection::open(&self.db_path) else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT skill_id, install_root FROM installed_skills WHERE installation_id = ?1 ORDER BY skill_id",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([installation_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        });
+        match rows {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// The registry skill id recorded for local folder `local_slug`, if the
     /// folder holds a skill registered under a different name (an auto-managed
     /// private skill `<owner>~<slug>` lives in folder `<slug>`). `None` when

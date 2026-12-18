@@ -46,6 +46,75 @@ fn cpu_ms() -> f64 {
     tv(ru.ru_utime) + tv(ru.ru_stime)
 }
 
+/// Bytes this process has asked `read(2)` for so far (Linux `/proc/self/io`
+/// `rchar`); 0 elsewhere. Includes page-cache hits: it is what the code reads,
+/// not what the disk delivers.
+fn read_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/io")
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.strip_prefix("rchar: ")
+                    .and_then(|v| v.trim().parse().ok())
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// Claude Code's plugin store: `n` third-party plugins of ~30 files each
+/// (~1 MB apiece), listed in `installed_plugins.json`, plus the marketplace
+/// clone (SCENERY_BENCH_PLUGINS, default 0 = none).
+fn write_plugins(home: &Path, n: usize) {
+    let plugins = home.join(".claude/plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    let mut listed = serde_json::Map::new();
+    for i in 0..n {
+        let dir = plugins.join(format!("cache/acme-market/plug-{i}/1.0.0"));
+        fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            format!("{{\"name\":\"plug-{i}\",\"version\":\"1.0.0\"}}"),
+        )
+        .unwrap();
+        for f in 0..30 {
+            fs::create_dir_all(dir.join(format!("commands/g{}", f % 3))).unwrap();
+            fs::write(
+                dir.join(format!("commands/g{}/c{f}.md", f % 3)),
+                "A command file. ".repeat(2_000),
+            )
+            .unwrap();
+        }
+        listed.insert(
+            format!("plug-{i}@acme-market"),
+            serde_json::json!([{"scope": "user", "installPath": dir, "version": "1.0.0"}]),
+        );
+    }
+    fs::write(
+        plugins.join("installed_plugins.json"),
+        serde_json::json!({"version": 2, "plugins": listed}).to_string(),
+    )
+    .unwrap();
+    fs::write(plugins.join("known_marketplaces.json"), "{}").unwrap();
+    // A marketplace clone like Claude Code keeps: `external_plugins/<name>`
+    // each with a manifest (SCENERY_BENCH_MARKET, default 0 = none).
+    let market: usize = std::env::var("SCENERY_BENCH_MARKET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    for i in 0..market {
+        let dir = plugins.join(format!(
+            "marketplaces/claude-plugins-official/external_plugins/ext-{i}"
+        ));
+        fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            format!("{{\"name\":\"ext-{i}\",\"description\":\"third party {i}\"}}"),
+        )
+        .unwrap();
+        fs::write(dir.join("README.md"), "Readme. ".repeat(500)).unwrap();
+    }
+}
+
 fn rss_mb() -> f64 {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -200,8 +269,25 @@ fn build_world(n: usize) -> World {
     std::env::set_var("HOME", &home);
     std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    // SCENERY_BENCH_COPY_STATE: a copy of a real device's state.db (markers,
+    // revocation cache, sync state), taken before the schema check runs.
+    if let Some(db) = std::env::var_os("SCENERY_BENCH_COPY_STATE") {
+        fs::create_dir_all(root.as_std_path()).unwrap();
+        fs::copy(db, root.as_std_path().join("state.db")).unwrap();
+    }
     let state = Arc::new(AppState::bootstrap_in(root).unwrap());
     write_client_configs(&home);
+    // SCENERY_BENCH_COPY_HOME: a folder whose contents (a real device's
+    // ~/.claude, ~/.agents, ~/.claude.json...) are copied over the synthetic home.
+    if let Some(src) = std::env::var_os("SCENERY_BENCH_COPY_HOME") {
+        let st = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(Path::new(&src).join("."))
+            .arg(&home)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
 
     let claude_root = home.join(".claude/skills");
     let agents_root = home.join(".agents/skills");
@@ -235,6 +321,11 @@ fn build_world(n: usize) -> World {
             edit_target = agents_root.join(&slug).join("SKILL.md");
         }
     }
+    let plugin_count: usize = std::env::var("SCENERY_BENCH_PLUGINS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    write_plugins(&home, plugin_count);
     backdate(&home);
 
     let mut server = Server::new();
@@ -317,6 +408,8 @@ fn build_world(n: usize) -> World {
 
 #[derive(Default, Clone, Copy)]
 struct Cost {
+    /// Bytes read per phase (Linux): scan, discoveries, drift, sync, 60 s work.
+    bytes: [u64; 5],
     /// The local scan alone (part of `discoveries`).
     scan: f64,
     discoveries: f64,
@@ -337,9 +430,31 @@ fn measure<F: FnOnce()>(f: F) -> f64 {
     cpu_ms() - t
 }
 
+/// [`measure`], also returning the bytes read meanwhile.
+fn measure_io<F: FnOnce()>(f: F) -> (f64, u64) {
+    phase_mark("start");
+    let b = read_bytes();
+    let c = measure(f);
+    let r = (c, read_bytes().saturating_sub(b));
+    phase_mark("end");
+    r
+}
+
+/// With `SCENERY_BENCH_PHASE_TRACE`, print a wall-clock marker so a
+/// `strace -f -ttt` log can be cut into phases.
+fn phase_mark(what: &str) {
+    if std::env::var_os("SCENERY_BENCH_PHASE_TRACE").is_some() {
+        let ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        println!("PHASE {what} {ms}");
+    }
+}
+
 fn one_round(w: &World, rt: &tokio::runtime::Runtime) -> Cost {
     let url = w.server.url();
-    let scan = measure(|| {
+    let (scan, b_scan) = measure_io(|| {
         let clients = scenery_mcp::setup::detect_ai_clients();
         let _ = crate::managed_paths::discoveries::collect_all_discoveries(
             &crate::managed_paths::discoveries::extra_roots(),
@@ -348,21 +463,21 @@ fn one_round(w: &World, rt: &tokio::runtime::Runtime) -> Cost {
             &url,
         );
     });
-    let discoveries = measure(|| {
+    let (discoveries, b_disc) = measure_io(|| {
         rt.block_on(crate::managed_paths::discoveries::run_once(
             Arc::clone(&w.state),
             url.clone(),
         ))
         .unwrap();
     });
-    let drift = measure(|| {
+    let (drift, b_drift) = measure_io(|| {
         let d = crate::managed_paths::drift::DriftScanner::new(Arc::clone(&w.state), url.clone())
             .unwrap();
         rt.block_on(d.run_cycle()).unwrap();
     });
     let cache: scenery_mcp::tools::UpdateCheckCache = Arc::new(Mutex::new(HashMap::new()));
     let flag = w.state.block_third_party_handle();
-    let sync = measure(|| {
+    let (sync, b_sync) = measure_io(|| {
         crate::run_sync_tick(
             &w.registry,
             &w.audit,
@@ -374,7 +489,7 @@ fn one_round(w: &World, rt: &tokio::runtime::Runtime) -> Cost {
         )
         .unwrap();
     });
-    let poll60 = measure(|| {
+    let (poll60, b_poll) = measure_io(|| {
         let _ = crate::refresh_tick(&w.state, &url);
         let _ = scenery_mcp::wire::wire_clients_in(
             &w.home,
@@ -385,6 +500,7 @@ fn one_round(w: &World, rt: &tokio::runtime::Runtime) -> Cost {
         );
     });
     Cost {
+        bytes: [b_scan, b_disc, b_drift, b_sync, b_poll],
         scan,
         discoveries,
         drift,
@@ -397,6 +513,9 @@ fn avg(v: &[Cost]) -> Cost {
     let k = v.len() as f64;
     let mut a = Cost::default();
     for c in v {
+        for (i, b) in c.bytes.iter().enumerate() {
+            a.bytes[i] += (*b as f64 / k) as u64;
+        }
         a.scan += c.scan / k;
         a.discoveries += c.discoveries / k;
         a.drift += c.drift / k;
@@ -454,6 +573,13 @@ fn idle_cost_scaling() {
             steady.push(one_round(&w, &rt));
         }
         let s = avg(&steady);
+        println!(
+            "  N={n} bytes read per phase (MB) first: scan {:.1} disc {:.1} drift {:.1} sync {:.1} poll60 {:.1} | steady: scan {:.1} disc {:.1} drift {:.1} sync {:.1} poll60 {:.1}",
+            first.bytes[0] as f64 / 1e6, first.bytes[1] as f64 / 1e6, first.bytes[2] as f64 / 1e6,
+            first.bytes[3] as f64 / 1e6, first.bytes[4] as f64 / 1e6,
+            s.bytes[0] as f64 / 1e6, s.bytes[1] as f64 / 1e6, s.bytes[2] as f64 / 1e6,
+            s.bytes[3] as f64 / 1e6, s.bytes[4] as f64 / 1e6,
+        );
         if std::env::var("SCENERY_BENCH_RSS_TRACE").is_ok() {
             // RSS over many steady rounds: growth here would be a leak.
             for r in 0..60 {
@@ -464,9 +590,10 @@ fn idle_cost_scaling() {
             }
         }
         // One edit, then the next tick (the edited tree is re-read).
-        let mut text = fs::read_to_string(&w.edit_target).unwrap();
-        text.push_str("\nAn edit.\n");
-        fs::write(&w.edit_target, text).unwrap();
+        if let Ok(mut text) = fs::read_to_string(&w.edit_target) {
+            text.push_str("\nAn edit.\n");
+            fs::write(&w.edit_target, text).unwrap();
+        }
         let e = one_round(&w, &rt);
         let rss = rss_mb();
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
@@ -555,4 +682,173 @@ fn idle_rss_daemon() {
     }
     // The daemon thread is left running; the test process exits.
     std::process::exit(0);
+}
+
+/// CPU of one HTTPS request to the registry host (an unauthenticated GET of
+/// its front page): a fresh blocking client each time, as most of the
+/// daemon's calls do, against one client reused. `SCENERY_BENCH_TLS_URL`.
+#[test]
+#[ignore = "measurement harness; needs network; run explicitly"]
+fn tls_request_cost() {
+    let url = std::env::var("SCENERY_BENCH_TLS_URL")
+        .unwrap_or_else(|_| "https://dev.scenery.dev/".into());
+    let get = |c: &reqwest::blocking::Client| {
+        let _ = c.get(&url).send().and_then(|r| r.bytes());
+    };
+    let _ = scenery_core::http::blocking_client().map(|c| get(&c)); // warm DNS and caches
+    let fresh = measure(|| {
+        for _ in 0..5 {
+            if let Ok(c) = scenery_core::http::blocking_client() {
+                get(&c);
+            }
+        }
+    }) / 5.0;
+    let build = measure(|| {
+        for _ in 0..5 {
+            let _ = scenery_core::http::blocking_client();
+        }
+    }) / 5.0;
+    let reused = scenery_core::http::blocking_client().unwrap();
+    get(&reused);
+    let again = measure(|| {
+        for _ in 0..5 {
+            get(&reused);
+        }
+    }) / 5.0;
+    println!("TLS fresh client+request {fresh:.1} ms, client build alone {build:.1} ms, reused client request {again:.1} ms");
+}
+
+/// CPU of one run of each periodic job, on a copy of a real device
+/// (`SCENERY_BENCH_COPY_HOME` / `_COPY_STATE`), averaged over `SCENERY_BENCH_REPS`
+/// (default 200) runs, with its period and so its share of one core.
+#[test]
+#[ignore = "measurement harness; run explicitly with --release --ignored --nocapture"]
+fn timer_costs() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let reps: usize = std::env::var("SCENERY_BENCH_REPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let w = build_world(0);
+    // A real device's config files are old; the entry-check memo only trusts
+    // a file untouched for a couple of seconds, so let the copies settle.
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    let url = w.server.url();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut rows: Vec<(&str, f64, f64)> = Vec::new();
+    let mut run = |name: &'static str, period_s: f64, mut f: Box<dyn FnMut() + '_>| {
+        f(); // warm
+        let b = read_bytes();
+        let c = measure(|| {
+            for _ in 0..reps {
+                f();
+            }
+        }) / reps as f64;
+        let kb = read_bytes().saturating_sub(b) as f64 / reps as f64 / 1024.0;
+        rows.push((name, period_s, c));
+        println!("TIMER {name:<34} period {period_s:>5.0}s  {c:>8.3} ms/run  {kb:>8.1} KB read/run  = {:.4}% of a core", c / 1000.0 / period_s * 100.0);
+    };
+    run(
+        "socket watch (stat)",
+        5.0,
+        Box::new(|| {
+            let p = camino::Utf8PathBuf::from_path_buf(w.home.join("bench.sock")).unwrap();
+            let _ = crate::socket_watch::stat_identity(&p);
+        }),
+    );
+    run(
+        "own-uninstall retry (2 queries)",
+        30.0,
+        Box::new(|| {
+            let _ = scenery_core::own_uninstall_outbox::due(&w.state);
+            let _ = scenery_core::device_uninstall_outbox::due(&w.state);
+        }),
+    );
+    run(
+        "binary watch (stat)",
+        60.0,
+        Box::new(|| {
+            if let Ok(p) = crate::binary_watch::resolve_watch_path() {
+                let _ = crate::binary_watch::stat_identity(&p);
+            }
+        }),
+    );
+    run(
+        "token refresher (load_tokens)",
+        60.0,
+        Box::new(|| {
+            let _ = scenery_core::auth::load_tokens(&w.state, &url);
+        }),
+    );
+    run(
+        "refresh_tick",
+        60.0,
+        Box::new(|| {
+            let _ = crate::refresh_tick(&w.state, &url);
+        }),
+    );
+    run(
+        "wire_tick",
+        60.0,
+        Box::new(|| {
+            let _ = crate::wire_tick(
+                &w.home,
+                Path::new("/"),
+                scenery_mcp::wire::WirePolicy::FirstTimeOnly,
+                &w.state,
+                Some((39140, "key".to_string())),
+            );
+        }),
+    );
+    run(
+        "malloc trim",
+        300.0,
+        Box::new(|| {
+            crate::malloc_tuning::trim();
+        }),
+    );
+    run(
+        "drift scan",
+        300.0,
+        Box::new(|| {
+            let d =
+                crate::managed_paths::drift::DriftScanner::new(Arc::clone(&w.state), url.clone())
+                    .unwrap();
+            rt.block_on(d.run_cycle()).unwrap();
+        }),
+    );
+    run(
+        "discoveries scan + upload",
+        300.0,
+        Box::new(|| {
+            rt.block_on(crate::managed_paths::discoveries::run_once(
+                Arc::clone(&w.state),
+                url.clone(),
+            ))
+            .unwrap();
+        }),
+    );
+    let cache: scenery_mcp::tools::UpdateCheckCache = Arc::new(Mutex::new(HashMap::new()));
+    let flag = w.state.block_third_party_handle();
+    run(
+        "sync tick (run_sync_tick)",
+        300.0,
+        Box::new(|| {
+            crate::run_sync_tick(
+                &w.registry,
+                &w.audit,
+                &w.state.db_path,
+                &w.state.root_dir,
+                &cache,
+                None,
+                &flag,
+            )
+            .unwrap();
+        }),
+    );
+    let total: f64 = rows.iter().map(|(_, p, c)| c / 1000.0 / p * 100.0).sum();
+    println!("TOTAL of the jobs above: {total:.4}% of a core (HTTP here is plain, local; no TLS)");
 }

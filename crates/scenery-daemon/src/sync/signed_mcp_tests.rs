@@ -484,7 +484,7 @@ async fn unsigned_skill_artifact_install_is_refused() {
     let st = Arc::clone(&state);
     let url = server.url();
     let res = tokio::task::spawn_blocking(move || {
-        install_from_registry_blocking(&st, &url, "evil", "1.0.0", Uuid::new_v4())
+        install_from_registry_blocking(&st, &url, "evil", None, "1.0.0", Uuid::new_v4())
     })
     .await
     .unwrap();

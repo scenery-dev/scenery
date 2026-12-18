@@ -17,12 +17,19 @@
 //! | audit_only (def.)  | `reported`                  | `deleted`      |
 //! | warn               | `reported` (UI badges it)   | `deleted`      |
 //! | quarantine         | move aside + `quarantined`  | `deleted`      |
-//! | approve_required   | `awaiting_approval`         | `deleted`      |
+//! | approve_required   | move aside + `awaiting_approval` (`detail.moved_aside`) | `deleted` |
 //!
-//! Quarantine moves the drifted file/dir to
-//! `~/.claude/.scenery-quarantine/<ISO8601>/<kind>/<slug>/` and drops the
-//! marker so the next desired-state snapshot triggers a fresh install from the
-//! registry.
+//! Both strict modes move the drifted skill/plugin folder to
+//! `~/.claude/.scenery-quarantine/<stamp>/<kind>/<slug>/` (with a
+//! `<slug>.origin.json` record next to it) and drop the marker; the next
+//! desired-state snapshot or self-heal puts the approved catalog copy at the
+//! path. Quarantine needs no decision. In `approve_required` the copy waits for
+//! IT: `put_back` returns it ([`super::put_back`]), `reject` leaves it moved
+//! aside. If the move fails the item is only `reported`. A replaced link
+//! (`link_replaced`) moves nothing and is only `reported` in every mode. An
+//! MCP entry is the exception to the move in `approve_required`: the runner
+//! cannot put an entry back yet, so it stays `awaiting_approval` in place.
+//! Moved copies and their records are never touched by a mode switch.
 //!
 //! ## Skills: whole-tree drift and local edits (Phase 9a)
 //!
@@ -37,7 +44,7 @@
 //! - own: uploaded as a new private version, always runs, in EVERY mode.
 //! - catalog, `audit_only`/`warn`: uploaded as a branch, keeps running.
 //! - catalog, `quarantine`/`approve_required`: uploaded as a branch first (so
-//!   the work is not lost), then today's path (quarantine / awaiting approval).
+//!   the work is not lost), then moved aside (waits up to 24 h for the upload).
 //!
 //! MCP and plugin drift are unchanged ([`DriftStatus::Drifted`]).
 //!
@@ -141,9 +148,7 @@ pub struct DriftScanner {
 
 impl DriftScanner {
     pub fn new(state: Arc<AppState>, registry_url: String) -> Result<Self> {
-        let http_client = scenery_core::http::async_client_builder()
-            .timeout(Duration::from_secs(15))
-            .build()
+        let http_client = scenery_core::http::shared_async_client()
             .context("drift: failed to build HTTP client")?;
         Ok(Self {
             state,
@@ -254,12 +259,9 @@ impl DriftScanner {
                             Ok(true) => {}
                             Ok(false) => {
                                 stats.drifted += 1;
-                                let action = match mode {
-                                    PolicyMode::AuditOnly
-                                    | PolicyMode::Warn
-                                    | PolicyMode::Quarantine => "reported",
-                                    PolicyMode::ApproveRequired => "awaiting_approval",
-                                };
+                                // A replaced link moves nothing, so there is
+                                // nothing for IT to put back: only reported.
+                                let action = "reported";
                                 warn!(
                                     slug = %outcome.slug,
                                     "drift: Claude Code skill link replaced by a real directory"
@@ -360,8 +362,8 @@ impl DriftScanner {
                         super::local_edits::clear_first_upload_failure(&self.state, &outcome.path);
                     }
                     if let Some(why) = &not_uploaded {
-                        if mode == PolicyMode::Quarantine && quarantine_now {
-                            warn!(slug = %outcome.slug, why, "drift: quarantining an edit that was never uploaded");
+                        if quarantine_now {
+                            warn!(slug = %outcome.slug, why, "drift: moving aside an edit that was never uploaded");
                         } else if !branch_uploaded
                             && super::local_edits::should_warn_not_uploaded(
                                 &self.state,
@@ -375,28 +377,26 @@ impl DriftScanner {
                             );
                         }
                     }
-                    let action = match mode {
-                        PolicyMode::Quarantine if !quarantine_now => {
-                            debug!(slug = %outcome.slug, "drift: edit not uploaded yet; quarantine waits for the next scan");
-                            "reported"
-                        }
-                        PolicyMode::Quarantine => match quarantine_item(&outcome) {
+                    let (action, moved_aside) = if quarantine_now {
+                        match quarantine_and_record(&self.state, &outcome) {
                             Ok(quarantined_to) => {
                                 drop_marker(&self.state, &outcome.path).ok();
                                 info!(
                                     slug = %outcome.slug,
                                     dest = %quarantined_to.display(),
                                     branch_uploaded,
-                                    "drift: quarantined an edited catalog skill (strict mode)"
+                                    "drift: moved aside an edited catalog skill (strict mode)"
                                 );
-                                "quarantined"
+                                (moved_action(mode), true)
                             }
                             Err(e) => {
-                                warn!(slug = %outcome.slug, error = %e, "drift: quarantine failed; downgrading to reported");
-                                "reported"
+                                warn!(slug = %outcome.slug, error = %e, "drift: move aside failed; downgrading to reported");
+                                ("reported", false)
                             }
-                        },
-                        _ => "awaiting_approval",
+                        }
+                    } else {
+                        debug!(slug = %outcome.slug, "drift: edit not uploaded yet; the move aside waits for the next scan");
+                        ("reported", false)
                     };
                     to_report.push(DriftReportItem {
                         slug: outcome.slug,
@@ -409,6 +409,7 @@ impl DriftScanner {
                             "reason": "catalog_skill_edited",
                             "branch_uploaded": branch_uploaded,
                             "not_uploaded": not_uploaded,
+                            "moved_aside": moved_aside,
                         })),
                     });
                 }
@@ -435,29 +436,47 @@ impl DriftScanner {
                 DriftStatus::Drifted => {
                     stats.drifted += 1;
                     let current_hash = outcome.current_hash.clone().unwrap_or_default();
-                    let action = match mode {
-                        PolicyMode::AuditOnly | PolicyMode::Warn => "reported",
-                        PolicyMode::Quarantine => match quarantine_item(&outcome) {
+                    // approve_required moves the item aside exactly like quarantine
+                    // (IT brings it back with `put_back`). An MCP entry is the one
+                    // exception: the runner cannot put an entry back yet, so it is
+                    // held for approval where it is.
+                    let moves = match mode {
+                        PolicyMode::Quarantine => true,
+                        PolicyMode::ApproveRequired => outcome.kind != "mcp",
+                        PolicyMode::AuditOnly | PolicyMode::Warn => false,
+                    };
+                    let mut moved_aside = false;
+                    let action = if moves {
+                        match quarantine_and_record(&self.state, &outcome) {
                             Ok(quarantined_to) => {
                                 drop_marker(&self.state, &outcome.path).ok();
                                 info!(
                                     slug = %outcome.slug,
                                     kind = %outcome.kind,
                                     dest = %quarantined_to.display(),
-                                    "drift: quarantined drifted item"
+                                    "drift: moved aside a drifted item"
                                 );
-                                "quarantined"
+                                moved_aside = true;
+                                moved_action(mode)
                             }
                             Err(e) => {
                                 warn!(
                                     slug = %outcome.slug,
                                     error = %e,
-                                    "drift: quarantine failed; downgrading to reported"
+                                    "drift: move aside failed; downgrading to reported"
                                 );
                                 "reported"
                             }
-                        },
-                        PolicyMode::ApproveRequired => "awaiting_approval",
+                        }
+                    } else if mode == PolicyMode::ApproveRequired {
+                        "awaiting_approval"
+                    } else {
+                        "reported"
+                    };
+                    let detail = if moved_aside {
+                        serde_json::json!({"path": outcome.path, "moved_aside": true})
+                    } else {
+                        serde_json::json!({"path": outcome.path})
                     };
                     to_report.push(DriftReportItem {
                         slug: outcome.slug,
@@ -465,7 +484,7 @@ impl DriftScanner {
                         current_hash,
                         expected_hash: outcome.expected_hash,
                         action: action.to_string(),
-                        detail: Some(serde_json::json!({"path": outcome.path})),
+                        detail: Some(detail),
                     });
                 }
                 DriftStatus::Deleted => {
@@ -545,7 +564,7 @@ impl DriftScanner {
             debug!("drift: no auth token — skipping report (will retry next cycle)");
             return Ok(());
         }
-        let mut events = scrub_report_hashes(events);
+        let mut events = scrub_report_hashes(&self.state, events);
         for e in &mut events {
             if let Some(d) = e.detail.as_mut() {
                 scenery_core::path_mask::mask_json(d);
@@ -556,10 +575,15 @@ impl DriftScanner {
             events,
         };
         let url = format!("{}/portal/managed-paths/drift", self.registry_url);
-        let resp = self
+        let mut req = self
             .http_client
             .post(&url)
-            .bearer_auth(token)
+            .timeout(Duration::from_secs(15))
+            .bearer_auth(token);
+        if let Some(id) = body.device_id.as_deref() {
+            req = req.header("X-Device-ID", id);
+        }
+        let resp = req
             .json(&body)
             .send_tracked()
             .await
@@ -587,6 +611,15 @@ impl DriftScanner {
         })
         .await
         .unwrap_or_default()
+    }
+}
+
+/// The action reported for an item that was moved aside: quarantine needs no
+/// decision, approve_required waits for IT (`put_back` or `reject`).
+fn moved_action(mode: PolicyMode) -> &'static str {
+    match mode {
+        PolicyMode::ApproveRequired => "awaiting_approval",
+        PolicyMode::Quarantine | PolicyMode::AuditOnly | PolicyMode::Warn => "quarantined",
     }
 }
 
@@ -679,8 +712,13 @@ pub struct CycleStats {
 /// `restore_canonical` — drop the file + marker; next snapshot will re-install.
 /// `reject`           — no filesystem change.
 ///
-/// Always POSTs `/portal/managed-paths/drift/{id}/applied` so the admin queue
-/// reflects the daemon's progress.
+/// `put_back`         — move the quarantined copy back and re-baseline it
+///                      ([`super::put_back`]).
+///
+/// POSTs `/portal/managed-paths/drift/{id}/applied` so the admin queue reflects
+/// the daemon's progress. The older resolutions ack even when the local step
+/// failed; `put_back` acks only when the file is really back, because the ack
+/// marks the row resolved.
 pub async fn handle_drift_resolution(
     state: Arc<AppState>,
     registry_url: String,
@@ -689,16 +727,105 @@ pub async fn handle_drift_resolution(
     kind: String,
     resolution: String,
 ) -> Result<()> {
+    handle_drift_resolution_for(
+        state,
+        registry_url,
+        drift_id,
+        slug,
+        kind,
+        resolution,
+        DriftResolutionExtras::default(),
+    )
+    .await
+}
+
+/// The optional fields of a `put_back` event.
+#[derive(Debug, Default, Clone)]
+pub struct DriftResolutionExtras {
+    /// The content IT approved (the drift row's `current_hash`).
+    pub current_hash: Option<String>,
+    /// The backend understands a failed ack (`{"ok": false, "reason": ...}`);
+    /// an older one would mark the row applied, so a failure stays silent then.
+    pub failure_ack: bool,
+}
+
+/// [`handle_drift_resolution`] with the optional event fields.
+pub async fn handle_drift_resolution_for(
+    state: Arc<AppState>,
+    registry_url: String,
+    drift_id: String,
+    slug: String,
+    kind: String,
+    resolution: String,
+    extras: DriftResolutionExtras,
+) -> Result<()> {
     if reconciler_disabled() {
         return Ok(());
     }
-    let client = scenery_core::http::async_client_builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .context("drift: failed to build HTTP client for resolution")?;
-
     let result = match resolution.as_str() {
-        "accept_local" => accept_local(&state, &slug, &kind),
+        "put_back" => {
+            let (st, sl, kd) = (Arc::clone(&state), slug.clone(), kind.clone());
+            let hash = extras.current_hash.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                super::put_back::put_back(&st, &sl, &kd, hash.as_deref())
+            })
+            .await
+            .context("drift: put_back task failed")?;
+            return match outcome {
+                Ok(()) => {
+                    send_ack(
+                        &state,
+                        &registry_url,
+                        &drift_id,
+                        Some(serde_json::json!({"ok": true})),
+                    )
+                    .await;
+                    Ok(())
+                }
+                Err(e) => {
+                    // The row must not be marked applied. A backend that knows
+                    // failed acks keeps it open and shows the reason; any other
+                    // stays silent, so the row stays open too.
+                    // A refusal was logged once where it was decided; anything
+                    // else is logged by the caller.
+                    if extras.failure_ack {
+                        let body = serde_json::json!({
+                            "ok": false,
+                            "reason": super::put_back::failure_reason(&e),
+                            "code": super::put_back::failure_code(&e),
+                        });
+                        send_ack(&state, &registry_url, &drift_id, Some(body)).await;
+                    }
+                    Err(e)
+                }
+            };
+        }
+        "accept_local" => {
+            let (st, sl, kd) = (Arc::clone(&state), slug.clone(), kind.clone());
+            let hash = extras.current_hash.clone();
+            let outcome =
+                tokio::task::spawn_blocking(move || accept_local(&st, &sl, &kd, hash.as_deref()))
+                    .await
+                    .context("drift: accept_local task failed")?;
+            if let Err(e) = &outcome {
+                if e.downcast_ref::<super::put_back::PutBackRefused>()
+                    .is_some()
+                {
+                    // Not applied: no success ack. A backend that knows failed
+                    // acks keeps the row open and shows the reason.
+                    if extras.failure_ack {
+                        let body = serde_json::json!({
+                            "ok": false,
+                            "reason": super::put_back::failure_reason(e),
+                            "code": super::put_back::failure_code(e),
+                        });
+                        send_ack(&state, &registry_url, &drift_id, Some(body)).await;
+                    }
+                    return outcome;
+                }
+            }
+            outcome
+        }
         "restore_canonical" => restore_canonical(&state, &slug, &kind),
         "reject" => Ok(()),
         other => {
@@ -707,15 +834,30 @@ pub async fn handle_drift_resolution(
         }
     };
 
+    // A computer with no entry of that name has nothing to apply: quiet, and no
+    // ack (its "done" must not close a row another computer still has to answer).
     if let Err(e) = &result {
+        if e.downcast_ref::<NoMarker>().is_some() {
+            debug!(slug = %slug, kind = %kind, "drift: resolution for an entry this computer does not have; ignored");
+            return Ok(());
+        }
         warn!(slug = %slug, error = %e, "drift: resolution apply failed; ack-ing anyway so admin queue progresses");
     }
 
-    // Ack the apply regardless — the row stays in 'applied' status and the
+    // Ack the apply regardless: the row stays in 'applied' status and the
     // admin can re-investigate if the filesystem step failed.
+    send_ack(&state, &registry_url, &drift_id, None).await;
+    result
+}
+
+/// POST the ack for `drift_id`. A body is sent only for `put_back`.
+async fn send_ack(state: &Arc<AppState>, registry_url: &str, drift_id: &str, body: Option<Value>) {
+    let Ok(client) = scenery_core::http::shared_async_client() else {
+        return;
+    };
     let token = {
-        let reg = registry_url.clone();
-        let state_clone = Arc::clone(&state);
+        let reg = registry_url.to_string();
+        let state_clone = Arc::clone(state);
         tokio::task::spawn_blocking(move || {
             load_all_tokens(&state_clone)
                 .ok()
@@ -729,22 +871,41 @@ pub async fn handle_drift_resolution(
         .await
         .unwrap_or_default()
     };
-    let url = format!(
-        "{}/portal/managed-paths/drift/{}/applied",
-        registry_url, drift_id
-    );
-    if !token.is_empty() {
-        let resp = client.post(&url).bearer_auth(token).send_tracked().await;
-        if let Err(e) = resp {
-            warn!(error = %e, "drift: failed to ack applied to backend");
-        }
+    if token.is_empty() {
+        return;
     }
-    result
+    let url = format!("{registry_url}/portal/managed-paths/drift/{drift_id}/applied");
+    let mut req = client
+        .post(&url)
+        .timeout(Duration::from_secs(15))
+        .bearer_auth(token);
+    if let Some(id) = load_device_id(state) {
+        req = req.header("X-Device-ID", id);
+    }
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    match req.send_tracked().await {
+        Ok(resp) if !resp.status().is_success() => {
+            warn!(status = %resp.status(), drift_id, "drift: the backend did not accept the ack");
+        }
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "drift: failed to ack applied to backend"),
+    }
 }
 
-fn accept_local(state: &AppState, slug: &str, kind: &str) -> Result<()> {
-    let marker = find_marker_by_slug_kind(state, slug, kind)?
-        .ok_or_else(|| anyhow::anyhow!("drift: no marker for slug={slug} kind={kind}"))?;
+/// `approved_hash` is what IT looked at (the event's `current_hash`). When it is
+/// given and the item no longer matches it, the person edited again after the
+/// review and the newer edit is not accepted. An event without it (an older
+/// backend) is accepted as before: there is nothing to compare.
+fn accept_local(
+    state: &AppState,
+    slug: &str,
+    kind: &str,
+    approved_hash: Option<&str>,
+) -> Result<()> {
+    let marker =
+        find_marker_by_slug_kind(state, slug, kind)?.ok_or_else(|| no_marker(slug, kind))?;
     refuse_free_mode(state, slug, kind, &marker, "accept_local")?;
     let current = match current_hash_for(&marker)? {
         Some(h) => h,
@@ -754,6 +915,36 @@ fn accept_local(state: &AppState, slug: &str, kind: &str) -> Result<()> {
             ))
         }
     };
+    // An MCP entry's review is identified by the salted digest in the report; an
+    // event without one cannot be checked, so it is not accepted blind.
+    if kind == "mcp" && approved_hash.map_or(true, str::is_empty) {
+        warn!(
+            slug,
+            "drift: accept_local of an mcp entry without a reviewed hash refused"
+        );
+        return Err(anyhow::Error::new(super::put_back::PutBackRefused(
+            "This item could not be checked against what you reviewed. Review it again."
+                .to_string(),
+            super::put_back::FailureCode::NotCheckable,
+        )));
+    }
+    if let Some(want) = approved_hash.filter(|h| !h.is_empty()) {
+        let matches = match kind {
+            "mcp" => device_bound_hash(state, &current) == want,
+            _ => report_hash(kind, Path::new(&marker.path)).as_deref() == Some(want),
+        };
+        if !matches {
+            warn!(
+                slug,
+                kind, "drift: accept_local refused: edited again after the review"
+            );
+            return Err(anyhow::Error::new(super::put_back::PutBackRefused(
+                "The item was edited again after you reviewed it. Review the new version."
+                    .to_string(),
+                super::put_back::FailureCode::EditedAgain,
+            )));
+        }
+    }
     let conn = Connection::open(state.db_path.as_std_path())?;
     conn.execute(
         "UPDATE managed_path_markers SET source_sha256 = ?1 WHERE path = ?2",
@@ -771,8 +962,8 @@ fn accept_local(state: &AppState, slug: &str, kind: &str) -> Result<()> {
 }
 
 fn restore_canonical(state: &AppState, slug: &str, kind: &str) -> Result<()> {
-    let marker = find_marker_by_slug_kind(state, slug, kind)?
-        .ok_or_else(|| anyhow::anyhow!("drift: no marker for slug={slug} kind={kind}"))?;
+    let marker =
+        find_marker_by_slug_kind(state, slug, kind)?.ok_or_else(|| no_marker(slug, kind))?;
     refuse_free_mode(state, slug, kind, &marker, "restore_canonical")?;
     // The user's own skill is never discarded on an admin's say-so: its
     // "canonical" version is whatever the owner last wrote, and replacing it
@@ -801,6 +992,11 @@ fn restore_canonical(state: &AppState, slug: &str, kind: &str) -> Result<()> {
     // backend will trigger a fresh install via the F2 pusher.
     remove_path_for(&marker)?;
     drop_marker(state, &marker.path)?;
+    if kind == "mcp" {
+        // The approved entry goes back at once: nothing else is coming for an
+        // entry that is still installed (the desired state did not change).
+        reinstall_approved_mcp(state, &marker);
+    }
     if kind == "skill" {
         // "Restore canonical" of a branch discards it: the reinstall is a plain
         // registry version again.
@@ -815,6 +1011,34 @@ fn restore_canonical(state: &AppState, slug: &str, kind: &str) -> Result<()> {
         "drift: restored canonical (removed local; awaiting re-install via snapshot)"
     );
     Ok(())
+}
+
+/// Put the entry Scenery installed for `marker.slug` back into the client
+/// config after a restore removed the edited one. Nothing to do when this
+/// computer has no installed server of that name (the entry was the person's
+/// own).
+fn reinstall_approved_mcp(state: &AppState, marker: &ManagedPathMarker) {
+    let rows = match state.list_mcp_installs() {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(slug = %marker.slug, error = %e, "drift: could not read installed MCP servers to restore the entry");
+            return;
+        }
+    };
+    let Some(row) = rows
+        .iter()
+        .find(|r| crate::mcp_server_slug(&r.mcp_server_name) == marker.slug)
+    else {
+        return;
+    };
+    let pusher = super::ManagedPathsPusher::new(state);
+    if let Err(e) = pusher.push_mcp(
+        &marker.slug,
+        Some(&row.installation_id),
+        row.gateway_url.is_some(),
+    ) {
+        warn!(slug = %marker.slug, error = %e, "drift: could not put the approved MCP entry back");
+    }
 }
 
 /// A drift resolution never touches a free-mode skill (marker origin
@@ -943,8 +1167,8 @@ fn classify_skill(state: &AppState, conn: &Connection, marker: &ManagedPathMarke
             super::local_edits::Authorship::Catalog => mk(DriftStatus::EditedCatalog, current),
         }
     };
-    let survey = match scenery_core::skill_tree_cache::survey_cached(&dir) {
-        Ok(s) => s,
+    let tree = match scenery_core::skill_tree_cache::survey_cached(&dir) {
+        Ok(s) => s.tree_hash,
         Err(e) => {
             // Not clean: a tree that cannot be hashed (size cap) cannot be
             // verified. It goes through the edit path, which reports it as not
@@ -953,7 +1177,7 @@ fn classify_skill(state: &AppState, conn: &Connection, marker: &ManagedPathMarke
             return edited(None);
         }
     };
-    let tree = survey.tree_hash;
+    // Same value `report_hash` gives for a skill.
     match (prov.hash_version, prov.tree_hash.as_deref()) {
         (Some(v), Some(baseline)) if v >= HASH_VERSION_TREE => {
             if tree == baseline {
@@ -977,6 +1201,27 @@ fn classify_skill(state: &AppState, conn: &Connection, marker: &ManagedPathMarke
             }
         }
     }
+}
+
+/// The hash of a skill or plugin folder as the drift report carries it, and so
+/// as IT's decision (`put_back`, `accept_local`) names it: a skill by its
+/// whole-tree hash, a plugin by its manifest hash. The report builder, put_back
+/// and accept_local all call this one function.
+pub(crate) fn report_hash(kind: &str, dir: &Path) -> Option<String> {
+    if kind == "skill" {
+        return scenery_core::skill_tree_cache::survey_cached(dir)
+            .ok()
+            .map(|s| s.tree_hash);
+    }
+    let marker = ManagedPathMarker {
+        path: dir.to_string_lossy().to_string(),
+        kind: kind.to_string(),
+        slug: String::new(),
+        installation_id: None,
+        source_sha256: String::new(),
+        migrated_at: String::new(),
+    };
+    current_hash_for(&marker).ok().flatten()
 }
 
 /// Recompute the canonical hash for the file backing this marker.
@@ -1159,12 +1404,14 @@ pub fn check_link_integrity(slug: &str, expected_hash: &str) -> Result<bool> {
 
 fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("drift: HOME not resolvable"))?;
-    let ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
-    let dest_root = home
-        .join(".claude")
-        .join(".scenery-quarantine")
-        .join(ts)
-        .join(&outcome.kind);
+    let mut ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
+    let qroot = home.join(".claude").join(".scenery-quarantine");
+    // The stamp has one-second resolution: a second move of the same file in
+    // that second gets its own folder instead of colliding with the first.
+    if fs::symlink_metadata(qroot.join(&ts).join(&outcome.kind).join(&outcome.slug)).is_ok() {
+        ts = format!("{ts}-{}", scenery_core::safe_copy::unique_token());
+    }
+    let dest_root = qroot.join(ts).join(&outcome.kind);
     fs::create_dir_all(&dest_root).with_context(|| {
         format!(
             "drift: failed to create quarantine root {}",
@@ -1218,8 +1465,44 @@ fn quarantine_item(outcome: &DriftOutcome) -> Result<PathBuf> {
     }
 }
 
+/// [`quarantine_item`] plus the record `put_back` needs to find the copy again.
+fn quarantine_and_record(state: &AppState, outcome: &DriftOutcome) -> Result<PathBuf> {
+    let dest = quarantine_item(outcome)?;
+    super::put_back::record_origin(
+        state,
+        &outcome.kind,
+        &outcome.slug,
+        &outcome.path,
+        &outcome.current_hash.clone().unwrap_or_default(),
+        &dest,
+    );
+    Ok(dest)
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     scenery_core::safe_copy::copy_tree(src, dst).map(|_| ())
+}
+
+#[cfg(test)]
+pub(super) fn quarantine_and_record_for_tests(
+    state: &AppState,
+    outcome: &DriftOutcome,
+) -> Result<PathBuf> {
+    quarantine_and_record(state, outcome)
+}
+
+#[cfg(test)]
+pub(super) fn classify_for_tests(
+    state: &AppState,
+    conn: &Connection,
+    marker: &ManagedPathMarker,
+) -> DriftOutcome {
+    classify(state, conn, marker)
+}
+
+#[cfg(test)]
+pub(super) fn list_markers_for_tests(conn: &Connection) -> Vec<ManagedPathMarker> {
+    list_markers(conn).unwrap_or_default()
 }
 
 // ── DB helpers ────────────────────────────────────────────────────────────────
@@ -1241,6 +1524,26 @@ fn list_markers(conn: &Connection) -> Result<Vec<ManagedPathMarker>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Not an error worth a warning: a decision for a computer that has no such
+/// entry (the server sends it to the computer that reported it, but an older
+/// one may send it to all) is a quiet no-op.
+#[derive(Debug)]
+struct NoMarker(String);
+
+impl std::fmt::Display for NoMarker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoMarker {}
+
+fn no_marker(slug: &str, kind: &str) -> anyhow::Error {
+    anyhow::Error::new(NoMarker(format!(
+        "drift: no marker for slug={slug} kind={kind}"
+    )))
 }
 
 fn find_marker_by_slug_kind(
@@ -1269,13 +1572,39 @@ fn find_marker_by_slug_kind(
 }
 
 /// An MCP entry's hash digests the raw entry, env secrets included, so a
-/// short secret could be brute-forced from it: it stays on the device.
-fn scrub_report_hashes(mut events: Vec<DriftReportItem>) -> Vec<DriftReportItem> {
+/// short secret could be brute-forced from it: the raw hash stays on the
+/// device. What IT reviews is identified by a salted digest instead (the salt is
+/// random, kept in this device's state and never sent), which the device can
+/// compare when the decision comes back and nobody else can reverse.
+fn scrub_report_hashes(state: &AppState, mut events: Vec<DriftReportItem>) -> Vec<DriftReportItem> {
     for e in events.iter_mut().filter(|e| e.kind == "mcp") {
-        e.current_hash.clear();
+        e.current_hash = if e.current_hash.is_empty() {
+            String::new()
+        } else {
+            device_bound_hash(state, &e.current_hash)
+        };
         e.expected_hash.clear();
     }
     events
+}
+
+const MCP_HASH_SALT_KEY: &str = "drift_mcp_hash_salt";
+
+/// `sha256(device salt | raw hash)`; the salt is created on first use.
+pub(crate) fn device_bound_hash(state: &AppState, raw: &str) -> String {
+    let salt = match state.get_sync_state(MCP_HASH_SALT_KEY) {
+        Ok(Some(s)) if !s.is_empty() => s,
+        _ => {
+            let fresh = format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            let _ = state.set_sync_state(MCP_HASH_SALT_KEY, &fresh);
+            fresh
+        }
+    };
+    hex_sha256(format!("{salt}|{raw}").as_bytes())
 }
 
 /// Settle interrupted `sync choose --use` swaps ([`super::sync_use::recover`]).
@@ -1286,6 +1615,7 @@ pub(crate) fn settle_sync_use(state: &AppState) {
     for note in super::sync_use::recover(state.root_dir.as_std_path(), &home) {
         info!(note, "sync use: settled an interrupted swap");
     }
+    super::put_back::settle_interrupted(state);
 }
 
 /// A skill that looks deleted is only reported as deleted when that still

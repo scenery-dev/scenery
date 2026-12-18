@@ -843,3 +843,20 @@ fn branch_tools_ignore_local_managed() {
     assert!(save_unsynced_branch_edits(&env.state, &dest, Some("alpha")).is_empty());
     assert!(!dest.exists());
 }
+
+#[test]
+fn write_merge_tree_refuses_case_twins_before_removing_the_old_merge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("merges/cat");
+    write_merge_tree(&dest, &preview(vec![entry("a.md", "kept", None, false)])).unwrap();
+    let err = write_merge_tree(
+        &dest,
+        &preview(vec![
+            entry("SKILL.md", "1", None, false),
+            entry("skill.md", "2", None, false),
+        ]),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
+    assert_eq!(fs::read_to_string(dest.join("a.md")).unwrap(), "kept");
+}

@@ -53,6 +53,8 @@ pub struct StdioProcess {
     next_id: u64,
     /// Whether we have successfully completed the MCP initialize handshake.
     initialized: bool,
+    /// The child has been waited for (its pid may be reused from now on).
+    reaped: bool,
 }
 
 impl StdioProcess {
@@ -77,6 +79,18 @@ impl StdioProcess {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Its own process group, so everything it starts (`npx` starts `node`,
+        // a shell starts the server) can be stopped with it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        // No parent-death signal: PR_SET_PDEATHSIG fires when the spawning
+        // THREAD exits, and tokio's blocking threads retire after a short idle,
+        // which would kill healthy servers. If the daemon dies, the child reads
+        // EOF on its stdin (Linux and macOS alike) and a well-behaved MCP
+        // server exits on that. Normal teardown stops the whole group (`killpg`).
 
         let mut child = cmd
             .spawn()
@@ -99,6 +113,7 @@ impl StdioProcess {
             rx,
             next_id: 1,
             initialized: false,
+            reaped: false,
         })
     }
 
@@ -210,11 +225,67 @@ impl StdioProcess {
 
     /// Returns true if the child process is still running.
     pub fn is_alive(&mut self) -> bool {
+        // The server is gone: what it started must not outlive it. The group
+        // is signalled while the exited child is still unreaped, so its pid
+        // (the group id) cannot have been reused yet.
+        if self.exited_unreaped() {
+            self.stop_group();
+        }
         match self.child.try_wait() {
-            Ok(None) => true,              // still running
-            Ok(Some(_)) | Err(_) => false, // exited or error
+            Ok(None) => true, // still running
+            Ok(Some(_)) | Err(_) => {
+                self.reaped = true;
+                false
+            }
         }
     }
+
+    /// Unix: the child has exited but has not been waited for yet (peeks with
+    /// `WNOWAIT`, so it stays a zombie and keeps its pid).
+    #[cfg(unix)]
+    fn exited_unreaped(&self) -> bool {
+        if self.reaped {
+            return false;
+        }
+        let pid: libc::id_t = self.child.id();
+        // SAFETY: waitid only fills `info`; zeroed is a valid siginfo_t and
+        // WNOWAIT leaves the child waitable.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let r = libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            );
+            r == 0 && siginfo_pid(&info) != 0
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn exited_unreaped(&self) -> bool {
+        false
+    }
+
+    /// SIGKILL everything in the child's process group (Unix). A no-op where
+    /// there are no groups; the direct child is killed separately.
+    #[cfg(unix)]
+    fn stop_group(&self) {
+        if self.reaped {
+            return; // the pid may belong to something else by now
+        }
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            // SAFETY: killpg only sends a signal; `pid` is this child's group,
+            // made with `process_group(0)`, and the child is not reaped yet so
+            // the id cannot belong to another process.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn stop_group(&self) {}
 
     /// Gracefully shut down the backend: kill the child if still running.
     ///
@@ -227,8 +298,10 @@ impl StdioProcess {
         // Flush any buffered writes so the child receives them before EOF.
         let _ = self.stdin.flush();
         // Kill forcefully — cross-platform (SIGKILL on Unix, TerminateProcess on Windows).
+        self.stop_group();
         self.child.kill().unwrap_or(());
         let _ = self.child.wait();
+        self.reaped = true;
         debug!("stdio backend process terminated");
         Ok(())
     }
@@ -328,11 +401,25 @@ impl StdioProcess {
 impl Drop for StdioProcess {
     fn drop(&mut self) {
         if self.is_alive() {
-            warn!("StdioProcess dropped while child is still running — killing");
+            // Normal when a backend is replaced or the daemon stops.
+            debug!("StdioProcess dropped while child is still running — killing it and its group");
+            self.stop_group();
             let _ = self.child.kill();
             let _ = self.child.wait();
+            self.reaped = true;
         }
     }
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+unsafe fn siginfo_pid(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: caller passes an initialised siginfo_t from waitid.
+    unsafe { info.si_pid() }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+unsafe fn siginfo_pid(info: &libc::siginfo_t) -> i32 {
+    info.si_pid
 }
 
 // ── Background reader thread ───────────────────────────────────────────────────
@@ -485,6 +572,122 @@ for line in sys.stdin:
         let text = result["content"][0]["text"].as_str().expect("text field");
         let echoed: serde_json::Value = serde_json::from_str(text).expect("echoed JSON");
         assert_eq!(echoed["text"], "hello");
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// `npx` starts `node`, a shell starts the server: the child's own child
+    /// must be stopped when the process is dropped.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_process_stops_what_the_child_started() {
+        let mut proc =
+            StdioProcess::spawn("sh", &["-c", "sleep 300 & echo $!; wait"], &HashMap::new())
+                .expect("spawn");
+        let pid: i32 = proc
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the grandchild pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        assert!(process_exists(pid));
+        assert!(proc.is_alive());
+        drop(proc);
+        let mut gone = false;
+        for _ in 0..50 {
+            if !process_exists(pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(gone, "the grandchild is still running");
+    }
+
+    /// A server started from a thread that then retires (tokio's blocking
+    /// threads do after a short idle) keeps running: nothing ties it to the
+    /// thread that forked it.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_on_a_thread_that_retires_stays_alive() {
+        let mut proc = std::thread::spawn(|| {
+            StdioProcess::spawn("sh", &["-c", "sleep 300 & echo $!; wait"], &HashMap::new())
+                .expect("spawn")
+        })
+        .join()
+        .expect("the spawning thread has ended");
+        // Give a thread-bound death signal time to fire.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            proc.is_alive(),
+            "the server died with the thread that started it"
+        );
+        proc.shutdown().expect("shutdown");
+    }
+
+    /// The same through tokio's blocking pool with a short keep-alive.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_on_a_retired_blocking_thread_stays_alive() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .thread_keep_alive(Duration::from_millis(100))
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let mut proc = rt.block_on(async {
+            tokio::task::spawn_blocking(|| {
+                StdioProcess::spawn("sh", &["-c", "sleep 300 & echo $!; wait"], &HashMap::new())
+                    .expect("spawn")
+            })
+            .await
+            .expect("blocking task")
+        });
+        // The blocking thread idles out after 100 ms.
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(
+            proc.is_alive(),
+            "the server died when its blocking thread retired"
+        );
+        proc.shutdown().expect("shutdown");
+    }
+
+    /// The server exits on its own but leaves a child behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_left_behind_by_an_exited_server_is_stopped() {
+        let mut proc = StdioProcess::spawn(
+            "sh",
+            &["-c", "sleep 300 & echo $!; exit 0"],
+            &HashMap::new(),
+        )
+        .expect("spawn");
+        let pid: i32 = proc
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the grandchild pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        for _ in 0..50 {
+            if !proc.is_alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut gone = false;
+        for _ in 0..50 {
+            if !process_exists(pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(gone, "the orphan is still running");
     }
 
     #[test]

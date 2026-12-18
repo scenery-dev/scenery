@@ -314,6 +314,19 @@ async fn run_loop(
 /// ([`registry_key_for`]).
 pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEvent {
     let local = |name: &str| state.skill_local_name(name);
+    // The folder this installation sits under when the event names the tool
+    // by another id than the one it was installed under.
+    let local_for_install = |name: &str, installation_id: Uuid| {
+        let mapped = local(name);
+        if mapped != name {
+            return mapped;
+        }
+        match install_folders(state, installation_id, &mapped).as_slice() {
+            [only] => only.clone(),
+            // none, or several (the caller fans out): the id as mapped
+            _ => mapped,
+        }
+    };
     match event {
         SyncEvent::Install {
             installation_id,
@@ -332,7 +345,7 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
             user_uninstall,
         } => SyncEvent::Deactivate {
             installation_id,
-            skill_id: local(&skill_id),
+            skill_id: local_for_install(&skill_id, installation_id),
             user_uninstall,
         },
         SyncEvent::Purge {
@@ -340,7 +353,7 @@ pub(crate) fn localize_skill_names(event: SyncEvent, state: &AppState) -> SyncEv
             skill_id,
         } => SyncEvent::Purge {
             installation_id,
-            skill_id: local(&skill_id),
+            skill_id: local_for_install(&skill_id, installation_id),
         },
         SyncEvent::Snapshot {
             mut installations,
@@ -533,6 +546,20 @@ async fn dispatch_event(
     {
         super::plugin_bookkeeping::record_mcp_source(state, &mcp_server_id.to_string(), source);
     }
+    // An uninstall or purge may name the tool by another id than the one it
+    // was installed under; it acts on every folder the installation sits under.
+    let targets = match &event {
+        SyncEvent::Deactivate {
+            installation_id,
+            skill_id,
+            ..
+        }
+        | SyncEvent::Purge {
+            installation_id,
+            skill_id,
+        } => removal_targets(state, *installation_id, skill_id),
+        _ => Vec::new(),
+    };
     let event = localize_skill_names(event, state);
     match event {
         SyncEvent::Install {
@@ -560,29 +587,43 @@ async fn dispatch_event(
             skill_id,
             user_uninstall,
         } => {
-            spawn_deactivate(
-                installation_id,
-                skill_id,
-                user_uninstall,
-                state,
-                registry_url,
-                skill_locks,
-                install_tasks,
-                pusher,
-            );
+            let folders = if targets.is_empty() {
+                vec![skill_id]
+            } else {
+                targets
+            };
+            for folder in folders {
+                spawn_deactivate(
+                    installation_id,
+                    folder,
+                    user_uninstall,
+                    state,
+                    registry_url,
+                    skill_locks,
+                    install_tasks,
+                    pusher.clone(),
+                );
+            }
         }
         SyncEvent::Purge {
             installation_id,
             skill_id,
         } => {
-            spawn_purge(
-                installation_id,
-                skill_id,
-                state,
-                registry_url,
-                skill_locks,
-                install_tasks,
-            );
+            let folders = if targets.is_empty() {
+                vec![skill_id]
+            } else {
+                targets
+            };
+            for folder in folders {
+                spawn_purge(
+                    installation_id,
+                    folder,
+                    state,
+                    registry_url,
+                    skill_locks,
+                    install_tasks,
+                );
+            }
         }
         SyncEvent::InstallMcp {
             installation_id,
@@ -698,6 +739,7 @@ async fn dispatch_event(
                 pusher.as_ref().map(Arc::clone),
                 false,
                 true,
+                0,
             );
         }
         SyncEvent::Unrevoke {
@@ -821,7 +863,36 @@ async fn dispatch_event(
                 // client-projected content is removed non-fatally). The gate
                 // only silences the log line and audit event when a repeat
                 // pass finds nothing left to remove.
-                for (rec, seen) in entries.iter().zip(already_applied) {
+                //
+                // Over an unchanged home an already-applied entry finds
+                // nothing, and 90 of them cost about 1600 database opens and
+                // 50 MB of reads per 5-minute snapshot: see `revoke_sweep`.
+                // The fingerprint walk is blocking I/O with its own time
+                // limit; a timeout or a panic means "everything is due".
+                let plan = {
+                    let (st, en, seen) =
+                        (Arc::clone(state), entries.clone(), already_applied.clone());
+                    let walk = tokio::task::spawn_blocking(move || {
+                        super::revoke_sweep::plan(&st, &en, &seen)
+                    });
+                    match tokio::time::timeout(super::revoke_sweep::MAX_WALK * 2, walk).await {
+                        Ok(Ok(p)) => p,
+                        _ => super::revoke_sweep::Plan::all_due(
+                            entries.len(),
+                            "fingerprint walk timed out",
+                        ),
+                    }
+                };
+                info!(
+                    entries = entries.len(),
+                    due = plan.due.iter().filter(|d| **d).count(),
+                    new_sweep = plan.new_sweep.as_deref().unwrap_or("no"),
+                    "reconciler: revocation redelivery"
+                );
+                for (i, (rec, seen)) in entries.iter().zip(already_applied).enumerate() {
+                    if !plan.due.get(i).copied().unwrap_or(true) {
+                        continue;
+                    }
                     spawn_revoke(
                         rec.artifact_type.clone(),
                         rec.artifact_key.clone(),
@@ -833,6 +904,7 @@ async fn dispatch_event(
                         pusher.as_ref().map(Arc::clone),
                         seen,
                         !persisted_by_merge,
+                        plan.generation,
                     );
                 }
             }
@@ -1477,7 +1549,7 @@ async fn do_install_plugin(
             let sid = skill.skill_id.clone();
             let ver = skill.version.clone();
             tokio::task::spawn_blocking(move || {
-                install_from_registry_blocking(&st, &reg, &sid, &ver, installation_id)
+                install_from_registry_blocking(&st, &reg, &sid, None, &ver, installation_id)
             })
             .await
             .context("plugin: skill download task panicked")?
@@ -1792,6 +1864,7 @@ fn spawn_revoke(
     pusher: Option<Arc<ManagedPathsPusher>>,
     already_applied: bool,
     persist: bool,
+    sweep_generation: u64,
 ) {
     let lock_key = match artifact_type.as_str() {
         "plugin" => format!("plugin:{artifact_key}"),
@@ -1813,6 +1886,10 @@ fn spawn_revoke(
 
     install_tasks.spawn(async move {
         let guard = lock.lock_owned().await;
+        // Cleared by every failure below. Only a teardown that finished
+        // without one is recorded as applied (`revoke_sweep::applied`); an
+        // entry that failed stays due on every snapshot until it succeeds.
+        let mut ok = true;
 
         // Persist durably first — a crash mid-teardown still leaves the
         // artifact blocked locally on restart (the next snapshot will also
@@ -1828,11 +1905,17 @@ fn spawn_revoke(
             .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => warn!(
-                    error = format!("{e:#}"), artifact_type = %artifact_type, artifact_key = %artifact_key,
-                    "reconciler: failed to persist revocation"
-                ),
-                Err(e) => warn!(error = %e, "reconciler: revoke persist task panicked"),
+                Ok(Err(e)) => {
+                    ok = false;
+                    warn!(
+                        error = format!("{e:#}"), artifact_type = %artifact_type, artifact_key = %artifact_key,
+                        "reconciler: failed to persist revocation"
+                    )
+                }
+                Err(e) => {
+                    ok = false;
+                    warn!(error = %e, "reconciler: revoke persist task panicked")
+                }
             }
         }
 
@@ -1856,10 +1939,12 @@ fn spawn_revoke(
                 {
                     Ok(Ok(removed)) => removed,
                     Ok(Err(e)) => {
+                        ok = false;
                         warn!(error = %e, skill_id = %artifact_key, "reconciler: revoke purge failed");
                         false
                     }
                     Err(e) => {
+                        ok = false;
                         warn!(error = %e, "reconciler: revoke purge task panicked");
                         false
                     }
@@ -1881,10 +1966,12 @@ fn spawn_revoke(
                 {
                     Ok(Ok(removed)) => removed,
                     Ok(Err(e)) => {
+                        ok = false;
                         warn!(error = %e, mcp_server_id = %artifact_key, "reconciler: revoke teardown failed");
                         false
                     }
                     Err(e) => {
+                        ok = false;
                         warn!(error = %e, "reconciler: revoke teardown task panicked");
                         false
                     }
@@ -1923,15 +2010,18 @@ fn spawn_revoke(
                 {
                     Ok(Ok((removed, err))) => {
                         if let Some(e) = err {
+                            ok = false;
                             warn!(error = %e, plugin_slug = %artifact_key, "reconciler: revoke plugin purge incomplete");
                         }
                         removed
                     }
                     Ok(Err(e)) => {
+                        ok = false;
                         warn!(error = %e, plugin_slug = %artifact_key, "reconciler: revoke plugin purge failed");
                         false
                     }
                     Err(e) => {
+                        ok = false;
                         warn!(error = %e, "reconciler: revoke plugin purge task panicked");
                         false
                     }
@@ -1943,6 +2033,8 @@ fn spawn_revoke(
                 // The revocation is still persisted above (blocks future
                 // installs); just no local removal action to take.
                 warn!(artifact_type = other, "reconciler: revoke for an unrecognized artifact_type — persisted the block, no local teardown performed");
+                // Not torn down: never counted as applied.
+                ok = false;
                 false
             }
         };
@@ -1958,7 +2050,10 @@ fn spawn_revoke(
             .await
             {
                 Ok(c) => changed |= c,
-                Err(e) => warn!(error = %e, "reconciler: tracked-skill neutralize task panicked"),
+                Err(e) => {
+                    ok = false;
+                    warn!(error = %e, "reconciler: tracked-skill neutralize task panicked")
+                }
             }
         }
 
@@ -1987,6 +2082,7 @@ fn spawn_revoke(
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("plugin lookup task panicked: {e}")))
             .unwrap_or_else(|e| {
+                ok = false;
                 warn!(error = %e, skill_id = %artifact_key, "reconciler: cannot list plugins bundling revoked skill");
                 Vec::new()
             });
@@ -2007,13 +2103,29 @@ fn spawn_revoke(
                         stripped_from.push(slug);
                     }
                     Ok(Ok(false)) => {}
-                    Ok(Err(e)) => warn!(
-                        error = %e, plugin_slug = %slug, skill_id = %artifact_key,
-                        "reconciler: failed to strip revoked skill from plugin"
-                    ),
-                    Err(e) => warn!(error = %e, "reconciler: plugin strip task panicked"),
+                    Ok(Err(e)) => {
+                        ok = false;
+                        warn!(
+                            error = %e, plugin_slug = %slug, skill_id = %artifact_key,
+                            "reconciler: failed to strip revoked skill from plugin"
+                        )
+                    }
+                    Err(e) => {
+                        ok = false;
+                        warn!(error = %e, "reconciler: plugin strip task panicked")
+                    }
                 }
             }
+        }
+
+        if ok {
+            super::revoke_sweep::applied(
+                &state,
+                sweep_generation,
+                &artifact_type,
+                &artifact_key,
+                version.as_deref(),
+            );
         }
 
         if already_applied && !changed {
@@ -2690,6 +2802,14 @@ async fn handle_deactivate_mcp(
 ///
 /// Path: `{state.root_dir}/managed-mcp.json`
 pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
+    // Snapshot teardowns of many revoked servers run in parallel and each
+    // ends here. One writer at a time (rows are read inside the lock, so the
+    // last writer always holds the newest rows), and a temp name of its own:
+    // with the shared `.tmp` name one task renamed the file out from under
+    // another, that rename failed, and the revoke counted as failed.
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let _one_writer = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let rows = state
         .list_mcp_installs()
         .context("failed to read mcp_installations for managed-mcp.json")?;
@@ -2719,22 +2839,32 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
         serde_json::to_vec_pretty(&payload).context("failed to serialise managed-mcp.json")?;
 
     let dest = state.root_dir.as_std_path().join("managed-mcp.json");
-    let tmp = state.root_dir.as_std_path().join("managed-mcp.json.tmp");
+    let tmp = state.root_dir.as_std_path().join(format!(
+        "managed-mcp.json.tmp-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
 
     // Unchanged content: skip the write (a redelivered revoke re-runs this).
     if std::fs::read(&dest).is_ok_and(|existing| existing == json_bytes) {
         return Ok(());
     }
 
-    std::fs::write(&tmp, &json_bytes)
-        .with_context(|| format!("failed to write managed-mcp.json.tmp to {}", tmp.display()))?;
+    if let Err(e) = std::fs::write(&tmp, &json_bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow::Error::new(e).context(format!(
+            "failed to write managed-mcp.json.tmp to {}",
+            tmp.display()
+        )));
+    }
 
-    std::fs::rename(&tmp, &dest).with_context(|| {
-        format!(
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow::Error::new(e).context(format!(
             "failed to rename managed-mcp.json.tmp → managed-mcp.json at {}",
             dest.display()
-        )
-    })?;
+        )));
+    }
 
     tracing::debug!(
         path = %dest.display(),
@@ -2783,10 +2913,7 @@ pub(crate) async fn report_mcp_installation_status(
     .await
     .unwrap_or_default();
 
-    let client = match scenery_core::http::async_client_builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
+    let client = match scenery_core::http::shared_async_client() {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "reconciler: failed to build HTTP client for MCP status report");
@@ -2795,9 +2922,16 @@ pub(crate) async fn report_mcp_installation_status(
     };
 
     let req = if access_token.is_empty() {
-        client.patch(&url).json(&body)
+        client
+            .patch(&url)
+            .timeout(Duration::from_secs(10))
+            .json(&body)
     } else {
-        client.patch(&url).bearer_auth(access_token).json(&body)
+        client
+            .patch(&url)
+            .timeout(Duration::from_secs(10))
+            .bearer_auth(access_token)
+            .json(&body)
     };
 
     match req.send_tracked().await {
@@ -3174,6 +3308,17 @@ pub(crate) async fn install_verified_version(
 ) -> Result<()> {
     revoke_gate(state, skill_id, version).await?;
 
+    // `skill_id` is the id the backend names this version by (the registry id).
+    // The tree lives in the folder the installation was made under, which can
+    // be another id: an edit of a portal-written skill arrives under the
+    // author's private id while the install row sits on the share copy.
+    let registry_id = skill_id;
+    let folder = installed_folder_for(state, installation_id, skill_id);
+    let skill_id = folder.as_str();
+    if skill_id != registry_id {
+        revoke_gate(state, skill_id, version).await?;
+    }
+
     // Never overwrite an edit that is not uploaded yet (still settling, offline
     // or held): the live tree differs from the marker baseline. Skip this
     // cycle; the drift scan uploads the edit (own: it becomes the version,
@@ -3186,9 +3331,31 @@ pub(crate) async fn install_verified_version(
         return Ok(());
     }
 
+    // A branch that is already uploaded and untouched (for example one IT just
+    // put back from the moved-aside folder) is not replaced by a same-version
+    // install: that would silently undo the approved file.
+    // ...unless the server cleared that branch (rollback, discarded draft): the
+    // person asked for the catalog copy back.
+    let cleared = {
+        let (st, id) = (Arc::clone(state), skill_id.to_string());
+        tokio::task::spawn_blocking(move || {
+            crate::managed_paths::local_edits::branch_cleared_for_current(&st, &id)
+        })
+        .await
+        .unwrap_or(false)
+    };
+    if !cleared && intact_branch_at_version(state, skill_id, version).await {
+        info!(
+            skill_id,
+            version, "reconciler: install skipped, the local branch of this version is intact"
+        );
+        return Ok(());
+    }
+
     install_layout(
         installation_id,
         skill_id,
+        registry_id,
         version,
         state,
         registry_url,
@@ -3198,6 +3365,7 @@ pub(crate) async fn install_verified_version(
 
     // F2: Push the skill into ~/.claude/skills/ after the install.
     forget_local_branch(state, skill_id, version);
+    crate::managed_paths::local_edits::clear_branch_cleared(state, skill_id);
     // A free-mode skill handed over to sync: the registry's `SKILL.md` is the
     // compiled one, never written over the user's tree.
     let (st, p, id, ver) = (
@@ -3268,6 +3436,7 @@ pub(crate) async fn install_layout_only(
     install_layout(
         installation_id,
         local_name,
+        local_name,
         version,
         state,
         registry_url,
@@ -3310,6 +3479,7 @@ async fn revoke_gate(state: &Arc<AppState>, skill_id: &str, version: &str) -> Re
 async fn install_layout(
     installation_id: Uuid,
     skill_id: &str,
+    registry_id: &str,
     version: &str,
     state: &Arc<AppState>,
     registry_url: &str,
@@ -3347,6 +3517,7 @@ async fn install_layout(
     // Clone reg_url before moving into closure.
     let reg_url_for_install = reg_url.clone();
     let skill_id_for_install = skill_id.clone();
+    let registry_id_for_install = registry_id.to_string();
     let version_for_install = version.clone();
 
     // Download + install on blocking thread.
@@ -3355,6 +3526,7 @@ async fn install_layout(
             &state_clone,
             &reg_url_for_install,
             &skill_id_for_install,
+            Some(&registry_id_for_install),
             &version_for_install,
             installation_id,
         )
@@ -3421,6 +3593,39 @@ async fn live_edit_pending(state: &Arc<AppState>, slug: &str) -> bool {
     })
     .await
     .unwrap_or(true)
+}
+
+/// Is `version` already the active one, and does the skill hold a local branch
+/// whose live tree is exactly what was uploaded?
+async fn intact_branch_at_version(state: &Arc<AppState>, skill_id: &str, version: &str) -> bool {
+    let (st, id, ver) = (Arc::clone(state), skill_id.to_string(), version.to_string());
+    tokio::task::spawn_blocking(move || {
+        let Ok(conn) = rusqlite::Connection::open(&st.db_path) else {
+            return false;
+        };
+        let active: Option<String> = conn
+            .query_row(
+                "SELECT active_version FROM installed_skills WHERE skill_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .ok();
+        if active.as_deref() != Some(ver.as_str()) {
+            return false;
+        }
+        let Some(local) = crate::managed_paths::local_edits::load(&conn, &id) else {
+            return false;
+        };
+        let (true, Some(uploaded)) = (local.branch_state == "branch", local.uploaded_tree) else {
+            return false;
+        };
+        crate::managed_paths::local_edits::marker_path_for_slug(&conn, &id).is_some_and(|path| {
+            scenery_core::skill_tree::survey(std::path::Path::new(&path))
+                .is_ok_and(|s| s.tree_hash == uploaded)
+        })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// A registry version was just installed: the device runs a plain version
@@ -3737,6 +3942,7 @@ fn install_from_registry_blocking(
     state: &AppState,
     registry_url: &str,
     skill_id: &str,
+    registry_id: Option<&str>,
     version: &str,
     installation_id: Uuid,
 ) -> Result<()> {
@@ -3755,9 +3961,16 @@ fn install_from_registry_blocking(
     // `<owner_namespace>~<slug>`: the registry (artifact URL, signed statement)
     // knows it by that id, never by the bare folder name, which would fetch the
     // org catalog's skill of the same name.
-    let registry_id = state
-        .registry_name_for_local(skill_id)
-        .unwrap_or_else(|| skill_id.to_string());
+    // The caller knows the id the backend named when it differs from the folder
+    // (an edit delivered under the author's private id to a share copy's folder).
+    let registry_id = match registry_id {
+        Some(r) if r != skill_id => r.to_string(),
+        _ => state
+            .registry_name_for_local(skill_id)
+            .unwrap_or_else(|| skill_id.to_string()),
+    };
+    scenery_core::safe_path::validate_component("registry_id", &registry_id)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Fetch artifact metadata (download URL + signed statement).
     let meta = registry
@@ -3805,9 +4018,10 @@ fn install_from_registry_blocking(
     let _ = std::fs::remove_file(&tmp_path);
 
     // Load and validate the unpacked bundle.
-    let pkg = SkillPackage::load_from_dir(&unpack_dir).with_context(|| {
+    let mut pkg = SkillPackage::load_from_dir(&unpack_dir).with_context(|| {
         format!("failed to load unpacked skill bundle for {skill_id}@{version}")
     })?;
+    align_manifest_version(&mut pkg, version);
 
     // Install into the versioned layout.
     install_unpacked_skill(state, &pkg, InstallMode::Copy)
@@ -3834,6 +4048,29 @@ fn install_from_registry_blocking(
 }
 
 use scenery_core::safe_unpack::unpack_cskill_archive;
+
+/// A private version the portal or an upload made is named `<base>+local.<who>.<hash>`
+/// or `<base>+<hash>`, but its artifact keeps the SKILL.md version of the tree it
+/// was saved from (`<base>`). Installing by the manifest would write the edit
+/// over `versions/<base>` and record `<base>` as the active version, so the
+/// delivered version would never match the backend's and the snapshot would
+/// fetch it again each time. When the two differ only in build metadata, the
+/// requested version wins. Any other mismatch is left to the installer.
+fn align_manifest_version(pkg: &mut scenery_manifest::SkillPackage, requested: &str) {
+    let Ok(want) = semver::Version::parse(requested) else {
+        return;
+    };
+    let have = &pkg.manifest.version;
+    if want.build.is_empty()
+        || have.major != want.major
+        || have.minor != want.minor
+        || have.patch != want.patch
+        || have.pre != want.pre
+    {
+        return;
+    }
+    pkg.manifest.version = want;
+}
 
 // ── Deactivate handler ────────────────────────────────────────────────────────
 
@@ -3926,6 +4163,67 @@ async fn handle_deactivate_with(
             warn!(error = %e, "reconciler: deactivate task panicked");
             false
         }
+    }
+}
+
+/// The folder an install is made in: the one this installation already sits
+/// under, else the one the id maps to, else the id itself.
+fn installed_folder_for(state: &AppState, installation_id: Uuid, skill_id: &str) -> String {
+    let mapped = state.skill_local_name(skill_id);
+    if mapped != skill_id {
+        return mapped;
+    }
+    match install_folders(state, installation_id, &mapped).as_slice() {
+        [only] => only.clone(),
+        _ => mapped,
+    }
+}
+
+/// The folders this installation's records sit under, found by the records'
+/// own stored paths: rows whose `install_root` lies inside this runner's
+/// `skills/` root (Scenery-managed). One match is the answer; with several,
+/// the record whose folder is the one the event names wins, else every match
+/// is returned (and logged): an uninstall or purge acts on all of them rather
+/// than on none. No match: empty.
+fn install_folders(state: &AppState, installation_id: Uuid, named: &str) -> Vec<String> {
+    let skills_root = state.root_dir.join("skills");
+    let mut folders: Vec<String> = state
+        .installed_folders_for_installation(&installation_id.to_string())
+        .into_iter()
+        .filter(|(folder, root)| {
+            std::path::Path::new(root).starts_with(skills_root.as_std_path())
+                && std::path::Path::new(root)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    == Some(folder)
+        })
+        .map(|(folder, _)| folder)
+        .collect();
+    if folders.len() > 1 {
+        if folders.iter().any(|f| f == named) {
+            return vec![named.to_string()];
+        }
+        warn!(
+            installation_id = %installation_id,
+            count = folders.len(),
+            "reconciler: several install records claim one installation id; acting on every managed match"
+        );
+    }
+    folders.sort();
+    folders
+}
+
+/// Folders an uninstall or purge event acts on (see [`install_folders`]).
+fn removal_targets(state: &AppState, installation_id: Uuid, skill_id: &str) -> Vec<String> {
+    let mapped = state.skill_local_name(skill_id);
+    if mapped != skill_id {
+        return vec![mapped];
+    }
+    let found = install_folders(state, installation_id, &mapped);
+    if found.is_empty() {
+        vec![mapped]
+    } else {
+        found
     }
 }
 
@@ -4196,6 +4494,22 @@ pub(crate) fn build_derived_events_blocking(
                     .exists();
                 let locally_satisfied = db_match && fs_match;
                 let backend_in_sync = record.state == "installed";
+                // `branch_state: none` alone never replaces an uploaded edit: only an
+                // explicit order does (`restore_edit` on this row, read in the SSE
+                // handler, which sets the per-tree flag the install checks).
+                if record.branch_state.as_deref() == Some("none")
+                    && crate::managed_paths::local_edits::load(&conn, &record.skill_id)
+                        .is_some_and(|l| l.branch_state == "branch")
+                    && !crate::managed_paths::local_edits::branch_cleared_for_current(
+                        state,
+                        &record.skill_id,
+                    )
+                {
+                    debug!(
+                        skill_id = %record.skill_id,
+                        "reconciler: server reports no branch but gave no order to drop the edit; keeping it"
+                    );
+                }
                 // A catalog skill the user has edited is a BRANCH (Phase 9a): a
                 // different catalog version is never installed over it (the
                 // edit would be lost from disk). Resolved by a merge or by
@@ -4878,10 +5192,7 @@ async fn patch_state(
     .unwrap_or_default();
 
     // Use an async client here (we are already in an async context).
-    let client = match scenery_core::http::async_client_builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
+    let client = match scenery_core::http::shared_async_client() {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "reconciler: failed to build HTTP client for status report");
@@ -4890,9 +5201,16 @@ async fn patch_state(
     };
 
     let req = if access_token.is_empty() {
-        client.patch(&url).json(&body)
+        client
+            .patch(&url)
+            .timeout(Duration::from_secs(10))
+            .json(&body)
     } else {
-        client.patch(&url).bearer_auth(access_token).json(&body)
+        client
+            .patch(&url)
+            .timeout(Duration::from_secs(10))
+            .bearer_auth(access_token)
+            .json(&body)
     };
 
     match req.send_tracked().await {
@@ -5106,3 +5424,23 @@ mod revoke_redelivery_tests;
 #[cfg(test)]
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;
+
+#[cfg(test)]
+#[path = "revoke_sweep_tests.rs"]
+mod revoke_sweep_tests;
+
+/// Remove `managed-mcp.json.tmp*` left by a crash between the write and the
+/// rename. Call at daemon start, before anything writes the file.
+pub(crate) fn clean_stale_managed_mcp_temp(root: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if e.file_name()
+            .to_string_lossy()
+            .starts_with("managed-mcp.json.tmp")
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}

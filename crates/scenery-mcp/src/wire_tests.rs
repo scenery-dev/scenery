@@ -214,3 +214,37 @@ fn the_entry_check_memo_never_hides_a_change() {
     fs::write(&cfg, with).unwrap();
     assert!(check());
 }
+
+/// Client detection runs every minute in the daemon. A settled config that
+/// has not changed must not be parsed again, and a change must still show.
+#[test]
+fn detecting_clients_does_not_reparse_a_settled_config() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join(".claude.json");
+    let with = r#"{"mcpServers":{"scenery":{"command":"scenery","args":["mcp","serve"]}}}"#;
+    fs::write(&cfg, with).unwrap();
+    let detect = || {
+        crate::setup::detect_ai_clients_in(home.path(), std::path::Path::new("/nonexistent-root"))
+            .into_iter()
+            .find(|c| c.name == "Claude Code")
+            .unwrap()
+            .already_configured
+    };
+    let parses = || crate::setup::CONFIG_PARSES.with(|c| c.get());
+
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    let first = detect();
+    let after_first = parses();
+    for _ in 0..5 {
+        assert_eq!(detect(), first);
+    }
+    assert_eq!(
+        parses(),
+        after_first,
+        "an unchanged config was parsed again"
+    );
+
+    // A change is still seen.
+    fs::write(&cfg, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+    assert!(!detect());
+}

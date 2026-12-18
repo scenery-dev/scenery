@@ -72,6 +72,7 @@ pub mod daemon_takeover_signal;
 mod instance_lock;
 pub mod launch_gate;
 pub mod legacy_pending;
+pub mod malloc_tuning;
 pub mod managed_paths;
 pub mod market;
 mod mcp_http;
@@ -233,6 +234,16 @@ const WIRE_POLL: std::time::Duration = std::time::Duration::from_secs(60);
 ///
 /// **Tracing must be initialized by the caller** before invoking this function.
 pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
+    // Hand free heap pages back to the OS now and then (glibc only): sync work
+    // grows the heap, and without this an idle daemon keeps the high-water mark.
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let _ = tokio::task::spawn_blocking(malloc_tuning::trim).await;
+        }
+    });
     let state = AppState::bootstrap().context("failed to bootstrap application state")?;
     info!(root = %state.root_dir, "application state bootstrapped");
 
@@ -271,6 +282,9 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     state.seed_block_third_party_from_sync_state();
     record_daemon_version(&state);
+    // Under the instance lock, so no other daemon is mid-write: a temp file
+    // left by a crash between the write and the rename is stale.
+    sync::reconciler::clean_stale_managed_mcp_temp(state.root_dir.as_std_path());
 
     // Crash reporting: the lock above proves any run marker left on disk
     // belongs to a dead daemon, so it is reported as an unclean shutdown.
@@ -465,7 +479,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     //
     // Periodically (default 5 min) re-hashes every managed_path_markers row
     // and reports any divergence to the backend. Policy-aware: quarantines
-    // when mode=quarantine, holds for approval when mode=approve_required.
+    // when mode=quarantine, moves aside until IT approves when mode=approve_required.
     // Killswitch: same SCENERY_DISABLE_FILESYSTEM_RECONCILER env var.
     let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
     if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
@@ -675,6 +689,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                     // (ok, locked, ...): tell the Mac app if it changed.
                     notify::tick_finished(refresh_db_path.as_std_path());
                     let have_token = token.is_some();
+                    publish_gateway_token(token.as_deref());
                     refresh_controller.note_token(token);
                     if have_token && !refresh_controller.is_started() {
                         refresh_kick.notify_one();
@@ -3061,6 +3076,9 @@ fn flush_ratings_and_scan(
     // re-send the same events every tick.
     let unmanaged = detect_unmanaged_servers();
     let fresh = unmanaged_audit::newly_seen(state, &unmanaged);
+    // Servers whose event was not buffered: not recorded as reported, so the
+    // next tick tries again.
+    let mut failed: Vec<&scenery_mcp::setup::UnmanagedServer> = Vec::new();
     if !fresh.is_empty() {
         match rusqlite::Connection::open(&state.db_path) {
             Ok(conn) => {
@@ -3083,20 +3101,23 @@ fn flush_ratings_and_scan(
                         "INSERT INTO audit_events (event_type, payload, created_at, uploaded) VALUES (?1, ?2, ?3, 0)",
                         rusqlite::params![event.event_type, payload_json, now],
                     ) {
+                        failed.push(server);
                         warn!(error = %e, server = %server.server_name, "sync: failed to buffer unmanaged audit event");
                     }
                 }
                 info!(
-                    count = fresh.len(),
+                    count = fresh.len() - failed.len(),
                     total = unmanaged.len(),
                     "sync: new unmanaged MCP servers detected — audit events buffered"
                 );
             }
             Err(e) => {
+                failed.extend(fresh.iter().copied());
                 warn!(error = %e, "sync: cannot open DB for unmanaged audit events");
             }
         }
     }
+    unmanaged_audit::record(state, &unmanaged, &failed);
 
     Ok(())
 }
@@ -3338,13 +3359,26 @@ pub fn gateway_token_handle() -> scenery_mcp::aggregator::LiveToken {
         .clone()
 }
 
-/// Prime the shared gateway token handle from SQLite and keep it current.
+/// Prime the shared gateway token handle from SQLite. The refresh loop keeps
+/// it current afterwards ([`publish_gateway_token`], once per refresh tick: a
+/// second 60 s poll of the same row woke the process for nothing).
 ///
 /// Gateway-brokered backends read this handle fresh on every tool call and
 /// discovery, so a rotated portal JWT is used without re-registering the
-/// backend. The background poll runs every 60s; because the refresh loop
-/// rotates the token ~5 minutes before expiry (and the old token stays valid
-/// through that window), the ≤60s lag never exposes an expired token.
+/// backend. The refresh loop rotates the token ~5 minutes before expiry (and
+/// the old token stays valid through that window), so the up to 60 s lag never
+/// exposes an expired token.
+/// Put the primary registry's current access token where gateway calls read it.
+/// `None` (no token this tick) leaves the previous one in place.
+pub(crate) fn publish_gateway_token(token: Option<&str>) {
+    let Some(tok) = token.filter(|t| !t.is_empty()) else {
+        return;
+    };
+    if let Ok(mut g) = gateway_token_handle().write() {
+        *g = Some(tok.to_string());
+    }
+}
+
 fn init_gateway_token_refresh(state: &AppState, registry_url: &str) {
     fn current_token(state: &AppState, registry_url: &str) -> Option<String> {
         scenery_core::auth::load_tokens(state, registry_url)
@@ -3354,35 +3388,7 @@ fn init_gateway_token_refresh(state: &AppState, registry_url: &str) {
             .filter(|t| !t.is_empty())
     }
 
-    let handle = gateway_token_handle();
-    if let Some(tok) = current_token(state, registry_url) {
-        if let Ok(mut g) = handle.write() {
-            *g = Some(tok);
-        }
-    }
-
-    // No runtime in synchronous tests — skip the background refresher.
-    if tokio::runtime::Handle::try_current().is_err() {
-        return;
-    }
-    let state = state.clone();
-    let registry_url = registry_url.to_string();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let st = state.clone();
-            let url = registry_url.clone();
-            let tok = tokio::task::spawn_blocking(move || current_token(&st, &url))
-                .await
-                .ok()
-                .flatten();
-            if let Some(tok) = tok {
-                if let Ok(mut g) = handle.write() {
-                    *g = Some(tok);
-                }
-            }
-        }
-    });
+    publish_gateway_token(current_token(state, registry_url).as_deref());
 }
 
 /// What a stored MCP row may become after the launch gate. The gate sits here

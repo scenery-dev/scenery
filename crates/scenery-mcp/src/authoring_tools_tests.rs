@@ -151,10 +151,14 @@ fn create_refuses_bad_reserved_and_existing_names_and_secrets() {
 
 #[test]
 fn create_registers_through_the_hook_and_reports_each_outcome() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static MODE: AtomicUsize = AtomicUsize::new(0);
+    // The hook is process-global but runs on the calling thread, so the mode
+    // is per thread: another test creating a skill at the same time always
+    // sees mode 0 and cannot be handed this test's refusals.
+    thread_local! {
+        static MODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     fn hook(_s: &AppState, _u: &str, slug: &str) -> Result<authoring::CreatedSkill, CreateError> {
-        match MODE.load(Ordering::SeqCst) {
+        match MODE.with(std::cell::Cell::get) {
             0 => Ok(authoring::CreatedSkill {
                 skill_id: format!("adam~{slug}"),
                 skill_uuid: "u".into(),
@@ -179,14 +183,14 @@ fn create_registers_through_the_hook_and_reports_each_outcome() {
         (2, "three", "created_not_registered"),
         (3, "four", "created_not_registered"),
     ] {
-        MODE.store(mode, Ordering::SeqCst);
+        MODE.with(|m| m.set(mode));
         let r = call("scenery_create_skill", mk(name), &env, &None);
         assert_ne!(r.is_error, Some(true), "{}", text(&r));
         assert_eq!(json(&r)["status"], status, "{}", text(&r));
         // the folder is always kept
         assert!(env.skills().join(name).join("SKILL.md").exists());
     }
-    MODE.store(0, Ordering::SeqCst);
+    MODE.with(|m| m.set(0));
     let r = call("scenery_create_skill", mk("five"), &env, &None);
     assert_eq!(json(&r)["skill_id"], "adam~five");
 }

@@ -13,7 +13,7 @@ use scenery_core::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::refresh_one_tick;
+use crate::{gateway_token_handle, publish_gateway_token, refresh_one_tick};
 
 fn temp_root(label: &str) -> Utf8PathBuf {
     let nanos = SystemTime::now()
@@ -712,4 +712,23 @@ fn refresh_keeps_rotated_tokens_when_the_save_fails_and_saves_them_later() {
         scenery_core::auth::set_test_keychain(&registry_url, None);
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// The gateway token handle follows the refresh tick (there is no separate
+/// poll of the same row any more), and a tick with no token leaves it alone.
+#[test]
+fn the_refresh_tick_publishes_the_token_to_gateway_calls() {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    publish_gateway_token(Some("tok-1"));
+    assert_eq!(gateway_token_read(), Some("tok-1".to_string()));
+    publish_gateway_token(None);
+    publish_gateway_token(Some(""));
+    assert_eq!(gateway_token_read(), Some("tok-1".to_string()));
+    publish_gateway_token(Some("tok-2"));
+    assert_eq!(gateway_token_read(), Some("tok-2".to_string()));
+}
+
+fn gateway_token_read() -> Option<String> {
+    gateway_token_handle().read().unwrap().clone()
 }

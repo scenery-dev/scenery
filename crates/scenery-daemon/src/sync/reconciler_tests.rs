@@ -9,16 +9,13 @@ use crate::sync::sse_client::{InstallationRecord, SyncEvent};
 use camino::Utf8PathBuf;
 use rusqlite::Connection;
 use scenery_core::state::AppState;
-use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 fn temp_root(label: &str) -> Utf8PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
+    // Token, not the clock alone: parallel tests may read the same nanosecond.
+    let token = scenery_core::safe_copy::unique_token();
     Utf8PathBuf::from_path_buf(
-        std::env::temp_dir().join(format!("vh-reconciler-tests-{label}-{nanos}")),
+        std::env::temp_dir().join(format!("vh-reconciler-tests-{label}-{token}")),
     )
     .expect("temp path utf-8")
 }
@@ -1299,8 +1296,26 @@ fn unpack_cskill_archive_still_unpacks_regular_entries() {
 /// A leftover F2 marker (no pending adopt takeover) must NOT make a real
 /// registry version look phantom; the pending-takeover adopt flow still does.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn f2_marker_alone_is_not_phantom_but_pending_takeover_is() {
+    // The check reads `~/.agents/skills` from $HOME, which other tests change:
+    // hold the env lock and use a home of our own.
+    let _env = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let root = temp_root("phantom-guard");
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", root.as_std_path());
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+    let _restore = RestoreHome(prev_home);
     let state = std::sync::Arc::new(AppState::bootstrap_in(root.clone()).unwrap());
     {
         let canonical = crate::managed_paths::paths::agents_skills_dir()
@@ -1543,9 +1558,15 @@ fn a_private_skill_is_fetched_by_its_registry_id_not_the_bare_folder_name() {
 
     // Local folder `pdf`; the install fails (404), but only after asking for
     // the PRIVATE id: the org catalog's `pdf` must never be fetched instead.
-    let err =
-        super::install_from_registry_blocking(&state, &server.url(), "pdf", "0.1.0", install_id())
-            .unwrap_err();
+    let err = super::install_from_registry_blocking(
+        &state,
+        &server.url(),
+        "pdf",
+        None,
+        "0.1.0",
+        install_id(),
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("adam~pdf"), "{err:#}");
     private.assert();
     catalog.assert();
@@ -1654,5 +1675,164 @@ fn snapshot_never_installs_a_different_catalog_version_over_a_local_branch() {
     // after a rollback/discard the backend says none: it installs
     let events = build_derived_events_blocking(vec![rec(Some("none"))], &state);
     assert_eq!(events.len(), 1);
+    cleanup(&root);
+}
+
+// ── an edit named by another id than the one the tool was installed under ────
+
+fn row_under(state: &AppState, folder: &str, installation: Uuid) {
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    conn.execute(
+        "INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status, installation_id) \
+         VALUES (?1, '0.1.0', ?3, NULL, 'active', ?2)",
+        rusqlite::params![
+            folder,
+            installation.to_string(),
+            state.root_dir.join("skills").join(folder).as_str()
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_edit_delivered_under_the_private_id_is_found_in_the_folder_it_was_installed_under() {
+    let root = temp_root("edit-other-id");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let iid = install_id();
+    row_under(&state, "scntest2-written", iid);
+    // The server names the edit by the author's private id.
+    assert_eq!(
+        super::installed_folder_for(&state, iid, "acc-a~scntest2-written"),
+        "scntest2-written"
+    );
+    // Another installation (or none) keeps the id as sent.
+    assert_eq!(
+        super::installed_folder_for(&state, Uuid::new_v4(), "acc-a~other"),
+        "acc-a~other"
+    );
+    // Deactivate and purge find the same folder.
+    let ev = super::localize_skill_names(
+        SyncEvent::Deactivate {
+            installation_id: iid,
+            skill_id: "acc-a~scntest2-written".to_string(),
+            user_uninstall: false,
+        },
+        &state,
+    );
+    assert!(matches!(ev, SyncEvent::Deactivate { skill_id, .. } if skill_id == "scntest2-written"));
+    let ev = super::localize_skill_names(
+        SyncEvent::Purge {
+            installation_id: iid,
+            skill_id: "acc-a~scntest2-written".to_string(),
+        },
+        &state,
+    );
+    assert!(matches!(ev, SyncEvent::Purge { skill_id, .. } if skill_id == "scntest2-written"));
+    cleanup(&root);
+}
+
+#[test]
+fn the_edit_is_fetched_by_the_private_id_into_the_installed_folder() {
+    let root = temp_root("edit-other-id-fetch");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let mut server = mockito::Server::new();
+    let private = server
+        .mock("GET", "/skills/acc-a~scntest2-written/versions/0.2.0")
+        .with_status(404)
+        .expect(1)
+        .create();
+    let share = server
+        .mock("GET", "/skills/scntest2-written/versions/0.2.0")
+        .with_status(404)
+        .expect(0)
+        .create();
+    let err = super::install_from_registry_blocking(
+        &state,
+        &server.url(),
+        "scntest2-written",
+        Some("acc-a~scntest2-written"),
+        "0.2.0",
+        install_id(),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("acc-a~scntest2-written"),
+        "{err:#}"
+    );
+    private.assert();
+    share.assert();
+    cleanup(&root);
+}
+
+/// The server's live `install` event for a portal edit now names the install
+/// row's id (the share copy's), not the private original's: the folder and
+/// the artifact are both that id, and the two ways of finding the folder agree.
+#[test]
+fn the_servers_live_install_event_by_the_share_copy_id_agrees_with_the_installation_lookup() {
+    let root = temp_root("edit-share-id");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let iid = install_id();
+    row_under(&state, "scntest2-written", iid);
+    let event = SyncEvent::Install {
+        installation_id: iid,
+        skill_id: "scntest2-written".to_string(),
+        version: "0.2.0+f104".to_string(),
+        source: None,
+    };
+    let SyncEvent::Install {
+        skill_id,
+        installation_id,
+        ..
+    } = super::localize_skill_names(event, &state)
+    else {
+        panic!("an install event stays an install event");
+    };
+    assert_eq!(skill_id, "scntest2-written");
+    assert_eq!(
+        super::installed_folder_for(&state, installation_id, &skill_id),
+        "scntest2-written"
+    );
+    cleanup(&root);
+}
+
+/// `installation_id` is not unique. An uninstall or purge must never become a
+/// no-op because of it: the record whose folder the event names wins, else every
+/// Scenery-managed match (inside the skills root) is acted on; a row stored
+/// outside the skills root is never touched.
+#[test]
+fn an_installation_id_on_two_rows_still_uninstalls_the_right_folders() {
+    let root = temp_root("edit-ambiguous");
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let iid = install_id();
+    row_under(&state, "folder-a", iid);
+    row_under(&state, "folder-b", iid);
+    // a record that claims the id from outside the skills root
+    rusqlite::Connection::open(&state.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status, installation_id) \
+             VALUES ('stranger', '0.1.0', '/elsewhere/stranger', NULL, 'active', ?1)",
+            [iid.to_string()],
+        )
+        .unwrap();
+    // the event names no known folder: every managed match, none outside
+    assert_eq!(
+        super::removal_targets(&state, iid, "acc~x"),
+        vec!["folder-a".to_string(), "folder-b".to_string()]
+    );
+    // the event names one record's own folder: just that one
+    assert_eq!(
+        super::removal_targets(&state, iid, "folder-b"),
+        vec!["folder-b".to_string()]
+    );
+    // the install side never guesses between two: the id as sent
+    assert_eq!(super::installed_folder_for(&state, iid, "acc~x"), "acc~x");
+    // one managed record: that folder
+    let single = install_id();
+    row_under(&state, "only-one", single);
+    assert_eq!(
+        super::removal_targets(&state, single, "acc~y"),
+        vec!["only-one".to_string()]
+    );
     cleanup(&root);
 }

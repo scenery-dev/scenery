@@ -600,6 +600,11 @@ fn prepare(
                 dir_files: Vec::new(),
             }),
             Output::Dir { files, .. } => {
+                if let Err(e) = scenery_core::name_collision::check_rel_paths(
+                    files.iter().map(|(r, _)| r.as_str()),
+                ) {
+                    return Err(format!("{e:#}"));
+                }
                 let dir = stage_root.join(format!("{}-{}", items.len(), unique_token()));
                 fs::create_dir_all(&dir).map_err(|e| format!("Could not stage a folder: {e}."))?;
                 set_mode(&dir, 0o755);

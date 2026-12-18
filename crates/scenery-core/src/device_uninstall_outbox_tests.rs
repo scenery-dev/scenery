@@ -401,3 +401,39 @@ fn clear_waits_out_a_busy_database() {
     holder.join().unwrap();
     assert!(!is_pending(&st, Kind::Skill, "pdf", IID));
 }
+
+/// A write by the daemon in flight while a snapshot settles must make the
+/// settle wait, not fail with "database is locked" (seen twice on a real
+/// device): the transaction takes the write lock when it starts, so the busy
+/// wait covers it.
+#[test]
+fn settle_waits_for_a_concurrent_writer_instead_of_failing_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&dir);
+    sql(
+        &st,
+        "INSERT OR REPLACE INTO sync_state (key, value) VALUES ('device_id', 'dev-1')",
+    );
+    let path = st.db_path.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO sync_state (key, value) VALUES ('other', '1')",
+            [],
+        )
+        .unwrap();
+        ready_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        c.execute_batch("COMMIT").unwrap();
+    });
+    ready_rx.recv().unwrap();
+    let r = settle_snapshot(
+        &st,
+        Kind::Skill,
+        Some(&[item("s", IID, true, Some(NEW_GEN))]),
+    );
+    writer.join().unwrap();
+    r.unwrap();
+}

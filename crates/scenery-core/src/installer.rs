@@ -103,6 +103,9 @@ fn install_with_mode(
 ) -> Result<&'static str> {
     match mode {
         InstallMode::Copy => {
+            // Before anything is removed: a refused bundle leaves the current
+            // version exactly as it was.
+            crate::name_collision::check_tree(source.as_std_path())?;
             if version_dir.exists() {
                 fs::remove_dir_all(version_dir)
                     .with_context(|| format!("failed to remove existing {version_dir}"))?;
@@ -575,6 +578,50 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&state.root_dir);
+    }
+
+    /// A source tree with `Twin.md` and `twin.md` side by side. Only a
+    /// case-sensitive disk can hold it: returns false where it cannot be made.
+    fn add_case_twin(src: &Utf8Path) -> bool {
+        let (a, b) = (src.join("Twin.md"), src.join("twin.md"));
+        fs::write(&a, "one").expect("write");
+        fs::write(&b, "two").expect("write");
+        fs::read_to_string(&a).map(|t| t == "one").unwrap_or(false)
+    }
+
+    #[test]
+    fn a_bundle_with_case_twins_is_refused_and_the_current_version_stays() {
+        let root = temp_root("case-twins");
+        let src = temp_root("case-twins-src");
+        copy_dir_recursive(&example_skill_path(), &src);
+        let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
+        let good = SkillPackage::load_from_dir(&src).expect("load");
+        install_unpacked_skill(&state, &good, InstallMode::Copy).expect("first install");
+        let version_dir = state
+            .root_dir
+            .join("skills")
+            .join(&good.manifest.id)
+            .join("versions")
+            .join(good.manifest.version.to_string());
+        let before = fs::read(version_dir.join("SKILL.md")).expect("installed file");
+
+        if !add_case_twin(&src) {
+            // a case-insensitive disk cannot hold the twin; name_collision's
+            // own tests cover the rule
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&src);
+            return;
+        }
+        fs::write(src.join("prompts-extra.md"), "changed").expect("write");
+        let again = SkillPackage::load_from_dir(&src).expect("load");
+        let err = install_unpacked_skill(&state, &again, InstallMode::Copy)
+            .expect_err("a colliding bundle must be refused");
+        assert!(format!("{err:#}").contains("case-insensitive"), "{err:#}");
+        assert_eq!(fs::read(version_dir.join("SKILL.md")).unwrap(), before);
+        assert!(!version_dir.join("prompts-extra.md").exists());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&src);
     }
 
     fn install_example_skill(state: &AppState) -> String {

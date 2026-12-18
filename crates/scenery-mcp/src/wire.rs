@@ -12,7 +12,7 @@ use std::path::Path;
 
 use crate::setup::{
     claude_code_supports_http_oauth, detect_ai_clients_in, pick_free_callback_port,
-    scenery_entry_present, write_claude_code_entry, write_mcp_entry,
+    write_claude_code_entry, write_mcp_entry,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,24 +222,30 @@ fn settled(stamp: &FileStamp) -> bool {
     stamp.mtime.is_some_and(old_enough) && ctime_ok
 }
 
-type PresentMemo =
-    std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, String), (FileStamp, bool)>>;
+/// Which question a memo entry answers about a file.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Question {
+    /// Is there a `scenery` entry at all.
+    Present,
+    /// Is the `scenery` entry one `mcp setup` would leave alone.
+    Configured,
+}
+
+type PresentMemo = std::sync::Mutex<
+    std::collections::HashMap<(std::path::PathBuf, String, Question), (FileStamp, bool)>,
+>;
 
 fn present_memo() -> &'static PresentMemo {
     static MEMO: std::sync::OnceLock<PresentMemo> = std::sync::OnceLock::new();
     MEMO.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// [`scenery_entry_present`], re-read only when the file changed.
-pub(crate) fn entry_present_memo(
-    path: &Path,
-    mcp_key: &str,
-    format: crate::setup::ConfigFormat,
-) -> bool {
+/// Answer `ask` for `path`, re-running it only when the file changed.
+fn memoised<F: Fn() -> bool>(path: &Path, mcp_key: &str, question: Question, ask: F) -> bool {
     let Some(stamp) = file_stamp(path) else {
-        return scenery_entry_present(path, mcp_key, format);
+        return ask();
     };
-    let key = (path.to_path_buf(), mcp_key.to_string());
+    let key = (path.to_path_buf(), mcp_key.to_string(), question);
     if let Ok(m) = present_memo().lock() {
         if let Some((s, v)) = m.get(&key) {
             if *s == stamp {
@@ -247,7 +253,7 @@ pub(crate) fn entry_present_memo(
             }
         }
     }
-    let v = scenery_entry_present(path, mcp_key, format);
+    let v = ask();
     if settled(&stamp) {
         if let Ok(mut m) = present_memo().lock() {
             if m.len() >= 256 {
@@ -257,6 +263,30 @@ pub(crate) fn entry_present_memo(
         }
     }
     v
+}
+
+/// [`scenery_entry_present`], re-read only when the file changed.
+pub(crate) fn entry_present_memo(
+    path: &Path,
+    mcp_key: &str,
+    format: crate::setup::ConfigFormat,
+) -> bool {
+    memoised(path, mcp_key, Question::Present, || {
+        crate::setup::scenery_entry_present(path, mcp_key, format)
+    })
+}
+
+/// `is_scenery_configured`, re-read only when the file changed. Client
+/// detection asks this of every config on every poll; unmemoised it parsed
+/// all of them (`~/.claude.json` can be many megabytes) each minute.
+pub(crate) fn configured_memo(
+    path: &Path,
+    mcp_key: &str,
+    format: crate::setup::ConfigFormat,
+) -> bool {
+    memoised(path, mcp_key, Question::Configured, || {
+        crate::setup::is_scenery_configured(path, mcp_key, format)
+    })
 }
 
 #[cfg(test)]

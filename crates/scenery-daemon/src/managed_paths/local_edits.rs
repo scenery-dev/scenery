@@ -170,6 +170,118 @@ pub fn reset_branch(conn: &Connection, skill_id: &str, new_base: Option<&str>) {
     );
 }
 
+// ── The server discarded or rolled back the branch ──────────────────────────
+//
+// A rollback or a discarded draft resets the device's branch on the server and
+// orders an install of the version the device already runs, so that install
+// alone cannot tell "put this back to the catalog copy" from a routine
+// same-version install. Two explicit signals can: `replace_local_edit` on the
+// live `install` event, and `restore_edit` on the snapshot row of a device that
+// missed the event (the backend sets it while the order waits and clears it when
+// the device reports `installed`). `branch_state: none` alone is NOT an order.
+// Either signal records the uploaded tree it covers here. Only that exact tree
+// may be replaced: an edit uploaded later is a different tree and is kept.
+//
+// A snapshot row keeps `restore_edit` until the device reports back, so an
+// edit uploaded AFTER the order would still sit under a standing order. Both
+// times compared are SERVER time, so a wrong device clock cannot matter: the
+// snapshot's `desired_at` (when the order was given) and the upload response's
+// `stored_at` (when the server stored the branch), kept by `note_branch_upload`.
+// An upload stored later than the order is newer than it and is kept. When the
+// backend gave no `stored_at` nothing is recorded and the order applies: that is
+// safe because the flag covers only the exact tree that was uploaded when the
+// order arrived (a newer edit has another tree), and that uploaded copy lives on
+// the server as a version, so nothing is lost.
+
+fn uploaded_at_key(skill_id: &str) -> String {
+    format!("branch_uploaded_at:{skill_id}")
+}
+
+fn rfc3339_secs(t: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp())
+}
+
+/// Remember when the SERVER stored this device's branch (unix seconds); with no
+/// usable `stored_at`, forget any earlier time.
+fn note_branch_upload(
+    state: &scenery_core::state::AppState,
+    skill_id: &str,
+    stored_at: Option<&str>,
+) {
+    match stored_at.and_then(rfc3339_secs) {
+        Some(secs) => {
+            let _ = state.set_sync_state(&uploaded_at_key(skill_id), &secs.to_string());
+        }
+        None => {
+            let _ = state.delete_sync_state(&uploaded_at_key(skill_id));
+        }
+    }
+}
+
+/// A snapshot row with `restore_edit`: record the clear unless the branch was
+/// stored after the order (`desired_at`, RFC 3339), both in server time.
+pub fn apply_restore_order(
+    state: &scenery_core::state::AppState,
+    skill_id: &str,
+    desired_at: Option<&str>,
+) -> bool {
+    let ordered = desired_at.and_then(rfc3339_secs);
+    let stored = state
+        .get_sync_state(&uploaded_at_key(skill_id))
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok());
+    if let (Some(ordered), Some(stored)) = (ordered, stored) {
+        if stored > ordered {
+            debug!(
+                skill_id,
+                "local-edits: branch stored after the restore order; keeping it"
+            );
+            return false;
+        }
+    }
+    mark_branch_cleared(state, skill_id)
+}
+
+fn cleared_key(skill_id: &str) -> String {
+    format!("branch_cleared:{skill_id}")
+}
+
+/// Record that the server cleared this skill's branch. Returns whether a local
+/// branch with an uploaded tree exists to be replaced.
+pub fn mark_branch_cleared(state: &scenery_core::state::AppState, skill_id: &str) -> bool {
+    let Ok(conn) = Connection::open(&state.db_path) else {
+        return false;
+    };
+    let Some(local) = load(&conn, skill_id) else {
+        return false;
+    };
+    let (BRANCH_BRANCH, Some(uploaded)) = (local.branch_state.as_str(), local.uploaded_tree) else {
+        return false;
+    };
+    state
+        .set_sync_state(&cleared_key(skill_id), &uploaded)
+        .is_ok()
+}
+
+/// Does the server's clearing cover the branch exactly as it is now uploaded?
+pub fn branch_cleared_for_current(state: &scenery_core::state::AppState, skill_id: &str) -> bool {
+    let Ok(Some(flag)) = state.get_sync_state(&cleared_key(skill_id)) else {
+        return false;
+    };
+    Connection::open(&state.db_path)
+        .ok()
+        .and_then(|c| load(&c, skill_id))
+        .and_then(|l| l.uploaded_tree)
+        .is_some_and(|t| t == flag)
+}
+
+pub fn clear_branch_cleared(state: &scenery_core::state::AppState, skill_id: &str) {
+    let _ = state.delete_sync_state(&cleared_key(skill_id));
+}
+
 /// Is the live tree at `dir` different from the marker baseline at `path`?
 /// Used before any install or push over an existing managed skill dir, so an
 /// edit that is still settling, offline or held is never overwritten (plan
@@ -645,6 +757,9 @@ async fn finish_stored(
                 now_secs()
             ],
         );
+        if bs == BRANCH_BRANCH {
+            note_branch_upload(&st, &sid, rv.stored_at.as_deref());
+        }
         // An own skill's pin moved server-side to the uploaded version; follow it
         // locally so the snapshot is satisfied and nothing is re-downloaded.
         if rebaseline && rv.authorship == AUTHORSHIP_OWN {

@@ -767,6 +767,27 @@ async fn dispatch_event(
         }
     }
 
+    // A rollback or discarded draft sends an ordinary `install`; the optional
+    // `replace_local_edit` field says the person asked for the catalog copy back
+    // over their uploaded edit. Recorded before the install is handled.
+    if event_type == "install" {
+        if let Some(skill_id) = install_replaces_local_edit(event_data) {
+            crate::managed_paths::local_edits::mark_branch_cleared(state, &skill_id);
+        }
+    }
+
+    // A snapshot row with `restore_edit` is the standing order (a Discard edit
+    // or roll back this device missed): record it before the snapshot is read.
+    if event_type == "snapshot" {
+        for (skill_id, desired_at) in snapshot_restore_orders(event_data) {
+            crate::managed_paths::local_edits::apply_restore_order(
+                state,
+                &skill_id,
+                desired_at.as_deref(),
+            );
+        }
+    }
+
     // F3: admin resolved a drift event. Apply the resolution locally and ack
     // the backend. Spawned as its own task so SSE dispatch isn't blocked on
     // the disk + HTTP round-trip.
@@ -777,6 +798,13 @@ async fn dispatch_event(
             slug: String,
             kind: String,
             resolution: String,
+            /// The drift row's hash, when the backend sends it: picks the right
+            /// quarantined copy of a file moved aside more than once.
+            #[serde(default)]
+            current_hash: Option<String>,
+            /// The backend understands a failed `put_back` ack.
+            #[serde(default)]
+            failure_ack: bool,
         }
         match serde_json::from_str::<WireDriftResolution>(event_data) {
             Ok(w) => {
@@ -791,17 +819,23 @@ async fn dispatch_event(
                         warn!("drift: no registry_url in sync_state — cannot ack resolution");
                         return;
                     }
-                    if let Err(e) = crate::managed_paths::drift::handle_drift_resolution(
+                    if let Err(e) = crate::managed_paths::drift::handle_drift_resolution_for(
                         state_arc,
                         registry_url,
                         w.drift_id,
                         w.slug,
                         w.kind,
                         w.resolution,
+                        crate::managed_paths::drift::DriftResolutionExtras {
+                            current_hash: w.current_hash,
+                            failure_ack: w.failure_ack,
+                        },
                     )
                     .await
                     {
-                        warn!(error = %e, "drift: resolution handler failed");
+                        if !crate::managed_paths::put_back::is_logged_refusal(&e) {
+                            warn!(error = %e, "drift: resolution handler failed");
+                        }
                     }
                 });
             }
@@ -1551,7 +1585,9 @@ pub(crate) fn parse_sync_event(event_type: &str, data: &str) -> Result<SyncEvent
                 org_id: None,
             })
         }
-        "inference_policy_update" => {
+        // Handled in `dispatch_event` (applied on disk, then acked). Nothing is
+        // left for the reconciler, so it gets the same empty snapshot.
+        "inference_policy_update" | "managed_paths_drift_resolution" => {
             // Task 8: handled in `dispatch_event` before this parser is
             // called (persist to sync_state + flip the live atomic) — no
             // reconciler action needed. Return an empty snapshot so the
@@ -1682,3 +1718,41 @@ async fn try_refresh_token(
 #[cfg(test)]
 #[path = "sse_client_tests.rs"]
 mod tests;
+
+/// The skill an `install` event asks to put back over its uploaded local edit
+/// (`"replace_local_edit": true`), if it does.
+pub(crate) fn install_replaces_local_edit(data: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        skill_id: String,
+        #[serde(default)]
+        replace_local_edit: bool,
+    }
+    let p: Probe = serde_json::from_str(data).ok()?;
+    p.replace_local_edit.then_some(p.skill_id)
+}
+
+/// The snapshot rows that carry `"restore_edit": true`, with their `desired_at`.
+pub(crate) fn snapshot_restore_orders(data: &str) -> Vec<(String, Option<String>)> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        skill_id: String,
+        #[serde(default)]
+        restore_edit: bool,
+        #[serde(default)]
+        desired_at: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        installations: Vec<Row>,
+    }
+    let Ok(p) = serde_json::from_str::<Probe>(data) else {
+        return Vec::new();
+    };
+    p.installations
+        .into_iter()
+        .filter(|r| r.restore_edit)
+        .map(|r| (r.skill_id, r.desired_at))
+        .collect()
+}

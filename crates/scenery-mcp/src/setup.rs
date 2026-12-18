@@ -490,6 +490,12 @@ pub fn detect_claude_code() -> Option<ClientConfig> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-file config parses made by this thread (test seam).
+    pub(crate) static CONFIG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Detect all supported AI clients: Claude Code, Claude Desktop, Cursor,
 /// Windsurf, VS Code, Gemini CLI, Antigravity (always), plus Codex CLI when
 /// built with the `daemon` feature (see the Codex block in
@@ -517,7 +523,8 @@ pub(crate) fn detect_ai_clients_in(
     let claude_config = home.join(".claude.json");
     let claude_dir = home.join(".claude");
     if claude_dir.exists() || claude_config.exists() || claude_code_app_present(system_root) {
-        let already = is_scenery_configured(&claude_config, "mcpServers", ConfigFormat::Json);
+        let already =
+            crate::wire::configured_memo(&claude_config, "mcpServers", ConfigFormat::Json);
         clients.push(ClientConfig {
             name: "Claude Code".to_string(),
             config_path: claude_config,
@@ -531,7 +538,8 @@ pub(crate) fn detect_ai_clients_in(
     if let Some(desktop_config) = claude_desktop_config_path(home) {
         let desktop_dir = desktop_config.parent().map(|p| p.to_path_buf());
         if desktop_dir.as_ref().map(|d| d.exists()).unwrap_or(false) || desktop_config.exists() {
-            let already = is_scenery_configured(&desktop_config, "mcpServers", ConfigFormat::Json);
+            let already =
+                crate::wire::configured_memo(&desktop_config, "mcpServers", ConfigFormat::Json);
             clients.push(ClientConfig {
                 name: "Claude Desktop".to_string(),
                 config_path: desktop_config,
@@ -546,7 +554,8 @@ pub(crate) fn detect_ai_clients_in(
     let cursor_dir = home.join(".cursor");
     if cursor_dir.exists() {
         let cursor_config = cursor_dir.join("mcp.json");
-        let already = is_scenery_configured(&cursor_config, "mcpServers", ConfigFormat::Json);
+        let already =
+            crate::wire::configured_memo(&cursor_config, "mcpServers", ConfigFormat::Json);
         clients.push(ClientConfig {
             name: "Cursor".to_string(),
             config_path: cursor_config,
@@ -560,7 +569,8 @@ pub(crate) fn detect_ai_clients_in(
     let windsurf_dir = home.join(".codeium").join("windsurf");
     if windsurf_dir.exists() {
         let windsurf_config = windsurf_dir.join("mcp_config.json");
-        let already = is_scenery_configured(&windsurf_config, "mcpServers", ConfigFormat::Json);
+        let already =
+            crate::wire::configured_memo(&windsurf_config, "mcpServers", ConfigFormat::Json);
         clients.push(ClientConfig {
             name: "Windsurf".to_string(),
             config_path: windsurf_config,
@@ -576,7 +586,8 @@ pub(crate) fn detect_ai_clients_in(
     if let Some(vscode_config) = vscode_mcp_json_path(home) {
         let vscode_dir = vscode_config.parent().map(|p| p.to_path_buf());
         if vscode_dir.as_ref().map(|d| d.exists()).unwrap_or(false) || vscode_config.exists() {
-            let already = is_scenery_configured(&vscode_config, "servers", ConfigFormat::Json);
+            let already =
+                crate::wire::configured_memo(&vscode_config, "servers", ConfigFormat::Json);
             clients.push(ClientConfig {
                 name: "VS Code".to_string(),
                 config_path: vscode_config,
@@ -591,7 +602,8 @@ pub(crate) fn detect_ai_clients_in(
     let gemini_dir = home.join(".gemini");
     if gemini_dir.exists() {
         let gemini_config = gemini_dir.join("settings.json");
-        let already = is_scenery_configured(&gemini_config, "mcpServers", ConfigFormat::Json);
+        let already =
+            crate::wire::configured_memo(&gemini_config, "mcpServers", ConfigFormat::Json);
         clients.push(ClientConfig {
             name: "Gemini CLI".to_string(),
             config_path: gemini_config,
@@ -604,7 +616,7 @@ pub(crate) fn detect_ai_clients_in(
     // Google Antigravity (IDE, CLI and 2.0 app share one config) — see
     // `antigravity_configs`. Same `mcpServers` JSON shape as Windsurf.
     for (name, config_path) in antigravity_configs(home) {
-        let already = is_scenery_configured(&config_path, "mcpServers", ConfigFormat::Json);
+        let already = crate::wire::configured_memo(&config_path, "mcpServers", ConfigFormat::Json);
         clients.push(ClientConfig {
             name,
             config_path,
@@ -630,7 +642,8 @@ pub(crate) fn detect_ai_clients_in(
         let codex_dir = home.join(".codex");
         if codex_dir.exists() {
             let codex_config = codex_dir.join("config.toml");
-            let already = is_scenery_configured(&codex_config, "mcp_servers", ConfigFormat::Toml);
+            let already =
+                crate::wire::configured_memo(&codex_config, "mcp_servers", ConfigFormat::Toml);
             clients.push(ClientConfig {
                 name: "Codex".to_string(),
                 config_path: codex_config,
@@ -1407,7 +1420,13 @@ fn vscode_settings_path(home: &std::path::Path) -> Option<PathBuf> {
 /// Format-agnostic: reads the entry via [`read_scenery_command`], then
 /// applies the same staleness rule regardless of whether it came from JSON
 /// or TOML — see [`command_is_current`].
-fn is_scenery_configured(path: &std::path::Path, mcp_key: &str, format: ConfigFormat) -> bool {
+pub(crate) fn is_scenery_configured(
+    path: &std::path::Path,
+    mcp_key: &str,
+    format: ConfigFormat,
+) -> bool {
+    #[cfg(test)]
+    CONFIG_PARSES.with(|c| c.set(c.get() + 1));
     // An HTTP+OAuth entry (Claude Code only, `write_claude_code_entry`) has
     // no `command` to go stale — once written it stays "configured" until
     // the user removes it, so check for it before falling through to the

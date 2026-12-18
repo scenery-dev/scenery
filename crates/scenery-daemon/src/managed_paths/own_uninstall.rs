@@ -152,7 +152,10 @@ pub fn spawn_retry_loop(
     })
 }
 
-const RETRY_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Entries back off on their own schedule and a new one kicks the loop at
+/// once, so this only bounds how late a due retry can run. Kept long: the idle
+/// daemon wakes for it even when both queues are empty.
+const RETRY_TICK: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One pass over the due entries. Returns how many were confirmed.
 pub async fn retry_due(state: &std::sync::Arc<AppState>) -> usize {

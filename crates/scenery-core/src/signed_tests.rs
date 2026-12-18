@@ -213,3 +213,36 @@ fn weak_zero_key_never_verifies() {
         SignError::BadSignature
     );
 }
+
+#[test]
+fn a_signature_that_verified_is_not_checked_again_but_a_bad_one_always_is() {
+    let ks = keys();
+    let p = params(&ks, TYP_MCP_SERVER);
+    let env = good(None);
+    let before = signature_checks_run();
+    for _ in 0..5 {
+        verify(&env, &p).unwrap();
+    }
+    assert_eq!(
+        signature_checks_run() - before,
+        1,
+        "checked once, remembered"
+    );
+    // A tampered statement is a different byte string: checked, and refused.
+    let mut bad = env.clone();
+    let mut raw = base64::engine::general_purpose::STANDARD
+        .decode(&bad.statement)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&bad.statement))
+        .unwrap();
+    raw[0] ^= 1;
+    bad.statement = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw);
+    let before = signature_checks_run();
+    for _ in 0..3 {
+        assert!(verify(&bad, &p).is_err());
+    }
+    assert_eq!(
+        signature_checks_run() - before,
+        3,
+        "failures are never remembered"
+    );
+}

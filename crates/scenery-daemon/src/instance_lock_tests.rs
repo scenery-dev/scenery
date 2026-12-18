@@ -4,11 +4,10 @@
 use super::*;
 
 fn temp_root() -> Utf8PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("vh-instance-lock-tests-{nanos}"));
+    // The clock alone can repeat across parallel tests (two tests then share one
+    // folder and one lock file): the token adds the process id and a counter.
+    let token = scenery_core::safe_copy::unique_token();
+    let path = std::env::temp_dir().join(format!("vh-instance-lock-tests-{token}"));
     std::fs::create_dir_all(&path).expect("create temp root");
     Utf8PathBuf::from_path_buf(path).expect("temp path must be utf-8")
 }

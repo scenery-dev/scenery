@@ -238,7 +238,7 @@ pub fn clear(state: &AppState, kind: Kind, ref_id: &str, installation_id: &str) 
 
 fn clear_once(state: &AppState, kind: Kind, ref_id: &str, installation_id: &str) -> Result<bool> {
     let mut conn = open(state)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let n = tx.execute(
         "DELETE FROM device_uninstall_outbox WHERE kind = ?1 AND (ref_id = ?2 OR installation_id = ?3)",
         params![kind.as_str(), ref_id, installation_id],

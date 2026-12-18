@@ -34,6 +34,7 @@ pub mod governed_plugins;
 pub mod local_state;
 pub mod managed;
 pub mod model;
+pub mod name_collision;
 pub mod own_uninstall_outbox;
 pub mod pack;
 pub mod path_mask;

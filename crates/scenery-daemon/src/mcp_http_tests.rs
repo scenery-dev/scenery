@@ -313,6 +313,38 @@ async fn post_mcp_oversize_body_is_rejected() {
     assert_eq!(resp.status(), 413);
 }
 
+/// A client that writes the whole oversize body before it reads must still
+/// get the 413 (not a reset): the listener reads and discards what it refuses.
+/// Raw TCP, so the order of writing and reading is ours, not a client library's.
+#[tokio::test]
+async fn an_oversize_body_gets_a_clean_413_even_when_fully_written_first() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let state = make_test_state();
+    let ctx = make_ctx("https://example.invalid", state);
+    let (base, local_key) = start_test_listener(ctx).await;
+    let addr = base.trim_start_matches("http://").to_string();
+
+    let body = vec![b'a'; 4 * 1024 * 1024];
+    let head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{LOCAL_KEY_HEADER}: {local_key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    sock.write_all(head.as_bytes()).await.unwrap();
+    sock.write_all(&body)
+        .await
+        .expect("the whole body was accepted off the wire");
+    let mut reply = Vec::new();
+    sock.read_to_end(&mut reply)
+        .await
+        .expect("a response, not a reset");
+    assert!(
+        String::from_utf8_lossy(&reply).starts_with("HTTP/1.1 413"),
+        "{}",
+        String::from_utf8_lossy(&reply[..reply.len().min(200)])
+    );
+}
+
 // ── PRM ───────────────────────────────────────────────────────────────────
 
 #[tokio::test]

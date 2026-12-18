@@ -1234,3 +1234,61 @@ fn snapshot_drops_only_the_bad_records_and_keeps_none_vs_empty() {
         other => panic!("expected snapshot, got {other:?}"),
     }
 }
+
+/// Every event name the backend sends to a device must be known to the parser:
+/// an unknown one is logged as a failure ("unknown SSE event type") on every
+/// resolution, which hid real problems (F5).
+#[test]
+fn every_event_the_backend_sends_to_a_device_is_a_known_event_type() {
+    for name in [
+        "snapshot",
+        "install",
+        "deactivate",
+        "purge",
+        "install_mcp",
+        "deactivate_mcp",
+        "install_plugin",
+        "deactivate_plugin",
+        "skill_merge",
+        "revoke",
+        "unrevoke",
+        "state",
+        "managed_paths_policy_update",
+        "inference_policy_update",
+        "managed_paths_drift_resolution",
+    ] {
+        if let Err(e) = parse_sync_event(name, "{}") {
+            assert!(
+                !format!("{e:#}").contains("unknown SSE event type"),
+                "{name}: {e:#}"
+            );
+        }
+    }
+}
+
+/// The backend's real `managed_paths_drift_resolution` payload, one per resolution.
+#[tokio::test]
+async fn every_drift_resolution_is_dispatched_without_an_unknown_event_error() {
+    let (state, _tmp) = bootstrap_state();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    for resolution in ["put_back", "accept_local", "restore_canonical", "reject"] {
+        let data = format!(
+            r#"{{"drift_id":"d1","slug":"cat","kind":"skill","resolution":"{resolution}","expected_hash":"a","current_hash":"b","failure_ack":true}}"#
+        );
+        let parsed = parse_sync_event("managed_paths_drift_resolution", &data);
+        assert!(parsed.is_ok(), "{resolution}: {parsed:?}");
+        let mut last = None;
+        let changed = dispatch_event(
+            "managed_paths_drift_resolution",
+            &data,
+            &Some("7".to_string()),
+            &mut last,
+            &state,
+            &tx,
+        )
+        .await
+        .unwrap();
+        assert!(!changed, "{resolution}: no tool change");
+        assert_eq!(last.as_deref(), Some("7"), "{resolution}: event id kept");
+    }
+}

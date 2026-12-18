@@ -166,6 +166,9 @@ pub struct AutoManageResponse {
     pub installation_state: Option<String>,
     #[serde(default)]
     pub idempotent: bool,
+    /// Server time (RFC 3339) the version was stored. `None` from an older backend.
+    #[serde(default)]
+    pub stored_at: Option<String>,
     #[serde(default)]
     pub scan: AutoManageScan,
     #[serde(default)]
@@ -260,6 +263,9 @@ pub struct LocalVersionResponse {
     pub update_available: bool,
     #[serde(default)]
     pub idempotent: bool,
+    /// Server time (RFC 3339) the version was stored; `None` from an older backend.
+    #[serde(default)]
+    pub stored_at: Option<String>,
     #[serde(default)]
     pub scan: AutoManageScan,
     #[serde(default)]
@@ -694,11 +700,9 @@ impl RegistryClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            http: crate::http::blocking_client_builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("HTTP client should build"),
+            // The shared client: every RegistryClient reuses one connection
+            // pool (same 5 s connect / 30 s total timeouts as before).
+            http: crate::http::shared_blocking_client().expect("HTTP client should build"),
             auth_token: Mutex::new(None),
             device_id: Mutex::new(None),
         }

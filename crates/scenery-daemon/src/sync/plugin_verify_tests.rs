@@ -148,3 +148,113 @@ fn tampered_envelope_is_rejected() {
     b["signed"]["sig"] = json!("A".repeat(86));
     assert!(verify_plugin_content(&st, "plug", "1.0.0", &b).is_err());
 }
+
+/// A real plugin: commands, agents, a skill, a hook with an exec bit, a binary
+/// file. Verified, then written: every file lands in the marketplace source and
+/// the install cache, and the hook keeps its exec bit.
+#[cfg(unix)]
+#[test]
+fn a_full_plugin_bundle_installs_every_file_and_exec_bit() {
+    use base64::Engine as _;
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::managed_paths::ENV_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (_d, st) = paired();
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("HOME");
+    std::env::set_var("HOME", home.path());
+
+    let text: Vec<(&str, &[u8], bool)> = vec![
+        (".claude-plugin/plugin.json", br#"{"name":"plug"}"#, false),
+        (
+            "commands/hello.md",
+            b"---\ndescription: hi\n---\nsay hi",
+            false,
+        ),
+        ("agents/helper.md", b"---\nname: helper\n---\nhelp", false),
+        (
+            "skills/plug-skill/SKILL.md",
+            b"---\nname: plug-skill\n---\nx",
+            false,
+        ),
+        ("hooks/hooks.json", br#"{"hooks":{}}"#, false),
+        ("hooks/check.sh", b"#!/bin/sh\nexit 0\n", true),
+    ];
+    let bin = [0u8, 1, 2, 255];
+    let mut listing: Vec<serde_json::Value> = text
+        .iter()
+        .map(|(p, b, x)| json!({"path": p, "sha256": sha(b), "size": b.len(), "executable": x}))
+        .collect();
+    listing.push(
+        json!({"path": "bin/tool", "sha256": sha(&bin), "size": bin.len(), "executable": true}),
+    );
+    let files_obj: serde_json::Map<String, serde_json::Value> = text
+        .iter()
+        .map(|(p, b, _)| (p.to_string(), json!(String::from_utf8(b.to_vec()).unwrap())))
+        .collect();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bin);
+    let verified = verify_plugin_content(
+        &st,
+        "plug",
+        "1.0.0",
+        &body(
+            json!(listing),
+            serde_json::Value::Object(files_obj),
+            json!({"bin/tool": b64}),
+            1,
+        ),
+    )
+    .unwrap();
+
+    let bundle = crate::managed_paths::PluginBundle {
+        slug: "plug".into(),
+        name: "plug".into(),
+        description: "d".into(),
+        version: "1.0.0".into(),
+        author: "a".into(),
+        skills: vec![],
+        files: verified.files,
+        executables: verified.executables,
+    };
+    let result = crate::managed_paths::install_plugin_bundle(&bundle);
+
+    let src = home
+        .path()
+        .join(".claude/plugins/marketplaces/scenery/plugins/plug");
+    let cache = home.path().join(".claude/plugins/cache/scenery/plug/1.0.0");
+    let mut missing = Vec::new();
+    for root in [&src, &cache] {
+        for rel in [
+            ".claude-plugin/plugin.json",
+            "commands/hello.md",
+            "agents/helper.md",
+            "skills/plug-skill/SKILL.md",
+            "hooks/hooks.json",
+            "hooks/check.sh",
+            "bin/tool",
+        ] {
+            if !root.join(rel).is_file() {
+                missing.push(format!("{}: {rel}", root.display()));
+            }
+        }
+    }
+    let exec = |root: &std::path::Path, rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .map(|m| m.permissions().mode() & 0o111 == 0o111)
+            .unwrap_or(false)
+    };
+    let (hook_x, tool_x, plain_x) = (
+        exec(&src, "hooks/check.sh") && exec(&cache, "hooks/check.sh"),
+        exec(&src, "bin/tool") && exec(&cache, "bin/tool"),
+        exec(&src, "commands/hello.md"),
+    );
+    match prev {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    result.unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(hook_x && tool_x, "exec bits kept");
+    assert!(!plain_x, "plain files stay plain");
+}

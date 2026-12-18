@@ -90,6 +90,54 @@ pub fn blocking_client() -> reqwest::Result<reqwest::blocking::Client> {
         .build()
 }
 
+// ── Shared clients ───────────────────────────────────────────────────────────
+
+/// How long the shared clients keep an idle connection. The pool only needs to
+/// span the requests of one sync (seconds apart), so this stays well under the
+/// five-minute tick and under a server's idle timeout: a connection that sat
+/// across a tick is closed here, not found dead when reused.
+pub(crate) const SHARED_POOL_IDLE: Duration = Duration::from_secs(75);
+
+/// TCP keepalive on the shared clients, so a peer that vanished is noticed by
+/// the kernel (no process wake-up) rather than by a failed request.
+const SHARED_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// One process-wide async client (5 s connect / 30 s total). A client owns its
+/// connection pool, so a fresh client per call meant a fresh TCP + TLS
+/// handshake (about 11 ms of CPU) per call; every clone of this one shares the
+/// pool and reuses the keep-alive connection to the registry. Use
+/// `RequestBuilder::timeout` for a shorter limit on one request.
+pub fn shared_async_client() -> reqwest::Result<reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let built = async_client_builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .pool_idle_timeout(SHARED_POOL_IDLE)
+        .tcp_keepalive(SHARED_TCP_KEEPALIVE)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
+/// The blocking twin of [`shared_async_client`]. The blocking client runs its
+/// own I/O thread, so sharing one also means one such thread, not one per
+/// client.
+pub fn shared_blocking_client() -> reqwest::Result<reqwest::blocking::Client> {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let built = blocking_client_builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .pool_idle_timeout(SHARED_POOL_IDLE)
+        .tcp_keepalive(SHARED_TCP_KEEPALIVE)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
 // ── Process-global 426 state ─────────────────────────────────────────────────
 
 struct UpgradeState {
@@ -182,9 +230,32 @@ pub trait SendTrackedExt {
     fn send_tracked(self) -> reqwest::Result<reqwest::blocking::Response>;
 }
 
+/// Whether a failed send is worth one more try: the request never got a
+/// response (a pooled connection the server had already closed), and it is a
+/// GET or HEAD, which are safe to repeat. A POST that may have been applied
+/// is never repeated.
+fn retryable(err: &reqwest::Error) -> bool {
+    !(err.is_timeout() || err.is_builder() || err.is_body() || err.is_decode() || err.is_status())
+}
+
+fn is_idempotent(method: &reqwest::Method) -> bool {
+    method == reqwest::Method::GET || method == reqwest::Method::HEAD
+}
+
 impl SendTrackedExt for reqwest::blocking::RequestBuilder {
     fn send_tracked(self) -> reqwest::Result<reqwest::blocking::Response> {
-        let resp = self.send()?;
+        let (client, request) = self.build_split();
+        let request = request?;
+        let again = is_idempotent(request.method())
+            .then(|| request.try_clone())
+            .flatten();
+        let resp = match client.execute(request) {
+            Ok(r) => r,
+            Err(e) => match again {
+                Some(req) if retryable(&e) => client.execute(req)?,
+                _ => return Err(e),
+            },
+        };
         if resp.status() != StatusCode::UPGRADE_REQUIRED {
             return Ok(resp);
         }
@@ -207,7 +278,18 @@ pub trait AsyncSendTrackedExt {
 
 impl AsyncSendTrackedExt for reqwest::RequestBuilder {
     async fn send_tracked(self) -> reqwest::Result<reqwest::Response> {
-        let resp = self.send().await?;
+        let (client, request) = self.build_split();
+        let request = request?;
+        let again = is_idempotent(request.method())
+            .then(|| request.try_clone())
+            .flatten();
+        let resp = match client.execute(request).await {
+            Ok(r) => r,
+            Err(e) => match again {
+                Some(req) if retryable(&e) => client.execute(req).await?,
+                _ => return Err(e),
+            },
+        };
         if resp.status() != StatusCode::UPGRADE_REQUIRED {
             return Ok(resp);
         }

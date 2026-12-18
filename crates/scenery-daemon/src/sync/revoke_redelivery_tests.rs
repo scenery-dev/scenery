@@ -20,14 +20,14 @@ use crate::sync::sse_client::{RevocationRecord, SyncEvent};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-struct FakeHome {
+pub(super) struct FakeHome {
     tmp: tempfile::TempDir,
     prev: Option<std::ffi::OsString>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl FakeHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let prev = std::env::var_os("HOME");
@@ -38,16 +38,16 @@ impl FakeHome {
             _guard: guard,
         }
     }
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.tmp.path()
     }
-    fn agents(&self, slug: &str) -> PathBuf {
+    pub(super) fn agents(&self, slug: &str) -> PathBuf {
         self.path().join(".agents/skills").join(slug)
     }
-    fn link(&self, slug: &str) -> PathBuf {
+    pub(super) fn link(&self, slug: &str) -> PathBuf {
         self.path().join(".claude/skills").join(slug)
     }
-    fn projected(&self, slug: &str) -> bool {
+    pub(super) fn projected(&self, slug: &str) -> bool {
         self.agents(slug).exists() || self.link(slug).symlink_metadata().is_ok()
     }
 }
@@ -62,7 +62,7 @@ impl Drop for FakeHome {
     }
 }
 
-fn new_state() -> (tempfile::TempDir, Arc<AppState>) {
+pub(super) fn new_state() -> (tempfile::TempDir, Arc<AppState>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
     (tmp, Arc::new(AppState::bootstrap_in(root).unwrap()))
@@ -70,7 +70,7 @@ fn new_state() -> (tempfile::TempDir, Arc<AppState>) {
 
 /// Seed the internal install (rows + `skills/<id>/versions/<v>`), optionally
 /// active.
-fn seed_skill(state: &AppState, id: &str, version: &str, active: bool) {
+pub(super) fn seed_skill(state: &AppState, id: &str, version: &str, active: bool) {
     let install_root = state.root_dir.join("skills").join(id);
     let vdir = install_root.join("versions").join(version);
     std::fs::create_dir_all(vdir.as_std_path()).unwrap();
@@ -100,7 +100,7 @@ fn seed_skill(state: &AppState, id: &str, version: &str, active: bool) {
 }
 
 /// Project `slug` onto the fake home (`~/.agents/skills` + Claude link).
-fn project(state: &AppState, slug: &str) {
+pub(super) fn project(state: &AppState, slug: &str) {
     ManagedPathsPusher::new(state)
         .push_skill(slug, None, b"---\nname: x\n---\n", &[])
         .unwrap();
@@ -114,7 +114,7 @@ fn revoke_event(ty: &str, key: &str, version: Option<&str>) -> SyncEvent {
     }
 }
 
-fn snapshot(revs: &[(&str, &str, Option<&str>)]) -> SyncEvent {
+pub(super) fn snapshot(revs: &[(&str, &str, Option<&str>)]) -> SyncEvent {
     SyncEvent::Snapshot {
         installations: vec![],
         mcp_installations: None,
@@ -134,11 +134,11 @@ fn snapshot(revs: &[(&str, &str, Option<&str>)]) -> SyncEvent {
     }
 }
 
-async fn run(event: SyncEvent, state: &Arc<AppState>) {
+pub(super) async fn run(event: SyncEvent, state: &Arc<AppState>) {
     run_with(event, state, &Arc::new(BackendRegistry::new()), true).await;
 }
 
-async fn run_with(
+pub(super) async fn run_with(
     event: SyncEvent,
     state: &Arc<AppState>,
     registry: &Arc<BackendRegistry>,
@@ -743,7 +743,7 @@ async fn corrupt_settings_json_is_left_alone_but_the_rest_is_removed_and_audited
 // ── No-op snapshot must not write outcomes ───────────────────────────────────
 
 #[test]
-fn snapshot_noop_for_an_installed_skill_writes_no_projection_outcome() {
+pub(super) fn snapshot_noop_for_an_installed_skill_writes_no_projection_outcome() {
     use crate::managed_paths::projection_outcome::read_since;
     use crate::sync::sse_client::InstallationRecord;
     let _home = FakeHome::new();
