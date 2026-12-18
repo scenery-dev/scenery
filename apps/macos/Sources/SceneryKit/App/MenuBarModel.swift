@@ -236,6 +236,13 @@ public final class MenuBarModel: ObservableObject {
 
     // MARK: Reading the runner
 
+    /// The app or its window came to the front (Teams mode): read once. The runner posts no notification for a sync
+    /// that changed nothing the app shows, so this read is what moves the last sync time. Not a timer.
+    public func windowCameToFront() {
+        guard visible, observing else { return }
+        requestReload()
+    }
+
     /// The menu is about to open: read now and wait for it.
     public func reload() async {
         requestReload()

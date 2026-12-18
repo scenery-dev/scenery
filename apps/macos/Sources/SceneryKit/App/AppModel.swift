@@ -293,7 +293,15 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var launchNotice: String?
 
     /// The runner's status, read at launch (nil: free mode, or it could not be read).
-    @Published public internal(set) var status: RunnerStatus? { didSet { pruneSelection() } }
+    @Published public internal(set) var status: RunnerStatus? { didSet { pruneSelection(); noteLastSync() } }
+
+    /// Every read of the runner's status carries its real last sync (the launch, a window to the front, after
+    /// connecting, after Sync now). Without this the time came only from the menu bar's `sync attention` read,
+    /// which runs on the runner's change notification, and a sync that changes nothing the app shows posts none.
+    private func noteLastSync() {
+        guard let status, status.detailsKnown, let raw = status.lastSync, let date = RunnerJSON.parseDate(raw) else { return }
+        setLastSync(date)
+    }
     /// Sync was turned on in this session (management is then the runner's).
     @Published public internal(set) var handedOver = false { didSet { pruneSelection() } }
     /// Nothing is shown until the launch status check is done.

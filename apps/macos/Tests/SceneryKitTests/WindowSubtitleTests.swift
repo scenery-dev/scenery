@@ -150,10 +150,16 @@ struct WindowSubtitleTests {
 
     // MARK: Teams
 
-    private func teamsModel(_ folder: AppFolder) async throws -> AppModel {
+    private func teamsModel(_ folder: AppFolder, neverSynced: Bool = false) async throws -> AppModel {
         _ = try ScanStore(folder: folder).save(InventorySnapshot(
             inventory: try Fixtures.inventory("inventory-teams.json"), raw: try Fixtures.data("inventory-teams.json")))
-        let h = try FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        var runnerStatus = try Fixtures.status("status-user-agent-signed-in.json")
+        if neverSynced {
+            let text = String(decoding: try Fixtures.data("status-user-agent-signed-in.json"), as: UTF8.self)
+                .replacingOccurrences(of: "\"2026-12-02T14:02:00+00:00\"", with: "null")
+            runnerStatus = try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(text.utf8))
+        }
+        let h = FakeHandoverClient(status: .success(runnerStatus))
         let m = AppModel(runner: try FakeRunnerClient(inventory: "inventory-teams.json"),
                          scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
@@ -174,7 +180,7 @@ struct WindowSubtitleTests {
 
     @Test func teamsWithoutASyncTimeIsTheCountAlone() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = try await teamsModel(folder)
+        let m = try await teamsModel(folder, neverSynced: true)
         let count = try #require(m.categoryCounts[.all])
         // The scan's time is never passed off as a sync time.
         #expect(m.windowSubtitle == "\(count) tools")

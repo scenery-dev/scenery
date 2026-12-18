@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var menuBar: MenuBarController?
     private var menuModel: MenuBarModel?
     private var rescan: TeamsRescan?
+    private var frontObservers: [NSObjectProtocol] = []
     private let loginItem = SystemLoginItem()
     /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
     private var launchedAsLoginItem = false
@@ -129,6 +130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     hasStatusItem: self.menuBar?.hasStatusItem == true, otherWindowVisible: other)
                 if action == .becomeAccessory { NSApp.setActivationPolicy(.accessory) }
             }
+        }
+
+        // The window or the app coming to the front reads the runner once (Teams mode), so the last sync time is
+        // current when the user looks. An observer, not a timer.
+        for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
+            frontObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    if name == NSWindow.didBecomeKeyNotification, (note.object as? NSWindow) !== self?.shell?.window { return }
+                    self?.menuModel?.windowCameToFront()
+                }
+            })
         }
 
         if presentation == .window { revealWhenReady() }

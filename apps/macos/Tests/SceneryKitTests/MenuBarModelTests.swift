@@ -1092,4 +1092,62 @@ struct MenuBarModelTests {
         // The production default for the model is a no-op.
         NoLoginItem().set(true)
     }
+
+    // MARK: The last sync follows every read of the runner
+
+    private func status(lastSync: String) throws -> RunnerStatus {
+        let text = String(decoding: try Fixtures.data("status-user-agent-signed-in.json"), as: UTF8.self)
+            .replacingOccurrences(of: "2026-12-02T14:02:00+00:00", with: lastSync)
+        return try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(text.utf8))
+    }
+
+    @Test func the_launch_status_sets_the_last_sync_before_any_menu_read() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        #expect(r.app.lastSync == RunnerJSON.parseDate("2026-12-02T14:02:00+00:00"))
+    }
+
+    @Test func a_later_status_read_moves_the_last_sync_without_a_notification() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.handover.statusResult = .success(try status(lastSync: "2026-12-18T20:00:00+00:00"))
+        await r.app.refreshStatus()
+        #expect(r.app.lastSync == RunnerJSON.parseDate("2026-12-18T20:00:00+00:00"))
+    }
+
+    @Test func the_status_after_connecting_sets_the_last_sync() async throws {
+        let r = try Rig(status: "status-free-mode.json", scan: true)
+        defer { cleanUp(r.folder) }
+        r.handover.statusAfterSignIn = try status(lastSync: "2026-12-18T20:00:00+00:00")
+        await r.app.start()
+        #expect(r.app.lastSync == nil)
+        r.app.openEnable()
+        await r.app.signInForSync()
+        #expect(r.app.lastSync == RunnerJSON.parseDate("2026-12-18T20:00:00+00:00"))
+    }
+
+    @Test func the_window_coming_to_the_front_reads_the_runner_again_in_teams_mode_only() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([], lastSync: "2026-12-10T10:00:00Z")
+        r.menu.startObserving()
+        await r.menu.settle()
+        let reads = r.attentionCalls
+        // The runner synced since, and said nothing: only the read shows it.
+        r.attention([], lastSync: "2026-12-18T20:00:00Z")
+        r.menu.windowCameToFront()
+        await r.menu.settle()
+        #expect(r.attentionCalls == reads + 1)
+        #expect(r.app.lastSync == RunnerJSON.parseDate("2026-12-18T20:00:00Z"))
+
+        let free = try Rig(status: "status-free-mode.json")
+        defer { cleanUp(free.folder) }
+        await free.app.start()
+        free.menu.windowCameToFront()
+        await free.menu.settle()
+        #expect(free.attentionCalls == 0)
+    }
 }
