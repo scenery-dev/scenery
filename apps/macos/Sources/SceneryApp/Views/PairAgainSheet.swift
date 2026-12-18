@@ -33,8 +33,13 @@ struct PairAgainSheet: View {
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             if let onOpenPortal {
-                Button(Copy.text(.pairSheetPortalLink), action: onOpenPortal)
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                Button(action: onOpenPortal) {
+                    HStack(spacing: 6) {
+                        Text(Copy.text(.pairSheetPortalLink))
+                        Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     .accessibilityHint(Copy.text(.opensInBrowser))
             }
             VStack(alignment: .leading, spacing: 4) {

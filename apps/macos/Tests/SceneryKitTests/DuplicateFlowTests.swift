@@ -439,7 +439,7 @@ struct DuplicateFlowModelTests {
         #expect(!f.calls.contains(.chooseCopy(published)), "nothing runs before the answer")
         let c = try #require(m.confirmation(for: .removeDuplicateConfirm(pair)))
         #expect(c.title == "Remove the duplicate of notes?")
-        #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("The app cannot undo this") && !c.message.contains("Restore original setup"))
+        #expect(c.message.contains("~/.claude/skills/notes") && c.message.contains("There is no Undo for this. The copy stays in Scenery's backups.") && !c.message.contains("Restore original setup"))
         #expect(c.confirmLabel == "Remove duplicate" && c.isIrreversible && c.defaultChoice == nil)
         await m.answer(.cancel, to: .removeDuplicateConfirm(pair))
         viewReportsDismissed(m.presentations)

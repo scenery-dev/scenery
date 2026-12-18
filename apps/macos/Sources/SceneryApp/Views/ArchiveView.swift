@@ -168,7 +168,7 @@ struct ArchiveView: View {
             Button { model.openArchivedInPortal() } label: {
                 HStack(spacing: 6) {
                     Text(Copy.text(.openPortal))
-                    Image(systemName: "arrow.up.right.square").accessibilityHidden(true)
+                    Image(systemName: "arrow.up.right").accessibilityHidden(true)
                 }
             }
             .buttonStyle(ScnButtonStyle(.secondary, size: .sm))

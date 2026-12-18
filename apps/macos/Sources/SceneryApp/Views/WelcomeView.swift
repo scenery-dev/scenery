@@ -68,7 +68,7 @@ struct WelcomeView: View {
                 Text(Copy.text(.welcomeTeamsLine))
                     .font(.system(size: 11)).foregroundColor(Theme.textSecondary)
                 Button(Copy.text(.welcomeLearnMore)) { ExternalLinks.openScenerySite() }
-                    .scnButton(.link, size: .small, leavesApp: false)
+                    .scnButton(.link, size: .small, leavesApp: true)
                     .accessibilityHint(Copy.text(.opensInBrowser))
             }
         }

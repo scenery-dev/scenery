@@ -78,6 +78,13 @@ struct CopyTests {
         for (key, text) in expected { #expect(Copy.text(key) == text, "\(key)") }
     }
 
+    @Test func lead_and_menu_bar_more_strings_are_exact() {
+        // The lead payload carries skills, plugins, MCP servers and the AI client count, nothing else of the scan.
+        #expect(Copy.text(.leadSmallPrint) == "We'll receive your details and how many tools and AI clients were found, not the list.")
+        #expect(Copy.format(.menuBarMoreInActionNeeded, 1) == "More in Action needed: 1")
+        #expect(Copy.format(.menuBarMoreInActionNeeded, 3) == "More in Action needed: 3")
+    }
+
     @Test func remove_and_undo_strings_are_exact() {
         // A Remove that runs at once (it can be undone) has no ellipsis; one that asks first keeps it.
         #expect(Copy.text(.remove) == "Remove")
@@ -104,13 +111,13 @@ struct CopyTests {
         #expect(Copy.format(.undoInstallNamed, "notes") == "Undo installing notes")
         #expect(Copy.format(.undoAddBackNamed, "notes") == "Undo adding notes back")
         // The Add to Scenery sheets say the only way back (or that there is none in the app); the Remove duplicate
-        // sheets no longer point at Restore original setup and say the app cannot undo it.
+        // sheets no longer point at Restore original setup; they say there is no Undo and the copy stays in the backups.
         for key: CopyKey in [.manageConfirmBody, .manageConfirmBodyMany] {
             #expect(Copy.text(key).contains("Restore original setup"), "\(key)")
         }
         for key: CopyKey in [.removeDuplicateConfirmBody, .removeDuplicateConfirmBodyMany] {
             #expect(!Copy.text(key).contains("Restore original setup"), "\(key)")
-            #expect(Copy.text(key).contains("cannot undo"), "\(key)")
+            #expect(Copy.text(key).contains("There is no Undo for this. The copy stays in Scenery's backups."), "\(key)")
         }
         #expect(Copy.text(.uninstallConfirmBody).contains("Only Install in the Marketplace"))
         #expect(Copy.text(.updateConfirmBody).contains("cannot go back"))
@@ -263,7 +270,8 @@ struct CopyTests {
 
     private static func isShortLabelKey(_ key: CopyKey) -> Bool {
         let name = "\(key)"
-        let prefixes = ["menu", "column", "sidebar", "status", "check", "action", "button", "subtitle"]
+        let prefixes = ["menu", "column", "sidebar", "status", "check", "action", "button", "subtitle",
+                        "mark", "detailHead", "syncReason", "rowMenu", "portalLink", "kind"]
         return prefixes.contains { name.hasPrefix($0) } || name.hasSuffix("Title")
     }
 
@@ -272,11 +280,13 @@ struct CopyTests {
     private static let fullSentenceKeys: Set<CopyKey> = [
         .actionNoFile, .actionNoFileSave, .statusInstalled, .statusInstalledBrew, .statusInstalledPkg,
         .statusManagedByIT, .statusRestoreConfirmBody, .statusRestoreFailed, .statusRunnerOutdated,
-        .statusRunnerVersionUnknown, .statusKeychainLocked,
+        .statusRunnerVersionUnknown,
     ]
 
     /// The standard macOS menu items keep the system's own capitalisation.
-    private static let systemMenuKeys: Set<CopyKey> = [.menuHideOthers, .menuShowAll, .menuSelectAll]
+    /// Keys that name a sidebar section ("Action needed") keep its capital.
+    private static let systemMenuKeys: Set<CopyKey> = [.menuHideOthers, .menuShowAll, .menuSelectAll,
+                                                       .menuBarMoreInActionNeeded]
 
     @Test func noTrailingPeriodOnShortLabels() {
         for key in CopyKey.allCases where Self.isShortLabelKey(key) && !Self.fullSentenceKeys.contains(key) {

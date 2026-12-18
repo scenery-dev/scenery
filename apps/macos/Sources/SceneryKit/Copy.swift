@@ -526,7 +526,7 @@ public enum Copy {
         case .portalLinkRequestMcp: return "Request an MCP server"
         case .runnerSignOutFailedPlain: return "Sign out did not finish"
         case .syncFailed: return "Couldn\u{2019}t sync. Try again."
-        case .menuBarMoreInActionNeeded: return "%d more need action"
+        case .menuBarMoreInActionNeeded: return "More in Action needed: %d"
         case .portalMenuTitle: return "Portal"
         case .portalOpenMyTools: return "Open My tools"
         case .searchPlaceholder: return "Search"
@@ -747,9 +747,9 @@ public enum Copy {
             return "They go back into your AI clients on this Mac. The app has no Turn off, so they stay on until you remove them."
         case .removeDuplicateConfirmTitle: return "Remove the duplicate of %@?"
         case .removeDuplicateConfirmBody:
-            return "Scenery keeps your published copy and takes the copy at %@ out of your AI clients. That copy goes to Scenery's backups. The app cannot undo this."
+            return "Scenery keeps your published copy and takes the copy at %@ out of your AI clients. That copy goes to Scenery's backups. There is no Undo for this. The copy stays in Scenery's backups."
         case .removeDuplicateConfirmBodyMany:
-            return "Scenery keeps your published copy and takes the other %d copies out of your AI clients. They go to Scenery's backups. The app cannot undo this."
+            return "Scenery keeps your published copy and takes the other %d copies out of your AI clients. They go to Scenery's backups. There is no Undo for this. The copy stays in Scenery's backups."
         case .uninstallConfirmTitle: return "Uninstall %@?"
         case .uninstallConfirmBody:
             return "Scenery removes %@ from every AI client on this Mac. Only Install in the Marketplace brings it back, as the version the repository has then. If you changed it, your changes are kept in the Archive."
@@ -802,7 +802,7 @@ public enum Copy {
         case .leadRole: return "Role (optional)"
         case .leadDemoCheckbox: return "I'd like a demo"
         case .leadMachineName: return "Include this Mac's name in the report"
-        case .leadSmallPrint: return "We'll receive your details and the totals, not the list."
+        case .leadSmallPrint: return "We'll receive your details and how many tools and AI clients were found, not the list."
         case .leadSend: return "Send"
         case .leadErrorName: return "Enter your name."
         case .leadErrorEmail: return "Enter a work email address."

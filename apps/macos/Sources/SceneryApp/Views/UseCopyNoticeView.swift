@@ -33,7 +33,7 @@ struct UseCopyNoticeView: View {
                     Button(action: onPortal) {
                         HStack(spacing: 6) {
                             Text(Copy.text(.openInPortal))
-                            Image(systemName: "arrow.up.right.square").accessibilityHidden(true)
+                            Image(systemName: "arrow.up.right").accessibilityHidden(true)
                         }
                     }
                     .buttonStyle(ScnButtonStyle(.primary, size: .sm))

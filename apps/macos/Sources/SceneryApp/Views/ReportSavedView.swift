@@ -29,7 +29,12 @@ struct ReportSavedView: View {
                     .scnNotice(tone: .critical)
             }
             HStack {
-                Button(Copy.text(.reportSiteLink)) { ExternalLinks.openScenerySite() }
+                Button { ExternalLinks.openScenerySite() } label: {
+                    HStack(spacing: 6) {
+                        Text(Copy.text(.reportSiteLink))
+                        Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                    }
+                }
                     .buttonStyle(ScnButtonStyle(.ghost, size: .sm))
                 Spacer()
                 Button(Copy.text(.close), role: .cancel, action: onClose)

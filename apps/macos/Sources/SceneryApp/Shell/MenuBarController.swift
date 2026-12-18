@@ -123,7 +123,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             case .openScenery:
                 menu.addItem(action(entry, #selector(openScenery)))
             case .openPortal:
-                menu.addItem(action(entry, #selector(openPortal)))
+                let portal = action(entry, #selector(openPortal))
+                portal.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
+                menu.addItem(portal)
             case .quit:
                 menu.addItem(action(entry, #selector(quitApp)))
             }
