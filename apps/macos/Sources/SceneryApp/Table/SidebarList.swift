@@ -219,6 +219,9 @@ final class SidebarNSTableView: NSTableView {
     weak var coordinator: SidebarListCoordinator?
     /// True while `mouseDown` runs, so the selection change it causes is handled once, there.
     private(set) var isTrackingClick = false
+    /// True after a mouse click on a row until a key is pressed in the sidebar or it loses the keyboard: the page
+    /// the click opened takes the keyboard (its table asks `KeyboardRouting.tableMayTakeKeyboard`).
+    var handsKeyboardToPage = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -233,10 +236,26 @@ final class SidebarNSTableView: NSTableView {
         super.mouseDown(with: event)
         isTrackingClick = false
         coordinator.choose(item)
+        // A click is "go to that page": its table takes the keyboard (now if it is already there, else when it
+        // appears). "Add repository…" opens a sheet and leaves the page and the keyboard alone.
+        guard item != .addRepository else { return }
+        handsKeyboardToPage = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.handsKeyboardToPage, let window = self.window,
+                  window.firstResponder === self,
+                  let table = window.contentView?.firstDescendant(of: ToolNSTableView.self) else { return }
+            window.makeFirstResponder(table)
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        handsKeyboardToPage = false
+        return super.resignFirstResponder()
     }
 
     /// Return, Enter and Space on "Add repository..." open its sheet.
     override func keyDown(with event: NSEvent) {
+        handsKeyboardToPage = false
         let plain = event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
         if plain, [36, 76, 49].contains(event.keyCode), let coordinator, coordinator.item(atRow: selectedRow) == .addRepository {
             coordinator.choose(.addRepository)
@@ -384,4 +403,15 @@ final class SidebarSeparatorView: NSView {
     }
 
     override func isAccessibilityElement() -> Bool { false }
+}
+
+extension NSView {
+    /// The first view of this class below this one (depth first).
+    func firstDescendant<V: NSView>(of type: V.Type) -> V? {
+        for sub in subviews {
+            if let hit = sub as? V { return hit }
+            if let hit = sub.firstDescendant(of: type) { return hit }
+        }
+        return nil
+    }
 }

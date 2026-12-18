@@ -263,11 +263,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     // MARK: Tool menu
 
-    /// Edit > Select All: whatever has the keyboard handles it (a text field, the table); with focus elsewhere on a
-    /// tool list it selects every row.
+    /// Edit > Select All: text being edited handles it; anywhere else (the table, the sidebar) it selects every row
+    /// of the page's table (`KeyboardRouting.selectAll`).
     @objc func selectAllTools(_ sender: Any?) {
-        if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender) { return }
-        if model?.toolTableShowing == true || model?.catalogTableShowing == true { model?.selectAllRows() }
+        let holder = ToolNSTableView.holder(of: NSApp.keyWindow?.firstResponder)
+        switch KeyboardRouting.selectAll(holder: holder, pageTableShowing: model?.pageTableShowing == true) {
+        case .pageTable: model?.selectAllRows()
+        case .responderChain: _ = NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender)
+        }
     }
 
     @objc func toolOpen() {

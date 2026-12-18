@@ -380,11 +380,20 @@ final class ToolNSTableView: NSTableView {
         }
     }
 
-    /// False while a text field or any other table or outline view (`NSOutlineView` is an `NSTableView`) has it. A
-    /// tool table that is being replaced (the page changed under it) may hand the keyboard to its successor.
+    /// Who has the keyboard, in the terms `KeyboardRouting` decides on. A tool table that is being replaced (the
+    /// page changed under it) may hand the keyboard to its successor.
+    static func holder(of responder: NSResponder?) -> FocusHolder {
+        switch responder {
+        case is ToolNSTableView: return .toolTable
+        case let sidebar as SidebarNSTableView: return .sidebar(clicked: sidebar.handsKeyboardToPage)
+        case is NSText: return .textInput
+        case is NSTableView: return .otherList
+        default: return .window
+        }
+    }
+
     static func mayTakeKeyboard(from responder: NSResponder?) -> Bool {
-        if responder is ToolNSTableView { return true }
-        return !(responder is NSText) && !(responder is NSTableView)
+        KeyboardRouting.tableMayTakeKeyboard(from: holder(of: responder))
     }
 
     /// Select All takes the rows that can be selected (the system one gives up when the delegate refuses any row).

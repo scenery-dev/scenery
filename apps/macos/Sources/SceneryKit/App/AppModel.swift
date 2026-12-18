@@ -748,8 +748,13 @@ public final class AppModel: ObservableObject {
 
     /// Selects every listed row (Edit > Select All).
     public func selectAllRows() {
-        if catalogTableShowing { selectAllCatalogRows() } else { selection = Set(listedRowIDs) }
+        if catalogTableShowing { selectAllCatalogRows() }
+        else if archiveTableShowing { selectAllArchiveRows() }
+        else { selection = Set(listedRowIDs) }
     }
+
+    /// A table is on screen that Select All fills: a tool list, the Marketplace's catalog or the Archive.
+    public var pageTableShowing: Bool { toolTableShowing || catalogTableShowing || archiveTableShowing }
 
     /// The menu for these table rows (one row, or the selection): a removed row offers Undo.
     public func menuEntries(for rowIDs: [String]) -> [RowMenuEntry] {

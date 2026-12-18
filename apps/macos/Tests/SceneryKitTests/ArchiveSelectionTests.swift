@@ -130,6 +130,15 @@ struct ArchiveSelectionTests {
         #expect(m.archiveReturnAction(for: []) == nil)
     }
 
+    @Test func select_all_fills_the_archive_selection() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = await model(try fake(["a", "b", "c"]), folder)
+        #expect(m.pageTableShowing)
+        m.selectAllRows()
+        #expect(m.archiveSelection == ["skill:shared:a", "skill:shared:b", "skill:shared:c"])
+        #expect(m.selection.isEmpty, "the tool lists' selection is not touched")
+    }
+
     @Test func the_selection_goes_when_the_page_changes() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = await model(try fake(["a"]), folder)
