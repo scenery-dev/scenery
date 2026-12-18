@@ -87,6 +87,116 @@ struct MenuBarModelTests {
 
     // MARK: Task 13: the Action needed menu, the dot, Sync now
 
+    // MARK: Task 13 fix round 1: Sync now results
+
+    @Test func eachSyncNowFailureKindHasItsText() async throws {
+        let cases: [(Result<SyncNowResult, RunnerError>, String, Bool)] = [
+            (.success(SyncNowResult(started: false, message: "The runner is not running.")), "The runner isn't running", false),
+            (.failure(.timedOut(command: "sync now")), "Couldn\u{2019}t sync. Try again.", false),
+            (.failure(.unreadableOutput(exitCode: 1, stderr: "killed")), "Couldn\u{2019}t sync. Try again.", true),
+            (.failure(.launchFailed("no helper")), "Couldn\u{2019}t sync. Try again.", true),
+        ]
+        for (result, text, hasDetail) in cases {
+            let r = try Rig(status: "status-user-agent-signed-in.json")
+            defer { cleanUp(r.folder) }
+            await r.app.start()
+            r.attention([])
+            await r.menu.reload()
+            r.runner.syncNowResult = result
+            await r.menu.syncNow()
+            #expect(r.menu.statusLine == text, "\(result)")
+            #expect(r.app.syncNotice?.text == text, "\(result)")
+            #expect((r.app.syncNotice?.detail != nil) == hasDetail, "\(result)")
+            #expect(r.app.syncNoticeVisible)
+        }
+    }
+
+    @Test func theSyncLineNeverHidesASignInLine() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "ok"))
+        let menu = r.menu
+        var during = ""
+        r.runner.onSyncNow = {
+            // The sign-in ends while the sync runs.
+            r.attention([], signIn: .ended)
+            await menu.reload()
+            during = menu.statusLine
+        }
+        await menu.syncNow()
+        #expect(during == "Sign in again to keep syncing")
+        r.runner.syncNowResult = .failure(.timedOut(command: "sync now"))
+        r.runner.onSyncNow = nil
+        #expect(menu.statusLine == "Sign in again to keep syncing")
+    }
+
+    @Test func aSuccessfulSyncMovesLastSyncAndShowsNoNotice() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let early = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_800_000_000 - 86_400))
+        r.attention([], lastSync: early)
+        await r.menu.reload()
+        let before = try #require(r.app.lastSync)
+        // A failure first leaves a notice; the next success removes it and the sync time moves.
+        r.runner.syncNowResult = .failure(.timedOut(command: "sync now"))
+        await r.menu.syncNow()
+        #expect(r.app.syncNotice != nil)
+        let later = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_800_000_000 - 60))
+        r.attention([], lastSync: later)
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "ok"))
+        await r.menu.syncNow()
+        #expect(r.app.syncNotice == nil)
+        #expect(try #require(r.app.lastSync) > before)
+    }
+
+    @Test func tryAgainRunsSyncNowAgain() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        r.runner.syncNowResult = .failure(.timedOut(command: "sync now"))
+        await r.menu.syncNow()
+        r.runner.syncNowResult = .success(SyncNowResult(started: true, message: "ok"))
+        r.app.retrySyncNow()
+        await r.menu.settle()
+        for _ in 0..<200 where r.app.syncNotice != nil { await Task.yield() }
+        #expect(r.runner.calls.filter { $0 == .syncNow }.count == 2)
+        #expect(r.app.syncNotice == nil)
+    }
+
+    @Test func moreThanFiveWaitingAddsANMoreLine() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention((1...8).map { held("skill:shared:s\($0)", "s\($0)") })
+        await r.menu.reload()
+        let kinds = r.menu.entries.map(\.kind)
+        let more = try #require(r.menu.entries.first { $0.kind == .more })
+        #expect(more.title == "3 more in Action needed" && !more.enabled)
+        #expect(kinds.firstIndex(of: .more) == (kinds.lastIndex(of: .tool) ?? -2) + 1)
+        r.attention((1...5).map { held("skill:shared:s\($0)", "s\($0)") })
+        await r.menu.reload()
+        #expect(!r.menu.entries.contains { $0.kind == .more })
+    }
+
+    @Test func aLongNameTruncatesInTheMiddle() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let long = "a-very-long-tool-name-that-would-push-the-status-word-off-the-menu"
+        r.attention([held("skill:shared:\(long)", long)])
+        await r.menu.reload()
+        let line = try #require(r.menu.entries.first { $0.kind == .tool })
+        #expect(line.title.count <= 30 && line.title.contains("\u{2026}"))
+        #expect(line.title.hasPrefix("a-very-") && line.title.hasSuffix("menu"))
+        #expect(line.item?.title == long, "the full name stays on the item")
+    }
+
     @Test func dotFollowsActionNeeded() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", snapshot: try TeamsMarks.snapshot())
         defer { cleanUp(r.folder) }

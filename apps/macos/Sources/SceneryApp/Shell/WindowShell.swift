@@ -201,6 +201,8 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
             while !toolbar.items.isEmpty { toolbar.removeItem(at: toolbar.items.count - 1) }
             for (i, id) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: id, at: i) }
         }
+        // A page with nothing to filter (its rows are gone) drops a query nobody can see; a tool's page keeps it.
+        if !model.showsSearch, model.detail == nil, model.searchActive { model.setSearchQuery("") }
         // The field shows the model's query (a page change clears it) unless it already says the same.
         if model.showsSearch, searchItem.searchField.stringValue != model.searchQuery {
             searchItem.searchField.stringValue = model.searchQuery
@@ -208,7 +210,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
         for item in toolbar.items {
             guard let action = model.toolbarActions.first(where: { Item.of($0) == item.itemIdentifier }) else { continue }
             item.isEnabled = model.toolbarActionEnabled(action)
-            if action == .portalMenu, let menuItem = item as? NSMenuToolbarItem { menuItem.menu = portalMenu() }
             if action == .repositoryMenu, let menuItem = item as? NSMenuToolbarItem {
                 menuItem.menu = repositoryMenu()
             }

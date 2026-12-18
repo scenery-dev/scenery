@@ -154,6 +154,28 @@ struct PageBanners: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .scnNotice(tone: .info)
         }
+        if model.syncNoticeVisible, let notice = model.syncNotice {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(notice.text)
+                        .font(Theme.Font.small)
+                        .foregroundColor(Theme.text)
+                    if let detail = notice.detail {
+                        Text(detail)
+                            .font(Theme.Font.small)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button(Copy.text(.tryAgain)) { model.retrySyncNow() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                Button(Copy.text(.dismiss)) { model.dismissSyncNotice() }
+                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice(tone: .warning)
+        }
         if let notice = model.signInNotice {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(notice.text)

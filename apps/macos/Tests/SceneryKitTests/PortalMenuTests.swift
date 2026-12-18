@@ -27,8 +27,15 @@ struct PortalMenuTests {
             #expect(m.toolbarActions == [.refresh, .portalMenu], "\(page)")
         }
         #expect(m.portalMenuAvailable)
+        // Every Teams page of the main window has the Portal menu: Action needed, Archive and a tool's page too.
         m.sidebarSelection = .needsYou
-        #expect(m.toolbarActions == [.refresh], "Action needed keeps Refresh only, as before")
+        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        m.sidebarSelection = .archive
+        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        m.sidebarSelection = .all
+        m.showDetail("skill:shared:db-admin")
+        #expect(m.toolbarActions == [.refresh, .portalMenu])
+        #expect(m.portalMenuAvailable)
     }
 
     @Test func freeToolbar() async throws {
@@ -116,7 +123,29 @@ struct PortalMenuTests {
         #expect(!m.showsSearch)
         m.closeDetail()
         #expect(m.showsSearch)
+        // The Archive has no table until it lists something: no field.
         m.sidebarSelection = .archive
-        #expect(m.showsSearch)
+        #expect(!m.showsSearch)
+    }
+
+    @Test func noTableNoSearchFieldAndBackKeepsTheQuery() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(teams: true, folder: folder)
+        m.setSearchQuery("db")
+        m.showDetail("skill:shared:db-admin")
+        #expect(!m.showsSearch)
+        m.closeDetail()
+        #expect(m.searchQuery == "db" && m.showsSearch, "the query and the field are back")
+        // Nothing waits: the empty Action needed page has no field.
+        let done = tempFolder(); defer { cleanUp(done) }
+        _ = try ScanStore(folder: done).save(try TeamsMarks.snapshot(dropping: ["db-admin", "notes"]))
+        let h = FakeHandoverClient(status: .success(try Fixtures.status("status-user-agent-signed-in.json")))
+        let n = AppModel(runner: try FakeRunnerClient(), scans: ScanStore(folder: done),
+                         appState: AppStateStore(folder: done), handover: h, presentations: steadyCoordinator())
+        await n.start()
+        n.sidebarSelection = .needsYou
+        #expect(n.needsYouCount == 0 && !n.showsSearch)
+        n.sidebarSelection = .all
+        #expect(n.showsSearch)
     }
 }

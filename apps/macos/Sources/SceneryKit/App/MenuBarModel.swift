@@ -19,7 +19,7 @@ public struct MenuItem: Equatable, Identifiable {
 
 /// One line of the menu, top to bottom. The AppKit controller only turns these into `NSMenuItem`s.
 public struct MenuEntry: Equatable {
-    public enum Kind: Equatable { case status, item, needsYou, tool, separator, syncNow, openScenery, openPortal, quit }
+    public enum Kind: Equatable { case status, item, needsYou, tool, more, separator, syncNow, openScenery, openPortal, quit }
     public let kind: Kind
     public let title: String
     public let enabled: Bool
@@ -83,6 +83,8 @@ public final class MenuBarModel: ObservableObject {
         self.showWindow = showWindow
         // Teams mode coming and going shows up here (the controller adds or removes the item).
         forward = app.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        // The main window's "Try again" runs the same Sync now.
+        app.syncNowHandler = { [weak self] in Task { @MainActor in await self?.syncNow() } }
     }
 
     // MARK: What the menu shows
@@ -108,11 +110,12 @@ public final class MenuBarModel: ObservableObject {
     }
 
     public var statusLine: String {
-        if let transient { return transient }
-        if readFailed { return Copy.text(.menuBarRunnerNotRunning) }
+        // A sign-in line always wins: nothing sync does hides that the sign-in has to be redone.
         if signIn?.needsPairAgain == true { return Copy.text(.menuBarPairAgain) }
         if signIn?.needsSignInAgain == true { return Copy.text(.menuBarSignInAgain) }
         if signIn == .locked { return Copy.text(.statusKeychainLocked) }
+        if let transient { return transient }
+        if readFailed { return Copy.text(.menuBarRunnerNotRunning) }
         // Computed from the last read and the clock each time the menu is built: fresh at every open, no ticking.
         if let lastSync = app.lastSync { return relative(lastSync) }
         return Copy.text(.menuBarNotSyncedYet)
@@ -167,6 +170,14 @@ public final class MenuBarModel: ObservableObject {
             (MenuItem(id: "tool:" + row.id, title: row.name, action: .tool(row.ids.first ?? row.id)), row.status.word)
         }
     }
+
+    /// A long name is cut in the middle so the Status word stays on the same line.
+    static func shortened(_ name: String, limit: Int = 28) -> String {
+        guard name.count > limit else { return name }
+        let head = (limit - 1) / 2 + 1
+        let tail = limit - 1 - head
+        return String(name.prefix(head)) + "\u{2026}" + String(name.suffix(tail))
+    }
     /// The whole menu, top to bottom.
     public var entries: [MenuEntry] {
         var out = [MenuEntry(kind: .status, title: statusLine, enabled: false, item: nil),
@@ -175,7 +186,12 @@ public final class MenuBarModel: ObservableObject {
         if let needsYouItem {
             out.append(MenuEntry(kind: .needsYou, title: needsYouItem.title, enabled: true, item: needsYouItem))
             for tool in toolItems {
-                out.append(MenuEntry(kind: .tool, title: tool.item.title, enabled: true, item: tool.item, detail: tool.status))
+                out.append(MenuEntry(kind: .tool, title: Self.shortened(tool.item.title), enabled: true, item: tool.item,
+                                     detail: tool.status))
+            }
+            if needsYouCount > Self.toolLineLimit {
+                out.append(MenuEntry(kind: .more, title: Copy.format(.menuBarMoreInActionNeeded, needsYouCount - Self.toolLineLimit),
+                                     enabled: false, item: nil))
             }
         } else {
             out.append(MenuEntry(kind: .needsYou, title: Copy.text(.menuBarNothingNeedsYou), enabled: false, item: nil))
@@ -213,6 +229,7 @@ public final class MenuBarModel: ObservableObject {
         app.setSyncAttention([])
         signIn = nil
         app.setLastSync(nil)
+        app.setSyncNotice(nil)
         readFailed = false
         transient = nil
     }
@@ -289,22 +306,45 @@ public final class MenuBarModel: ObservableObject {
     // MARK: Actions
 
     /// "Sync now": asks the runner once; disabled while it runs. The line says "Syncing…", then the read after it.
+    /// A failure shows in the menu and, with "Try again", in the main window: a runner that is not running (the
+    /// command answered `started: false`) reads differently from every other failure (a timeout, a signal, a bad
+    /// exit, output that cannot be read), which reads "Couldn't sync. Try again.". A success removes the notice;
+    /// the sync time in the window's subtitle moves with the read that follows.
     public func syncNow() async {
         guard syncNowEnabled else { return }
         syncing = true
         transient = Copy.text(.menuBarSyncing)
-        var started = false
+        app.setSyncNotice(nil)
+        var result: SyncNowResult?
+        var failure: RunnerError?
         do {
-            started = try await runner.syncNow().started
+            result = try await runner.syncNow()
         } catch {
-            started = false
+            failure = (error as? RunnerError) ?? .launchFailed(error.localizedDescription)
         }
         syncing = false
-        if started {
+        if let result, result.started {
             transient = nil
             await reload()
+        } else if result != nil {
+            let text = Copy.text(.menuBarRunnerNotRunning)
+            transient = text
+            app.setSyncNotice(SyncNotice(text: text, detail: nil))
         } else {
-            transient = Copy.text(.menuBarRunnerNotRunning)
+            let text = Copy.text(.syncFailed)
+            transient = text
+            app.setSyncNotice(SyncNotice(text: text, detail: failure.flatMap(Self.detail)))
+        }
+    }
+
+    /// The runner's own words for a failure, when it gave any.
+    private static func detail(_ error: RunnerError) -> String? {
+        switch error {
+        case .unreadableOutput(_, let stderr), .usage(let stderr):
+            let line = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return line.isEmpty ? nil : line
+        case .launchFailed(let text): return text.isEmpty ? nil : text
+        default: return nil
         }
     }
 

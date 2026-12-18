@@ -37,9 +37,9 @@ enum MainMenu {
             .separator(),
             item(.menuShowSidebar, #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target),
             .separator(),
-            item(.portalOpenMyTools, #selector(AppDelegate.openMyTools), "", target: target),
-            item(.portalLinkShare, #selector(AppDelegate.openShare), "", target: target),
-            item(.portalLinkRequestMcp, #selector(AppDelegate.openRequestMcp), "", target: target),
+            link(.portalOpenMyTools, #selector(AppDelegate.openMyTools), target: target),
+            link(.portalLinkShare, #selector(AppDelegate.openShare), target: target),
+            link(.portalLinkRequestMcp, #selector(AppDelegate.openRequestMcp), target: target),
             .separator(),
             item(.enableSync, #selector(AppDelegate.openEnableSync), "", target: target),
         ])
@@ -65,6 +65,13 @@ enum MainMenu {
         ])
         holder.submenu?.delegate = target as? NSMenuDelegate
         return holder
+    }
+
+    /// A link out of the app: the Portal menu's items, with the same arrow.
+    private static func link(_ key: CopyKey, _ action: Selector, target: AnyObject) -> NSMenuItem {
+        let entry = item(key, action, "", target: target)
+        entry.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
+        return entry
     }
 
     private static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {

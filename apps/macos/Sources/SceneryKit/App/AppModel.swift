@@ -166,6 +166,16 @@ public final class AppModel: ObservableObject {
     /// The item whose detail page is open (a page, not a sheet). Not saved.
     @Published public internal(set) var detailItemID: String?
     private var pendingBulkRemove = false
+    /// What the last Sync now did when it did not work; nil after a success or Dismiss. Teams mode, in memory.
+    @Published public internal(set) var syncNotice: SyncNotice?
+    /// Sync now again (the menu bar model owns the call and sets this).
+    var syncNowHandler: (@MainActor () -> Void)?
+    /// The notice shows only while there is no sign-in notice (that one wins; Sync now is off then).
+    public var syncNoticeVisible: Bool { isTeamsMode && syncNotice != nil && signInNotice == nil }
+    public func setSyncNotice(_ notice: SyncNotice?) { if notice != syncNotice { syncNotice = notice } }
+    public func dismissSyncNotice() { syncNotice = nil }
+    /// The notice's Try again.
+    public func retrySyncNow() { syncNowHandler?() }
     /// The scan `closeUninstallOutcome` started (tests wait on it).
     var firstScanTask: Task<Void, Never>?
     @Published public internal(set) var lastSummary: ActionSummary?
@@ -2055,7 +2065,6 @@ public final class AppModel: ObservableObject {
         if route == .results, saved == nil { firstScanTask = Task { await scanIfListHasNoScan() } }
     }
 
-
     /// After a restore: no report, no remembered choices, nothing skipped.
     private func forgetAdoption() {
         adoptionReport = nil
@@ -2151,4 +2160,10 @@ public final class AppModel: ObservableObject {
             return nil
         }
     }
+}
+
+/// A Sync now that did not work: one typed line, and the runner's own words when it gave any.
+public struct SyncNotice: Equatable {
+    public let text: String
+    public let detail: String?
 }

@@ -37,10 +37,17 @@ extension AppModel {
     /// A query is typed.
     public var searchActive: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// The search field is in the toolbar: a table page is on screen (not a tool's page, not Welcome).
+    /// The search field is in the toolbar: a page with a table to filter is on screen (not a tool's page, not an
+    /// empty list, empty Action needed or empty Archive). The rows counted are those before the query, so a query
+    /// that matches nothing keeps its field.
     public var showsSearch: Bool {
         guard resultsShowing, detail == nil else { return false }
-        return catalogShowing ? catalogDetail == nil : true
+        if catalogShowing { return catalogDetail == nil && !catalogRowsBeforeSearch.isEmpty }
+        switch sidebarSelection {
+        case .needsYou: return !actionNeededRows.isEmpty
+        case .archive: return archiveError == nil && archive != nil && !archiveListRows.isEmpty
+        default: return !listRows(rowsBeforeSearch).isEmpty
+        }
     }
 
     /// The empty state's line when the query matches nothing on the page, naming the query.

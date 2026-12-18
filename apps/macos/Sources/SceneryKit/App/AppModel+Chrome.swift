@@ -78,14 +78,14 @@ extension AppModel {
         if catalogShowing {
             if catalogDetail == nil { out += [.refreshRepository, .repositoryMenu] }
         } else {
-            let list = detail == nil && sidebarSelection != .needsYou && sidebarSelection != .archive
-            out.append(.refresh)
-            if list && isTeamsMode { out.append(.portalMenu) }
+                        out.append(.refresh)
+            if isTeamsMode { out.append(.portalMenu) }
         }
         return out
     }
 
     /// The Portal menu's items work (View menu entries follow the toolbar: Teams, on a tools list).
+    /// Every Teams page of the main window: the lists, Action needed, the Archive and a tool's page.
     public var portalMenuAvailable: Bool { toolbarActions.contains(.portalMenu) }
 
     /// Whether a toolbar action can run now (the same rules as its menu item).

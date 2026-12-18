@@ -105,6 +105,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 menu.addItem(item)
             case .tool:
                 menu.addItem(toolLine(entry))
+            case .more:
+                let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                line.isEnabled = false
+                menu.addItem(line)
             case .item, .needsYou:
                 // "No action needed" has no item behind it: a plain disabled line.
                 if entry.item == nil {
@@ -146,7 +150,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         text.append(NSAttributedString(string: entry.detail, attributes: [
             .font: font, .paragraphStyle: style, .foregroundColor: NSColor.secondaryLabelColor]))
         item.attributedTitle = text
-        item.setAccessibilityLabel(entry.title + ", " + entry.detail)
+        item.setAccessibilityLabel((entry.item?.title ?? entry.title) + ", " + entry.detail)
+        item.toolTip = entry.item?.title
         return item
     }
 
