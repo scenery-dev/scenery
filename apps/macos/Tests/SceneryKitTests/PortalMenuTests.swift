@@ -163,4 +163,33 @@ struct PortalMenuTests {
         #expect(RunnerText.detail(" \n\t\n", home: home) == nil)
         #expect(RunnerText.detail("/Users/ada", home: home) == "~")
     }
+
+    @Test func runnerTextMasksOnPathBoundariesOnly() {
+        let home = URL(fileURLWithPath: "/Users/ada")
+        // A longer name is another user's folder, never "~m".
+        #expect(RunnerText.detail("open /Users/adam/x failed", home: home) == "open /Users/\u{2026}/x failed")
+        #expect(RunnerText.detail("open /Users/ada/x failed", home: home) == "open ~/x failed")
+        #expect(RunnerText.detail("open /Users/bob/y/z", home: home) == "open /Users/\u{2026}/y/z")
+        #expect(RunnerText.detail("home is /Users/ada", home: home) == "home is ~")
+        #expect(RunnerText.detail("in '/Users/ada': denied", home: home) == "in '~': denied")
+        #expect(RunnerText.detail("see /mnt/Users/ada/x", home: home) == "see /mnt/Users/\u{2026}/x", "not the home path, so masked as another user's")
+        // The resolved form, with and without /private.
+        let tmp = URL(fileURLWithPath: "/var/tmp/ada-home")
+        #expect(RunnerText.detail("at /private/var/tmp/ada-home/f", home: tmp) == "at ~/f")
+        #expect(RunnerText.detail("at /var/tmp/ada-home/f", home: tmp) == "at ~/f")
+        let resolved = URL(fileURLWithPath: "/private/var/tmp/ada-home")
+        #expect(RunnerText.detail("at /var/tmp/ada-home/f", home: resolved) == "at ~/f")
+    }
+
+    @Test func runnerTextDropsEscapesAndControlCharacters() {
+        let home = URL(fileURLWithPath: "/Users/ada")
+        #expect(RunnerText.detail("\u{1B}[31mfailed\u{1B}[0m: bad \u{1B}[1;32mthing\u{1B}[0m", home: home) == "failed: bad thing")
+        #expect(RunnerText.detail("\u{1B}]0;window title\u{07}hello", home: home) == "hello")
+        #expect(RunnerText.detail("\u{1B}]8;;http://x\u{1B}\\link\u{1B}]8;;\u{1B}\\", home: home) == "link")
+        #expect(RunnerText.detail("a\tb   c", home: home) == "a b c")
+        #expect(RunnerText.detail("one\rtwo", home: home) == "one")
+        #expect(RunnerText.detail("\rtwo", home: home) == "two")
+        #expect(RunnerText.detail("x\u{07}y\u{7F}z", home: home) == "xyz")
+        #expect(RunnerText.detail("\u{1B}[0m\u{07}", home: home) == nil)
+    }
 }

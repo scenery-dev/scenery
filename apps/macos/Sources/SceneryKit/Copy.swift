@@ -87,7 +87,7 @@ public enum CopyKey: String, CaseIterable {
     // Menu bar item (Teams mode)
     case menuBarLabel, menuBarLabelAttention, menuBarNeedsYouCount, menuBarNothingNeedsYou, menuBarSynced, menuBarNotSyncedYet, menuBarSignInAgain
     case menuBarSignInAction, menuBarRunnerNotRunning, menuBarSyncing, menuBarSyncNow, menuBarOpenScenery
-    case syncFailed, menuBarMoreInActionNeeded
+    case runnerSignOutFailedPlain, syncFailed, menuBarMoreInActionNeeded
     case portalMenuTitle, portalOpenMyTools, searchPlaceholder, searchNoMatches, menuFind
     case attentionNeedsChoiceTeams, syncStateUnavailable, signInNoticeUnreadable, signInNoticeLocked, signInNoticeEnded
     case statusSignInUnavailable, statusKeychainLocked
@@ -539,6 +539,7 @@ public enum Copy {
         case .openPortal: return "Open the portal"
         case .portalLinkShare: return "Share a tool\u{2026}"
         case .portalLinkRequestMcp: return "Request an MCP server\u{2026}"
+        case .runnerSignOutFailedPlain: return "Sign out did not finish"
         case .syncFailed: return "Couldn\u{2019}t sync. Try again."
         case .menuBarMoreInActionNeeded: return "%d more in Action needed"
         case .portalMenuTitle: return "Portal"

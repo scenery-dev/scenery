@@ -176,6 +176,10 @@ struct SignInRevokedTests {
         #expect(m.signInNotice?.text == Copy.text(.signInNoticeRevoked))
         #expect(m.runnerMessage == nil)
         #expect(!h.calls.contains(.removeAgent))
+        // Runner words are one plain, masked line: colour codes and a second line never reach the sheet.
+        h.pairResult = PairResult(exitCode: 1, message: "\u{1B}[31mscenery: error: no code\u{1B}[0m\ntrace at /Users/ada/x")
+        await m.pairAgain(code: "SCN-NOPE")
+        #expect(m.pairError == "scenery: error: no code")
         // No words from the runner: the app's own.
         h.pairResult = PairResult(exitCode: 1, message: "")
         await m.pairAgain(code: "SCN-NOPE")

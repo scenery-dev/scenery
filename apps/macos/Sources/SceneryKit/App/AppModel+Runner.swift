@@ -215,7 +215,7 @@ extension AppModel {
         // still counts as paired.
         if pairCancelled && result.exitCode != 0 { return }
         guard result.exitCode == 0 else {
-            pairError = result.message.isEmpty ? Copy.text(.pairSheetFailed) : result.message
+            pairError = RunnerText.detail(result.message, home: home) ?? Copy.text(.pairSheetFailed)
             return
         }
         presentations.dismiss(.pairAgain)
@@ -276,7 +276,8 @@ extension AppModel {
         }
         // Its data could not be read: nothing was signed out, so nothing else changes.
         guard result.exitCode == 0 else {
-            runnerMessage = Copy.format(.runnerSignOutFailed, result.message)
+            runnerMessage = RunnerText.detail(result.message, home: home).map { Copy.format(.runnerSignOutFailed, $0) }
+                ?? Copy.text(.runnerSignOutFailedPlain)
             return false
         }
         var removal = AppAgentRemoval.notTheApps

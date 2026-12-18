@@ -259,6 +259,19 @@ struct RunnerControlsModelTests {
         #expect(r.model.runnerWork == nil)
     }
 
+    @Test func a_sign_out_failure_shows_one_plain_masked_line() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.runner.signOutResult = .success(ok(false, signedOut: false, exit: 1,
+                                              message: "\u{1B}[1mcannot open /Users/ada/Library/db\u{1B}[0m\nsecond line"))
+        await r.model.start()
+        await r.model.signOut()
+        #expect(r.model.runnerMessage == Copy.format(.runnerSignOutFailed, "cannot open ~/Library/db"))
+        r.runner.signOutResult = .success(ok(false, signedOut: false, exit: 1, message: " \u{1B}[0m\n"))
+        await r.model.signOut()
+        #expect(r.model.runnerMessage == Copy.text(.runnerSignOutFailedPlain))
+    }
+
     @Test func sign_out_thrown_error_changes_nothing() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
         defer { cleanUp(r.folder) }
