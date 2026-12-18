@@ -78,7 +78,7 @@ extension AppModel {
         if catalogShowing {
             if catalogDetail == nil { out += [.refreshRepository, .repositoryMenu] }
         } else {
-                        out.append(.refresh)
+            out.append(.refresh)
             if isTeamsMode { out.append(.portalMenu) }
         }
         return out

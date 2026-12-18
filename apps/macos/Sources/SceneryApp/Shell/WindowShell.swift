@@ -202,7 +202,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
             for (i, id) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: id, at: i) }
         }
         // A page with nothing to filter (its rows are gone) drops a query nobody can see; a tool's page keeps it.
-        if !model.showsSearch, model.detail == nil, model.searchActive { model.setSearchQuery("") }
+        model.dropSearchWithoutTable()
         // The field shows the model's query (a page change clears it) unless it already says the same.
         if model.showsSearch, searchItem.searchField.stringValue != model.searchQuery {
             searchItem.searchField.stringValue = model.searchQuery

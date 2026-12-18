@@ -148,4 +148,19 @@ struct PortalMenuTests {
         n.sidebarSelection = .all
         #expect(n.showsSearch)
     }
+
+    // MARK: Runner text
+
+    @Test func runnerTextIsOneShortMaskedLine() {
+        let home = URL(fileURLWithPath: "/Users/ada")
+        #expect(RunnerText.detail("first line\nsecond line", home: home) == "first line")
+        #expect(RunnerText.detail("\n  \n  real words  \nmore", home: home) == "real words")
+        #expect(RunnerText.detail("cannot open /Users/ada/Library/x: denied", home: home) == "cannot open ~/Library/x: denied")
+        let long = String(repeating: "a", count: 300)
+        let cut = RunnerText.detail(long, home: home)
+        #expect(cut?.count == 120 && cut?.hasSuffix("\u{2026}") == true)
+        #expect(RunnerText.detail("", home: home) == nil)
+        #expect(RunnerText.detail(" \n\t\n", home: home) == nil)
+        #expect(RunnerText.detail("/Users/ada", home: home) == "~")
+    }
 }

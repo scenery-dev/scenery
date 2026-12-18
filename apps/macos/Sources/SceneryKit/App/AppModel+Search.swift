@@ -75,3 +75,29 @@ extension AppModel {
         ResultsSections.filter(archiveListRows, query: searchText)
     }
 }
+
+/// Runner words shown to the user: one short line, with the home folder masked.
+public enum RunnerText {
+    /// At most the first non-empty line, the home directory written as "~", cut at 120 characters with an
+    /// ellipsis; nil when nothing useful is left.
+    public static func detail(_ raw: String, home: URL, limit: Int = 120) -> String? {
+        let first = raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        guard var line = first else { return nil }
+        let path = home.standardizedFileURL.path
+        if path.count > 1 { line = line.replacingOccurrences(of: path, with: "~") }
+        line = line.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return nil }
+        if line.count > limit { line = String(line.prefix(limit - 1)) + "\u{2026}" }
+        return line
+    }
+}
+
+extension AppModel {
+    /// A page with nothing to filter and no tool or repository page open drops a query nobody can see; a page
+    /// opened over a table (a tool's, a repository item's) keeps it for Back.
+    public func dropSearchWithoutTable() {
+        if !showsSearch, detail == nil, catalogDetail == nil, searchActive { setSearchQuery("") }
+    }
+}

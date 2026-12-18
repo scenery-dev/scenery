@@ -868,3 +868,20 @@ private final class CancelSeen: @unchecked Sendable {
     func mark() { lock.lock(); seen = true; lock.unlock() }
     var value: Bool { lock.lock(); defer { lock.unlock() }; return seen }
 }
+
+extension MarketModelTests {
+    /// Back from a repository item's page keeps the query and the field, as from a tool's page.
+    @Test func back_from_a_catalog_item_keeps_the_search() async throws {
+        let folder = tempFolder(); defer { cleanUp(folder) }
+        let m = try await model(try scripted(), try FakeMarketClient(), folder, cache: "market-add.json")
+        m.showRepository(repo)
+        m.setSearchQuery("fetch")
+        #expect(m.showsSearch && !m.catalogRows.isEmpty)
+        m.showCatalogDetail(fetcherItem)
+        #expect(!m.showsSearch)
+        m.dropSearchWithoutTable()
+        #expect(m.searchQuery == "fetch", "the item's page keeps the query")
+        m.closeDetail()
+        #expect(m.searchQuery == "fetch" && m.showsSearch)
+    }
+}

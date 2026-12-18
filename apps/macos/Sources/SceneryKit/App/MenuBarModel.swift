@@ -271,6 +271,8 @@ public final class MenuBarModel: ObservableObject {
             attention = report.items
             app.setSyncAttention(report.items)
             signIn = report.signIn
+            // A sign-in that has to be redone replaces any old Sync now notice; it does not come back after signing in.
+            if signInProblem { app.setSyncNotice(nil) }
             app.setLastSync(report.lastSync.flatMap(Self.parse))
             readFailed = false
             // The sign-in changed while the app is open (the server ended the session, or a sign-in came
@@ -333,17 +335,15 @@ public final class MenuBarModel: ObservableObject {
         } else {
             let text = Copy.text(.syncFailed)
             transient = text
-            app.setSyncNotice(SyncNotice(text: text, detail: failure.flatMap(Self.detail)))
+            app.setSyncNotice(SyncNotice(text: text, detail: failure.flatMap(detail)))
         }
     }
 
     /// The runner's own words for a failure, when it gave any.
-    private static func detail(_ error: RunnerError) -> String? {
+    private func detail(_ error: RunnerError) -> String? {
         switch error {
-        case .unreadableOutput(_, let stderr), .usage(let stderr):
-            let line = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return line.isEmpty ? nil : line
-        case .launchFailed(let text): return text.isEmpty ? nil : text
+        case .unreadableOutput(_, let stderr), .usage(let stderr): return RunnerText.detail(stderr, home: app.home)
+        case .launchFailed(let text): return RunnerText.detail(text, home: app.home)
         default: return nil
         }
     }

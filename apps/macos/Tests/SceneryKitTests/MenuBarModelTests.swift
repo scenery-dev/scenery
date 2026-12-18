@@ -153,6 +153,47 @@ struct MenuBarModelTests {
         #expect(try #require(r.app.lastSync) > before)
     }
 
+    @Test func theNoticeShowsOneMaskedLineOfRunnerText() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        r.runner.syncNowResult = .failure(.unreadableOutput(
+            exitCode: 1, stderr: "\nscenery: error: cannot read /Users/ada/Library/db\nstack trace line 2\n"))
+        await r.menu.syncNow()
+        #expect(r.app.syncNotice?.detail == "scenery: error: cannot read ~/Library/db")
+    }
+
+    @Test func theNoticeGoesWithTheSignInAndDoesNotComeBack() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json", record: EnableRecord(agentExisted: false))
+        defer { cleanUp(r.folder) }
+        r.runner.signOutResult = .success(SignOutResult(schema: 1, signedOut: true, sessionRevoked: true,
+                                                        daemonNotified: true, registry: devRegistry, message: "m",
+                                                        exitCode: 0))
+        await r.app.start()
+        r.attention([])
+        await r.menu.reload()
+        r.runner.syncNowResult = .failure(.timedOut(command: "sync now"))
+        await r.menu.syncNow()
+        #expect(r.app.syncNotice != nil)
+        // The sign-in ends: the notice goes, and stays gone once signed in again.
+        r.attention([], signIn: .ended)
+        await r.menu.reload()
+        #expect(r.app.syncNotice == nil)
+        r.attention([], signIn: .ok)
+        await r.menu.reload()
+        #expect(r.app.syncNotice == nil && !r.app.syncNoticeVisible)
+        // Sign out clears it too.
+        r.attention([])
+        await r.menu.reload()
+        await r.menu.syncNow()
+        #expect(r.app.syncNotice != nil)
+        r.handover.statusAfterRemove = try Fixtures.status("status-none.json")
+        await r.app.signOut()
+        #expect(r.app.syncNotice == nil)
+    }
+
     @Test func tryAgainRunsSyncNowAgain() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
