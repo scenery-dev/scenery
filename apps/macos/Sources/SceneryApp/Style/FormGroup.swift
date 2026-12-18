@@ -33,11 +33,14 @@ struct FormGroup: View {
 struct FormRow<Trailing: View>: View {
     let label: String
     var sub: String?
+    /// The sub line is a path: mono, one line, cut in the middle, whole on hover.
+    var subIsPath: Bool
     let trailing: Trailing
 
-    init(label: String, sub: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+    init(label: String, sub: String? = nil, subIsPath: Bool = false, @ViewBuilder trailing: () -> Trailing) {
         self.label = label
         self.sub = sub
+        self.subIsPath = subIsPath
         self.trailing = trailing()
     }
 
@@ -46,7 +49,13 @@ struct FormRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.system(size: 13)).foregroundColor(Theme.text)
                 if let sub {
-                    Text(sub).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+                    if subIsPath {
+                        Text(sub).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
+                            .lineLimit(1).truncationMode(.middle).help(sub).textSelection(.enabled)
+                    } else {
+                        Text(sub).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Spacer(minLength: 8)

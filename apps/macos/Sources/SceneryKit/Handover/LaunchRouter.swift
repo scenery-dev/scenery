@@ -3,11 +3,10 @@ import Foundation
 /// The launch rule for existing installs. A nil status (no hand-over
 /// client, or `status()` threw) means free mode.
 public enum LaunchRouter {
-    /// Any runner install shows Status; otherwise Results when a scan is
-    /// saved, else Welcome.
+    /// Results when a scan is saved, else Welcome, with or without a runner (a Teams Mac's facts are in
+    /// Settings: Account and Runner).
     public static func route(status: RunnerStatus?, saved: SavedScan?) -> Route {
-        if status?.hasRunner == true { return .status }
-        return saved == nil ? .welcome : .results
+        saved == nil ? .welcome : .results
     }
 
     /// Free-mode Manage, skill Turn off and Remove, and the post-scan question.

@@ -6,7 +6,7 @@ import SwiftUI
 /// The hand-built main window: a unified toolbar over an `NSSplitViewController` with a native sidebar and the
 /// screen. The window title is the current section's name (`AppModel.windowTitle`); Back sits at the toolbar's
 /// leading edge on a page, and the page's own actions (`AppModel.toolbarActions`: Refresh, the Teams portal links,
-/// a catalog's Refresh and menu, Add Repository…, Status) at its trailing edge; each is also in the View menu.
+/// a catalog's Refresh and menu, Add Repository…) at its trailing edge; each is also in the View menu.
 /// Nothing here sets an autosave name, so the window, toolbar and split never write preferences.
 @MainActor
 final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
@@ -22,7 +22,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
         static let requestMcp = NSToolbarItem.Identifier("scenery.request-mcp")
         static let refreshRepository = NSToolbarItem.Identifier("scenery.refresh-repository")
         static let repositoryMenu = NSToolbarItem.Identifier("scenery.repository-menu")
-        static let status = NSToolbarItem.Identifier("scenery.status")
 
         static func of(_ action: ToolbarAction) -> NSToolbarItem.Identifier {
             switch action {
@@ -31,7 +30,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
             case .requestMcp: return requestMcp
             case .refreshRepository: return refreshRepository
             case .repositoryMenu: return repositoryMenu
-            case .status: return status
             }
         }
     }
@@ -248,8 +246,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
             item.showsIndicator = true
             item.menu = repositoryMenu()
             return item
-        case Item.status:
-            return titledItem(id, Copy.text(.statusButton), #selector(showStatus))
         default:
             return nil
         }
@@ -305,7 +301,6 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate {
     }
 
     @objc private func goBack() { model?.closeDetail() }
-    @objc private func showStatus() { model?.showStatus() }
     @objc private func refresh() {
         guard let model, model.canScanAgain else { return }
         Task { @MainActor in await model.adoptAll() }

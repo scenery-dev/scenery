@@ -63,13 +63,13 @@ struct RestoreTests {
         #expect(RestoreReportBuilder.make(LocalCommandResult(report: r, exitCode: 0)).nothingToRestore)
     }
 
-    @Test func refused_routes_to_status() async throws {
+    @Test func refused_stays_on_the_list() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         let f = try FakeRunnerClient(inventory: "inventory-managed.json", local: "local-restore-refused.json")
         let m = await scanned(f, folder)
         await m.restore()
-        #expect(m.route == .status)
+        #expect(m.route == .results)
         #expect(m.restoreReport == nil)
         #expect(m.actionMessage == Copy.text(.restoreRefused))
         #expect(m.saved != nil)

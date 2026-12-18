@@ -9,9 +9,6 @@ public enum ToolbarAction: Equatable, CaseIterable {
     /// A repository's catalog: Refresh Repository (Shift-Cmd-R) and the "..." menu (View on GitHub, Remove
     /// Repository…). Add Repository… is the sidebar's row and the View menu (Shift-Cmd-N).
     case refreshRepository, repositoryMenu
-    /// Status, when management is off (a full runner). Enable sync with Scenery stays in Settings and the View
-    /// menu, as before.
-    case status
 }
 
 /// What the main window's chrome shows for the current screen: its title and the toolbar's page actions.
@@ -21,7 +18,7 @@ extension AppModel {
         if isStarting { return Copy.text(.appName) }
         switch route {
         case .welcome: return Copy.text(.windowTitleWelcome)
-        case .status: return Copy.text(.windowTitleStatus)
+        case .uninstallOutcome: return Copy.text(.windowTitleRestore)
         case .enableSync: return enable == nil ? Copy.text(.windowTitleWelcome) : Copy.text(.windowTitleEnable)
         case .restoreReport: return Copy.text(.windowTitleRestore)
         case .results:
@@ -34,7 +31,7 @@ extension AppModel {
     }
 
     /// The window's subtitle, under its title: how many tools the page lists and how fresh that is. Empty on a tool's
-    /// page, on Welcome, Status and the other full-page screens. The counts are the sidebar's.
+    /// page, on Welcome and the other full-page screens. The counts are the sidebar's.
     public var windowSubtitle: String {
         guard !isStarting, route == .results, let inventory = saved?.snapshot.inventory, detail == nil else { return "" }
         if catalogShowing {
@@ -85,7 +82,6 @@ extension AppModel {
             if list && isTeamsMode { out += [.shareWithTeam, .requestMcp] }
             out.append(.refresh)
         }
-        if toolbarTrailing == .status { out.append(.status) }
         return out
     }
 
@@ -95,7 +91,6 @@ extension AppModel {
         case .refresh: return canScanAgain
         case .shareWithTeam, .requestMcp: return true
         case .refreshRepository, .repositoryMenu: return canRefreshRepository
-        case .status: return canUse(.status)
         }
     }
 }

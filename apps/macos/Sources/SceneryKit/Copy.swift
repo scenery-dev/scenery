@@ -91,9 +91,13 @@ public enum CopyKey: String, CaseIterable {
     case statusSignInUnavailable, statusKeychainLocked
     // Settings page and the Teams lock
     case sidebarSettings, menuSettings, settingsSetupTitle, settingsBackupIntro, settingsRestoreNote
-    case settingsTeamsTitle, settingsTeamsBody, settingsReportTitle, settingsReportBody, teamsLockHelp
-    case settingsThisMacTitle, settingsSyncRow, settingsDemoRow, settingsDemoBody
-    case settingsAboutTitle, settingsAppVersion, settingsRunnerVersion
+    case settingsTeamsTitle, settingsReportTitle, settingsReportBody, teamsLockHelp
+    case settingsThisMacTitle, settingsDemoRow, settingsDemoBody
+    case settingsAboutTitle, settingsAppVersion
+    case settingsPaneGeneral, settingsPaneAccount, settingsYourTeamTitle, settingsConnectRow, settingsConnectBody, connectButton
+    case accountSignInEnded, accountRowPortal, accountRowOrganization, accountSignOutTitle, accountSignOutBody
+    case runnerChecksTitle, runnerRestartRow, runnerRestartBody, runnerRunAgain, runnerMoreWarningOne, runnerMoreWarningMany
+    case runnerPassedOne, runnerPassedMany, runnerChecksJoin, runnerShowAll, runnerShowFewer
     // What Scenery did, on an item's page
     case detailSceneryLabel, detailNoteManaged, detailNoteNeedsChoice
     // Detail page header and sections
@@ -219,7 +223,7 @@ public enum CopyKey: String, CaseIterable {
     case clientPi, clientOther
 
     // Runner section
-    case settingsRunnerTitle, settingsRunnerLocked, settingsScannerVersion
+    case settingsRunnerTitle, settingsScannerVersion
     case runnerRowState, runnerStateRunning, runnerStateStopped, runnerRowAccount, runnerRowServer
     case runnerRowLastSync, runnerLastSyncNever, runnerRowVersion, runnerVersionUnknown, runnerRowInstalledBy
     case runnerInstalledApp, runnerInstalledPkg, runnerInstalledBrew, runnerInstalledCommand, runnerRowToolErrors
@@ -532,7 +536,7 @@ public enum Copy {
         case .openPortal: return "Open the portal"
         case .portalLinkShare: return "Share with your team"
         case .portalLinkRequestMcp: return "Request an MCP server"
-        case .runnerSignInAgain: return "Sign in again"
+        case .runnerSignInAgain: return "Sign in again\u{2026}"
         case .runnerSigningInAgain: return "Signing in\u{2026}"
         case .opensInBrowser: return "Opens in your browser"
         case .runnerSignInAgainNoServer:
@@ -588,19 +592,37 @@ public enum Copy {
         case .menuSettings: return "Settings\u{2026}"
         case .settingsSetupTitle: return "Your setup"
         case .settingsBackupIntro: return "Originals are backed up in"
-        case .settingsRestoreNote: return "Puts every skill and plugin back where it was and stops Scenery managing this Mac."
+        case .settingsRestoreNote: return "Puts every skill and plugin back where it was"
         case .settingsTeamsTitle: return "Scenery for Teams"
-        case .settingsTeamsBody:
-            return "Teams adds sync across your team, IT review and a gateway for MCP servers."
         case .settingsThisMacTitle: return "This Mac"
-        case .settingsSyncRow: return "Sync with your team"
         case .settingsDemoRow: return "Demo"
-        case .settingsDemoBody: return "A walkthrough of Teams for your company."
+        case .settingsDemoBody: return "A walkthrough of Teams for your company"
         case .settingsReportTitle: return "Report"
-        case .settingsReportBody: return "A one-page report of what the basic check found on this Mac."
+        case .settingsReportBody: return "One page of what the basic check found on this Mac"
         case .settingsAboutTitle: return "About"
         case .settingsAppVersion: return "App version"
-        case .settingsRunnerVersion: return "Runner version"
+        case .settingsPaneGeneral: return "General"
+        case .settingsPaneAccount: return "Account"
+        case .settingsYourTeamTitle: return "Your team"
+        case .settingsConnectRow: return "Connect to your team"
+        case .settingsConnectBody: return "Sync across your team, IT review, a gateway for MCP servers and runner controls"
+        case .connectButton: return "Connect\u{2026}"
+        case .accountSignInEnded: return "Sign-in ended"
+        case .accountRowOrganization: return "Organization"
+        case .accountRowPortal: return "Portal"
+        case .accountSignOutTitle: return "Sign out of Scenery on this Mac"
+        case .accountSignOutBody: return "Your skills stay where they are"
+        case .runnerChecksTitle: return "Checks"
+        case .runnerRestartRow: return "Restart the runner"
+        case .runnerRestartBody: return "Takes a few seconds"
+        case .runnerRunAgain: return "Run again"
+        case .runnerMoreWarningOne: return "1 more warning"
+        case .runnerMoreWarningMany: return "%d more warnings"
+        case .runnerPassedOne: return "1 check passed"
+        case .runnerPassedMany: return "%d checks passed"
+        case .runnerChecksJoin: return "%@ and %@"
+        case .runnerShowAll: return "Show all"
+        case .runnerShowFewer: return "Show fewer"
         case .teamsLockHelp: return "A Scenery Teams and Enterprise feature. Contact us for details."
         case .detailSceneryLabel: return "Scenery"
         case .detailHeadBlocked: return "Blocked by your company"
@@ -759,7 +781,7 @@ public enum Copy {
         case .settingsRestoreLabel: return "Original setup"
         case .windowTitleWelcome: return "Welcome"
         case .windowTitleStatus: return "Status"
-        case .windowTitleEnable: return "Enable sync"
+        case .windowTitleEnable: return "Connect to your team"
         case .windowTitleRestore: return "Restore original setup"
         case .toolbarRefreshLabel: return "Refresh"
         case .toolbarRepositoryMenu: return "Repository actions"
@@ -784,7 +806,7 @@ public enum Copy {
         case .removedTeamsOne: return "Removed %@. You can add it again from the Scenery portal."
         case .removedTeamsMany: return "Removed %d tools. You can add them again from the Scenery portal."
         case .requestDemo: return "Request a demo\u{2026}"
-        case .enableSync: return "Enable sync with Scenery"
+        case .enableSync: return "Connect to your team"
         case .close: return "Close"
 
         case .getReport: return "Get the report\u{2026}"
@@ -1163,7 +1185,6 @@ public enum Copy {
         case .errorUsage:
             return "The scanner did not accept the request. Download Scenery again."
         case .settingsRunnerTitle: return "Runner"
-        case .settingsRunnerLocked: return "Runner status and controls"
         case .settingsScannerVersion: return "Scanner version"
         case .runnerRowState: return "Status"
         case .runnerStateRunning: return "Running"
@@ -1195,7 +1216,7 @@ public enum Copy {
         case .runnerSigningOut: return "Signing out…"
         case .runnerCheckOk: return "Pass"
         case .runnerCheckWarn: return "Warning"
-        case .runnerCheckFail: return "Problem"
+        case .runnerCheckFail: return "Failed"
         case .checkDaemonRunning: return "Runner running"
         case .checkServiceInstalled: return "Starts when you log in"
         case .checkSignedIn: return "Signed in"

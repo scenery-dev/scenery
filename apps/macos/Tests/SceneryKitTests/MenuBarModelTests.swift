@@ -305,7 +305,7 @@ struct MenuBarModelTests {
         let id = try #require(r.app.saved?.snapshot.inventory.items.first { $0.kind == .skill }?.id)
         r.attention([held(id, "notes")])
         await r.menu.reload()
-        r.app.route = .status
+        r.app.route = .welcome
         r.menu.open(try #require(r.menu.items.first))
         await r.menu.settle()
         #expect(r.shown.count == 1, "the window comes to the front")
@@ -618,8 +618,8 @@ struct MenuBarModelTests {
         defer { cleanUp(r.folder) }
         await r.app.start()
         let (first, _) = try await twoClicks(r)
-        r.app.route = .status
-        // The click arrives while a scan runs from Status; the scan ends by routing to the results.
+        r.app.route = .welcome
+        // The click arrives while a scan runs from Welcome; the scan ends by routing to the results.
         r.runner.onInventory = { r.menu.open(first) }
         await r.app.scan()
         #expect(r.app.route == .results)

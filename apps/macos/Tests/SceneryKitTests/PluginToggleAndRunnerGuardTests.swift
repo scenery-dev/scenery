@@ -100,7 +100,7 @@ struct OldDaemonGuardTests {
             inventory: try Fixtures.inventory("inventory-disabled.json"), raw: try Fixtures.data("inventory-disabled.json")))
         let m = try model(try Fixtures.status("status-brew-old-daemon.json"), folder, appVersion: "2.9.0")
         await m.start()
-        #expect(m.route == .status)
+        #expect(m.route == .results)
         #expect(m.runnerOutdated)
         #expect(!m.managementAllowed && !m.enableVisible && !m.restoreAvailable)
         let p = StatusPresentation.make(try #require(m.status), bundledRunnerVersion: m.bundledRunnerVersion)

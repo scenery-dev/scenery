@@ -1,11 +1,9 @@
 import SceneryKit
 import SwiftUI
 
-/// Scenery through sync on this Mac, laid out like a detail page: a header with the account line and the
-/// actions at its trailing edge (See what's on this Mac, Settings…, the portal), then the facts (what Scenery
-/// manages, the backups). Restore original setup lives in Settings; its result (what `scenery uninstall --yes`
-/// printed) shows here, with Done in the header and the runner's raw output behind "Show details".
-struct StatusView: View {
+/// What `scenery uninstall --yes` printed, shown in the main window after Restore original setup… (asked for in
+/// Settings > General): a header with Done, a summary, and the runner's raw output behind "Show details".
+struct UninstallOutcomeView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: AppModel
     @State private var detailsOpen = false
@@ -14,54 +12,6 @@ struct StatusView: View {
         PageScreen(column: PageMetric.formColumn) { width in
             if let outcome = model.uninstallOutcome {
                 outcomePage(outcome, width: width)
-            } else {
-                statusPage(width: width)
-            }
-        }
-    }
-
-    private func statusPage(width: CGFloat) -> some View {
-        let p = model.status.map {
-            StatusPresentation.make($0, bundledRunnerVersion: model.runnerOutdated ? model.bundledRunnerVersion : nil)
-        }
-        let subtitle = p?.account ?? (model.handedOver ? Copy.text(.statusSignedIn) : "")
-        var titles = [Copy.text(.statusSeeResults), Copy.text(.openSettings)]
-        if model.isTeamsMode { titles.append(Copy.text(.openPortal)) }
-        return Group {
-            VStack(alignment: .leading, spacing: Theme.Metric.gapLarge) {
-                PageHeader(
-                    title: Copy.text(.statusTitle), subtitle: subtitle, notes: [p?.signInNote].compactMap { $0 },
-                    width: width, busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil,
-                    actionsWidth: DetailActionsWidth.of(titles)) {
-                    Button(Copy.text(.statusSeeResults)) { model.closeStatus() }
-                        .buttonStyle(ScnButtonStyle(.primary, size: .sm))
-                        .disabled(model.isBusy)
-                    Button(Copy.text(.openSettings)) { model.openSettings() }
-                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                    if model.isTeamsMode {
-                        Button(Copy.text(.openPortal)) { model.openPortal(.home) }
-                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                            .accessibilityHint(Copy.text(.opensInBrowser))
-                    }
-                }
-                PageBanners(model: model)
-                if let message = model.actionMessage { notice(message, tone: .warning) }
-                if let notice = p?.notice { self.notice(notice, tone: .info) }
-            }
-            if let p, p.managedCounts != nil || p.backupPath != nil {
-                DetailForm {
-                    if let counts = p.managedCounts {
-                        DetailFieldRow(label: Copy.text(.statusManagedLabel)) {
-                            Text(counts).font(Theme.Font.small).foregroundColor(Theme.text)
-                        }
-                    }
-                    if let path = p.backupPath {
-                        DetailFieldRow(label: Copy.text(.statusBackupsLabel)) {
-                            Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
-                                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
-                        }
-                    }
-                }
             }
         }
     }

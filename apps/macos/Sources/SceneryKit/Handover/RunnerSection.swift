@@ -14,10 +14,13 @@ public struct RunnerRow: Equatable {
     }
 }
 
-/// The Settings "Runner" section's lines and which buttons it offers, from
-/// what `scenery status --json` reported. A value the runner did not give is
-/// not shown.
+/// The Runner pane's lines and which buttons it offers (and what the Account pane's sign-in row needs), from
+/// what `scenery status --json` reported. A value the runner did not give is not shown. The account and the
+/// server are the Account pane's (`AccountPanePresentation`), not rows here.
 public struct RunnerSectionPresentation: Equatable {
+    /// Running or Stopped, as a typed word with its dot; nil when the runner's details are not known.
+    public let state: StatusWord?
+    /// Last sync, Version, Installed by and Tools with errors.
     public let rows: [RunnerRow]
     /// Set when the status was guessed from files and nothing but the install is known.
     public let detailsUnknown: String?
@@ -49,7 +52,7 @@ public struct RunnerSectionPresentation: Equatable {
 
     /// Sync is on but the runner's status could not be read: a notice and Refresh only.
     public static var unknown: RunnerSectionPresentation {
-        RunnerSectionPresentation(rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
+        RunnerSectionPresentation(state: nil, rows: [], detailsUnknown: Copy.text(.runnerDetailsUnknown), restartVisible: false,
                                   brewRestartCommand: nil, signOutVisible: false, checkVisible: false,
                                   signInAgainVisible: false, signInAgainNote: nil, signOutNote: nil,
                                   pairAgainVisible: false, pairAgainNote: nil)
@@ -58,13 +61,11 @@ public struct RunnerSectionPresentation: Equatable {
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
                             locale: Locale = .current) -> RunnerSectionPresentation {
         var rows: [RunnerRow] = []
+        let state: StatusWord? = s.detailsKnown
+            ? StatusWord(word: Copy.text(s.daemonRunning ? .runnerStateRunning : .runnerStateStopped),
+                         tone: s.daemonRunning ? .ok : .bad)
+            : nil
         if s.detailsKnown {
-            rows.append(RunnerRow(label: Copy.text(.runnerRowState),
-                                  value: Copy.text(s.daemonRunning ? .runnerStateRunning : .runnerStateStopped)))
-            rows.append(RunnerRow(label: Copy.text(.runnerRowAccount), value: StatusPresentation.accountText(s)))
-            if let registry = s.registry, !registry.isEmpty {
-                rows.append(RunnerRow(label: Copy.text(.runnerRowServer), value: registry, isCode: true))
-            }
             rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now, locale: locale)))
             if let version = s.daemonVersion, !version.isEmpty {
                 rows.append(RunnerRow(label: Copy.text(.runnerRowVersion), value: version, isCode: true))
@@ -87,6 +88,7 @@ public struct RunnerSectionPresentation: Equatable {
         let pkgOrBrewSignedOut = s.signIn == SignInState.none && (s.installKind == .pkg || s.installKind == .brew)
         let offersSignIn = s.detailsKnown && (s.signIn?.needsSignInAgain == true || pkgOrBrewSignedOut)
         return RunnerSectionPresentation(
+            state: state,
             rows: rows,
             detailsUnknown: s.detailsKnown ? nil : Copy.text(.runnerDetailsUnknown),
             restartVisible: s.installKind == .userAgent || s.installKind == .pkg,

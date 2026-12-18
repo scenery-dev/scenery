@@ -62,9 +62,8 @@ struct RunnerSectionTests {
                                                appInstalledAgent: false, toolErrors: nil, now: now,
                                                locale: Locale(identifier: "en_US"))
         func row(_ l: String) -> String? { p.rows.first { $0.label == l }?.value }
-        #expect(row("Status") == "Stopped")
-        #expect(row("Server") == "https://dev.scenery.dev")
-        #expect(row("Account") == "Signed in as ada@example.com · Example Co")
+        #expect(p.state == StatusWord(word: "Stopped", tone: .bad))
+        #expect(row("Server") == nil && row("Account") == nil, "the account and the server are the Account pane's")
         #expect(row("Version") == "2.9.0")
         #expect(row("Last sync")?.contains("2 hours ago") == true)
         #expect(row("Installed by") == "The scenery command")
@@ -117,13 +116,12 @@ struct RunnerSectionTests {
         #expect(!visible(try pkgMdmStatus(), app: true))
     }
 
-    /// Mono only for values that are code: the server and a real version.
-    @Test func only_server_and_version_rows_are_code() throws {
+    /// Mono only for values that are code: a real version.
+    @Test func only_the_version_row_is_code() throws {
         let p = RunnerSectionPresentation.make(try Fixtures.status("status-user-agent-signed-in.json"),
                                                appInstalledAgent: true, toolErrors: 2, now: now)
         let code = Dictionary(uniqueKeysWithValues: p.rows.map { ($0.label, $0.isCode) })
-        #expect(code == ["Status": false, "Account": false, "Server": true, "Last sync": false, "Version": true,
-                         "Installed by": false, "Tools with errors": false])
+        #expect(code == ["Last sync": false, "Version": true, "Installed by": false, "Tools with errors": false])
         let old = RunnerSectionPresentation.make(try Fixtures.status("status-brew-old-daemon.json"),
                                                  appInstalledAgent: false, toolErrors: nil, now: now)
         #expect(old.rows.first { $0.label == "Version" }?.isCode == false, "Not known is a word")

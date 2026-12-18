@@ -189,7 +189,7 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.runner.calls.isEmpty)
         #expect(!r.handover.calls.contains(.removeAgent))
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
     }
 
     @Test func brew_signed_out_keeps_runner_section_without_sign_out() async throws {
@@ -210,7 +210,7 @@ struct RunnerControlsModelTests {
         #expect(!r.handover.calls.contains(.removeAgent))
         #expect(r.model.runnerControlsVisible)
         #expect(r.model.runnerSection?.signOutVisible == false)
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
     }
 
     @Test func sign_out_offline_says_so() async throws {
@@ -254,7 +254,7 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.handover.calls == before)
         #expect(r.records.load() != nil)
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
         #expect(r.model.runnerMessage == Copy.format(.runnerSignOutFailed, "unreadable"))
         #expect(r.model.runnerWork == nil)
     }
@@ -268,7 +268,7 @@ struct RunnerControlsModelTests {
         await r.model.signOut()
         #expect(r.handover.calls == before)
         #expect(r.records.load() != nil)
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
         #expect(r.model.runnerMessage == Copy.message(for: .unreadableOutput(exitCode: 2, stderr: "")))
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
     }
@@ -310,17 +310,17 @@ struct RunnerControlsModelTests {
         #expect(mine.model.signOutConfirmation.confirmLabel == Copy.text(.signOutConfirmButton))
     }
 
-    @Test func settings_opens_from_status() async throws {
+    @Test func settings_opens_over_the_main_window() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }
         await r.model.start()
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
         #expect(r.model.canOpenSettings)
         var opened = 0
         r.model.onOpenSettings = { opened += 1 }
         r.model.openSettings()
-        // The Settings window opens; Status stays in the main window.
-        #expect(opened == 1 && r.model.route == .status)
+        // The Settings window opens; the main window stays as it is.
+        #expect(opened == 1 && r.model.route == .welcome)
     }
 
     @Test func launch_with_kept_record_and_signed_in_writes_nothing() async throws {
@@ -336,7 +336,7 @@ struct RunnerControlsModelTests {
         await r.model.start()
         #expect(listing() == before)
         #expect(r.records.load()?.agentExisted == false)
-        #expect(r.model.route == .status)
+        #expect(r.model.route == .welcome)
     }
 
     // MARK: Fix round 1
@@ -534,16 +534,5 @@ struct RunnerViewFacingTests {
         #expect(r.model.isBusy)
         await task.value
         #expect(r.model.runnerWork == nil && !r.model.isBusy)
-    }
-
-    @Test func about_label_follows_the_mode() async throws {
-        let free = try Rig(status: "status-none.json")
-        defer { cleanUp(free.folder) }
-        await free.model.start()
-        #expect(free.model.aboutRunnerLabel == .settingsScannerVersion)
-        let paid = try Rig(status: "status-user-agent-signed-in.json")
-        defer { cleanUp(paid.folder) }
-        await paid.model.start()
-        #expect(paid.model.aboutRunnerLabel == .settingsRunnerVersion)
     }
 }

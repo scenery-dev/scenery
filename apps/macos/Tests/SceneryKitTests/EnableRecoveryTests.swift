@@ -247,7 +247,7 @@ struct EnableLaunchRecoveryTests {
         let m = model(h, folder)
         await m.start()
         #expect(h.calls == [.status])
-        #expect(m.route == .status)
+        #expect(m.route == .welcome)
         #expect(m.launchNotice == nil)
         #expect(EnableRecordStore(folder: folder).load()?.agentExisted == false)
     }
@@ -260,7 +260,7 @@ struct EnableLaunchRecoveryTests {
         let m = model(h, folder)
         await m.start()
         #expect(h.calls == [.status])
-        #expect(m.route == .status)
+        #expect(m.route == .welcome)
         #expect(EnableRecordStore(folder: folder).load() == nil)
     }
 
@@ -275,7 +275,7 @@ struct EnableLaunchRecoveryTests {
         await m.start()
         #expect(Date().timeIntervalSince(start) < 2)
         #expect(fallback.calls == [.status])
-        #expect(m.route == .status)
+        #expect(m.route == .welcome)
     }
 
     /// The runner's status is too slow: the plist fallback routes the
@@ -314,7 +314,7 @@ struct EnableLaunchRecoveryTests {
         await m.start()
         #expect(failing.calls == [.status])
         #expect(fallback.calls == [.status])
-        #expect(m.route == .status)
+        #expect(m.route == .welcome)
         #expect(EnableRecordStore(folder: folder).load() != nil)
 
         // Next launch, the runner answers: not signed in, so the agent goes.

@@ -37,7 +37,6 @@ enum MainMenu {
             item(.portalLinkShare, #selector(AppDelegate.openShare), "", target: target),
             item(.portalLinkRequestMcp, #selector(AppDelegate.openRequestMcp), "", target: target),
             .separator(),
-            item(.statusButton, #selector(AppDelegate.showStatus), "", target: target),
             item(.enableSync, #selector(AppDelegate.openEnableSync), "", target: target),
         ])
         bar.addItem(view)

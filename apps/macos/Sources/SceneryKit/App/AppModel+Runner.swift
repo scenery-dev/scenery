@@ -28,9 +28,6 @@ extension AppModel {
                                home: home.path)
     }
 
-    /// The label of the runner row in Settings > About.
-    public var aboutRunnerLabel: CopyKey { runnerControlsVisible ? .settingsRunnerVersion : .settingsScannerVersion }
-
     /// Returns the text for the clipboard (the view puts it there) and remembers it was copied.
     public func copySupportText() -> String {
         supportCopied = true

@@ -45,8 +45,12 @@ struct RootView: View {
             } else {
                 WelcomeView(model: model, onScan: startScan)
             }
-        case .status:
-            StatusView(model: model)
+        case .uninstallOutcome:
+            if model.uninstallOutcome != nil {
+                UninstallOutcomeView(model: model)
+            } else {
+                WelcomeView(model: model, onScan: startScan)
+            }
         case .enableSync:
             if let enable = model.enable {
                 EnableSyncView(model: model, enable: enable)

@@ -128,7 +128,6 @@ struct PageLayoutTests {
     @Test func teamsArchiveWithItsPortalLineDraws() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
         let m = try await teamsModel(folder)
-        m.closeStatus()
         m.selectSidebar(.category(.archive))
         await m.archiveTask?.value
         #expect(m.archivePortalLineVisible)

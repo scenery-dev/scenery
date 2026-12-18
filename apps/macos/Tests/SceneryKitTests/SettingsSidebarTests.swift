@@ -83,9 +83,8 @@ struct SettingsSidebarTests {
         m.selectSidebar(.category(.skills))  // that screen has its own Close; the sidebar is hidden there
         #expect(m.route == .enableSync)
         m.closeEnable()
-        m.showStatus()
-        #expect(m.route == .status)
-        m.selectSidebar(.category(.plugins))  // leaving Status is safe
+        #expect(m.route == .results)
+        m.selectSidebar(.category(.plugins))
         #expect(m.route == .results && m.sidebarSelection == .plugins)
     }
 

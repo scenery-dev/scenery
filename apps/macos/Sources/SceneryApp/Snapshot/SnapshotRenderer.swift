@@ -100,16 +100,23 @@ enum SnapshotRenderer {
                 }
             }
         }
-        // The Settings window, title bar included.
-        for (name, status) in [("window-settings-free", "status-none.json"),
-                               ("window-settings-paid", "status-user-agent-signed-in.json")] where name.hasPrefix(only) {
+        // The Settings window, title bar and toolbar included, one shot per pane at its fitting height.
+        let settingsShots: [(name: String, status: String, pane: SettingsPane)] = [
+            ("window-settings-free-general", "status-none.json", .general),
+            ("window-settings-free-teams", "status-none.json", .teamsOffer),
+            ("window-settings-paid-general", "status-user-agent-signed-in.json", .general),
+            ("window-settings-paid-account", "status-user-agent-sign-in-revoked.json", .account),
+            ("window-settings-paid-runner", "status-user-agent-signed-in.json", .runner),
+        ]
+        for shot in settingsShots where shot.name.hasPrefix(only) {
             for dark in [false, true] {
                 do {
-                    let model = try await context.model(inventory: "inventory-managed.json", status: status,
-                                                        appAgent: status != "status-none.json")
+                    let model = try await context.model(inventory: "inventory-managed.json", status: shot.status,
+                                                        appAgent: shot.status != "status-none.json")
                     await model.settingsDidOpen()
-                    try await drawSettingsWindow(model: model, dark: dark,
-                                                 to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                    if shot.pane == .runner { await model.runCheck() }
+                    try await drawSettingsWindow(model: model, pane: shot.pane, dark: dark,
+                                                 to: directory.appendingPathComponent("\(shot.name)-\(dark ? "dark" : "light").png"))
                 } catch {
                     FileHandle.standardError.write(Data("failed settings window shot: \(error)\n".utf8))
                     failures += 1
@@ -133,7 +140,6 @@ enum SnapshotRenderer {
         func teams() async throws -> AppModel {
             let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                       appAgent: true)
-            m.closeStatus()
             return m
         }
         return [
@@ -161,21 +167,19 @@ enum SnapshotRenderer {
             WindowShot(name: "window-catalog") {
                 try await c.marketModel(try mixedCatalog(c), open: demoRepo)
             },
-            WindowShot(name: "window-status") {
-                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
-                m.showStatus()
-                return m
-            },
             WindowShot(name: "window-welcome") { try await c.model(inventory: nil, status: "status-none.json") },
         ]
     }
 
     /// Draws the real Settings window (title bar included) off-screen.
-    private static func drawSettingsWindow(model: AppModel, dark: Bool, to file: URL) async throws {
+    private static func drawSettingsWindow(model: AppModel, pane: SettingsPane, dark: Bool, to file: URL) async throws {
         let settings = SettingsWindow(model: model)
         let window = settings.window
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        settings.select(pane)
+        // The pane reports its height once it has laid out; the window then takes it.
+        await settle(0.4)
         try await drawFrame(of: window, to: file)
         window.contentViewController = nil
     }
@@ -1095,9 +1099,15 @@ enum SnapshotRenderer {
 
     private static func scenarios(_ c: Context) -> [Scenario] {
         func root(_ model: AppModel) -> AnyView { AnyView(ShellPreview(model: model)) }
-        /// The Settings window's content at the window's width, tall enough to show every section.
-        func settingsWindow(_ model: AppModel) -> AnyView { AnyView(SettingsWindowView(model: model)) }
-        let settingsSize = CGSize(width: SettingsWindow.size.width, height: 1100)
+        /// One Settings pane at the window's width and its own fitting height (the window's content, as it draws it).
+        func settingsPane(_ model: AppModel, _ pane: SettingsPane) -> AnyView {
+            AnyView(SettingsPaneBody(model: model, pane: pane)
+                .padding(.horizontal, SettingsPageMetric.horizontal)
+                .padding(.top, SettingsPageMetric.top)
+                .padding(.bottom, SettingsPageMetric.bottom)
+                .frame(width: SettingsWindow.width, alignment: .topLeading)
+                .background(Theme.page))
+        }
         return marketScenarios(c, root) + [
             Scenario(name: "sidebar-counts", fit: true) {
                 // One-, two- and three-digit counts, the cue dot and a long repository name: nothing clips.
@@ -1147,14 +1157,19 @@ enum SnapshotRenderer {
                 await m.adoptAll()
                 return root(m)
             },
-            Scenario(name: "settings-free", size: settingsSize) {
-                // The Settings window after the same run (with sync on offer, as on a Mac with no full runner).
+            Scenario(name: "settings-free-general", fit: true) {
+                // The Settings window after the same run (with Connect on offer, as on a Mac with no full runner).
                 let (after, off) = try c.adoptedFiles()
                 let m = try await c.model(inventory: nil, local: "local-manage-conflict.json", status: "status-none.json",
                                           disable: off, later: ["inventory-managed.json", after], makeBackups: true)
                 await m.adoptAll()
                 await m.settingsDidOpen()
-                return settingsWindow(m)
+                return settingsPane(m, .general)
+            },
+            Scenario(name: "settings-free-teams", fit: true) {
+                let m = try await c.model(inventory: "inventory-managed.json", status: "status-none.json")
+                await m.settingsDidOpen()
+                return settingsPane(m, .teamsOffer)
             },
             Scenario(name: "results-mcp-lock") {
                 let m = try await c.model(inventory: "inventory-managed.json")
@@ -1224,7 +1239,6 @@ enum SnapshotRenderer {
                 // Teams mode: the line about skills in the portal, then the list.
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 m.selectSidebar(.category(.archive))
                 await m.archiveTask?.value
@@ -1293,7 +1307,6 @@ enum SnapshotRenderer {
             },
             Scenario(name: "detail-no-findings") {
                 let m = try await c.model(inventory: "inventory-managed.json")
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
@@ -1383,7 +1396,6 @@ enum SnapshotRenderer {
             Scenario(name: "results-teams") {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 // What the menu bar model hands over from `sync attention`: the sidebar's first row appears.
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 return root(m)
@@ -1392,7 +1404,6 @@ enum SnapshotRenderer {
                 // Teams All tools with every mark: online, local only, syncing, warning, critical.
                 let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 return root(m)
             },
@@ -1400,7 +1411,6 @@ enum SnapshotRenderer {
                 // Teams Action needed: the blocked tool (only here), the check's refusal, and the held ones.
                 let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 m.selectSidebar(.category(.needsYou))
                 return root(m)
@@ -1408,7 +1418,6 @@ enum SnapshotRenderer {
             Scenario(name: "detail-teams-blocked") {
                 let m = try await c.model(inventory: try c.teamsMarksInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.selectSidebar(.category(.needsYou))
                 m.showDetail("skill:shared:old-deploy")
                 return root(m)
@@ -1416,7 +1425,6 @@ enum SnapshotRenderer {
             Scenario(name: "results-teams-needs-you") {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 m.selectSidebar(.category(.needsYou))
                 return root(m)
@@ -1424,60 +1432,51 @@ enum SnapshotRenderer {
             Scenario(name: "results-teams-sign-in-unreadable") {
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
-                m.closeStatus()
                 return root(m)
             },
             Scenario(name: "results-teams-sign-in-ended") {
                 // The server ended the session: the notice asks to sign in again.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-ended.json", appAgent: true)
-                m.closeStatus()
                 return root(m)
             },
             Scenario(name: "results-teams-sign-in-revoked") {
                 // IT revoked this Mac: the notice asks to pair it again.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-revoked.json", appAgent: true)
-                m.closeStatus()
                 return root(m)
             },
             Scenario(name: "results-teams-sync-unavailable") {
                 let m = try await c.model(inventory: try c.syncUnavailableInventory(),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
-                m.closeStatus()
                 return root(m)
             },
             Scenario(name: "detail-teams-sync-unavailable") {
                 let m = try await c.model(inventory: try c.syncUnavailableInventory(),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
             Scenario(name: "detail-teams-held") {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
             Scenario(name: "results-teams-duplicate") {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 return root(m)
             },
             Scenario(name: "detail-teams-duplicate") {
                 let m = try await c.model(inventory: try c.duplicateInventory(), status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
             Scenario(name: "detail-teams-duplicate-catalog") {
                 let m = try await c.model(inventory: try c.duplicateInventory(own: false),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 return root(m)
             },
@@ -1485,7 +1484,6 @@ enum SnapshotRenderer {
                 // After "Use this copy instead" on a catalog skill: the runner's words, the backups, the portal link.
                 let m = try await c.model(inventory: try c.duplicateInventory(own: false),
                                           status: "status-user-agent-signed-in.json", appAgent: true, useCatalog: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:notes")
                 let ids = ["skill:claude-code:notes", "skill:shared:notes"]
                 m.requestUseCopy(ids)
@@ -1499,7 +1497,6 @@ enum SnapshotRenderer {
                 // The user's own synced skill: Remove (no Disable) beside Open in portal.
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.showDetail("skill:shared:mine")
                 return root(m)
             },
@@ -1515,7 +1512,6 @@ enum SnapshotRenderer {
                 let after = try c.inventoryWithout("inventory-teams.json", ["skill:shared:mine"])
                 let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams.json",
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
-                m.closeStatus()
                 await m.scan()
                 await m.requestRemove(["skill:shared:mine"])
                 await m.confirmPendingRemove()
@@ -1526,7 +1522,6 @@ enum SnapshotRenderer {
                 let after = try c.inventoryWithout("inventory-teams.json", ["mcp:shared:linear"])
                 let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams-mcp.json",
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
-                m.closeStatus()
                 await m.scan()
                 await m.requestRemove(["mcp:shared:linear"])
                 await m.confirmPendingRemove()
@@ -1536,7 +1531,6 @@ enum SnapshotRenderer {
                 // A plugin Claude Code installed itself in Teams mode: no Remove; its page says Scenery cannot remove it.
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.showDetail("plugin:claude-code:acme-toolkit@acme")
                 return root(m)
             },
@@ -1544,7 +1538,6 @@ enum SnapshotRenderer {
                 // A catalog plugin in Teams mode: Remove, and what it includes (skills, MCP servers).
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.showDetail("plugin:shared:toolkit@scenery")
                 return root(m)
             },
@@ -1553,60 +1546,57 @@ enum SnapshotRenderer {
                 let after = try c.inventoryWithout("inventory-teams.json", ["plugin:shared:toolkit@scenery"])
                 let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams-plugin.json",
                                           status: "status-user-agent-signed-in.json", appAgent: true, later: [after])
-                m.closeStatus()
                 await m.scan()
                 await m.requestRemove(["plugin:shared:toolkit@scenery"])
                 await m.confirmPendingRemove()
                 return root(m)
             },
-            Scenario(name: "settings-teams-sign-in-again", size: settingsSize) {
-                // Teams mode, the runner cannot read its sign-in: "Sign in again" leads the Runner buttons.
+            Scenario(name: "settings-paid-account-sign-in-again", fit: true) {
+                // Teams mode, the runner cannot read its sign-in: "Sign in again…" is the row's button.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-unreadable.json", appAgent: true)
-                m.closeStatus()
                 await m.settingsDidOpen()
-                return settingsWindow(m)
+                return settingsPane(m, .account)
             },
-            Scenario(name: "settings-teams-sign-in-ended", size: settingsSize) {
-                // The server ended the session: "Sign in again" leads, Sign out stays for the app's own agent.
+            Scenario(name: "settings-paid-account-sign-in-ended", fit: true) {
+                // The server ended the session: "Sign in again…" leads, Sign out stays for the app's own agent.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-ended.json", appAgent: true)
-                m.closeStatus()
                 await m.settingsDidOpen()
-                return settingsWindow(m)
+                return settingsPane(m, .account)
             },
-            Scenario(name: "settings-teams-sign-in-revoked", size: settingsSize) {
-                // IT revoked this Mac: "Pair this Mac again…" leads, Sign out stays for the app's own agent.
+            Scenario(name: "settings-paid-account", fit: true) {
+                // IT revoked this Mac: "Signed out by IT" with "Pair this Mac again…"; Sign out stays.
                 let m = try await c.model(inventory: "inventory-teams.json",
                                           status: "status-user-agent-sign-in-revoked.json", appAgent: true)
-                m.closeStatus()
                 await m.settingsDidOpen()
-                return settingsWindow(m)
+                return settingsPane(m, .account)
             },
-            Scenario(name: "status-signed-in") {
-                let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
-                m.showStatus()
-                return root(m)
+            Scenario(name: "settings-paid-account-signed-in", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json",
+                                          status: "status-user-agent-signed-in.json", appAgent: true)
+                await m.settingsDidOpen()
+                return settingsPane(m, .account)
             },
-            Scenario(name: "settings-runner-paid", size: CGSize(width: SettingsWindow.size.width, height: 1500)) {
-                // Paid mode after "Run a check": the facts, the buttons and the check list (marks only on warn/fail).
+            Scenario(name: "settings-paid-runner", fit: true) {
+                // Teams mode after "Run a check": the facts, Restart and the check list (failing and warning lines).
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 await m.settingsDidOpen()
                 await m.runCheck()
-                return settingsWindow(m)
+                return settingsPane(m, .runner)
             },
-            Scenario(name: "settings-runner-paid-copied", size: settingsSize) {
+            Scenario(name: "settings-paid-runner-copied", fit: true) {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 await m.settingsDidOpen()
                 await m.runCheck()
                 _ = m.copySupportText()
-                return settingsWindow(m)
+                return settingsPane(m, .runner)
             },
-            Scenario(name: "settings-runner-brew", size: settingsSize) {
-                // Homebrew runs the runner: the command instead of Restart; IT manages it, so no Restore.
+            Scenario(name: "settings-paid-runner-brew", fit: true) {
+                // Homebrew runs the runner: its command instead of Restart; IT manages it, so no Restore.
                 let m = try await c.model(status: "status-brew-old-daemon.json")
                 await m.settingsDidOpen()
-                return settingsWindow(m)
+                return settingsPane(m, .runner)
             },
             Scenario(name: "sheet-confirm-restart-runner", fit: true) {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
@@ -1616,11 +1606,6 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-confirm-sign-out", fit: true) {
                 let m = try await c.model(status: "status-user-agent-signed-in.json", appAgent: true)
                 return sheet(ConfirmationSheet(confirmation: m.signOutConfirmation, onAnswer: { _ in }))
-            },
-            Scenario(name: "status-old-daemon") {
-                let m = try await c.model(status: "status-brew-old-daemon.json")
-                m.showStatus()
-                return root(m)
             },
             Scenario(name: "enable-sync-waiting") {
                 let m = try await c.model(status: "status-none.json") { var h = $0; h.signInWaitsForever = true; return h }
@@ -1645,8 +1630,6 @@ enum SnapshotRenderer {
                     h.uninstallOutput = "Scenery uninstall plan:\n  • 2 of your own tool(s) will be kept in place, just unregistered.\n  • The scenery entry will be stripped from 2 AI client config(s).\n  • The background service will be stopped and removed.\n  restored  skill:shared:notes  put back\n  restored  skill:shared:pdf-tools  put back\n  restored  ledger:claude-code  put back\n\nDone. Scenery removed.\n\nRestart your AI client(s) to apply the change."
                     return h
                 }
-                m.showStatus()
-                await settle(0.3)
                 await m.runStatusRestore()
                 return root(m)
             },
@@ -1790,7 +1773,6 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-confirm-add-back-teams", fit: true) {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 m.selectSidebar(.category(.archive))
                 await m.archiveTask?.value
                 guard let confirmation = m.confirmation(for: .addBackConfirm("skill:shared:notes"))
@@ -1844,7 +1826,6 @@ enum SnapshotRenderer {
             Scenario(name: "sheet-confirm-remove-plugin-teams", fit: true) {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)
-                m.closeStatus()
                 guard let confirmation = m.confirmation(for: .removeConfirm(["plugin:shared:toolkit@scenery"]))
                 else { throw CocoaError(.fileReadUnknown) }
                 return sheet(ConfirmationSheet(confirmation: confirmation, onAnswer: { _ in }))

@@ -239,11 +239,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         model?.openSettings()
     }
 
-    @objc func showStatus() {
-        guard let model, model.canUse(.status) else { return }
-        model.showStatus()
-    }
-
     @objc func openEnableSync() {
         guard let model, model.canUse(.enableSync) else { return }
         model.openEnable()
@@ -347,8 +342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return model?.canGoBackFromMenu ?? false
         case #selector(openSettings):
             return model?.canOpenSettings ?? false
-        case #selector(showStatus):
-            return model?.canUse(.status) ?? false
         case #selector(openEnableSync):
             return model?.canUse(.enableSync) ?? false
         case #selector(toggleSidebar):

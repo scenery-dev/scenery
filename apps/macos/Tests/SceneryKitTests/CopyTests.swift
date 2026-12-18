@@ -146,7 +146,6 @@ struct CopyTests {
     @Test func runner_controls_strings_are_exact() {
         let expected: [(CopyKey, String)] = [
             (.settingsRunnerTitle, "Runner"),
-            (.settingsRunnerLocked, "Runner status and controls"),
             (.settingsScannerVersion, "Scanner version"),
             (.runnerRowState, "Status"),
             (.runnerStateRunning, "Running"),
@@ -177,7 +176,7 @@ struct CopyTests {
             (.runnerSigningOut, "Signing out…"),
             (.runnerCheckOk, "Pass"),
             (.runnerCheckWarn, "Warning"),
-            (.runnerCheckFail, "Problem"),
+            (.runnerCheckFail, "Failed"),
             (.checkDaemonRunning, "Runner running"),
             (.checkServiceInstalled, "Starts when you log in"),
             (.checkSignedIn, "Signed in"),

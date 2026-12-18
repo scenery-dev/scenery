@@ -175,8 +175,8 @@ struct LayoutReviewTests {
         #expect(m.windowTitle == "fetcher", "a tool's page is titled with its name")
         m.selectSidebar(.repository(repo))
         #expect(m.windowTitle == repo)
-        m.showStatus()
-        #expect(m.windowTitle == "Status")
+        m.route = .uninstallOutcome
+        #expect(m.windowTitle == "Restore original setup")
     }
 
     @Test func toolbar_shows_each_pages_own_actions() async throws {
@@ -191,8 +191,8 @@ struct LayoutReviewTests {
         m.isBusy = true
         #expect(!m.toolbarActionEnabled(.refreshRepository), "disabled while a command runs, as its menu item")
         m.isBusy = false
-        m.showStatus()
-        #expect(m.toolbarActions.isEmpty, "Status has its own buttons")
+        m.route = .uninstallOutcome
+        #expect(m.toolbarActions.isEmpty, "the uninstall page has its own button")
     }
 
     // MARK: Labels and marks

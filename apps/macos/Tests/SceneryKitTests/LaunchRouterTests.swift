@@ -20,22 +20,22 @@ struct LaunchRouterTests {
         #expect(LaunchRouter.route(status: try Fixtures.status("status-free-mode.json"), saved: try savedScan()) == .results)
     }
 
-    @Test func user_agent_install_is_status_and_hides_enable() throws {
+    @Test func user_agent_install_opens_the_list_and_hides_enable() throws {
         let s = try Fixtures.status("status-user-agent-signed-in.json")
-        #expect(LaunchRouter.route(status: s, saved: nil) == .status)
-        #expect(LaunchRouter.route(status: s, saved: try savedScan()) == .status)
+        #expect(LaunchRouter.route(status: s, saved: nil) == .welcome)
+        #expect(LaunchRouter.route(status: s, saved: try savedScan()) == .results)
         #expect(!LaunchRouter.enableVisible(s))
         #expect(!LaunchRouter.managementAllowed(s))
         #expect(LaunchRouter.restoreOnStatusVisible(s))
         // An agent with no state.db yet (fresh install) still counts.
         let fresh = makeStatus(presence: .none, installKind: .userAgent)
-        #expect(LaunchRouter.route(status: fresh, saved: nil) == .status)
+        #expect(LaunchRouter.route(status: fresh, saved: nil) == .welcome)
         #expect(!LaunchRouter.managementAllowed(fresh))
     }
 
     @Test func pkg_mdm_hides_restore() throws {
         let s = try pkgMdmStatus()
-        #expect(LaunchRouter.route(status: s, saved: nil) == .status)
+        #expect(LaunchRouter.route(status: s, saved: nil) == .welcome)
         #expect(!LaunchRouter.restoreOnStatusVisible(s))
         #expect(!LaunchRouter.enableVisible(s))
     }
@@ -101,7 +101,7 @@ struct HandoverAppModelTests {
         await m.start()
         #expect(h.calls == [.status])
         #expect(runner.calls.isEmpty)
-        #expect(m.route == .status)
+        #expect(m.route == .results)
         #expect(m.status?.user == "ada@example.com")
         #expect(!m.managementAllowed)
         #expect(!m.enableVisible)
@@ -139,7 +139,7 @@ struct HandoverAppModelTests {
         #expect(!runner.calls.contains { if case .disable = $0 { return true } else { return false } })
     }
 
-    @Test func success_routes_to_status() async throws {
+    @Test func success_lands_on_the_list() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
         try saveScan(folder)
@@ -152,7 +152,7 @@ struct HandoverAppModelTests {
         #expect(m.route == .enableSync)
         await m.signInForSync()
         #expect(m.enable?.phase == .done)
-        #expect(m.route == .status)
+        #expect(m.route == .results)
         #expect(m.status?.signedIn == true)
         #expect(!m.managementAllowed)
         #expect(h.calls == [.status, .status, .installAgent, .signIn, .status])
@@ -171,7 +171,7 @@ struct HandoverAppModelTests {
         m.launchNotice = Copy.text(.runnerSignedOutOffline)
         m.openEnable()
         await m.signInForSync()
-        #expect(m.route == .status)
+        #expect(m.route == .results)
         #expect(m.launchNotice == nil)
     }
 
@@ -283,17 +283,6 @@ struct HandoverAppModelTests {
         #expect(rows.allSatisfy { $0.stateText.isEmpty })
     }
 
-    @Test func see_whats_on_this_mac_shows_the_list() async throws {
-        let folder = tempFolder()
-        defer { cleanUp(folder) }
-        let m = try await teamsModel(folder: folder)
-        m.selectSidebar(.category(.skills))
-        m.showStatus()
-        #expect(m.route == .status)
-        m.closeStatus()
-        #expect(m.route == .results)
-    }
-
     @Test func unreadable_sign_in_shows_a_notice_that_opens_runner_settings() async throws {
         let folder = tempFolder()
         defer { cleanUp(folder) }
@@ -301,7 +290,6 @@ struct HandoverAppModelTests {
         let notice = try #require(m.signInNotice)
         #expect(notice.text == "Scenery can't read its sign-in on this Mac. Sign in again to keep syncing.")
         #expect(notice.opensSettings)
-        m.closeStatus()
         var opened = 0
         m.onOpenSettings = { opened += 1 }
         m.openSignInNotice()
@@ -402,7 +390,6 @@ struct HandoverAppModelTests {
         let m = model(try FakeRunnerClient(), h, folder)
         await m.start()
         #expect(m.syncUnavailableNoticeVisible)
-        m.closeStatus()
         m.showDetail("skill:shared:notes")
         #expect(m.detail?.holdLines.isEmpty == true && m.detail?.stateRowVisible == false)
         #expect(m.syncUnavailableNoticeVisible)
@@ -454,7 +441,10 @@ struct HandoverAppModelTests {
         #expect(h.calls.contains(.fullUninstall))
         #expect(runner.calls.isEmpty, "never local restore")
         #expect(m.uninstallOutcome?.exitCode == 0)
+        #expect(m.route == .uninstallOutcome && m.windowTitle == "Restore original setup")
         #expect(m.uninstallOutcome?.text.contains("Scenery uninstalled.") == true)
+        m.closeUninstallOutcome()
+        #expect(m.route == .welcome, "the saved scan is gone, so Done lands on Welcome")
         #expect(ScanStore(folder: folder).load() == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("app-state.json").path))
     }

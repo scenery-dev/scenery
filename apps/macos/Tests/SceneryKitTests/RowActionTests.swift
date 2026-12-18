@@ -574,7 +574,7 @@ struct TeamsRowActionTests {
         #expect(Copy.text(.chooseCopy) == "Choose a copy…")
         #expect(Copy.text(.openInPortal) == "Open in portal")
         #expect(Copy.text(.openPortal) == "Open the portal")
-        #expect(Copy.text(.runnerSignInAgain) == "Sign in again")
+        #expect(Copy.text(.runnerSignInAgain) == "Sign in again…")
         #expect(Copy.text(.portalLinkShare) == "Share with your team")
         #expect(Copy.text(.portalLinkRequestMcp) == "Request an MCP server")
     }

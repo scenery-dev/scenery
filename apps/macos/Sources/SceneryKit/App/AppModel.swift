@@ -16,9 +16,9 @@ public struct LeadOutcome: Equatable {
     }
 }
 
-public enum ToolbarTrailing: Equatable { case status, enableSync }
+public enum ToolbarTrailing: Equatable { case enableSync }
 
-public enum Route: Equatable { case welcome, results, restoreReport, status, enableSync }
+public enum Route: Equatable { case welcome, results, restoreReport, uninstallOutcome, enableSync }
 
 /// What `scenery uninstall --yes` printed (it has no `--json`).
 public struct UninstallOutcome: Equatable {
@@ -145,6 +145,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var settingsWindowKey = false
     /// Opens the Settings window, or brings it to the front (the shell sets it; tests record it).
     public var onOpenSettings: (@MainActor () -> Void)?
+    /// The pane the next Settings opening selects (the sign-in notice's button asks for Account); the window
+    /// takes it and clears it. Not saved.
+    public var requestedSettingsPane: SettingsPane?
     /// Brings the main window to the front (after a restore asked for from Settings, whose result shows there).
     public var onShowMainWindow: (@MainActor () -> Void)?
     /// The selected rows of the tool table (row ids). Not saved. Cleared after a Remove that ran, pruned to
@@ -564,12 +567,10 @@ public final class AppModel: ObservableObject {
     /// Refresh (button and menu item): on the results screen, nothing running, no sheet showing.
     public var canScanAgain: Bool { resultsShowing && !isBusy && !presentationActive }
 
-    /// The toolbar's trailing button: Enable sync when it is offered, else Status when management is off.
+    /// The toolbar's trailing button: Connect to your team, when it is offered.
     public var toolbarTrailing: ToolbarTrailing? {
         guard resultsShowing else { return nil }
-        if enableVisible { return .enableSync }
-        if !managementAllowed { return .status }
-        return nil
+        return enableVisible ? .enableSync : nil
     }
 
     /// The View menu items for those buttons: the same rule, and nothing running, no sheet showing.
@@ -603,13 +604,8 @@ public final class AppModel: ObservableObject {
     /// The sign-in notice's button: the Settings window (its Runner section).
     public func openSignInNotice() {
         guard signInNotice?.opensSettings == true else { return }
+        requestedSettingsPane = .account
         openSettings()
-    }
-
-    public func showStatus() {
-        guard !isBusy else { return }
-        route = .status
-        Task { await refreshStatus() }
     }
 
     /// Scans, saves, and shows the results. A failure leaves the previous
@@ -821,7 +817,6 @@ public final class AppModel: ObservableObject {
     /// the results first; the other screens (Enable sync, the restore report) hide the sidebar and own their
     /// Back or Close, so a click that reaches the model there is ignored. Nothing is saved.
     public func selectSidebar(_ target: SidebarTarget) {
-        if route == .status, saved != nil, !isBusy { route = .results }
         guard resultsShowing else { return }
         // A notice belongs to the page it appeared on: going to another page (or picking this one again) clears it.
         dismissSummary()
@@ -1064,7 +1059,7 @@ public final class AppModel: ObservableObject {
             guard saved != nil else { return false }
             if route == .enableSync { enable = nil }
             route = .results
-        case .status, .results:
+        case .uninstallOutcome, .results:
             break
         }
         return true
@@ -1810,7 +1805,7 @@ public final class AppModel: ObservableObject {
         lastPresence = result.report.presence
         if RestoreReportBuilder.isRefused(result) {
             actionMessage = Copy.text(.restoreRefused)
-            route = .status
+            route = saved == nil ? .welcome : .results
             await refreshStatus()
             return
         }
@@ -1859,13 +1854,6 @@ public final class AppModel: ObservableObject {
         else { await scan() }
     }
 
-    /// Leaves the status screen for the scan: Results, or Welcome with no saved scan.
-    public func closeStatus() {
-        guard !isBusy else { return }
-        actionMessage = nil
-        route = saved == nil ? .welcome : .results
-    }
-
     // MARK: Enable sync
 
     /// Opens the Enable screen (from Results or the teams prompt).
@@ -1896,7 +1884,7 @@ public final class AppModel: ObservableObject {
             // A notice about having signed out is no longer true.
             launchNotice = nil
             status = enable.finalStatus ?? status
-            route = .status
+            route = saved == nil ? .welcome : .results
         } else {
             await refreshStatus()
             // An agent of the app's that could not be removed stays
@@ -1943,7 +1931,7 @@ public final class AppModel: ObservableObject {
     public func closeEnable() {
         guard enable?.isRunning != true else { return }
         enable = nil
-        route = handedOver ? .status : (saved == nil ? .welcome : .results)
+        route = saved == nil ? .welcome : .results
     }
 
     // MARK: Restore on the Status screen
@@ -1961,8 +1949,8 @@ public final class AppModel: ObservableObject {
     public func runStatusRestore() async {
         presentations.dismiss(.statusRestoreConfirm)
         guard let handover, !isBusy, restoreOnStatusVisible else { return }
-        // Asked for from Settings: what the runner printed shows on the Status screen of the main window.
-        route = .status
+        // Asked for from Settings: what the runner printed shows on a page of the main window.
+        route = .uninstallOutcome
         onShowMainWindow?()
         isBusy = true
         defer { isBusy = false }
@@ -2003,7 +1991,7 @@ public final class AppModel: ObservableObject {
     /// Closes the uninstall output and goes where the launch rule says.
     public func closeUninstallOutcome() {
         uninstallOutcome = nil
-        route = handedOver ? .status : LaunchRouter.route(status: status, saved: saved)
+        route = LaunchRouter.route(status: status, saved: saved)
     }
 
     /// After a restore: no report, no remembered choices, nothing skipped.
