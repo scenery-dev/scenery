@@ -51,16 +51,11 @@ struct ArchiveView: View {
     }
 
     @ViewBuilder private var notices: some View {
-        BusyLine(text: model.isBusy ? (model.progress ?? Copy.text(.scanning))
-                    : (model.archiveLoading ? Copy.text(.archiveLoading) : nil))
-        PageBanners(model: model)
-        if model.archivePortalLineVisible { portalLine }
-        if model.lastSummary != nil || model.actionMessage != nil {
-            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-        }
-        if let notice = model.addBackNotice {
-            PlainNoticeView(text: notice, onDismiss: model.dismissSummary)
-        }
+        TableNotices(model: model, page: .archive,
+                     busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning))
+                         : (model.archiveLoading ? Copy.text(.archiveLoading) : nil),
+                     pageNote: model.archivePortalLineVisible ? AnyView(portalLine) : nil)
+        // The read failed: there is no table under it, so this one is not counted in the two.
         if model.archiveError != nil { loadFailed }
     }
 

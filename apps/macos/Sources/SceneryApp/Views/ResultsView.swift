@@ -132,22 +132,7 @@ struct ResultsView: View {
     /// the count with its scan time are in the window's title bar, Refresh and the portal links in the toolbar).
     /// The notices above a list (also above its empty state).
     @ViewBuilder private var listNotices: some View {
-        BusyLine(text: busyText)
-        PageBanners(model: model)
-        if model.lastSummary != nil || model.actionMessage != nil {
-            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-        }
-        useCopyNotice
-        removeNotice
-        if model.syncUnavailableNoticeVisible {
-            Text(Copy.text(.syncStateUnavailable))
-                .font(Theme.Font.body)
-                .foregroundColor(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice()
-        }
-        AdoptionReportCard(model: model)
+        TableNotices(model: model, page: .toolList, busyText: busyText)
     }
 
     private func emptyPage(_ inventory: Inventory, width: CGFloat) -> some View {
@@ -314,13 +299,7 @@ struct ResultsView: View {
     }
 
     @ViewBuilder private var actionNeededNotices: some View {
-        BusyLine(text: busyText)
-        PageBanners(model: model)
-        if model.lastSummary != nil || model.actionMessage != nil {
-            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-        }
-        useCopyNotice
-        removeNotice
+        TableNotices(model: model, page: .actionNeeded, busyText: busyText)
     }
 
     /// The row menu action that stands for a row's visible button.

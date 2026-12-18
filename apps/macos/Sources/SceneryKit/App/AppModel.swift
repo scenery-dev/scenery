@@ -41,7 +41,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var saveFailed = false
     @Published public var error: RunnerError?
     /// The report of the last adoption run that changed something (in memory only).
-    @Published public private(set) var adoptionReport: AdoptionReport?
+    @Published public private(set) var adoptionReport: AdoptionReport? { didSet { if adoptionReport != nil { stampNotice(.adoptionReport) } } }
     /// The plain line shown while the adoption run works ("Scanning this Mac...").
     @Published public private(set) var progress: String?
     /// Copies the last automatic run could not manage (differing copies and the like): id -> content hash.
@@ -149,6 +149,13 @@ public final class AppModel: ObservableObject {
     public var onShowMainWindow: (@MainActor () -> Void)?
     /// The selected rows of the tool table (row ids). Not saved. Cleared after a Remove that ran, pruned to
     /// rows still listed whenever the scan or the sidebar filter changes.
+    /// When each result notice last appeared (a counter, bigger is newer): the newest one gets the notices' slot.
+    var noticeStamps: [ActionResult: Int] = [:]
+    private var noticeClock = 0
+    func stampNotice(_ notice: ActionResult) {
+        noticeClock += 1
+        noticeStamps[notice] = noticeClock
+    }
     @Published public var selection: Set<String> = []
     /// The selected rows of the Archive's table (row ids). Not saved; cleared when the page changes.
     @Published public var archiveSelection: Set<String> = []
@@ -176,11 +183,11 @@ public final class AppModel: ObservableObject {
     public func retrySyncNow() { syncNowHandler?() }
     /// The scan `closeUninstallOutcome` started (tests wait on it).
     var firstScanTask: Task<Void, Never>?
-    @Published public internal(set) var lastSummary: ActionSummary?
+    @Published public internal(set) var lastSummary: ActionSummary? { didSet { if lastSummary != nil { stampNotice(.actionSummary) } } }
     /// Teams mode: what "Use this copy instead" did (the runner's words, the backups, the portal for a catalog skill).
-    @Published public internal(set) var useCopyNotice: UseCopyNotice?
+    @Published public internal(set) var useCopyNotice: UseCopyNotice? { didSet { if useCopyNotice != nil { stampNotice(.useCopy) } } }
     /// What the last clean Remove did (the row is gone by then).
-    @Published public internal(set) var removeNotice: RemoveNotice?
+    @Published public internal(set) var removeNotice: RemoveNotice? { didSet { if removeNotice != nil { stampNotice(.removed) } } }
     /// Tools removed on this page with a Remove that can be undone (`RemovedRow`): they stay in the list as removed
     /// rows with Undo until the user leaves the page, a whole-Mac restore runs, or the app quits. In memory only.
     @Published public internal(set) var removedRows: [RemovedRow] = []
@@ -199,7 +206,7 @@ public final class AppModel: ObservableObject {
     /// Why the last read of the list failed; nil when it worked.
     @Published public internal(set) var archiveError: RunnerError?
     /// What the last clean Add back did ("Added notes back. ...").
-    @Published public internal(set) var addBackNotice: String?
+    @Published public internal(set) var addBackNotice: String? { didSet { if addBackNotice != nil { stampNotice(.addedBack) } } }
     /// The read started by opening the Archive page (tests and the snapshot tool wait for it).
     public internal(set) var archiveTask: Task<Void, Never>?
     /// Only the newest read of the list is shown.
@@ -248,7 +255,7 @@ public final class AppModel: ObservableObject {
     /// The one sheet on screen, and what waits to be shown next.
     public let presentations: PresentationCoordinator
     /// A message for a failed action that is not a runner error.
-    @Published public internal(set) var actionMessage: String?
+    @Published public internal(set) var actionMessage: String? { didSet { if actionMessage != nil { stampNotice(.actionSummary) } } }
     /// The report of the last restore, shown on the restore screen.
     @Published public private(set) var restoreReport: RestoreReportModel?
     /// The last restore threw (it may be partly done): the banner says so and retries Restore.

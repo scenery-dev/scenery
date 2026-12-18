@@ -132,77 +132,152 @@ extension PageHeader where Actions == EmptyView {
     }
 }
 
-/// The window's notices that belong to no single action: a runner error (with Retry), the launch notice and the
-/// sign-in notice. Every page shows them in the same place, right under its title, as the detail page does.
+/// The window's notices that belong to no single action: a runner error (with Retry), the launch notice, the sync
+/// notice and the sign-in or runner notice. Pages that scroll as a whole (a tool's page, Status, Welcome) show every
+/// one that is there, right under the title. A page with a table shows at most one of them (`TableNotices`).
 struct PageBanners: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        if let error = model.error {
-            RootView.errorBanner(model, error)
+        if model.error != nil { SystemNoticeView(model: model, notice: .error) }
+        if model.launchNotice != nil { SystemNoticeView(model: model, notice: .launch) }
+        if model.syncNoticeVisible, model.syncNotice != nil { SystemNoticeView(model: model, notice: .sync) }
+        if model.signInNotice != nil {
+            SystemNoticeView(model: model, notice: .signIn)
+        } else if model.runnerListNotice != nil {
+            SystemNoticeView(model: model, notice: .runner)
         }
-        if let notice = model.launchNotice {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(notice)
-                    .font(Theme.Font.body)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+    }
+}
+
+/// One system notice: its text and its buttons.
+struct SystemNoticeView: View {
+    @ObservedObject var model: AppModel
+    let notice: SystemNotice
+
+    var body: some View {
+        switch notice {
+        case .error:
+            if let error = model.error { RootView.errorBanner(model, error) }
+        case .launch:
+            if let notice = model.launchNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(notice)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button(Copy.text(.dismiss)) { model.dismissLaunchNotice() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice()
-        }
-        if model.syncNoticeVisible, let notice = model.syncNotice {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+        case .sync:
+            if let notice = model.syncNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(notice.text)
+                            .font(Theme.Font.body)
+                            .foregroundColor(Theme.text)
+                        if let detail = notice.detail {
+                            Text(detail)
+                                .font(Theme.Font.body)
+                                .foregroundColor(Theme.textSecondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button(Copy.text(.tryAgain)) { model.retrySyncNow() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                    Button(Copy.text(.dismiss)) { model.dismissSyncNotice() }
+                        .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice()
+            }
+        case .signIn:
+            if let notice = model.signInNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(notice.text)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
-                    if let detail = notice.detail {
-                        Text(detail)
-                            .font(Theme.Font.body)
-                            .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    if model.signInNoticeButtonVisible {
+                        Button(Copy.text(.openSettings)) { model.openSignInNotice() }
+                            .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                Button(Copy.text(.tryAgain)) { model.retrySyncNow() }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
-                Button(Copy.text(.dismiss)) { model.dismissSyncNotice() }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice()
-        }
-        if let notice = model.signInNotice {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(notice.text)
-                    .font(Theme.Font.body)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                if model.signInNoticeButtonVisible {
-                    Button(Copy.text(.openSettings)) { model.openSignInNotice() }
+        case .runner:
+            // One typed line and one button: the runner facts the Status page used to carry.
+            if let notice = model.runnerListNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(notice.text)
+                        .font(Theme.Font.body)
+                        .foregroundColor(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button(notice.buttonTitle) { model.openRunnerNotice() }
                         .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice()
-        } else if let notice = model.runnerListNotice {
-            // One typed line and one button: the runner facts the Status page used to carry.
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(notice.text)
-                    .font(Theme.Font.body)
-                    .foregroundColor(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                Button(notice.buttonTitle) { model.openRunnerNotice() }
-                    .buttonStyle(ScnButtonStyle(.secondary, size: .sm))
+        }
+    }
+}
+
+/// The notices above a table: the progress line (not a notice), then at most two blocks, one system notice and one
+/// action result, chosen by `NoticePresenter`. A notice that does not get a slot shows when the one ahead clears.
+/// Every table page uses it, so a small window always has room for its table.
+struct TableNotices: View {
+    @ObservedObject var model: AppModel
+    let page: NoticePage
+    var busyText: String?
+    /// The page's own line (shown only while nothing newer is).
+    var pageNote: AnyView?
+
+    var body: some View {
+        let slots = model.noticeSlots(page: page, pageNote: pageNote != nil)
+        BusyLine(text: busyText)
+        if let system = slots.system { SystemNoticeView(model: model, notice: system) }
+        if let result = slots.action { resultView(result) }
+    }
+
+    @ViewBuilder private func resultView(_ result: ActionResult) -> some View {
+        switch result {
+        case .actionSummary:
+            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage,
+                             onDismiss: { model.dismissNotice(.actionSummary) })
+        case .useCopy:
+            if let notice = model.useCopyNotice {
+                UseCopyNoticeView(notice: notice, onShow: { model.showBackupInFinder($0) },
+                                  onPortal: { model.openUseCopyPortal() }, onDismiss: { model.dismissNotice(.useCopy) })
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scnNotice()
+        case .removed:
+            if let notice = model.removeNotice {
+                RemoveNoticeView(notice: notice, onPortal: { model.openRemovedInPortal() },
+                                 onArchive: { model.openArchive() }, onDismiss: { model.dismissNotice(.removed) })
+            }
+        case .addedBack:
+            if let notice = model.addBackNotice {
+                PlainNoticeView(text: notice, onDismiss: { model.dismissNotice(.addedBack) })
+            }
+        case .syncUnavailable:
+            Text(Copy.text(.syncStateUnavailable))
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .scnNotice()
+        case .adoptionReport:
+            AdoptionReportCard(model: model)
+        case .pageNote:
+            if let pageNote { pageNote }
         }
     }
 }

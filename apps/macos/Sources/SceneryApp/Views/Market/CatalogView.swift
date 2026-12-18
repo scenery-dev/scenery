@@ -37,19 +37,17 @@ struct CatalogView: View {
     }
 
     @ViewBuilder private var notices: some View {
-        BusyLine(text: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil)
-        PageBanners(model: model)
-        if model.lastSummary != nil || model.actionMessage != nil {
-            ActionNoticeView(summary: model.lastSummary, message: model.actionMessage, onDismiss: model.dismissSummary)
-        }
-        if source.truncated {
-            Text(Copy.format(.catalogTruncated, source.skillsFound))
-                .font(Theme.Font.body)
-                .foregroundColor(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .scnNotice()
-        }
+        TableNotices(model: model, page: .catalog, busyText: model.isBusy ? (model.progress ?? Copy.text(.scanning)) : nil,
+                     pageNote: source.truncated ? AnyView(truncatedNote) : nil)
+    }
+
+    private var truncatedNote: some View {
+        Text(Copy.format(.catalogTruncated, source.skillsFound))
+            .font(Theme.Font.body)
+            .foregroundColor(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scnNotice()
     }
 
     /// Nothing Scenery can list: one quiet centred line, like the Archive's.

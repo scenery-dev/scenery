@@ -1519,6 +1519,17 @@ enum SnapshotRenderer {
                                           status: "status-user-agent-signed-in.json", appAgent: true)
                 return root(m)
             },
+            Scenario(name: "results-teams-notices-capped") {
+                // Both notice slots filled at once: the sign-in notice (system slot) and the Remove notice (action
+                // slot). Two blocks above the table, which stays on screen at the minimum size.
+                let after = try c.inventoryWithout("inventory-teams.json", ["skill:shared:mine"])
+                let m = try await c.model(inventory: "inventory-teams.json", local: "local-remove-teams.json",
+                                          status: "status-user-agent-sign-in-unreadable.json", appAgent: true, later: [after])
+                await m.scan()
+                await m.requestRemove(["skill:shared:mine"])
+                await m.confirmPendingRemove()
+                return root(m)
+            },
             Scenario(name: "detail-teams-sync-unavailable") {
                 let m = try await c.model(inventory: try c.syncUnavailableInventory(),
                                           status: "status-user-agent-signed-in.json", appAgent: true)
