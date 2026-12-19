@@ -151,6 +151,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         if new.rows != rows {
             rows = new.rows
+            table.clearHover()
             table.reloadData()
         }
         applySort(in: table)
@@ -219,6 +220,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let view = TableRowView()
         let selected = tableView.selectedRowIndexes
+        if let table = tableView as? ToolNSTableView { view.showsHover = table.wantsHover(row: row) }
         view.joinsAbove = selected.contains(row) && selected.contains(row - 1)
         view.joinsBelow = selected.contains(row) && selected.contains(row + 1)
         if rows.indices.contains(row) { view.setAccessibilityLabel(rows[row].accessibilityLabel) }
@@ -276,6 +278,7 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         refreshJoins()
+        table?.refreshHover()
         guard !syncing, let table else { return }
         let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
         if ids != parent.selection { parent.selection = ids }
@@ -370,10 +373,85 @@ final class ToolNSTableView: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    /// The table takes the keyboard when it appears (after Back too), so Select All and Delete reach it, unless
-    /// a text field (the toolbar search) or another list (the sidebar, whose arrow keys must keep working) has it.
+    // MARK: Mouse-over tint
+
+    /// The row under the pointer, if it can be selected. Pointer-only state: selection and keyboard never read it.
+    private(set) var hoveredRow: Int?
+    private var scrollObserver: NSObjectProtocol?
+    private var resignObserver: NSObjectProtocol?
+
+    func wantsHover(row: Int) -> Bool {
+        RowHover.shows(row: row, hovered: hoveredRow, selected: selectedRowIndexes,
+                       selectable: coordinator?.isSelectable(row) == true)
+    }
+
+    private func applyHover(to row: Int?) {
+        guard let row, row >= 0, row < numberOfRows,
+              let view = rowView(atRow: row, makeIfNecessary: false) as? TableRowView else { return }
+        view.showsHover = wantsHover(row: row)
+    }
+
+    private func setHovered(_ new: Int?) {
+        guard new != hoveredRow else { return }
+        let old = hoveredRow
+        hoveredRow = new
+        applyHover(to: old)
+        applyHover(to: new)
+    }
+
+    /// Forgets the hover (data reload, pointer left, window stopped being key).
+    func clearHover() { setHovered(nil) }
+
+    /// Re-applies the tint to the hovered row (the selection changed under it).
+    func refreshHover() { applyHover(to: hoveredRow) }
+
+    /// Resolves the row under the pointer now (after a scroll, or on a move).
+    private func updateHoverFromPointer() {
+        guard let window, window.isKeyWindow else { return clearHover() }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard visibleRect.contains(point) else { return clearHover() }
+        setHovered(RowHover.target(row: row(at: point), rowCount: numberOfRows) { coordinator?.isSelectable($0) == true })
+    }
+
+    override func mouseMoved(with event: NSEvent) { updateHoverFromPointer() }
+    override func mouseEntered(with event: NSEvent) { updateHoverFromPointer() }
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        takeKeyboardWhenAppearing()
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        scrollObserver = nil
+        resignObserver = nil
+        clearHover()
+        guard let window else { return }
+        if trackingAreas.isEmpty {
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                                           options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { if self?.hoveredRow != nil { self?.updateHoverFromPointer() } }
+                }
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearHover() }
+            }
+    }
+
+    deinit {
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+    }
+
+    /// The table takes the keyboard when it appears (after Back too), so Select All and Delete reach it, unless
+    /// a text field (the toolbar search) or another list (the sidebar, whose arrow keys must keep working) has it.
+    private func takeKeyboardWhenAppearing() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window, Self.mayTakeKeyboard(from: window.firstResponder) else { return }
             window.makeFirstResponder(self)

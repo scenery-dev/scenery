@@ -90,6 +90,8 @@ public enum Theme {
         /// The outline of a hollow control or mark.
         public static let controlEdge = t(0x848A90, 1, 0x6D7681, 1)
         public static let fill = t(0x121820, 0.065, 0xEEF1F4, 0.11)
+        /// The table row under the pointer: a faint neutral tint, clearly weaker than the selection fill.
+        public static let rowHover = t(0x121820, 0.045, 0xEEF1F4, 0.06)
 
         // Diff
         public static let addBackground = t(0x2C7A2F, 0.09, 0x79CF5F, 0.10)
@@ -131,6 +133,7 @@ public enum Theme {
     public static let busy = Tokens.busy.color
     public static let controlEdge = Tokens.controlEdge.color
     public static let fill = Tokens.fill.color
+    public static let rowHover = Tokens.rowHover.color
 
     // Diff
     public static let addBackground = Tokens.addBackground.color
@@ -211,7 +214,7 @@ public enum Theme {
         public static let pageTitleTracking: CGFloat = 0
 
         // Rows and groups
-        public static let rowHeight: CGFloat = 32
+        public static let rowHeight: CGFloat = 40
         public static let headerHeight: CGFloat = 28
         public static let sidebarRowHeight: CGFloat = 32
         public static let rowRadius: CGFloat = 6

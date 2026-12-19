@@ -112,7 +112,7 @@ struct ThemeTests {
         #expect(Theme.Metric.pillHorizontal == 10)
         #expect(Theme.Metric.input == 6 && Theme.Metric.card == 8)
         #expect(Theme.Metric.hairline == 1)
-        #expect(Theme.Metric.rowHeight == 32 && Theme.Metric.headerHeight == 28 && Theme.Metric.rowRadius == 6)
+        #expect(Theme.Metric.rowHeight == 40 && Theme.Metric.headerHeight == 28 && Theme.Metric.rowRadius == 6)
         #expect(Theme.Metric.groupRadius == 12 && Theme.Metric.factsWidth == 300 && Theme.Metric.pageTitleTracking == 0)
         #expect(Theme.Metric.pagePadding == 32 && Theme.Metric.headerBottom == 24)
     }

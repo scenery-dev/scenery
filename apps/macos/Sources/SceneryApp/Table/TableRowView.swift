@@ -17,7 +17,15 @@ final class TableRowView: NSTableRowView {
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
-    override func drawBackground(in dirtyRect: NSRect) {}
+    /// The faint mouse-over tint (set by the table; never on a selected row). Pointer-only, so it adds nothing
+    /// to accessibility and does not touch the selection.
+    var showsHover = false { didSet { if showsHover != oldValue { needsDisplay = true } } }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard showsHover, !isSelected else { return }
+        Theme.Tokens.rowHover.nsColor.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Self.inset, dy: 0), xRadius: Self.radius, yRadius: Self.radius).fill()
+    }
 
     override func drawSelection(in dirtyRect: NSRect) {
         guard isSelected else { return }
