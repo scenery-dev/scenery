@@ -93,7 +93,7 @@ fn the_report_carries_the_local_verdict_in_detail_and_convert_is_explicit() {
 }
 
 #[test]
-fn an_edited_auto_managed_skill_is_not_reported_suspicious_but_an_edited_catalog_one_is() {
+fn edited_auto_managed_and_catalog_skills_are_not_reported_suspicious() {
     use crate::managed_paths::ManagedPathsPusher;
     let env = Env::new();
     env.state
@@ -125,20 +125,27 @@ fn an_edited_auto_managed_skill_is_not_reported_suspicious_but_an_edited_catalog
     .unwrap();
 
     let items = collect_discoveries(&[env.agents()], &env.state);
-    let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
-    assert_eq!(
-        slugs,
-        vec!["catalog"],
-        "own edit is a normal edit, not discovered"
+    assert!(
+        items.is_empty(),
+        "a plain local edit is never suspicious or held: {:?}",
+        items.iter().map(|i| &i.slug).collect::<Vec<_>>()
     );
-    let d = items[0].detail.as_ref().unwrap();
-    assert_eq!(d["suspicious_reason"], "managed_hash_mismatch");
-    assert_eq!(d["treatment"], "hold", "suspicious implies hold");
-    assert_eq!(d["suspicious"], true);
-    assert!(matches!(
-        items[0].local.as_ref().unwrap().treatment,
-        Treatment::Hold(_)
-    ));
+}
+
+#[test]
+fn a_forged_marker_file_without_a_row_is_still_suspicious() {
+    let env = Env::new();
+    let d = env.skill(&env.agents(), "forged");
+    fs::write(
+        d.join(".scenery-managed.json"),
+        r#"{"installation_id":"inst-1","slug":"forged"}"#,
+    )
+    .unwrap();
+    let items = collect_discoveries(&[env.agents()], &env.state);
+    assert_eq!(items.len(), 1);
+    let det = items[0].detail.as_ref().unwrap();
+    assert_eq!(det["suspicious"], true);
+    assert_eq!(det["treatment"], "hold");
 }
 
 #[test]

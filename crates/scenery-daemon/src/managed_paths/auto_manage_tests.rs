@@ -2102,3 +2102,26 @@ async fn release_only_touches_items_present_in_this_scan() {
         "{att:?}"
     );
 }
+
+/// A member edits a skill installed from the catalog: a plain local edit, not
+/// suspicious. No hold, no `skill_held` audit event, nothing needing attention.
+#[tokio::test]
+async fn editing_an_installed_catalog_skill_is_not_held() {
+    use crate::managed_paths::ManagedPathsPusher;
+    let mut env = Env::new().await;
+    ManagedPathsPusher::new(&env.state)
+        .push_skill("caveman", None, b"---\nname: caveman\n---\nv1", &[])
+        .unwrap();
+    fs::write(
+        env.agents().join("caveman/SKILL.md"),
+        "---\nname: caveman\n---\nedited by me",
+    )
+    .unwrap();
+    full_tick(&mut env).await;
+    assert_eq!(skill_held_events(&env), 0);
+    assert!(
+        attention_list(&env.state).is_empty(),
+        "{:?}",
+        attention_list(&env.state)
+    );
+}

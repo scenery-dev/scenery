@@ -573,7 +573,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
             }
             let managed = matches!(
                 db_ownership_in(conn, &markers, &real),
-                DbOwnership::Verified | DbOwnership::EditedOwn
+                DbOwnership::Verified | DbOwnership::EditedOwn | DbOwnership::EditedCatalog
             );
             let content_hash = scenery_core::skill_tree::survey(&real)
                 .ok()

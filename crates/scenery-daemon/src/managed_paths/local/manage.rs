@@ -372,7 +372,9 @@ fn plan_and_run(
         return;
     }
 
-    if own == DbOwnership::HashMismatch {
+    // An edited catalog copy is the member's unpublished work: refuse like a
+    // mismatch, never overwrite it.
+    if matches!(own, DbOwnership::HashMismatch | DbOwnership::EditedCatalog) {
         fill_idx(
             out,
             &todo,

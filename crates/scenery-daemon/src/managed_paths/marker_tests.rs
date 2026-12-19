@@ -287,9 +287,17 @@ fn edited_auto_managed_skill_is_still_edited_own() {
 }
 
 #[test]
-fn edited_catalog_skill_is_still_a_hash_mismatch() {
+fn edited_catalog_skill_is_edited_catalog() {
     assert_eq!(
         ownership_of_edited_skill("catalog"),
+        DbOwnership::EditedCatalog
+    );
+}
+
+#[test]
+fn edited_unknown_origin_is_still_a_hash_mismatch() {
+    assert_eq!(
+        ownership_of_edited_skill("something-else"),
         DbOwnership::HashMismatch
     );
 }

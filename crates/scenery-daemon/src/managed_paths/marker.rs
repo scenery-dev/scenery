@@ -405,6 +405,12 @@ pub enum DbOwnership {
     /// never `managed_hash_mismatch` and never held (plan 4.5.4); drift
     /// reports it.
     EditedOwn,
+    /// A row Scenery installed from the catalog (a real row with an
+    /// installation id or provenance, origin blank or `catalog`) whose content
+    /// differs from what Scenery wrote: a plain local edit. Not suspicious and
+    /// never held; drift reports it as `EditedCatalog` until it is published.
+    /// Callers must still refuse to overwrite it.
+    EditedCatalog,
     /// A row with no provenance at all (`origin`, `skill_id`, `tree_hash` all
     /// empty): written by an older runner's adopt/migrate pass for a skill
     /// another installer owns. It proves neither that Scenery manages the
@@ -423,6 +429,17 @@ fn is_blank(v: &Option<String>) -> bool {
 /// True for a pre-provenance row: no origin, no skill id, no tree hash.
 pub fn is_legacy_provenance(prov: &Provenance) -> bool {
     is_blank(&prov.origin) && is_blank(&prov.skill_id) && is_blank(&prov.tree_hash)
+}
+
+/// True for a row Scenery itself wrote for a catalog install: origin blank or
+/// `catalog` (never builtin or any unknown value), and evidence in the DB row
+/// itself (installation id, or provenance). The sidecar file is not consulted.
+fn is_catalog_provenance(row: &ManagedPathMarker, prov: &Provenance) -> bool {
+    let origin_ok = match prov.origin.as_deref().map(str::trim) {
+        None | Some("") | Some("catalog") => true,
+        Some(_) => false,
+    };
+    origin_ok && (!is_blank(&row.installation_id) || !is_legacy_provenance(prov))
 }
 
 /// A pre-provenance row is "legacy" (written by an older adopt/migrate pass
@@ -643,6 +660,8 @@ pub fn db_ownership_in(conn: &Connection, idx: &MarkerIndex, dir: &Path) -> DbOw
                 Some(ORIGIN_AUTO_MANAGED) | Some(ORIGIN_LOCAL_MANAGED)
             ) {
                 DbOwnership::EditedOwn
+            } else if is_catalog_provenance(&row, &marker_provenance(conn, &row.path)) {
+                DbOwnership::EditedCatalog
             } else {
                 DbOwnership::HashMismatch
             }

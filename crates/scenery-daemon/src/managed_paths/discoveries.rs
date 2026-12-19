@@ -717,6 +717,10 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                             debug!(slug = %item.slug, "discoveries: auto-managed skill edited by its owner — not suspicious");
                             continue;
                         }
+                        DbOwnership::EditedCatalog => {
+                            debug!(slug = %item.slug, "discoveries: catalog skill edited locally — not suspicious");
+                            continue;
+                        }
                         DbOwnership::Legacy { row_path } => {
                             debug!(slug = %item.slug, "discoveries: legacy marker row proves nothing — dropping it and classifying normally");
                             drop_legacy_row(conn, &row_path, path, root);
@@ -1719,13 +1723,31 @@ mod tests {
     }
 
     #[test]
-    fn managed_dir_with_hash_mismatch_is_reported_as_suspicious() {
+    fn edited_catalog_row_is_not_suspicious_or_held() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("skills");
         let ours = write_skill(&root, "ours");
         forge_marker(&ours);
         let (state, _guard) = temp_state();
         insert_skill_row(&state, &ours, "ours", "0000");
+
+        let items = collect_discoveries(&[root], &state);
+        assert!(items.is_empty(), "plain edit of a catalog skill: {items:?}");
+        assert_eq!(row_count(&state), 1, "real rows are never dropped");
+    }
+
+    #[test]
+    fn managed_dir_with_hash_mismatch_and_unknown_origin_is_reported_as_suspicious() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        let ours = write_skill(&root, "ours");
+        forge_marker(&ours);
+        let (state, _guard) = temp_state();
+        insert_skill_row(&state, &ours, "ours", "0000");
+        Connection::open(&state.db_path)
+            .unwrap()
+            .execute("UPDATE managed_path_markers SET origin = 'weird'", [])
+            .unwrap();
 
         let items = collect_discoveries(&[root], &state);
         assert_eq!(items.len(), 1);
@@ -1774,23 +1796,6 @@ mod tests {
             Treatment::Hold(ref r) if r == "suspicious"
         ));
         assert_eq!(row_count(&state), 0);
-    }
-
-    #[test]
-    fn row_with_provenance_and_wrong_hash_is_still_held() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("skills");
-        let ours = write_skill(&root, "ours");
-        let (state, _guard) = temp_state();
-        insert_skill_row(&state, &ours, "ours", "0000");
-
-        let items = collect_discoveries(&[root], &state);
-        assert_eq!(items.len(), 1);
-        assert_eq!(
-            suspicious_reason(&items[0]).as_deref(),
-            Some("managed_hash_mismatch")
-        );
-        assert_eq!(row_count(&state), 1, "real rows are never dropped");
     }
 
     #[test]

@@ -892,3 +892,45 @@ fn taking_over_a_runner_leftover_is_undone_after_a_crash_at_any_step() {
         }
     }
 }
+
+// ── An edited catalog copy is the member's work: never overwritten ───────────
+
+#[test]
+fn an_edited_catalog_copy_is_refused_and_untouched() {
+    let env = Env::new();
+    skill(&env.agents("notes"), "edited by me");
+    let key = env.agents("notes").to_string_lossy().to_string();
+    let conn = env.conn();
+    super::super::marker::insert_db_marker(
+        &conn,
+        &super::super::marker::ManagedPathMarker {
+            path: key.clone(),
+            kind: "skill".into(),
+            slug: "notes".into(),
+            installation_id: Some("inst-1".into()),
+            source_sha256: "what-scenery-wrote".into(),
+            migrated_at: "2026-11-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    super::super::marker::set_marker_provenance(
+        &conn,
+        &key,
+        &super::super::marker::Provenance {
+            tree_hash: Some("t".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    skill(&env.claude("notes"), "stray body");
+    let before = world(&env);
+    let r = only(manage_skill(
+        &env.state,
+        &env.home,
+        "notes",
+        &[stray(&env)],
+        None,
+    ));
+    assert_eq!(r.result, LocalOutcome::Unsupported, "{}", r.message);
+    assert_eq!(world(&env), before);
+}
