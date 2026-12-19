@@ -30,7 +30,7 @@ public struct AccountFooter: Equatable {
     public let linkEnabled: Bool
     /// Teams mode's menu; empty in free mode.
     public let menu: [MenuItem]
-    /// The tooltip: the full primary line (a long email is truncated in the middle).
+    /// The tooltip: the full primary line (a long email is truncated in the middle); with a name, the email under it.
     public let tooltip: String
     public let accessibilityLabel: String
 
@@ -47,12 +47,15 @@ public struct AccountFooter: Equatable {
         }
         var (primary, caption, label) = teamsLines(status: status, signInAgainRunning: signInAgainRunning)
         var initials: String?
+        var tooltip: String?
         // A name replaces the email as the primary line only for a signed-in row that shows the email.
         if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
            let s = status, s.detailsKnown, !signInAgainRunning, s.signedIn, !s.signInRevoked, !s.signInEnded,
            s.signIn != .unreadable, s.signIn != .missing {
             primary = name
             initials = Self.initials(of: name)
+            // The full email stays reachable: the tooltip carries it under the name.
+            if let email = s.user, !email.isEmpty { tooltip = "\(name)\n\(email)" }
         }
         let signOutEnabled = section?.signOutVisible == true && section?.signOutNote == nil && !busy
         let menu = [
@@ -65,27 +68,28 @@ public struct AccountFooter: Equatable {
                      separatorBefore: true),
         ]
         return AccountFooter(mode: .teams, primary: primary, caption: caption, initials: initials, linkTitle: nil, linkEnabled: false,
-                             menu: menu, tooltip: primary, accessibilityLabel: label)
+                             menu: menu, tooltip: tooltip ?? primary, accessibilityLabel: label)
     }
 
-    /// The name worth showing: trimmed, or nil when empty, equal to the email, or equal to the part of the email
-    /// before the @ (the backend's placeholder when nobody gave a name). Case is ignored in the comparison.
+    /// The name worth showing: trimmed, or nil when empty or equal to the email (an email is not a name). The
+    /// backend's placeholder, the part of the email before the @, is shown like any other name. Case is ignored
+    /// in the comparison.
     public static func displayName(userName: String?, email: String?) -> String? {
         guard let name = userName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-        if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
-            let local = email.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? email
-            if name.caseInsensitiveCompare(email) == .orderedSame || name.caseInsensitiveCompare(local) == .orderedSame {
-                return nil
-            }
+        if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty,
+           name.caseInsensitiveCompare(email) == .orderedSame {
+            return nil
         }
         return name
     }
 
-    /// The first letters of the first and last word of the name, capitalised ("Dana Whitfield" is DW, "Dana" is D).
+    /// The first letters of the first and last part of the name, capitalised. Parts are split at whitespace and at
+    /// `.`, `_` and `-` ("Dana Whitfield" and "dana.whitfield" are DW, "Dana" is D, "mary-ann_van.buren" is MB).
     public static func initials(of name: String) -> String? {
-        let words = name.split(whereSeparator: { $0.isWhitespace })
-        guard let first = words.first?.first else { return nil }
-        guard words.count > 1, let last = words.last?.first else { return String(first).uppercased() }
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "._-"))
+        let parts = name.components(separatedBy: separators).filter { !$0.isEmpty }
+        guard let first = parts.first?.first else { return nil }
+        guard parts.count > 1, let last = parts.last?.first else { return String(first).uppercased() }
         return (String(first) + String(last)).uppercased()
     }
 

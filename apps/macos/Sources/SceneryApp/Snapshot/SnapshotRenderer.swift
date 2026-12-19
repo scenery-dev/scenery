@@ -1499,6 +1499,16 @@ enum SnapshotRenderer {
                 return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
                     .background(Theme.sidebar))
             },
+            Scenario(name: "footer-teams-placeholder-name", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                // The backend's placeholder name (the email's local part): one word, one initial.
+                let f = AccountFooter.make(teamsMode: true, status: m.status, section: m.runnerSection,
+                                           signInAgainRunning: false, connectAvailable: false, busy: false,
+                                           displayName: "dana")
+                return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
+                    .background(Theme.sidebar))
+            },
             Scenario(name: "footer-teams-email", fit: true) {
                 let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
                                           appAgent: true)

@@ -107,6 +107,14 @@ struct AccountFooterTests {
         let f = named("Dana Whitfield", status())
         #expect(f.primary == "Dana Whitfield" && f.caption == "Example Co" && f.initials == "DW")
         #expect(f.accessibilityLabel == "Signed in as ada@example.com \u{b7} Example Co")
+        #expect(f.tooltip == "Dana Whitfield\nada@example.com")
+    }
+
+    @Test func a_placeholder_name_is_shown_with_one_initial() {
+        let f = named("ada", status())
+        #expect(f.primary == "ada" && f.initials == "A" && f.caption == "Example Co")
+        #expect(f.tooltip == "ada\nada@example.com")
+        #expect(teams(status()).tooltip == "ada@example.com")
     }
 
     @Test func no_name_keeps_the_email_and_the_icon() {
@@ -122,6 +130,13 @@ struct AccountFooterTests {
         #expect(AccountFooter.initials(of: "Dana") == "D")
         #expect(AccountFooter.initials(of: "  Mary Ann  Van Buren ") == "MB")
         #expect(AccountFooter.initials(of: "   ") == nil)
+        #expect(AccountFooter.initials(of: "dana") == "D")
+        #expect(AccountFooter.initials(of: "dana.whitfield") == "DW")
+        #expect(AccountFooter.initials(of: "dana_whitfield") == "DW")
+        #expect(AccountFooter.initials(of: "dana-whitfield") == "DW")
+        #expect(AccountFooter.initials(of: "mary-ann_van.buren") == "MB")
+        #expect(AccountFooter.initials(of: ".dana.") == "D")
+        #expect(AccountFooter.initials(of: "._-") == nil)
     }
 
     @Test func a_name_never_hides_a_sign_in_problem() {
@@ -137,7 +152,7 @@ struct AccountFooterTests {
         #expect(f.primary == "Not signed in" && f.initials == nil)
     }
 
-    @Test func a_name_is_shown_trimmed_and_the_placeholders_are_not() {
+    @Test func a_name_is_shown_trimmed_and_an_email_is_not_a_name() {
         let d = AccountFooter.displayName(userName:email:)
         #expect(d("  Dana Whitfield ", "dana@example.com") == "Dana Whitfield")
         #expect(d(nil, "dana@example.com") == nil)
@@ -145,9 +160,10 @@ struct AccountFooterTests {
         #expect(d("   ", "dana@example.com") == nil)
         #expect(d("dana@example.com", "dana@example.com") == nil)
         #expect(d("Dana@Example.com", "dana@example.com") == nil)
-        // The backend's placeholder: the part before the @.
-        #expect(d("dana", "dana@example.com") == nil)
-        #expect(d("Dana", "dana@example.com") == nil)
+        // The backend's placeholder (the part before the @) is shown as the name.
+        #expect(d("dana", "dana@example.com") == "dana")
+        #expect(d("Dana", "dana@example.com") == "Dana")
+        #expect(d("dana.whitfield", "dana.whitfield@example.com") == "dana.whitfield")
         #expect(d("Dana", "dana.whitfield@example.com") == "Dana")
         #expect(d("Dana", nil) == "Dana")
     }
@@ -170,6 +186,11 @@ struct AccountFooterTests {
                                        registry: nil, daemonRunning: true, installKind: .pkg, mdmManaged: false,
                                        managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil,
                                        backupLocation: nil, userName: "ada")
-        #expect(AccountPanePresentation.make(status: placeholder, section: nil, signInAgainRunning: false).name == nil)
+        #expect(AccountPanePresentation.make(status: placeholder, section: nil, signInAgainRunning: false).name == "ada")
+        let emailAsName = RunnerStatus(schema: 1, presence: .fullRunner, signedIn: true, user: "ada@example.com", org: nil,
+                                       registry: nil, daemonRunning: true, installKind: .pkg, mdmManaged: false,
+                                       managed: ManagedCounts(skills: 0, plugins: 0, mcp: 0), lastSync: nil,
+                                       backupLocation: nil, userName: "ada@example.com")
+        #expect(AccountPanePresentation.make(status: emailAsName, section: nil, signInAgainRunning: false).name == nil)
     }
 }

@@ -29,7 +29,7 @@ public struct RunnerStatus: Codable, Equatable {
     /// while `signedIn` is true (nothing cached, or cached for another registry).
     public let user: String?
     /// The display name cached at sign-in. Nil from a runner or cache that has none. The backend fills a missing name
-    /// with the part of the email before the @: `AppModel.accountDisplayName` treats that as no name.
+    /// with the part of the email before the @: `AppModel.accountDisplayName` shows it as the name (only an empty name or the full email counts as no name).
     public let userName: String?
     public let org: String?
     public let registry: String?
