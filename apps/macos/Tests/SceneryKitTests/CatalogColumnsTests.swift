@@ -45,7 +45,7 @@ struct CatalogColumnsTests {
             "fetcher | Skill | Critical |  | installAsk",
             "legacy-importer | Skill | No findings | Not supported | -",
             "notes | Skill | No findings | Name in use | -",
-            "proofread | Skill in writing | No findings |  | install",
+            "proofread | Skill | No findings |  | install",
             "release-notes | Skill | No findings | Installed | update",
             "writing | Plugin | No findings |  | install",
         ])
@@ -83,13 +83,15 @@ struct CatalogColumnsTests {
     }
 
     @Test func columnsFitTheMinimumWindow() throws {
-        // At the 900 pt window with the sidebar open the narrow set leaves Description its 80 pt, so the table
+        // At the 900 pt window with the sidebar open the narrow set leaves Description its 112 pt, so the table
         // never scrolls sideways; the wide set is used only when Description would keep 200 pt.
-        let content: CGFloat = 900 - 210 - 16
+        let content: CGFloat = 900 - 240 - 16
         let narrow = ToolColumns.catalog(minimum: true)
         let description = try #require(narrow.first { $0.id == "description" })
         #expect(content - narrow.compactMap(\.width).reduce(0, +) >= description.minWidth)
-        #expect(description.minWidth == 80 && (narrow.first?.width ?? 0) >= 140)
+        #expect(description.minWidth == 112 && (narrow.first?.width ?? 0) >= 120)
+        // Kind is one short word, so it is narrow in both sets.
+        #expect(narrow.first { $0.id == "kind" }?.width == 56 && ToolColumns.catalog(minimum: false).first { $0.id == "kind" }?.width == 64)
         #expect(ToolColumns.catalog(minimum: false).map(\.id) == ["name", "kind", "description", "check", "status", "actions"])
     }
 }

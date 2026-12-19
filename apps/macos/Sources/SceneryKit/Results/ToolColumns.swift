@@ -54,14 +54,14 @@ public enum ToolColumns {
     }
 
     /// A repository's catalog. Description is the flexible column and gives way first: `minimum` (the 900 pt
-    /// window) narrows the others so it keeps 80 pt.
+    /// window) narrows the others so it keeps about 115 pt (with the default 240 pt sidebar). Kind is one short word ("Skill", "Plugin"), so it is narrow.
     public static func catalog(minimum: Bool) -> [ColumnSpec] {
-        let description = ColumnSpec(id: "description", title: Copy.text(.columnDescription), width: nil, minWidth: 80)
+        let description = ColumnSpec(id: "description", title: Copy.text(.columnDescription), width: nil, minWidth: 112)
         if minimum {
-            return [col("name", .columnName, 144), col("kind", .columnKind, 96), description,
-                    col("check", .columnCheck, 118), col("status", .columnStatus, 132), actions(104)]
+            return [col("name", .columnName, 124), col("kind", .columnKind, 56), description,
+                    col("check", .columnCheck, 116), col("status", .columnStatus, 128), actions(100)]
         }
-        return [col("name", .columnName, 180), col("kind", .columnKind, 136), description,
-                col("check", .columnCheck, 132), col("status", .columnStatus, 146), actions(104)]
+        return [col("name", .columnName, 200), col("kind", .columnKind, 64), description,
+                col("check", .columnCheck, 116), col("status", .columnStatus, 132), actions(104)]
     }
 }

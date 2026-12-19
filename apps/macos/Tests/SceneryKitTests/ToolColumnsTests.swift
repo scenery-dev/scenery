@@ -28,9 +28,9 @@ struct ToolColumnsTests {
             == ["name:flex", "kind:96", "status:80", "why:170", "actions:144"])
         #expect(pairs(ToolColumns.archive()) == ["name:flex", "kind:130", "removed:160", "actions:112"])
         #expect(pairs(ToolColumns.catalog(minimum: false))
-            == ["name:180", "kind:136", "description:flex", "check:132", "status:146", "actions:104"])
+            == ["name:200", "kind:64", "description:flex", "check:116", "status:132", "actions:104"])
         #expect(pairs(ToolColumns.catalog(minimum: true))
-            == ["name:144", "kind:96", "description:flex", "check:118", "status:132", "actions:104"])
+            == ["name:124", "kind:56", "description:flex", "check:116", "status:128", "actions:100"])
     }
 
     /// Name keeps at least 160 pt in Action needed at the 900 pt minimum window (Teams: the flexible column; free: its

@@ -91,6 +91,7 @@ struct CatalogView: View {
             cells["status"] = row.status.map(TableCellValue.status) ?? .empty
             var help: [String: String] = [:]
             if !row.description.isEmpty { help["description"] = row.description }
+            if let kindHelp = row.kindHelp { help["kind"] = kindHelp }
             if let reason = row.reason { help["status"] = reason }
             return ToolTableRow(
                 id: row.id, cells: cells, accessibilityLabel: row.announcement,

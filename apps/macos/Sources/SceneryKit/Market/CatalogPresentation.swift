@@ -23,8 +23,10 @@ public enum PluginCardAction: Equatable { case install, update, finishInstall }
 public struct CatalogRow: Equatable, Identifiable {
     public let id: String
     public let name: String
-    /// "Skill", "Plugin", or "Skill in <plugin>" for a skill that lives inside a plugin.
+    /// "Skill" or "Plugin": one short word, so the Kind column stays narrow.
     public let kindText: String
+    /// "Skill in <plugin>" for a skill that lives inside a plugin (the Kind cell's tooltip); nil otherwise.
+    public let kindHelp: String?
     public let isPlugin: Bool
     /// One line (the table cuts it at the end and shows all of it as the tooltip); empty when there is none.
     public let description: String
@@ -37,7 +39,7 @@ public struct CatalogRow: Equatable, Identifiable {
 
     /// The words VoiceOver reads for the row: "name, kind, status, check".
     public var announcement: String {
-        [name, kindText, status?.word ?? "", check.word].filter { !$0.isEmpty }.joined(separator: ", ")
+        [name, kindHelp ?? kindText, status?.word ?? "", check.word].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 
@@ -216,8 +218,8 @@ public enum CatalogPresenter {
         let inPlugin = isPlugin ? nil : item.plugins.compactMap { pluginNames[$0] }.first
         return CatalogRow(
             id: item.id, name: item.name,
-            kindText: isPlugin ? Copy.text(.catalogKindPlugin)
-                : (inPlugin.map { Copy.format(.catalogKindInPlugin, $0) } ?? Copy.text(.catalogKindSkill)),
+            kindText: Copy.text(isPlugin ? .catalogKindPlugin : .catalogKindSkill),
+            kindHelp: inPlugin.map { Copy.format(.catalogKindInPlugin, $0) },
             isPlugin: isPlugin, description: item.description ?? "",
             check: CheckWord.make(CheckVerdict(tone)), status: status, button: button,
             reason: item.state == .nameTaken ? Copy.text(.catalogNameTakenNote)

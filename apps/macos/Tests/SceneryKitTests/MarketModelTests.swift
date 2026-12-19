@@ -382,7 +382,9 @@ struct MarketModelTests {
 
     @Test func rows_name_the_plugin_and_carry_the_reason() async throws {
         let rows = CatalogPresenter.rows(try Fixtures.market("market-add.json").report.sources[0])
-        #expect(rows.first { $0.name == "proofread" }?.kindText == "Skill in writing")
+        #expect(rows.first { $0.name == "proofread" }?.kindText == "Skill")
+        #expect(rows.first { $0.name == "proofread" }?.kindHelp == "Skill in writing")
+        #expect(rows.first { $0.name == "fetcher" }?.kindHelp == nil)
         #expect(rows.first { $0.name == "fetcher" }?.kindText == "Skill")
         #expect(rows.first { $0.name == "writing" }?.kindText == "Plugin")
         #expect(rows.first { $0.name == "notes" }?.reason == Copy.text(.catalogNameTakenNote))
