@@ -10,12 +10,6 @@ fn write_plugin_dir(base: &std::path::Path, slug: &str, manifest: &str) -> std::
     dir.parent().unwrap().to_path_buf()
 }
 
-fn write_claude_json(base: &std::path::Path, content: &str) -> std::path::PathBuf {
-    let path = base.join(".claude.json");
-    fs::write(&path, content).unwrap();
-    path
-}
-
 // ── Plugins ───────────────────────────────────────────────────────────────────
 
 #[test]
@@ -228,63 +222,6 @@ fn marketplace_walk_skips_recorded_governed_plugins_only() {
     assert_eq!(slugs, vec!["planted"]);
 }
 
-// ── MCP / claude.json ─────────────────────────────────────────────────────────
-
-#[test]
-fn scan_claude_json_missing_file_returns_empty() {
-    let items = scan_claude_json(std::path::Path::new("/tmp/does-not-exist.json")).unwrap();
-    assert!(items.is_empty());
-}
-
-#[test]
-fn scan_claude_json_no_mcp_servers_returns_empty() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(tmp.path(), r#"{"theme":"dark"}"#);
-    let items = scan_claude_json(&path).unwrap();
-    assert!(items.is_empty());
-}
-
-#[test]
-fn scan_claude_json_scenery_entry_excluded() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(
-        tmp.path(),
-        r#"{"mcpServers":{"scenery":{"command":"scenery","args":["mcp","serve"]},"my-mcp":{"command":"npx","args":["my-mcp"]}}}"#,
-    );
-    let items = scan_claude_json(&path).unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].slug, "my-mcp");
-    assert_eq!(items[0].kind, ItemKind::Mcp);
-}
-
-#[test]
-fn scan_claude_json_multiple_entries_all_captured() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(
-        tmp.path(),
-        r#"{"mcpServers":{"server-a":{"command":"a"},"server-b":{"command":"b"}}}"#,
-    );
-    let items = scan_claude_json(&path).unwrap();
-    assert_eq!(items.len(), 2);
-    let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
-    assert!(slugs.contains(&"server-a"));
-    assert!(slugs.contains(&"server-b"));
-}
-
-#[test]
-fn scan_claude_json_each_mcp_has_unique_canonical_hash() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(
-        tmp.path(),
-        r#"{"mcpServers":{"a":{"command":"cmd-a"},"b":{"command":"cmd-b"}}}"#,
-    );
-    let items = scan_claude_json(&path).unwrap();
-    let hashes: std::collections::HashSet<&str> =
-        items.iter().map(|i| i.canonical_hash.as_str()).collect();
-    // Each server has a distinct config so hashes must differ.
-    assert_eq!(hashes.len(), 2);
-}
-
 // ── F9: migrate payloads carry no secret values ───────────────────────────────
 
 /// Substrings that appear only in secret positions of the fixtures below.
@@ -306,87 +243,6 @@ fn assert_no_secrets(payload: &serde_json::Value) {
     let s = payload.to_string();
     for m in SECRET_MARKERS {
         assert!(!s.contains(m), "payload leaked {m:?}: {s}");
-    }
-}
-
-#[test]
-fn scan_claude_json_payload_has_no_env_header_or_arg_values() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(
-        tmp.path(),
-        r#"{"mcpServers":{
-            "github":{
-                "command":"/Users/alice/.nvm/versions/node/v20/bin/npx",
-                "args":["-y","@modelcontextprotocol/server-github","--token","ARGSECRET"],
-                "env":{"GITHUB_TOKEN":"ghp_ENVSECRET"}
-            },
-            "remote":{
-                "type":"http",
-                "url":"https://bob:USERINFOSECRET@mcp.example.com:8443/PATHSECRET?key=QUERYSECRET#FRAGSECRET",
-                "headers":{"Authorization":"Bearer HDRSECRET"}
-            }
-        }}"#,
-    );
-    let items = scan_claude_json(&path).unwrap();
-    assert_eq!(items.len(), 2);
-
-    for item in &items {
-        assert_no_secrets(&item.payload);
-        let cfg = item.payload.get("mcp_config").expect("mcp_config key");
-        let obj = cfg.as_object().unwrap();
-        for k in obj.keys() {
-            assert!(
-                [
-                    "transport",
-                    "command_basename",
-                    "package_identifier",
-                    "url",
-                    "env_keys",
-                    "header_keys",
-                    "arg_count"
-                ]
-                .contains(&k.as_str()),
-                "unexpected mcp_config field {k:?}"
-            );
-        }
-    }
-
-    let gh = items.iter().find(|i| i.slug == "github").unwrap();
-    let cfg = &gh.payload["mcp_config"];
-    assert_eq!(cfg["transport"], "stdio");
-    assert_eq!(cfg["command_basename"], "npx");
-    assert_eq!(
-        cfg["package_identifier"],
-        "@modelcontextprotocol/server-github"
-    );
-    assert_eq!(cfg["env_keys"], serde_json::json!(["GITHUB_TOKEN"]));
-    assert_eq!(cfg["arg_count"], 4);
-
-    let remote = items.iter().find(|i| i.slug == "remote").unwrap();
-    let cfg = &remote.payload["mcp_config"];
-    assert_eq!(cfg["transport"], "http");
-    assert_eq!(cfg["url"], "https://mcp.example.com:8443");
-    assert_eq!(cfg["header_keys"], serde_json::json!(["Authorization"]));
-}
-
-/// The migrate path must not trust `Path::file_name` on an arbitrary command
-/// string: a shell one-liner's "file name" is whatever follows the last `/`,
-/// which can be a secret.
-#[test]
-fn scan_claude_json_payload_drops_unsafe_command_basename() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = write_claude_json(
-        tmp.path(),
-        r#"{"mcpServers":{
-            "shell":{"command":"sh -c 'curl https://h.example/CMDSECRET'"},
-            "spaced":{"command":"/opt/my tool/run CMDSECRET"}
-        }}"#,
-    );
-    let items = scan_claude_json(&path).unwrap();
-    assert_eq!(items.len(), 2);
-    for item in &items {
-        assert_no_secrets(&item.payload);
-        assert!(item.payload["mcp_config"]["command_basename"].is_null());
     }
 }
 

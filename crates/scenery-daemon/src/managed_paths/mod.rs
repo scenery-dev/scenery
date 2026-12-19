@@ -1,8 +1,10 @@
 //! Managed-paths filesystem reconciler — Phase F1.
 //!
-//! On daemon startup, scans two watched paths, migrates existing plugins and
-//! MCP entries into Scenery's DB as locally-owned submissions, and backs up
-//! originals before taking ownership.
+//! On daemon startup, scans `~/.claude/plugins/`, migrates existing plugins
+//! into Scenery's DB as locally-owned submissions, and backs up originals
+//! before taking ownership. MCP servers are NOT migrated: every one Scenery did
+//! not install is reported by `discoveries.rs` and left untouched until IT
+//! decides.
 //!
 //! # Watched paths (macOS + Linux)
 //!
@@ -10,7 +12,6 @@
 //! |-----------------------|-------------------------------------------|
 //! | `~/.claude/plugins/`  | Immediate subdirs, excluding Anthropic    |
 //! |                       | plumbing dirs (marketplaces/cache/data)   |
-//! | `~/.claude.json`      | `mcpServers` object (excluding `scenery`) |
 //!
 //! Skills are NOT migrated here. Since AUTO-MANAGE Phase 8 (plan
 //! `context/2026-11-16-auto-manage-adoption-plan.md`) every skill found on the
@@ -230,7 +231,7 @@ async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAl
 
     // ── F1: Managed-paths first-run migration ─────────────────────────────
     //
-    // Scans ~/.claude/plugins/ and ~/.claude.json; migrates anything not
+    // Scans ~/.claude/plugins/; migrates anything not
     // already tracked in `managed_path_markers`. Failure is non-fatal.
     //
     // One-shot adoption alert surfaced to the first connecting MCP client.
@@ -242,18 +243,15 @@ async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAl
             Ok(report) => {
                 info!(
                     plugins = report.plugins_migrated,
-                    mcps = report.mcps_migrated,
                     errors = report.errors.len(),
                     "managed_paths: first-run migration complete"
                 );
-                let adopted = report.plugins_migrated + report.mcps_migrated;
+                let adopted = report.plugins_migrated;
                 if adopted > 0 && !headless {
                     let msg = format!(
-                        "Scenery adopted {adopted} tool(s) for governance \
-                         ({} plugin(s), {} MCP server(s)). They are private \
-                         and pending IT review — review them in the portal, or run \
-                         `scenery migrate rollback` to undo.",
-                        report.plugins_migrated, report.mcps_migrated
+                        "Scenery adopted {adopted} plugin(s) for governance. They are \
+                         private and pending IT review — review them in the portal, or run \
+                         `scenery migrate rollback` to undo."
                     );
                     if let Ok(mut guard) = alert.lock() {
                         *guard = Some((msg, std::time::Instant::now()));
@@ -406,14 +404,12 @@ pub struct MigrationError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     Plugin,
-    Mcp,
 }
 
 impl std::fmt::Display for ItemKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ItemKind::Plugin => write!(f, "plugin"),
-            ItemKind::Mcp => write!(f, "mcp"),
         }
     }
 }
@@ -422,7 +418,6 @@ impl std::fmt::Display for ItemKind {
 #[derive(Debug, Default)]
 pub struct MigrationReport {
     pub plugins_migrated: usize,
-    pub mcps_migrated: usize,
     pub backed_up_to: Option<PathBuf>,
     pub errors: Vec<MigrationError>,
 }
@@ -453,7 +448,6 @@ impl ManagedPathsReconciler {
             .ok_or_else(|| anyhow::anyhow!("managed_paths: HOME directory not resolvable"))?;
 
         let plugins_dir = home.join(".claude").join("plugins");
-        let claude_json = home.join(".claude.json");
 
         // Compute a single ISO-8601 timestamp for this migration run's backup dir.
         let now_ts = scenery_core::timefmt::stamp_compact(scenery_core::timefmt::now());
@@ -506,42 +500,6 @@ impl ManagedPathsReconciler {
                     report.errors.push(MigrationError {
                         slug,
                         kind: ItemKind::Plugin,
-                        message: e.to_string(),
-                    });
-                }
-            }
-        }
-
-        // ── MCP servers from ~/.claude.json ───────────────────────────────────
-        let mcp_items = match scanner::scan_claude_json(&claude_json) {
-            Ok(items) => items,
-            Err(e) => {
-                warn!(error = %e, "managed_paths: failed to scan ~/.claude.json; skipping mcpServers");
-                vec![]
-            }
-        };
-
-        for item in mcp_items {
-            let slug = item.slug.clone();
-            match migrator::migrate_item(
-                &item,
-                &backup_root,
-                &self.state,
-                &self.registry_url,
-                &self.http_client,
-            )
-            .await
-            {
-                Ok(true) => {
-                    info!(slug = %slug, kind = %item.kind, "managed_paths: migrated");
-                    report.mcps_migrated += 1;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    warn!(slug = %slug, error = %e, "managed_paths: migration failed for mcp");
-                    report.errors.push(MigrationError {
-                        slug,
-                        kind: ItemKind::Mcp,
                         message: e.to_string(),
                     });
                 }
@@ -607,3 +565,7 @@ mod uninstall_hook_tests;
 #[cfg(test)]
 #[path = "unpaired_tests.rs"]
 mod unpaired_tests;
+
+#[cfg(test)]
+#[path = "found_mcp_first_run_tests.rs"]
+mod found_mcp_first_run_tests;

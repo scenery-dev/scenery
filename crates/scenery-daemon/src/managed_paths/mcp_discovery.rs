@@ -69,22 +69,14 @@
 //!    matching alone (rule 1) would miss these. (This check reads the raw,
 //!    unredacted `command`/`args` internally for classification only — it
 //!    never ends up in the transmitted [`McpDiscoveryDetail`].)
-//! 3. Any entry already present in `managed_path_markers` under the exact
-//!    same virtual path key F1's own `scanner::scan_claude_json` builds
-//!    (`"<config_path>:<key>"`) — reused via
-//!    [`super::marker::is_already_marked`], which matches on `path` alone
-//!    (there is no `kind` column filter in that query; the virtual path
-//!    already encodes both the config file and the key, so no other kind of
-//!    marker row can collide with it). In practice this only ever matches
-//!    `~/.claude.json` entries, since that's the only file F1's
-//!    `migrator.rs::migrate_item` auto-migrates today — F1 silently takes
-//!    ownership of those entries on daemon start (backup + POST + marker
-//!    write) even though it does not yet rewrite the client config to route
-//!    through the gateway (`migrator.rs`: "fully destructive sole-source
-//!    replacement for MCP servers ... is intentionally NOT done here ...
-//!    daemon cannot yet serve adopted MCP backends via the aggregator").
-//!    Without this check, every F1-adopted MCP server would be
-//!    double-reported as shadow AI.
+//! 3. An entry Scenery installed itself: a `managed_path_markers` row of
+//!    kind `mcp` at the virtual path `"<config_path>:<key>"` AND a live
+//!    `mcp_installations` row for that key. A marker alone does not count: a
+//!    hand-added server must always be reported to IT review, and nothing
+//!    but the install path (`ManagedPathsPusher::push_mcp`) writes such a
+//!    marker. (Startup used to "migrate" every `~/.claude.json` entry into a
+//!    marker row, which hid it from this scan; that path is gone, and a
+//!    leftover row of that kind no longer hides anything.)
 //! 4. Forward-looking: an entry whose `url` host matches this daemon's
 //!    configured `registry_url` — a gateway-brokered server. No code path
 //!    writes such an entry into a client config *today* (see the migrator.rs
@@ -102,8 +94,6 @@ use scenery_mcp::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tracing::warn;
-
-use super::marker::is_already_marked;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -241,8 +231,8 @@ pub(super) fn raw_check_input(value: &serde_json::Value) -> Option<RawCheckInput
 /// per shadow entry found.
 ///
 /// Read-only: never writes to any client config file, never writes to
-/// `managed_path_markers` (only reads it, to exclude entries F1 already
-/// adopted).
+/// `managed_path_markers` (only reads it, to exclude entries Scenery
+/// installed itself).
 ///
 /// `registry_url` is this daemon's configured registry — used only to
 /// recognize a future gateway-brokered `url` entry as already-governed (see
@@ -333,7 +323,7 @@ fn collect_mcp_entries(
             }
 
             let virtual_path = format!("{}:{}", client.config_path.display(), entry.key);
-            let db_managed = is_already_managed(conn, &virtual_path);
+            let db_managed = is_scenery_installed(conn, &virtual_path, &entry.key);
             if db_managed && !keep_all {
                 continue;
             }
@@ -371,11 +361,35 @@ fn collect_mcp_entries(
     items
 }
 
-/// Wraps [`is_already_marked`], collapsing a DB error into "not marked" —
-/// consistent with `discoveries.rs`'s fail-open-on-per-item-check stance
-/// (the whole-scan DB-open failure above is the fail-closed guard).
-fn is_already_managed(conn: &Connection, virtual_path: &str) -> bool {
-    is_already_marked(conn, virtual_path).unwrap_or(false)
+/// True when Scenery itself installed the entry at `virtual_path` (see rule 3
+/// in the module docs): a kind=`mcp` marker row at that path plus a live
+/// `mcp_installations` row for `key`. A DB error reads as "not Scenery's" —
+/// fail-open towards reporting, never towards hiding.
+fn is_scenery_installed(conn: &Connection, virtual_path: &str, key: &str) -> bool {
+    let marked = conn
+        .query_row(
+            "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
+            [virtual_path],
+            |_| Ok(()),
+        )
+        .is_ok();
+    marked && has_live_installation(conn, key)
+}
+
+/// Does any `mcp_installations` row map to the config key `key`?
+fn has_live_installation(conn: &Connection, key: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare("SELECT mcp_server_name FROM mcp_installations") else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return false;
+    };
+    for name in rows.flatten() {
+        if crate::mcp_server_slug(&name) == key {
+            return true;
+        }
+    }
+    false
 }
 
 // ── Governed-entry detection ────────────────────────────────────────────────
@@ -1043,76 +1057,6 @@ pub(crate) fn safe_url_origin(url: &str) -> Option<String> {
     }
 }
 
-// ── F1 migrate payload (allowlist) ──────────────────────────────────────────
-
-/// The only fields an MCP entry's `mcp_config` may carry in the
-/// `POST /portal/managed-paths/migrate` payload. Same allowlist as
-/// [`McpDiscoveryDetail`], minus the client/server naming (the migrate item
-/// carries the server key as its `slug`).
-pub(crate) const MIGRATE_MCP_CONFIG_FIELDS: &[&str] = &[
-    "transport",
-    "command_basename",
-    "package_identifier",
-    "url",
-    "env_keys",
-    "header_keys",
-    "arg_count",
-];
-
-/// Build the allowlisted `mcp_config` for the F1 migrate payload from a raw
-/// `mcpServers.<key>` entry. Never copies an env/header value, a raw arg, the
-/// raw command string or a full URL — see the module-level privacy doc.
-///
-/// The command basename goes through [`migrate_command_basename_of`], which is
-/// stricter than [`command_basename_of`] (the shadow-discovery helper, left
-/// unchanged on purpose).
-pub(crate) fn migrate_mcp_config(value: &serde_json::Value) -> serde_json::Value {
-    let command = value.get("command").and_then(|v| v.as_str());
-    let raw_args: Vec<String> = value
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let raw_url = remote_url_of(value);
-    let type_field = value.get("type").and_then(|v| v.as_str());
-
-    let command_basename = command.and_then(migrate_command_basename_of);
-    let package_identifier = command_basename
-        .as_deref()
-        .and_then(|basename| derive_package_identifier(basename, &raw_args))
-        .filter(|id| !super::mcp_args::secret_shaped(id));
-
-    serde_json::json!({
-        "transport": infer_transport(command, raw_url, type_field),
-        "command_basename": command_basename,
-        "package_identifier": package_identifier,
-        "url": raw_url.and_then(safe_url_origin),
-        "env_keys": object_keys(value, "env"),
-        "header_keys": object_keys(value, "headers"),
-        "arg_count": raw_args.len(),
-    })
-}
-
-/// Strict executable-name extraction for the migrate payload. `Path::file_name`
-/// on an arbitrary command string returns whatever follows the last `/`, so a
-/// shell one-liner (`sh -c 'curl https://h/<token>'`) would hand back part of
-/// its argument. Accept only a plain, short file name made of
-/// `[A-Za-z0-9._+-]`; anything else (whitespace, quotes, `=`, non-ASCII, ...)
-/// yields `None`.
-pub(crate) fn migrate_command_basename_of(command: &str) -> Option<String> {
-    let name = std::path::Path::new(command).file_name()?.to_str()?;
-    let ok = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
-    ok.then(|| name.to_string())
-}
-
 // ── SHA-256 helper ────────────────────────────────────────────────────────────
 
 /// Hash the JSON-serialized (already-allowlisted) detail. Since `detail`
@@ -1536,41 +1480,88 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
-    // ── 11. ~/.claude.json entry already in managed_path_markers → excluded ───
+    // ── 11. A kind=mcp marker alone never hides an entry ─────────────────────
+    // Only a marker backed by a live `mcp_installations` row (Scenery
+    // installed it) does. This replaced `skips_claude_json_entry_already_
+    // managed_by_f1`: the startup migrate that wrote such markers for
+    // hand-added servers is gone, and a leftover row must not hide one.
+
+    fn insert_mcp_marker(state: &AppState, path: &str, slug: &str) {
+        let conn = Connection::open(&state.db_path).unwrap();
+        conn.execute(
+            "INSERT INTO managed_path_markers \
+             (path, kind, slug, installation_id, source_sha256, migrated_at) \
+             VALUES (?1, 'mcp', ?2, NULL, 'aabbcc', '2026-01-01T000000Z')",
+            rusqlite::params![path, slug],
+        )
+        .unwrap();
+    }
 
     #[test]
-    fn skips_claude_json_entry_already_managed_by_f1() {
-        let tmp = temp_root("claude-json-managed");
+    fn a_marker_without_an_installation_row_does_not_hide_the_entry() {
+        let tmp = temp_root("claude-json-stale-marker");
         let client = write_json_client(
             &tmp,
             "Claude Code",
             "mcpServers",
             serde_json::json!({
-                "already-adopted": {"command": "adopted-tool", "args": []},
+                "hand-added": {"command": "adopted-tool", "args": []},
                 "still-shadow": {"command": "shadow-tool", "args": []}
             }),
         );
         let (state, _guard) = temp_state();
-
-        let virtual_path = format!("{}:already-adopted", client.config_path.display());
-        {
-            let conn = Connection::open(&state.db_path).unwrap();
-            conn.execute(
-                "INSERT INTO managed_path_markers \
-                 (path, kind, slug, installation_id, source_sha256, migrated_at) \
-                 VALUES (?1, 'mcp', 'already-adopted', NULL, 'aabbcc', '2026-01-01T000000Z')",
-                rusqlite::params![virtual_path],
-            )
-            .unwrap();
-        }
+        insert_mcp_marker(
+            &state,
+            &format!("{}:hand-added", client.config_path.display()),
+            "hand-added",
+        );
 
         let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
 
+        let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
         assert_eq!(
-            items.len(),
-            1,
-            "only the still-shadow entry should be reported"
+            slugs,
+            vec!["Claude Code:hand-added", "Claude Code:still-shadow"]
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_marker_backed_by_an_installation_row_is_scenerys_own_and_excluded() {
+        let tmp = temp_root("claude-json-installed");
+        let client = write_json_client(
+            &tmp,
+            "Claude Code",
+            "mcpServers",
+            serde_json::json!({
+                "github-mcp": {"command": "adopted-tool", "args": []},
+                "still-shadow": {"command": "shadow-tool", "args": []}
+            }),
+        );
+        let (state, _guard) = temp_state();
+        insert_mcp_marker(
+            &state,
+            &format!("{}:github-mcp", client.config_path.display()),
+            "github-mcp",
+        );
+        state
+            .upsert_mcp_install(&scenery_core::state::McpInstallRow {
+                mcp_server_id: "srv-1".to_string(),
+                installation_id: "inst-1".to_string(),
+                mcp_server_name: "GitHub MCP".to_string(),
+                package_source: "@org/server".to_string(),
+                version_pin: None,
+                server_config: None,
+                auth_type: "none".to_string(),
+                gateway_server_id: None,
+                gateway_url: None,
+            })
+            .unwrap();
+
+        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+
+        assert_eq!(items.len(), 1);
         assert_eq!(items[0].slug, "Claude Code:still-shadow");
 
         let _ = fs::remove_dir_all(&tmp);

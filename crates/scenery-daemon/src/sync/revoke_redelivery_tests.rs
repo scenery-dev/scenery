@@ -574,6 +574,32 @@ async fn install_verified_version_refuses_a_revoked_skill() {
     }
 }
 
+#[test]
+fn sweep_reports_a_removed_entry_apart_from_a_marker_only_cleanup() {
+    let home = FakeHome::new();
+    let (_t, state) = new_state();
+    let pusher = ManagedPathsPusher::new(&state);
+    pusher.push_mcp("github-mcp", None, false).unwrap();
+    pusher.push_mcp("user-edited", None, false).unwrap();
+    let claude_json = home.path().join(".claude.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+    cfg["mcpServers"]["user-edited"] = serde_json::json!({"command": "my-own-thing"});
+    std::fs::write(&claude_json, cfg.to_string()).unwrap();
+
+    let sweep = pusher.remove_orphaned_mcp_entries().unwrap();
+
+    assert_eq!(sweep.entries_removed, vec!["github-mcp".to_string()]);
+    assert_eq!(
+        sweep.markers_dropped,
+        vec!["user-edited".to_string()],
+        "the marker is dropped, the user's entry is not removed"
+    );
+    let cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(cfg["mcpServers"]["user-edited"]["command"], "my-own-thing");
+}
+
 #[tokio::test]
 async fn sweep_skips_a_slug_whose_row_appears_after_the_initial_read() {
     let home = FakeHome::new();
@@ -590,7 +616,11 @@ async fn sweep_skips_a_slug_whose_row_appears_after_the_initial_read() {
         })
         .unwrap();
 
-    assert!(removed.is_empty(), "a live install must not be swept");
+    assert_eq!(
+        removed,
+        crate::managed_paths::pusher::OrphanSweep::default(),
+        "a live install must not be swept"
+    );
     let cfg: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(home.path().join(".claude.json")).unwrap())
             .unwrap();

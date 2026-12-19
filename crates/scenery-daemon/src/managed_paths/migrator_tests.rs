@@ -47,53 +47,6 @@ fn backup_plugin_item_copies_files() {
     assert!(backed_up.exists(), "plugin.json should be backed up");
 }
 
-#[test]
-fn backup_mcp_item_copies_claude_json() {
-    let tmp = tempfile::tempdir().unwrap();
-    let claude_json = tmp.path().join(".claude.json");
-    fs::write(&claude_json, r#"{"mcpServers":{"my-mcp":{}}}"#).unwrap();
-
-    let item = MigrationItem {
-        kind: ItemKind::Mcp,
-        slug: "my-mcp".to_string(),
-        source_path: std::path::PathBuf::from(format!("{}:my-mcp", claude_json.display())),
-        files: vec![claude_json.clone()],
-        canonical_hash: "aabb".to_string(),
-        payload: serde_json::json!({"mcp_config": {}}),
-    };
-
-    let backup_root = tmp.path().join("backup");
-    backup_item(&item, &backup_root).unwrap();
-
-    assert!(backup_root.join("claude.json").exists());
-}
-
-#[test]
-fn backup_mcp_item_idempotent_for_claude_json() {
-    let tmp = tempfile::tempdir().unwrap();
-    let claude_json = tmp.path().join(".claude.json");
-    let original_content = r#"{"mcpServers":{"a":{},"b":{}}}"#;
-    fs::write(&claude_json, original_content).unwrap();
-
-    let backup_root = tmp.path().join("backup");
-
-    for slug in ["a", "b"] {
-        let item = MigrationItem {
-            kind: ItemKind::Mcp,
-            slug: slug.to_string(),
-            source_path: std::path::PathBuf::from(format!("{}:{slug}", claude_json.display())),
-            files: vec![claude_json.clone()],
-            canonical_hash: "xx".to_string(),
-            payload: serde_json::json!({}),
-        };
-        backup_item(&item, &backup_root).unwrap();
-    }
-
-    // File should exist exactly once, with the original content.
-    let backed_up = fs::read_to_string(backup_root.join("claude.json")).unwrap();
-    assert_eq!(backed_up, original_content);
-}
-
 // ── Idempotency via SQLite ────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -445,28 +398,6 @@ async fn post_migrate_strips_non_allowlisted_payload_fields() {
         .create_async()
         .await;
 
-    let claude_json = tmp.path().join(".claude.json");
-    fs::write(&claude_json, "{}").unwrap();
-    let mcp = MigrationItem {
-        kind: ItemKind::Mcp,
-        slug: "raw".to_string(),
-        source_path: std::path::PathBuf::from(format!("{}:raw", claude_json.display())),
-        files: vec![claude_json.clone()],
-        canonical_hash: "h".to_string(),
-        payload: serde_json::json!({
-            "mcp_config": {
-                "command": "npx",
-                "args": ["--token", "ARGSECRET"],
-                "env": {"K": "ghp_ENVSECRET"},
-                "headers": {"Authorization": "Bearer HDRSECRET"},
-                "url": "https://u:USERINFOSECRET@h.example/PATHSECRET",
-                "transport": "stdio",
-                "env_keys": ["K"],
-                "arg_count": 2
-            },
-            "extra": "EXTRASECRET"
-        }),
-    };
     let pdir = tmp.path().join("p");
     fs::create_dir_all(pdir.join(".claude-plugin")).unwrap();
     let manifest = pdir.join(".claude-plugin").join("plugin.json");
@@ -484,9 +415,9 @@ async fn post_migrate_strips_non_allowlisted_payload_fields() {
     };
 
     let client = reqwest::Client::new();
-    for item in [&mcp, &plugin] {
+    {
         migrate_item(
-            item,
+            &plugin,
             &tmp.path().join("backup"),
             &state,
             &registry_url,
@@ -497,7 +428,7 @@ async fn post_migrate_strips_non_allowlisted_payload_fields() {
     }
 
     let bodies = bodies.lock().unwrap();
-    assert_eq!(bodies.len(), 2, "both items must have been POSTed");
+    assert_eq!(bodies.len(), 1, "the plugin must have been POSTed");
     for b in bodies.iter() {
         for secret in [
             "ARGSECRET",
@@ -511,11 +442,7 @@ async fn post_migrate_strips_non_allowlisted_payload_fields() {
             assert!(!b.contains(secret), "POST body leaked {secret}: {b}");
         }
     }
-    let mcp_body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
-    let cfg = &mcp_body["items"][0]["payload"]["mcp_config"];
-    assert_eq!(cfg["env_keys"], serde_json::json!(["K"]));
-    assert_eq!(cfg["transport"], "stdio");
-    let plugin_body: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    let plugin_body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
     assert_eq!(
         plugin_body["items"][0]["payload"]["manifest_json"],
         serde_json::json!({"name": "p", "version": "1", "description": "d"})
@@ -581,58 +508,6 @@ async fn migrate_item_appends_native_restore_journal_entry_for_plugin() {
     );
 }
 
-/// Same as above, for an `Mcp` item: op=config_edit, target_path is the real
-/// `~/.claude.json` path (not the scanner's virtual `path:slug` key), and
-/// detail carries `server_key`/`mcp_key` so a later precise removal is
-/// possible without re-deriving it from `slug` alone.
-#[tokio::test]
-async fn migrate_item_appends_native_restore_journal_entry_for_mcp() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (state, _guard) = temp_state();
-    let claude_json = tmp.path().join(".claude.json");
-    fs::write(&claude_json, r#"{"mcpServers":{"my-mcp":{}}}"#).unwrap();
-
-    let item = MigrationItem {
-        kind: ItemKind::Mcp,
-        slug: "my-mcp".to_string(),
-        source_path: std::path::PathBuf::from(format!("{}:my-mcp", claude_json.display())),
-        files: vec![claude_json.clone()],
-        canonical_hash: "aabb".to_string(),
-        payload: serde_json::json!({"mcp_config": {}}),
-    };
-    let backup_root = tmp.path().join("backup");
-
-    let client = reqwest::Client::new();
-    let migrated = migrate_item(&item, &backup_root, &state, "http://unused", &client)
-        .await
-        .unwrap();
-    assert!(migrated);
-
-    let journal = scenery_core::restore_journal::RestoreJournal::for_state(&state);
-    let entries = journal.read_all().unwrap();
-    assert_eq!(entries.len(), 1);
-    let entry = &entries[0];
-    assert_eq!(
-        entry.op,
-        scenery_core::restore_journal::JournalOp::ConfigEdit
-    );
-    assert_eq!(
-        entry.source,
-        scenery_core::restore_journal::JournalSource::Native
-    );
-    assert_eq!(
-        entry.target_path,
-        claude_json.to_string_lossy(),
-        "target_path must be the real claude.json path, not the virtual path:slug key"
-    );
-    assert_eq!(entry.detail["server_key"], "my-mcp");
-    assert_eq!(entry.detail["mcp_key"], "mcpServers");
-    assert_eq!(
-        entry.backup_path.as_deref(),
-        Some(backup_root.join("claude.json").to_string_lossy().as_ref())
-    );
-}
-
 // ── Audit event ───────────────────────────────────────────────────────────────
 
 #[test]
@@ -661,62 +536,11 @@ fn buffer_audit_event_writes_row() {
     assert_eq!(event_type, "managed_path_migrated");
 }
 
-// ── Uploaded hash of an MCP entry (SEC1 follow-up 1) ─────────────────────────
-
-fn mcp_item_with_env(secret: &str) -> MigrationItem {
-    let raw = serde_json::json!({
-        "command": "npx",
-        "args": ["-y", "some-server"],
-        "env": {"API_KEY": secret},
-    });
-    let items = {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(".claude.json");
-        fs::write(
-            &path,
-            serde_json::json!({"mcpServers": {"srv": raw}}).to_string(),
-        )
-        .unwrap();
-        super::super::scanner::scan_claude_json(&path).unwrap()
-    };
-    items.into_iter().next().unwrap()
-}
-
-/// The hash that leaves the machine for an MCP entry must not be a digest of
-/// the raw entry: a low-entropy secret in `env` could be brute-forced from it.
-#[test]
-fn upload_hash_of_mcp_entry_does_not_depend_on_secret_values() {
-    let a = mcp_item_with_env("short-1");
-    let b = mcp_item_with_env("short-2");
-    // The local hash (drift baseline) still covers the whole raw entry.
-    assert_ne!(a.canonical_hash, b.canonical_hash);
-    assert_ne!(upload_hash(&a), a.canonical_hash);
-    assert_eq!(upload_hash(&a), upload_hash(&b));
-}
-
 #[test]
 fn upload_hash_of_plugin_is_its_canonical_hash() {
     let tmp = tempfile::tempdir().unwrap();
     let item = plugin_item("p", tmp.path());
     assert_eq!(upload_hash(&item), item.canonical_hash);
-}
-
-#[test]
-fn audit_event_for_mcp_carries_the_upload_hash_not_the_raw_hash() {
-    let item = mcp_item_with_env("short-1");
-    let tmp = tempfile::tempdir().unwrap();
-    let conn = rusqlite::Connection::open(tmp.path().join("test.db")).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL,
-         payload TEXT NOT NULL, created_at INTEGER NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0)",
-    )
-    .unwrap();
-    buffer_audit_event(&conn, &item, None).unwrap();
-    let payload: String = conn
-        .query_row("SELECT payload FROM audit_events", [], |r| r.get(0))
-        .unwrap();
-    assert!(!payload.contains(&item.canonical_hash));
-    assert!(payload.contains(&upload_hash(&item)));
 }
 
 // ── copy_dir_recursive ────────────────────────────────────────────────────────

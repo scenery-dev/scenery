@@ -2680,14 +2680,24 @@ pub(crate) fn teardown_mcp_server_locally(
         // Scenery-owned `~/.claude.json` entries that no live row backs.
         if let Some(p) = pusher {
             match p.remove_orphaned_mcp_entries() {
-                Ok(slugs) => {
-                    for slug in &slugs {
+                Ok(sweep) => {
+                    for slug in &sweep.entries_removed {
                         removed = true;
                         backend_registry.remove_backend(slug);
                         info!(
                             mcp_server_id,
                             aggregator_key = %slug,
                             "reconciler: removed orphaned Scenery MCP entry (row already gone)"
+                        );
+                    }
+                    // No config entry was removed for these: only Scenery's
+                    // own stale marker row was dropped.
+                    for slug in &sweep.markers_dropped {
+                        backend_registry.remove_backend(slug);
+                        debug!(
+                            mcp_server_id,
+                            aggregator_key = %slug,
+                            "reconciler: dropped stale MCP marker row (no config entry removed)"
                         );
                     }
                 }

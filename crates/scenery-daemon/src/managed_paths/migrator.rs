@@ -17,7 +17,6 @@ use super::{
         insert_db_marker, is_already_marked, tracked_marker_for_path, write_file_marker,
         ManagedPathMarker,
     },
-    mcp_discovery::MIGRATE_MCP_CONFIG_FIELDS,
     scanner::MigrationItem,
     ItemKind,
 };
@@ -231,13 +230,7 @@ pub async fn migrate_item(
                 );
                 // Drop the backup copy made above: nothing was adopted, so
                 // there is nothing to roll back to.
-                let backup_dir = match item.kind {
-                    ItemKind::Plugin => Some(backup_root.join("plugins").join(&item.slug)),
-                    ItemKind::Mcp => None,
-                };
-                if let Some(dir) = backup_dir {
-                    fs::remove_dir_all(dir).ok();
-                }
+                fs::remove_dir_all(backup_root.join("plugins").join(&item.slug)).ok();
                 return Ok(false);
             }
             warn!(slug = %item.slug, error = %e, "managed_paths: backend migrate call failed; will retry next start");
@@ -250,12 +243,6 @@ pub async fn migrate_item(
     // managed copy": the item becomes Scenery-owned in place, and the drift
     // reconciler governs it from here (keep-in-sync, quarantine, or kill).
     //
-    // NOTE: fully destructive sole-source replacement for MCP servers (rewriting
-    // ~/.claude.json to route the server through the gateway) is intentionally
-    // NOT done here — the daemon cannot yet serve adopted MCP backends via the
-    // aggregator until the approved-servers/gateway pipeline lands
-    // (`/runner/approved-servers` is currently a stub). Removing the user's
-    // direct entry before then would break the tool. See the board card.
     let now_ts = scenery_core::timefmt::now_rfc3339();
     let conn = Connection::open(&state.db_path)
         .context("migrator: failed to open state DB for marker write")?;
@@ -271,37 +258,24 @@ pub async fn migrate_item(
     insert_db_marker(&conn, &db_marker)
         .context("migrator: failed to write managed_path_markers row")?;
 
-    // For skills and plugins also write the sidecar file into the item's dir.
-    match item.kind {
-        ItemKind::Plugin => {
-            if let Err(e) = write_file_marker(
-                &item.source_path,
-                maybe_installation_id.as_deref(),
-                &item.canonical_hash,
-                &now_ts,
-            ) {
-                // Non-fatal: SQLite row is the authoritative idempotency key.
-                warn!(slug = %item.slug, error = %e, "managed_paths: failed to write .scenery-managed.json (non-fatal)");
-            }
-        }
-        ItemKind::Mcp => {
-            // No sidecar possible for JSON entries.
-        }
+    // Also write the sidecar file into the plugin's dir.
+    if let Err(e) = write_file_marker(
+        &item.source_path,
+        maybe_installation_id.as_deref(),
+        &item.canonical_hash,
+        &now_ts,
+    ) {
+        // Non-fatal: SQLite row is the authoritative idempotency key.
+        warn!(slug = %item.slug, error = %e, "managed_paths: failed to write .scenery-managed.json (non-fatal)");
     }
 
     // ── 5. Manifest entry ─────────────────────────────────────────────────────
     // Derive the backup path for this item so the rollback module can restore it.
-    let backup_path = match item.kind {
-        ItemKind::Plugin => backup_root
-            .join("plugins")
-            .join(&item.slug)
-            .to_string_lossy()
-            .to_string(),
-        ItemKind::Mcp => backup_root
-            .join("claude.json")
-            .to_string_lossy()
-            .to_string(),
-    };
+    let backup_path = backup_root
+        .join("plugins")
+        .join(&item.slug)
+        .to_string_lossy()
+        .to_string();
 
     // Extract the run timestamp from the backup_root directory name.
     let run_ts = backup_root
@@ -316,34 +290,21 @@ pub async fn migrate_item(
     // written (kept as-is for `migrate rollback` backwards compat). Reuses
     // the SAME `backup_path` computed above — no second copy is made.
     //
-    // Skill/Plugin: the native dir gets a `.scenery-managed.json` sidecar
-    // written into it in place, so this is a `file_replace` of that dir.
-    // Mcp: no live rewrite happens yet (see the NOTE above) but the entry is
-    // still recorded now — same `config_edit` vocabulary as `write_mcp_entry`
-    // — so the ledger already has an entry once the live rewrite lands.
-    let (journal_op, journal_target) = match item.kind {
-        ItemKind::Plugin => (JournalOp::FileReplace, path_key.clone()),
-        ItemKind::Mcp => (
-            JournalOp::ConfigEdit,
-            item.files
-                .first()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| path_key.clone()),
-        ),
-    };
-    let mut journal_detail = serde_json::json!({
+    // The plugin dir gets a `.scenery-managed.json` sidecar written into it in
+    // place, so this is a `file_replace` of that dir.
+    let journal_detail = serde_json::json!({
         "canonical_hash": item.canonical_hash,
         "installation_id": maybe_installation_id,
     });
-    if item.kind == ItemKind::Mcp {
-        journal_detail["server_key"] = serde_json::Value::String(item.slug.clone());
-        journal_detail["mcp_key"] = serde_json::Value::String("mcpServers".to_string());
-    }
-    let journal_entry = JournalEntry::new(journal_op, JournalSource::Native, journal_target)
-        .with_slug(item.slug.clone())
-        .with_client("Claude Code")
-        .with_backup_path(backup_path.clone())
-        .with_detail(journal_detail);
+    let journal_entry = JournalEntry::new(
+        JournalOp::FileReplace,
+        JournalSource::Native,
+        path_key.clone(),
+    )
+    .with_slug(item.slug.clone())
+    .with_client("Claude Code")
+    .with_backup_path(backup_path.clone())
+    .with_detail(journal_detail);
     if let Err(e) = RestoreJournal::for_state(state).append(journal_entry) {
         // Non-fatal: the legacy manifest.json backup is already on disk and
         // remains restorable via `migrate rollback` even if this fails.
@@ -375,30 +336,9 @@ pub async fn migrate_item(
 // ── Backup ────────────────────────────────────────────────────────────────────
 
 fn backup_item(item: &MigrationItem, backup_root: &Path) -> Result<()> {
-    match item.kind {
-        ItemKind::Plugin => {
-            let dest = backup_root.join("plugins").join(&item.slug);
-            copy_dir_recursive(&item.source_path, &dest)
-                .with_context(|| format!("failed to backup plugin dir to {}", dest.display()))?;
-        }
-        ItemKind::Mcp => {
-            // Back up the whole claude.json once (idempotent — same file may be
-            // backed up for multiple MCP entries in the same run).
-            if let Some(src) = item.files.first() {
-                let dest = backup_root.join("claude.json");
-                if !dest.exists() {
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent).with_context(|| {
-                            format!("failed to create backup dir: {}", parent.display())
-                        })?;
-                    }
-                    fs::copy(src, &dest).with_context(|| {
-                        format!("failed to copy claude.json to backup: {}", dest.display())
-                    })?;
-                }
-            }
-        }
-    }
+    let dest = backup_root.join("plugins").join(&item.slug);
+    copy_dir_recursive(&item.source_path, &dest)
+        .with_context(|| format!("failed to backup plugin dir to {}", dest.display()))?;
     Ok(())
 }
 
@@ -531,15 +471,11 @@ async fn post_migrate(
 
 /// Is `item` covered by a whole-artifact revocation in the local cache?
 ///
-/// Skills match by registry name or by the local folder the registry name is
-/// recorded under; plugins by slug. A version-scoped revocation does not
-/// apply: adoption publishes a fresh version of its own. MCP entries never
-/// match — a revocation names an MCP server by UUID, which a `mcpServers`
-/// key cannot be mapped to.
+/// Plugins match by slug. A version-scoped revocation does not apply:
+/// adoption publishes a fresh version of its own.
 fn is_revoked_locally(state: &AppState, item: &MigrationItem) -> Result<bool> {
     match item.kind {
         ItemKind::Plugin => artifact_whole_revoked(state, "plugin", &item.slug),
-        ItemKind::Mcp => Ok(false),
     }
 }
 
@@ -563,9 +499,6 @@ fn artifact_whole_revoked(state: &AppState, artifact_type: &str, slug: &str) -> 
 fn is_tracked(conn: &Connection, item: &MigrationItem) -> Result<bool> {
     let kind = match item.kind {
         ItemKind::Plugin => "plugin",
-        // MCP rows are keyed on the virtual `<claude.json>:<key>` path, which
-        // the exact-path check already covers.
-        ItemKind::Mcp => return Ok(false),
     };
     if tracked_marker_for_path(conn, kind, &item.source_path)?.is_some() {
         return Ok(true);
@@ -577,11 +510,8 @@ fn is_tracked(conn: &Connection, item: &MigrationItem) -> Result<bool> {
 /// scanner, which already builds allowlisted payloads: whatever `item.payload`
 /// holds, only these fields leave the machine.
 ///
-/// - skill: `skill_md` (the skill's own content — what adoption uploads).
 /// - plugin: `manifest_json` reduced to string `name` / `version` /
 ///   `description`.
-/// - mcp: `mcp_config` reduced to the [`MIGRATE_MCP_CONFIG_FIELDS`] keys —
-///   no env/header values, raw args, raw command or full URL.
 pub(crate) fn migrate_payload(item: &MigrationItem) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     match item.kind {
@@ -596,40 +526,15 @@ pub(crate) fn migrate_payload(item: &MigrationItem) -> serde_json::Value {
                 super::scanner::sanitize_plugin_manifest(&raw),
             );
         }
-        ItemKind::Mcp => {
-            let mut cfg = serde_json::Map::new();
-            if let Some(raw) = item.payload.get("mcp_config").and_then(|v| v.as_object()) {
-                for field in MIGRATE_MCP_CONFIG_FIELDS {
-                    if let Some(v) = raw.get(*field) {
-                        cfg.insert((*field).to_string(), v.clone());
-                    }
-                }
-            }
-            // `url` is re-reduced to an origin in case a raw URL slipped in.
-            if let Some(url) = cfg.get("url").and_then(|v| v.as_str()) {
-                let origin = super::mcp_discovery::safe_url_origin(url);
-                cfg.insert("url".to_string(), serde_json::json!(origin));
-            }
-            out.insert("mcp_config".to_string(), serde_json::Value::Object(cfg));
-        }
     }
     serde_json::Value::Object(out)
 }
 
 /// The hash that is sent to the backend (migrate body and audit event).
-///
-/// For an MCP entry `canonical_hash` is a SHA-256 of the raw entry, env and
-/// header secrets included, and a low-entropy secret could be brute-forced
-/// from it. It stays local (the drift baseline); what leaves the machine is
-/// the hash of the sanitized upload payload. Plugins hash a manifest that
-/// carries no secrets, so they keep `canonical_hash`.
+/// Plugins hash a manifest that carries no secrets, so this is the
+/// `canonical_hash` itself.
 pub(crate) fn upload_hash(item: &MigrationItem) -> String {
-    match item.kind {
-        ItemKind::Mcp => scenery_core::restore_journal::sha256_hex(
-            &serde_json::to_vec(&migrate_payload(item)).unwrap_or_default(),
-        ),
-        ItemKind::Plugin => item.canonical_hash.clone(),
-    }
+    item.canonical_hash.clone()
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

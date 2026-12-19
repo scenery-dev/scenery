@@ -219,6 +219,17 @@ const GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 // ── ManagedPathsPusher ────────────────────────────────────────────────────────
 
+/// What one orphan sweep did. The two lists are disjoint: a slug whose config
+/// entry was removed is only in `entries_removed`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OrphanSweep {
+    /// Slugs whose Scenery-written `mcpServers` entry was removed.
+    pub entries_removed: Vec<String>,
+    /// Slugs whose stale marker row was dropped while the config entry was
+    /// left alone (already gone, or the user has since replaced it).
+    pub markers_dropped: Vec<String>,
+}
+
 /// Pushes Scenery-managed items into Claude Code's native directories.
 ///
 /// Cheaply cloneable — the only fields are two paths.
@@ -1544,7 +1555,7 @@ impl ManagedPathsPusher {
     ///
     /// Markers are read BEFORE the live rows, which covers an install that
     /// finished entirely between the two reads.
-    pub fn remove_orphaned_mcp_entries(&self) -> Result<Vec<String>> {
+    pub fn remove_orphaned_mcp_entries(&self) -> Result<OrphanSweep> {
         self.sweep_orphaned_mcp_entries(&|| {})
     }
 
@@ -1553,9 +1564,9 @@ impl ManagedPathsPusher {
     pub(crate) fn sweep_orphaned_mcp_entries(
         &self,
         after_live_read: &dyn Fn(),
-    ) -> Result<Vec<String>> {
+    ) -> Result<OrphanSweep> {
         if reconciler_disabled() {
-            return Ok(Vec::new());
+            return Ok(OrphanSweep::default());
         }
         let claude_json = resolve_claude_json()?;
         let prefix = format!("{}:", claude_json.display());
@@ -1585,7 +1596,7 @@ impl ManagedPathsPusher {
         };
         after_live_read();
 
-        let mut removed = Vec::new();
+        let mut sweep = OrphanSweep::default();
         for (path, slug) in markers {
             if path != format!("{prefix}{slug}") || live.contains(&slug) {
                 continue;
@@ -1627,12 +1638,12 @@ impl ManagedPathsPusher {
                     slug,
                     "pusher: orphaned MCP entry removed from ~/.claude.json"
                 );
-            }
-            if entry_removed || marker_removed {
-                removed.push(slug);
+                sweep.entries_removed.push(slug);
+            } else if marker_removed {
+                sweep.markers_dropped.push(slug);
             }
         }
-        Ok(removed)
+        Ok(sweep)
     }
 
     /// Does any `mcp_installations` row currently map to `slug`?

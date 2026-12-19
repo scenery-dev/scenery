@@ -6,7 +6,7 @@
 
 use super::ItemKind;
 use anyhow::{Context, Result};
-use scenery_mcp::ownership::{self, is_excluded_plugin_dir, is_scenery_mcp_key};
+use scenery_mcp::ownership::{self, is_excluded_plugin_dir};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -268,71 +268,6 @@ pub fn scan_plugin_marketplaces(
                 });
             }
         }
-    }
-
-    Ok(items)
-}
-
-// ── MCP servers ───────────────────────────────────────────────────────────────
-
-/// Parse `~/.claude.json` and return one `MigrationItem` per `mcpServers` entry
-/// that is not named exactly `"scenery"`.
-pub fn scan_claude_json(claude_json: &Path) -> Result<Vec<MigrationItem>> {
-    if !claude_json.exists() {
-        return Ok(vec![]);
-    }
-
-    let content = fs::read(claude_json)
-        .with_context(|| format!("failed to read {}", claude_json.display()))?;
-
-    let root: serde_json::Value = serde_json::from_slice(&content)
-        .with_context(|| format!("failed to parse JSON from {}", claude_json.display()))?;
-
-    let mcp_servers = match root.get("mcpServers") {
-        Some(serde_json::Value::Object(map)) => map.clone(),
-        Some(_) => {
-            warn!(
-                "managed_paths/scanner: mcpServers in ~/.claude.json is not an object — skipping"
-            );
-            return Ok(vec![]);
-        }
-        None => return Ok(vec![]),
-    };
-
-    let mut items = Vec::new();
-
-    for (key, value) in &mcp_servers {
-        // Always skip the Scenery aggregator entry.
-        if is_scenery_mcp_key(key) {
-            continue;
-        }
-
-        let payload_bytes = match serde_json::to_vec(value) {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(key = %key, error = %e, "managed_paths/scanner: cannot serialise mcpServer entry — skipping");
-                continue;
-            }
-        };
-
-        let canonical_hash = sha256_bytes(&payload_bytes);
-
-        // Construct a virtual path key that the marker table can use as a
-        // primary key.  We store the absolute claude.json path + ":<key>".
-        let virtual_path = claude_json
-            .to_str()
-            .map(|s| format!("{s}:{key}"))
-            .unwrap_or_else(|| format!("~/.claude.json:{key}"));
-
-        items.push(MigrationItem {
-            kind: ItemKind::Mcp,
-            slug: key.clone(),
-            source_path: PathBuf::from(virtual_path),
-            files: vec![claude_json.to_path_buf()],
-            canonical_hash,
-            // F9: allowlisted fields only — never env/header values or raw args.
-            payload: serde_json::json!({ "mcp_config": super::mcp_discovery::migrate_mcp_config(value) }),
-        });
     }
 
     Ok(items)
