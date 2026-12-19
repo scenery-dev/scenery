@@ -38,7 +38,7 @@ struct ChooseCopyTests {
         let m = AppModel(runner: f, scans: ScanStore(folder: folder), appState: AppStateStore(folder: folder),
                          handover: h, bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
                          home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator(),
-                         copyModified: { dates[$0.path] }, revealCopy: { revealed.urls.append($0) })
+                         copyModified: { dates[$0.path] }, revealCopy: { revealed.urls.append($0) }, pathExists: { _ in true })
         await m.start()
         return m
     }

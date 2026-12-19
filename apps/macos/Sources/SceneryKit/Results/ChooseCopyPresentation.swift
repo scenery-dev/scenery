@@ -54,6 +54,27 @@ public struct ChooseCopyPresentation: Equatable {
         path.hasPrefix("~/") ? home.appendingPathComponent(String(path.dropFirst(2))) : URL(fileURLWithPath: path)
     }
 
+    /// Where Show in Finder goes for a `~`-masked (or absolute) path: the item itself when it is there, else the
+    /// nearest folder above it that is (the item was moved or removed), else nothing (it says so in words).
+    /// Finder's own call does nothing for a path that does not exist, so every Show in Finder goes through this.
+    public enum RevealPlace: Equatable {
+        case item(URL)
+        case nearestFolder(URL)
+        case gone
+    }
+
+    public static func revealPlace(_ path: String, home: URL,
+                                   exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> RevealPlace {
+        let url = expand(path, home: home).standardizedFileURL
+        if exists(url.path) { return .item(url) }
+        var parent = url.deletingLastPathComponent()
+        while parent.path != "/", !parent.path.isEmpty {
+            if exists(parent.path) { return .nearestFolder(URL(fileURLWithPath: parent.path, isDirectory: true)) }
+            parent = parent.deletingLastPathComponent()
+        }
+        return .gone
+    }
+
     /// One copy is the user's own synced copy: only it can be kept (the runner refuses a stray).
     public var isMixed: Bool { copies.contains { $0.synced } }
 

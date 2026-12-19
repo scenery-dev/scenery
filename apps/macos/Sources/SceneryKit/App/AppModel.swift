@@ -351,6 +351,16 @@ public final class AppModel: ObservableObject {
     /// The app wires Finder; the default reveals nothing, so tests record the URL.
     private let copyModified: (URL) -> Date?
     private let revealCopy: (URL) -> Void
+    private let pathExists: (String) -> Bool
+
+    /// Every Show in Finder: reveals the item, or the nearest folder above it when it is gone, or says so.
+    /// (Finder's reveal does nothing for a path that does not exist.)
+    func reveal(_ path: String) {
+        switch ChooseCopyPresentation.revealPlace(path, home: home, exists: pathExists) {
+        case .item(let url), .nearestFolder(let url): revealCopy(url)
+        case .gone: actionMessage = Copy.text(.restoreNotThere)
+        }
+    }
 
     /// "Sign in again" is waiting for the browser sign-in (the button then reads Cancel).
     @Published var signInAgainHandle: SignInHandle?
@@ -381,6 +391,7 @@ public final class AppModel: ObservableObject {
                 urlOpener: @escaping (URL) -> Void = { _ in },
                 copyModified: @escaping (URL) -> Date? = { ChooseCopyPresentation.diskModified($0) },
                 revealCopy: @escaping (URL) -> Void = { _ in },
+                pathExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
                 loginItem: LoginItemControlling = NoLoginItem(),
                 now: @escaping () -> Date = Date.init) {
         self.now = now
@@ -388,6 +399,7 @@ public final class AppModel: ObservableObject {
         self.urlOpener = urlOpener
         self.copyModified = copyModified
         self.revealCopy = revealCopy
+        self.pathExists = pathExists
         self.market = market
         self.marketStore = marketStore
         self.runner = runner
@@ -1477,7 +1489,7 @@ public final class AppModel: ObservableObject {
         default: path = nil
         }
         guard let path else { return }
-        revealCopy(ChooseCopyPresentation.expand(path, home: home))
+        reveal(path)
     }
 
     /// `scenery sync choose --keep <id>`: keeps that copy; the runner moves the other to the restore backups.
@@ -1618,12 +1630,12 @@ public final class AppModel: ObservableObject {
 
     /// Shows a backup folder the runner named in Finder. Nothing is run.
     public func showBackupInFinder(_ path: String) {
-        revealCopy(ChooseCopyPresentation.expand(path, home: home))
+        reveal(path)
     }
 
     /// A detail page's "Show in Finder" beside one copy's (`~`-masked) path. Nothing is run.
     public func showPathInFinder(_ path: String) {
-        revealCopy(ChooseCopyPresentation.expand(path, home: home))
+        reveal(path)
     }
 
     /// The Use this copy notice's "Open in portal" (a catalog skill's branch is submitted for review there).

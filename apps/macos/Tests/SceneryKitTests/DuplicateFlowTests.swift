@@ -338,7 +338,7 @@ struct DuplicateFlowModelTests {
                          handover: FakeHandoverClient(status: .success(try status())),
                          bundleURL: URL(fileURLWithPath: "/Applications/Scenery.app"),
                          home: URL(fileURLWithPath: "/Users/ada"), presentations: steadyCoordinator(),
-                         urlOpener: { opened.urls.append($0) }, revealCopy: { revealed.urls.append($0) })
+                         urlOpener: { opened.urls.append($0) }, revealCopy: { revealed.urls.append($0) }, pathExists: { _ in true })
         await m.start()
         return m
     }
