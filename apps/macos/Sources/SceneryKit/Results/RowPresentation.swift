@@ -124,7 +124,7 @@ public enum RowPresenter {
         let status = teamsMode ? ToolStatus.teams(sync, item: item, removedPendingUndo: false)
             : ToolStatus.free(item, notAddedYet: addable, copiesDiffer: copiesDiffer, removedPendingUndo: false)
         return RowPresentation(
-            id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.path,
+            id: item.id, ids: [item.id], name: item.name, kindLabel: kindLabel(item.kind), path: item.revealPath,
             checkText: checkText, checkTone: tone, stateText: text, actions: acts,
             verdict: CheckVerdict(tone),
             moreActions: more(acts), sync: knownSync(sync), mark: mark, markHelp: help,

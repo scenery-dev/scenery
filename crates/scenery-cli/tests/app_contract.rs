@@ -2641,6 +2641,11 @@ fn app_fixtures_match_the_runner() {
     let pdf = item(&v, "skill:shared:pdf-tools");
     assert_eq!(pdf["state"], "disabled");
     assert_eq!(pdf["path"], "~/.agents/skills/pdf-tools");
+    // Where the files are now: the parked copy, `~`-masked (never absolute).
+    let stored = pdf["stored_path"].as_str().expect("stored_path");
+    assert!(stored.starts_with("~/") && stored.ends_with("/disabled/pdf-tools"), "{stored}");
+    // Plugins and MCP entries stay where they were; only a parked skill has one.
+    assert!(item(&v, "plugin:claude-code:acme-toolkit@acme").get("stored_path").is_none());
     // Turned off by Scenery: `disabled`. Turned off by the user: as it was.
     let acme = item(&v, "plugin:claude-code:acme-toolkit@acme");
     assert_eq!(acme["state"], "disabled");

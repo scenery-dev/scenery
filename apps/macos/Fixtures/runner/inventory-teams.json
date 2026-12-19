@@ -318,6 +318,7 @@
       "path": "~/.agents/skills/parked",
       "protected": false,
       "state": "disabled",
+      "stored_path": "~/Library/Application Support/Scenery/disabled/parked",
       "sync": {
         "own": false,
         "state": "turned_off"

@@ -156,7 +156,8 @@
       "paid_only": false,
       "path": "~/.agents/skills/pdf-tools",
       "protected": false,
-      "state": "disabled"
+      "state": "disabled",
+      "stored_path": "~/Library/Application Support/Scenery/disabled/pdf-tools"
     }
   ],
   "runner_version": "0.0.0-fixture",

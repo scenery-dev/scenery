@@ -51,6 +51,8 @@ public struct InstalledCopy: Equatable {
     public let id: String
     public let clientLabel: String
     public let path: String
+    /// Where Show in Finder goes (a turned-off skill's parked copy); the path itself otherwise.
+    public var revealPath: String? = nil
     /// Said plainly under the copy when Scenery does not manage that client's folder; nil otherwise.
     public var note: String? = nil
 }
@@ -164,6 +166,7 @@ public enum DetailPresenter {
         let plugin = items.first { RowPresenter.isSharedPlugin($0) }
         let installed = plugin?.clients?.isEmpty == false ? [] : items.map {
             InstalledCopy(id: $0.id, clientLabel: ResultsSections.clientTitle($0.client), path: displayPath($0),
+                          revealPath: $0.state == .disabled ? $0.storedPath : nil,
                           note: unmanageable.contains($0.id) ? Copy.text(.detailNotManagedClient) : nil)
         }
         let groups = findingGroups(items)
@@ -217,7 +220,7 @@ public enum DetailPresenter {
         page.whereText = row.whereText
         page.teamsState = teamsState
         page.copiesDiffer = !teamsMode && differ && !notAdded.isEmpty
-        page.paths = items.map(displayPath).filter { !$0.isEmpty }
+        page.paths = items.map { $0.state == .disabled ? ($0.storedPath ?? displayPath($0)) : displayPath($0) }.filter { !$0.isEmpty }
         page.scannedText = teamsMode ? nil : scannedAt.map(scannedText)
         page.checkNote = teamsMode ? nil : Copy.text(.detailCheckNote)
         page.restartNote = claudePluginRestartNote(items, row: row)
@@ -379,14 +382,17 @@ public struct DetailFact: Equatable {
     public let status: StatusWord?
     /// A path fact: the place its own Show in Finder button names for VoiceOver ("Shared"); nil otherwise.
     public let revealLabel: String?
+    /// What its Show in Finder button opens when that is not the value shown (a turned-off skill's parked copy).
+    public let revealPath: String?
 
     public init(label: String, value: String, mono: Bool = false, status: StatusWord? = nil,
-                revealLabel: String? = nil) {
+                revealLabel: String? = nil, revealPath: String? = nil) {
         self.label = label
         self.value = value
         self.mono = mono
         self.status = status
         self.revealLabel = revealLabel
+        self.revealPath = revealPath
     }
 }
 
@@ -495,7 +501,8 @@ extension DetailPresentation {
             var mac = [fact(.factWhere, whereText)]
             for copy in installedIn {
                 mac.append(DetailFact(label: installedIn.count > 1 ? copy.clientLabel : Copy.text(.factPath),
-                                      value: copy.path, mono: true, revealLabel: copy.clientLabel))
+                                      value: copy.path, mono: true, revealLabel: copy.clientLabel,
+                                      revealPath: copy.revealPath))
             }
             if let scannedText { mac.append(fact(.factScanned, scannedText)) }
             groups.append(DetailFactGroup(title: Copy.text(.factThisMac), facts: mac))

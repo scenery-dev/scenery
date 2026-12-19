@@ -327,7 +327,7 @@ struct DetailFactsColumn: View {
                                 .frame(width: labelWidth, alignment: .leading)
                             value(fact).frame(maxWidth: .infinity, alignment: .leading)
                             if let place = fact.revealLabel {
-                                Button { onReveal(fact.value) } label: {
+                                Button { onReveal(fact.revealPath ?? fact.value) } label: {
                                     Image(systemName: "folder")
                                         .font(Theme.Font.body)
                                         .foregroundColor(Theme.textSecondary)
@@ -433,7 +433,7 @@ struct DetailCopiesTable: View {
                         .textSelection(.enabled)
                         .help(copy.path)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button { onReveal(copy.path) } label: {
+                    Button { onReveal(copy.revealPath ?? copy.path) } label: {
                         Image(systemName: "folder")
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.textSecondary)

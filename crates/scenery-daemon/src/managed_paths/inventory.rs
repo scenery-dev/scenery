@@ -85,6 +85,11 @@ pub struct InventoryItem {
     /// protected marketplace). Absent on every other item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removable: Option<bool>,
+    /// A skill Scenery turned off in free mode only: where its files are
+    /// now (`~`-masked, `<data>/disabled/<slug>`). `path` still names the
+    /// place it goes back to when turned on, which is empty meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored_path: Option<String>,
 }
 
 /// What one AI client got of a marketplace plugin.
@@ -443,6 +448,7 @@ fn plugin_item(
         parts: rec.parts.clone(),
         sync: None,
         removable: None,
+        stored_path: None,
     }
 }
 
@@ -596,6 +602,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 parts: None,
                 sync: None,
                 removable: None,
+                stored_path: None,
             });
         }
     }
@@ -676,6 +683,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             parts: None,
             sync: None,
             removable: None,
+            stored_path: Some(mask(&tree.to_string_lossy(), home)),
         });
     }
     out
@@ -711,6 +719,7 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 parts: None,
                 sync: None,
                 removable: None,
+                stored_path: None,
             }
         })
         .collect()

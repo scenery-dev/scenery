@@ -226,6 +226,7 @@ mod tests {
             parts: None,
             sync: None,
             removable: None,
+            stored_path: None,
         }
     }
 

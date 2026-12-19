@@ -63,12 +63,18 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     /// Claude Code plugins only: free mode's `scenery local remove` would act on it (the runner's own read-only
     /// checks: user scope, files in Claude Code's plugin cache, readable config, not protected). Nil elsewhere.
     public let removable: Bool?
+    /// A skill Scenery turned off in free mode: where its files are now (`~`-masked). `path` is then where it goes
+    /// back to when turned on, and is empty meanwhile. Nil on every other item.
+    public let storedPath: String?
+
+    /// Where Show in Finder goes: the parked copy of a turned-off skill, else `path`.
+    public var revealPath: String { state == .disabled ? (storedPath ?? path) : path }
 
     public init(id: String, kind: ItemKind, client: String, name: String, path: String,
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
                 protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil,
                 clients: [InventoryClient]? = nil, parts: PluginParts? = nil, sync: ItemSync? = nil,
-                removable: Bool? = nil) {
+                removable: Bool? = nil, storedPath: String? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -86,6 +92,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.parts = parts
         self.sync = sync
         self.removable = removable
+        self.storedPath = storedPath
     }
 }
 

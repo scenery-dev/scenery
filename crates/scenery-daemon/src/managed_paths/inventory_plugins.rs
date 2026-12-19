@@ -96,6 +96,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         parts: None,
         sync: None,
         removable: None,
+        stored_path: None,
     }
 }
 

@@ -94,6 +94,7 @@ pub(super) fn fold(conn: &Connection, home: &Path, items: &mut Vec<InventoryItem
                 ..PluginParts::default()
             }),
             removable: None,
+            stored_path: None,
             sync: Some(SyncView {
                 state: if blocked { "blocked" } else { "synced" },
                 reason: blocked.then(|| "revoked".to_string()),
