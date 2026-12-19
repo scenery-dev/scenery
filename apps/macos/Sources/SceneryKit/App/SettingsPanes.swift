@@ -57,6 +57,7 @@ public struct AccountPanePresentation: Equatable {
     public let stateTitle: String
     public let stateSub: String?
     public let stateAction: AccountAction
+    public let name: String?
     public let email: String?
     public let organization: String?
     public let server: String?
@@ -95,6 +96,7 @@ public struct AccountPanePresentation: Equatable {
         if signInAgainRunning { action = .cancelSignIn }
         return AccountPanePresentation(
             stateTitle: title, stateSub: sub, stateAction: action,
+            name: known ? AccountFooter.displayName(userName: s?.userName, email: s?.user) : nil,
             email: known ? s?.user.flatMap { $0.isEmpty ? nil : $0 } : nil,
             organization: known ? s?.org.flatMap { $0.isEmpty ? nil : $0 } : nil,
             server: known ? s?.registry.flatMap { $0.isEmpty ? nil : $0 } : nil,

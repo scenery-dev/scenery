@@ -453,7 +453,7 @@ enum SnapshotRenderer {
         RunnerStatus(schema: s.schema, presence: s.presence, signedIn: signedIn, user: s.user, org: s.org,
                      registry: s.registry, daemonRunning: running, installKind: kind, mdmManaged: s.mdmManaged,
                      managed: s.managed, lastSync: s.lastSync, backupLocation: s.backupLocation,
-                     daemonVersion: s.daemonVersion, signIn: signIn)
+                     daemonVersion: s.daemonVersion, signIn: signIn, userName: s.userName)
     }
 
     private struct FixtureHandover: HandoverClient {
@@ -1487,6 +1487,47 @@ enum SnapshotRenderer {
                 // What the menu bar model hands over from `sync attention`: the sidebar's first row appears.
                 m.setSyncAttention(try SnapshotRenderer.decode(SyncAttentionReport.self, "sync-attention.json").items)
                 return root(m)
+            },
+            // The account footer alone at the sidebar's width: Teams with a name (initials circle), Teams with only an
+            // email (the model has no name yet, so this is what the window shows), a very long email, and free mode.
+            Scenario(name: "footer-teams-name", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                let f = AccountFooter.make(teamsMode: true, status: m.status, section: m.runnerSection,
+                                           signInAgainRunning: false, connectAvailable: false, busy: false,
+                                           displayName: AccountFooter.displayName(userName: m.status?.userName, email: m.status?.user))
+                return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
+                    .background(Theme.sidebar))
+            },
+            Scenario(name: "footer-teams-email", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                // No name known: the email fallback.
+                let f = AccountFooter.make(teamsMode: true, status: m.status, section: m.runnerSection,
+                                           signInAgainRunning: false, connectAvailable: false, busy: false)
+                return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
+                    .background(Theme.sidebar))
+            },
+            Scenario(name: "footer-teams-long-email", fit: true) {
+                let m = try await c.model(inventory: "inventory-teams.json", status: "status-user-agent-signed-in.json",
+                                          appAgent: true)
+                guard var s = m.status else { fatalError("snapshot status missing") }
+                s = RunnerStatus(schema: s.schema, presence: s.presence, signedIn: true,
+                                 user: "a.very.long.first.name.and.surname@a-really-long-company-domain.example.com",
+                                 org: "Northwind Traders International Holdings", registry: s.registry,
+                                 daemonRunning: true, installKind: s.installKind, mdmManaged: false, managed: s.managed,
+                                 lastSync: nil, backupLocation: nil)
+                let f = AccountFooter.make(teamsMode: true, status: s, section: nil, signInAgainRunning: false,
+                                           connectAvailable: false, busy: false)
+                return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
+                    .background(Theme.sidebar))
+            },
+            Scenario(name: "footer-free", fit: true) {
+                let m = try await c.model(inventory: try c.freeCalmInventory())
+                let f = AccountFooter.make(teamsMode: false, status: nil, section: nil, signInAgainRunning: false,
+                                           connectAvailable: true, busy: false)
+                return AnyView(AccountFooterView(model: m, override: f).frame(width: WindowShell.sidebarWidth)
+                    .background(Theme.sidebar))
             },
             Scenario(name: "menubar-teams", fit: true) {
                 // The Teams menu bar item with the marks inventory: two held skills, synced two weeks ago.

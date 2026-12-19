@@ -28,6 +28,9 @@ public struct RunnerStatus: Codable, Equatable {
     /// The signed-in email, from the identity cached at sign-in. May be nil
     /// while `signedIn` is true (nothing cached, or cached for another registry).
     public let user: String?
+    /// The display name cached at sign-in. Nil from a runner or cache that has none. The backend fills a missing name
+    /// with the part of the email before the @: `AppModel.accountDisplayName` treats that as no name.
+    public let userName: String?
     public let org: String?
     public let registry: String?
     public let daemonRunning: Bool
@@ -56,14 +59,15 @@ public struct RunnerStatus: Codable, Equatable {
     public var detailsKnown = true
 
     enum CodingKeys: String, CodingKey {
-        case schema, presence, signedIn, user, org, registry, daemonRunning, installKind, mdmManaged, managed
+        case schema, presence, signedIn, user, org, userName, registry, daemonRunning, installKind, mdmManaged, managed
         case lastSync, backupLocation, daemonVersion, signIn
     }
 
     public init(schema: Int, presence: Presence, signedIn: Bool, user: String?, org: String?, registry: String?,
                 daemonRunning: Bool, installKind: InstallKind?, mdmManaged: Bool, managed: ManagedCounts,
                 lastSync: String?, backupLocation: String?, daemonVersion: String? = nil, signIn: SignInState? = nil,
-                detailsKnown: Bool = true) {
+                detailsKnown: Bool = true, userName: String? = nil) {
+        self.userName = userName
         self.schema = schema
         self.presence = presence
         self.signedIn = signedIn

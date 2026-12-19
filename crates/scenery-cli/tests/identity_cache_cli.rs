@@ -79,6 +79,7 @@ fn pairing_caches_the_identity_and_a_failed_fetch_clears_it() {
     let v = status(&home);
     assert_eq!(v["signed_in"], true, "{v}");
     assert_eq!(v["user"], "one@example.com", "{v}");
+    assert_eq!(v["user_name"], "One", "{v}");
     assert_eq!(v["org"], "Acme", "{v}");
 
     // A second pairing whose identity fetch fails: no stale name.

@@ -83,6 +83,7 @@ fn status_with_nothing_creates_nothing() {
     assert_eq!(v["presence"], "none");
     for k in [
         "user",
+        "user_name",
         "org",
         "registry",
         "install_kind",
@@ -302,11 +303,34 @@ fn status_signed_in_shows_identity() {
     assert_eq!(r.presence, "full_runner");
     assert_eq!(r.registry.as_deref(), Some("https://r.example"));
     assert_eq!(r.user.as_deref(), Some("a@b.c"));
+    assert_eq!(r.user_name.as_deref(), Some("A"));
     assert_eq!(r.org.as_deref(), Some("Acme"));
     // An identity cached for another registry is never shown.
     scenery_core::auth::remember_identity(&state, "https://other.example", &user).unwrap();
     let r = collect(&f.env);
-    assert!(r.signed_in && r.user.is_none() && r.org.is_none());
+    assert!(r.signed_in && r.user.is_none() && r.user_name.is_none() && r.org.is_none());
+}
+
+#[test]
+fn status_identity_cached_before_the_name_was_kept_has_no_name() {
+    let f = fx();
+    let state = AppState::bootstrap_in(f.env.root.clone()).unwrap();
+    let c = db(&f);
+    c.execute(
+        "INSERT INTO auth_tokens (registry_url, access_token, refresh_token) VALUES ('https://r.example', '', '')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    state
+        .set_sync_state(
+            scenery_core::auth::ACCOUNT_IDENTITY_KEY,
+            r#"{"registry_url":"https://r.example","email":"a@b.c","org_name":"Acme"}"#,
+        )
+        .unwrap();
+    let r = collect(&f.env);
+    assert_eq!(r.user.as_deref(), Some("a@b.c"));
+    assert_eq!(r.user_name, None);
 }
 
 #[test]
@@ -412,6 +436,7 @@ fn status_json_keys_are_exactly_the_contract() {
         "sign_in",
         "signed_in",
         "user",
+        "user_name",
         "org",
         "registry",
         "daemon_running",

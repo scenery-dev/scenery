@@ -17,5 +17,6 @@
   "schema": 1,
   "sign_in": "revoked",
   "signed_in": false,
-  "user": null
+  "user": null,
+  "user_name": null
 }

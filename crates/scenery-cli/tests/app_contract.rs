@@ -144,7 +144,7 @@ fn sign_in(state: &scenery_core::state::AppState, registry: &str, identity: bool
         let user = scenery_core::auth::UserInfo {
             id: "u-1".into(),
             email: "ada@example.com".into(),
-            display_name: "Ada".into(),
+            display_name: "Ada Lovelace".into(),
             org_id: None,
             org_name: Some("Example Co".into()),
         };
@@ -407,6 +407,7 @@ fn status_and_remove_agent(rec: &mut Recorder, home: &Path, tmp_path: &Path, lau
     );
     assert_eq!(v["signed_in"], true);
     assert_eq!(v["user"], "ada@example.com");
+    assert_eq!(v["user_name"], "Ada Lovelace");
     assert_eq!(v["org"], "Example Co");
     assert_eq!(v["daemon_version"], "2.9.0");
     assert_eq!(v["last_sync"], "2026-12-02T14:02:00+00:00");

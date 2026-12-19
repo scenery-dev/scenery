@@ -52,9 +52,14 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        SidebarList(rows: rows, selected: SidebarItems.item(for: model.sidebarTarget), onSelect: select, menu: menu,
-                    accessibilityTitle: Copy.text(.sidebarLabel), opaque: Self.drawsOpaque)
-            .background(Self.drawsOpaque ? Theme.sidebar : Color.clear)
+        // The list scrolls above the footer; the footer is never part of the list, so it stays at any window height.
+        VStack(spacing: 0) {
+            SidebarList(rows: rows, selected: SidebarItems.item(for: model.sidebarTarget), onSelect: select, menu: menu,
+                        accessibilityTitle: Copy.text(.sidebarLabel), opaque: Self.drawsOpaque)
+            Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
+            AccountFooterView(model: model)
+        }
+        .background(Self.drawsOpaque ? Theme.sidebar : Color.clear)
     }
 
     /// Only the snapshot tool needs an opaque fill; the window keeps the split view's sidebar vibrancy.

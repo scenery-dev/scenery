@@ -17,5 +17,6 @@
   "schema": 1,
   "sign_in": "locked",
   "signed_in": true,
-  "user": "ada@example.com"
+  "user": "ada@example.com",
+  "user_name": "Ada Lovelace"
 }

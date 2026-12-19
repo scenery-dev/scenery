@@ -17,5 +17,6 @@
   "schema": 1,
   "sign_in": "ok",
   "signed_in": true,
-  "user": null
+  "user": null,
+  "user_name": null
 }

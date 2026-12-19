@@ -12,7 +12,7 @@
   ],
   "schema": 1,
   "sync_state": {
-    "account_identity": "{\"email\":\"ada@example.com\",\"org_name\":\"Example Co\",\"registry_url\":\"https://dev.scenery.dev\"}",
+    "account_identity": "{\"display_name\":\"Ada Lovelace\",\"email\":\"ada@example.com\",\"org_name\":\"Example Co\",\"registry_url\":\"https://dev.scenery.dev\"}",
     "legacy_secrets_moved": "1"
   }
 }

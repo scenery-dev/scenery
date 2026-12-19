@@ -11,6 +11,10 @@ struct PopUpMenuButton: View {
         let action: () -> Void
         /// Drawn in red (Remove).
         var isDestructive = false
+        /// Shows the leaves-app arrow (opens a page outside the app).
+        var linksOut = false
+        /// A separator line above the item.
+        var separatorBefore = false
     }
 
     let title: String
@@ -49,7 +53,7 @@ final class MenuPresenter: NSObject, ObservableObject {
     weak var anchor: NSView?
     private var actions: [() -> Void] = []
 
-    func show(_ items: [PopUpMenuButton.Item]) {
+    func show(_ items: [PopUpMenuButton.Item], above: Bool = false) {
         guard let anchor else { return }
         actions = items.map(\.action)
         let menu = NSMenu()
@@ -63,9 +67,18 @@ final class MenuPresenter: NSObject, ObservableObject {
                 entry.attributedTitle = NSAttributedString(
                     string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
             }
+            if item.linksOut { entry.image = ExternalLinkArrow.image }
+            if item.separatorBefore { menu.addItem(.separator()) }
             menu.addItem(entry)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.height + 4 : -4), in: anchor)
+        // The menu's top-left corner goes at the point: under the anchor, or (the footer) above it.
+        let y: CGFloat
+        if above {
+            y = anchor.isFlipped ? -4 - menu.size.height : anchor.bounds.height + 4 + menu.size.height
+        } else {
+            y = anchor.isFlipped ? anchor.bounds.height + 4 : -4
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: anchor)
     }
 
     @objc private func pick(_ sender: NSMenuItem) {
@@ -74,7 +87,7 @@ final class MenuPresenter: NSObject, ObservableObject {
     }
 }
 
-private struct MenuAnchor: NSViewRepresentable {
+struct MenuAnchor: NSViewRepresentable {
     let presenter: MenuPresenter
 
     func makeNSView(context: Context) -> NSView {

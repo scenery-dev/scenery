@@ -12,6 +12,9 @@ struct AccountPane: View {
         let busy = model.isBusy
         FormGroup {
             FormRow(label: p.stateTitle, sub: p.stateSub) { stateButton(p.stateAction, busy: busy) }
+            if let name = p.name {
+                FormRow(label: Copy.text(.accountRowName)) { SettingsValue(text: name) }
+            }
             if let email = p.email {
                 FormRow(label: Copy.text(.runnerRowAccount)) { SettingsValue(text: email) }
             }

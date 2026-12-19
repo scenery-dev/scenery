@@ -14,11 +14,15 @@
 //! ```json
 //! {"schema": 1, "command": "status", "presence": "none|free_mode|full_runner",
 //!  "signed_in": false, "sign_in": "ok|none|unreadable|locked|missing|ended",
-//!  "user": null, "org": null, "registry": null,
+//!  "user": null, "user_name": null, "org": null, "registry": null,
 //!  "daemon_running": false, "install_kind": "pkg|brew|user_agent" | null,
 //!  "mdm_managed": false, "managed": {"skills": 0, "plugins": 0, "mcp": 0},
 //!  "last_sync": null, "backup_location": null, "daemon_version": null}
 //! ```
+//!
+//! `user` is the signed-in email; `user_name` is the display name cached at
+//! sign-in (null when the cache predates it). The backend fills a missing name
+//! with the part of the email before the `@`, so a consumer treats that as "no name".
 //!
 //! Exit 0; 2 when run as root (`--json` then prints
 //! `{"schema": 1, "command": "status", "error": "run_as_root"}`).
@@ -71,6 +75,8 @@ pub(crate) struct StatusReport {
     /// classification as `scenery doctor`'s `signed_in` check.
     pub sign_in: SignIn,
     pub user: Option<String>,
+    /// The display name cached at sign-in; absent from caches written before it was kept.
+    pub user_name: Option<String>,
     pub org: Option<String>,
     pub registry: Option<String>,
     pub daemon_running: bool,
@@ -287,7 +293,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
     // Same probe and labels as doctor, so the two cannot disagree.
     let sign_in = sign_in_of(has_row, auth_registry.as_deref(), ended, revoked, &env.root);
     let signed_in = sign_in.signed_in();
-    let (mut user, mut org) = (None, None);
+    let (mut user, mut user_name, mut org) = (None, None, None);
     if signed_in {
         let identity = db
             .text(&format!(
@@ -301,6 +307,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         }) {
             let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
             user = field("email");
+            user_name = field("display_name");
             org = field("org_name");
         }
     }
@@ -335,6 +342,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         signed_in,
         sign_in,
         user,
+        user_name,
         org,
         registry,
         daemon_running: daemon_running(&env.socket),

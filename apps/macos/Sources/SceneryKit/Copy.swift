@@ -98,6 +98,7 @@ public enum CopyKey: String, CaseIterable {
     case settingsThisMacTitle, settingsDemoRow, settingsDemoBody
     case settingsAboutTitle, settingsAppVersion
     case settingsPaneGeneral, settingsPaneAccount, settingsYourTeamTitle, settingsConnectRow, settingsConnectBody, connectButton
+    case accountRowName, accountFooterThisMacOnly, connectToTeamEllipsis
     case accountSignInEnded, accountRowPortal, accountRowOrganization, accountSignOutTitle, accountSignOutBody
     case runnerChecksTitle, runnerRestartRow, runnerRestartBody, runnerRunAgain, runnerMoreWarningOne, runnerMoreWarningMany
     case runnerNoticeNotSignedIn, runnerNoticeStopped, openRunnerSettings, openAccountSettings, restoreRunning
@@ -598,6 +599,9 @@ public enum Copy {
         case .settingsConnectRow: return "Connect to your team"
         case .settingsConnectBody: return "Sync across your team, IT review, a gateway for MCP servers and runner controls"
         case .connectButton: return "Connect\u{2026}"
+        case .accountRowName: return "Name"
+        case .accountFooterThisMacOnly: return "This Mac only"
+        case .connectToTeamEllipsis: return "Connect to your team\u{2026}"
         case .accountSignInEnded: return "Sign-in ended"
         case .accountRowOrganization: return "Organization"
         case .accountRowPortal: return "Portal"

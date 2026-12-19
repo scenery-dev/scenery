@@ -289,6 +289,7 @@ pub fn remember_identity(state: &AppState, registry_url: &str, user: &UserInfo) 
     let value = serde_json::json!({
         "registry_url": registry_url,
         "email": user.email,
+        "display_name": user.display_name,
         "org_name": user.org_name,
     });
     state.set_sync_state(ACCOUNT_IDENTITY_KEY, &value.to_string())
@@ -311,7 +312,7 @@ pub fn forget_identity(state: &AppState) -> Result<()> {
 /// token belongs to (`/portal/auth/me`) and cache that. Blocking (network).
 ///
 /// A failed fetch leaves the cache cleared, never a previous user's
-/// identity. Only the registry URL, email and org name are cached, never a
+/// identity. Only the registry URL, email, display name and org name are cached, never a
 /// token. If the saved session changed while the fetch ran (another sign-in),
 /// nothing is cached.
 pub fn refresh_identity(
@@ -2367,6 +2368,7 @@ mod tests {
                 .unwrap();
         assert_eq!(v["registry_url"], "https://r.example");
         assert_eq!(v["email"], "a@b.c");
+        assert_eq!(v["display_name"], "A");
         assert_eq!(v["org_name"], "Acme");
         state
             .cache_auto_manage_policy(&crate::state::AutoManagePolicy {

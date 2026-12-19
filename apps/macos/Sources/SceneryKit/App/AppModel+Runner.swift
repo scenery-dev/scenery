@@ -9,6 +9,21 @@ extension AppModel {
         !leftoverAgent && (status?.hasRunner == true || handedOver)
     }
 
+    /// The account footer's "Open Account settings": the Settings window on its Account pane.
+    public func openAccountSettings() {
+        requestedSettingsPane = .account
+        openSettings()
+    }
+
+    /// The account footer at the bottom of the sidebar, from the same state as Settings > Account.
+    public var accountFooter: AccountFooter {
+        AccountFooter.make(teamsMode: isTeamsMode, status: status, section: runnerSection,
+                           signInAgainRunning: signInAgainRunning, connectAvailable: enableVisible, busy: isBusy, displayName: accountDisplayName)
+    }
+
+    /// The signed-in person's name, from `scenery status --json` (`user_name`); nil when there is none worth showing.
+    var accountDisplayName: String? { AccountFooter.displayName(userName: status?.userName, email: status?.user) }
+
     /// Settings shows the Scenery for Teams and report cards only in free mode.
     public var settingsFreeCardsVisible: Bool { !runnerControlsVisible }
 

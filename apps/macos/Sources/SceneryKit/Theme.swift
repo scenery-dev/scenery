@@ -226,6 +226,11 @@ public enum Theme {
         // Controls
         public static let buttonHeightMd: CGFloat = 36
         public static let buttonHeightSm: CGFloat = 30
+
+        // Account footer (bottom of the sidebar)
+        public static let footerPadding: CGFloat = 9
+        public static let footerRowHeight: CGFloat = 44
+        public static let footerIcon: CGFloat = 22
         public static let disabledOpacity: Double = 0.5
     }
 }
