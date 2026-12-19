@@ -89,7 +89,7 @@ struct CatalogColumnsTests {
         let narrow = ToolColumns.catalog(minimum: true)
         let description = try #require(narrow.first { $0.id == "description" })
         #expect(content - narrow.compactMap(\.width).reduce(0, +) >= description.minWidth)
-        #expect(description.minWidth == 80 && (narrow.first?.width ?? 0) >= 150)
+        #expect(description.minWidth == 80 && (narrow.first?.width ?? 0) >= 140)
         #expect(ToolColumns.catalog(minimum: false).map(\.id) == ["name", "kind", "description", "check", "status", "actions"])
     }
 }

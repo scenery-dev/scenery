@@ -31,7 +31,7 @@ struct BellPopoverView: View {
                             Text(title).font(Theme.Font.body).foregroundColor(Theme.accentText)
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .medium)).foregroundColor(Theme.textTertiary)
+                                .font(Theme.Font.captionMedium).foregroundColor(Theme.textTertiary)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 8)
                         .contentShape(Rectangle())
@@ -79,7 +79,7 @@ private struct BellRowView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Image(systemName: ResultsView.symbol(row.kindLabel))
-                    .font(.system(size: 13)).foregroundColor(Theme.kindIcon)
+                    .font(Theme.Font.body).foregroundColor(Theme.kindIcon)
                     .frame(width: 16).accessibilityHidden(true)
                 Text(row.name).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
@@ -112,7 +112,7 @@ private struct BellRowView: View {
             HStack(spacing: 4) {
                 Text(button.title)
                 if button == .openInPortal {
-                    Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .medium))
+                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
                 }
             }
         }
@@ -156,7 +156,7 @@ private final class BellBadge: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = 8
-        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.font = Theme.Font.NS.captionMedium
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)

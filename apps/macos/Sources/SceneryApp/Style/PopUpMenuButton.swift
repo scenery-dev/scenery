@@ -33,7 +33,7 @@ struct PopUpMenuButton: View {
                 HStack(spacing: 6) {
                     Text(title)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .accessibilityHidden(true)
                 }
             }

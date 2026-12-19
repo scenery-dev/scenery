@@ -289,12 +289,12 @@ private func sidebarLabel(size: CGFloat, weight: NSFont.Weight = .regular) -> NS
     return label
 }
 
-/// A row: a 14 pt symbol in `accent`, the title at 13 pt, and at the end a 12 pt
+/// A row: a 15 pt symbol in `accent`, the title at 14 pt, and at the end a 13 pt
 /// count in `textSecondary`, right aligned. Laid out by hand.
 final class SidebarRowCellView: NSTableCellView {
     private let icon = NSImageView()
-    private let title = sidebarLabel(size: 13)
-    private let count = sidebarLabel(size: 12)
+    private let title = sidebarLabel(size: Theme.Font.Size.body)
+    private let count = sidebarLabel(size: Theme.Font.Size.count)
     private var hasCount = false
 
     /// The source list insets its row cells by about 16 pt itself; headers and separators are not inset.
@@ -311,7 +311,7 @@ final class SidebarRowCellView: NSTableCellView {
         count.setContentHuggingPriority(.required, for: .horizontal)
         count.setContentCompressionResistancePriority(.required, for: .horizontal)
         count.textColor = Theme.Tokens.textSecondary.nsColor
-        count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        count.font = Theme.Font.NS.countDigits
         [icon, title, count].forEach(addSubview)
         textField = title
     }
@@ -325,7 +325,7 @@ final class SidebarRowCellView: NSTableCellView {
         title.lineBreakMode = .byTruncatingTail
         if let symbol = data.symbol {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .regular))
         }
         icon.contentTintColor = isAdd ? Theme.Tokens.textTertiary.nsColor : Theme.Tokens.accent.nsColor
         hasCount = data.count != nil
@@ -355,9 +355,9 @@ final class SidebarRowCellView: NSTableCellView {
     }
 }
 
-/// A section header ("Marketplace"): 11 pt medium in `textSecondary`, not selectable.
+/// A section header ("Marketplace"): 12 pt medium in `textSecondary`, not selectable.
 final class SidebarHeaderView: NSTableCellView {
-    private let label = sidebarLabel(size: 11, weight: .medium)
+    private let label = sidebarLabel(size: Theme.Font.Size.caption, weight: .medium)
 
     override init(frame: NSRect) {
         super.init(frame: frame)

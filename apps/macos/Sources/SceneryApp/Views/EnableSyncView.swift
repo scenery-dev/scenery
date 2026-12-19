@@ -66,7 +66,7 @@ struct EnableSyncView: View {
     private func step(_ symbol: String, _ title: CopyKey, _ detail: CopyKey) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .regular))
+                .font(.system(size: 17, weight: .regular))
                 .foregroundColor(Theme.accent)
                 .frame(width: 24, alignment: .center)
                 .accessibilityHidden(true)

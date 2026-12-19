@@ -33,7 +33,7 @@ struct ArchiveView: View {
             } else if showsEmpty {
                 Spacer(minLength: 0)
                 Text(Copy.text(.archiveEmpty))
-                    .font(.system(size: 13))
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)

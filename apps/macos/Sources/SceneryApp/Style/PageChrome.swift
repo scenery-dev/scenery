@@ -36,7 +36,7 @@ struct PageHeader<Actions: View>: View {
 
     private var busyWidth: CGFloat {
         guard let busyText = shownBusyText else { return 0 }
-        let font = NSFont.systemFont(ofSize: 13)
+        let font = Theme.Font.NS.body
         return ceil((busyText as NSString).size(withAttributes: [.font: font]).width) + 24
     }
 

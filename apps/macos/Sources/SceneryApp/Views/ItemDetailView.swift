@@ -3,7 +3,7 @@ import SwiftUI
 
 /// One tool's page: the name with one meta row (kind, status, check) and the actions at the top right, then a
 /// main column of unboxed sections (why it is held, the copies, what it contains, the basic check with each
-/// finding) and a 280 pt facts column beside it (under it when the page is narrower than 700 pt).
+/// finding) and a 300 pt facts column beside it (under it when the page is narrower than 700 pt).
 /// Nothing actionable sits below the header.
 struct ItemDetailView<Banners: View>: View {
     let detail: DetailPresentation
@@ -22,7 +22,7 @@ struct ItemDetailView<Banners: View>: View {
     /// The action notice and error banner: always below the header, never above it.
     @ViewBuilder let banners: () -> Banners
 
-    private static var factsWidth: CGFloat { 280 }
+    private static var factsWidth: CGFloat { Theme.Metric.factsWidth }
     private static var columnGap: CGFloat { 32 }
     private var sideBySide: Bool { width >= 700 }
 

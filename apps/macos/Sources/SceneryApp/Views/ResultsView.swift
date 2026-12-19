@@ -288,7 +288,7 @@ struct ResultsView: View {
                 .padding(.horizontal, Theme.Metric.pagePadding)
             Spacer(minLength: 0)
             Text(Copy.text(.actionNeededEmpty))
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
             Spacer(minLength: 0)
@@ -405,7 +405,7 @@ struct SearchNoMatchesView: View {
         VStack {
             Spacer(minLength: 0)
             Text(line)
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)

@@ -192,7 +192,7 @@ struct DetailFixTests {
 /// F8: the facts column's label width fits every label of the page.
 struct DetailFactsMetricTests {
     @Test func labelWidthFitsTheWidestLabel() {
-        let font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        let font = Theme.Font.NS.body
         func width(_ s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: font]).width }
         for label in ["Claude Code", "Revoked by"] {
             let groups = [DetailFactGroup(title: "t", facts: [DetailFact(label: label, value: "x"),

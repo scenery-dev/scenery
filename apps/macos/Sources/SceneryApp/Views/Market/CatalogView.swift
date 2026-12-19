@@ -53,8 +53,8 @@ struct CatalogView: View {
     /// Nothing Scenery can list: one quiet centred line, like the Archive's.
     private var empty: some View {
         VStack(spacing: 4) {
-            Text(Copy.text(.catalogEmpty)).font(.system(size: 13)).foregroundColor(Theme.textSecondary)
-            Text(Copy.text(.catalogEmptyHint)).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+            Text(Copy.text(.catalogEmpty)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+            Text(Copy.text(.catalogEmptyHint)).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

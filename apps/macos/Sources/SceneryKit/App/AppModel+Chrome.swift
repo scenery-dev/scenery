@@ -116,7 +116,7 @@ extension AppModel {
 
 /// What the shell does to the window frame when the screen changes. Kept pure so the rules are tested.
 public enum WelcomeWindowSizing {
-    public static let welcomeSize = CGSize(width: 600, height: 380)
+    public static let welcomeSize = CGSize(width: 600, height: 396)
 
     /// The main window's minimum content size on every screen but Welcome.
     public static let mainMinimumSize = CGSize(width: 900, height: 560)

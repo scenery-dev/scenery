@@ -11,7 +11,7 @@ enum TableTone {
 
 private func makeLabel(_ mode: NSLineBreakMode) -> NSTextField {
     let label = NSTextField(labelWithString: "")
-    label.font = .systemFont(ofSize: 13)
+    label.font = Theme.Font.NS.body
     label.lineBreakMode = mode
     label.maximumNumberOfLines = 1
     label.usesSingleLineMode = true
@@ -76,7 +76,7 @@ final class NameCellView: NSTableCellView {
         label.stringValue = name
         label.textColor = dimmed ? TableTone.tertiary : TableTone.text
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
         icon.image = image
         icon.contentTintColor = dimmed ? TableTone.tertiary : Theme.Tokens.kindIcon.nsColor
     }
@@ -159,7 +159,7 @@ final class StatusCellView: NSTableCellView {
 /// The small arrow that marks an item which opens a page outside the app (the portal, GitHub).
 enum ExternalLinkArrow {
     static let image: NSImage? = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
-        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .medium))
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
 }
 
 /// The action column: at most one small visible button, then the quiet "..." (muted on every row).
@@ -174,13 +174,13 @@ final class ActionsCellView: NSTableCellView {
         super.init(frame: frame)
         button.bezelStyle = .rounded
         button.controlSize = .small
-        button.font = .systemFont(ofSize: 11)
+        button.font = Theme.Font.NS.caption
         button.target = self
         button.action = #selector(buttonClicked)
         more.isBordered = false
         more.imagePosition = .imageOnly
         more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
         more.contentTintColor = TableTone.tertiary
         more.target = self
         more.action = #selector(moreClicked)

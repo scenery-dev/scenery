@@ -27,12 +27,12 @@ private struct ClientLineRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             // The same neutral symbol for every client: no brand marks.
             Image(systemName: PluginCardPresenter.clientSymbol)
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: 18)
                 .accessibilityHidden(true)
             Text(line.title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .frame(width: 104, alignment: .leading)
@@ -103,7 +103,7 @@ extension ClientLineRow {
                     Button { showAll.toggle() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: showAll ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .accessibilityHidden(true)
                             Text(showAll ? Copy.text(.partsShowFewer) : Copy.format(.partsShowAll, parts.count))
                                 .font(Theme.Font.body.weight(.medium))
@@ -127,7 +127,7 @@ private struct DisclosureView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Theme.cueText)
                     .accessibilityHidden(true)
                 Text(disclosure.headline)

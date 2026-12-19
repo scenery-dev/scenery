@@ -1,7 +1,7 @@
 import SceneryKit
 import SwiftUI
 
-/// The first screen: text only, a left-aligned block in a 600 x 380 window sized to it. In a bigger window (full
+/// The first screen: text only, a left-aligned block in a 600 x 396 window sized to it. In a bigger window (full
 /// screen, or one the user resized) the block is centred and the window is left alone.
 struct WelcomeView: View {
     @ObservedObject var model: AppModel
@@ -25,21 +25,21 @@ struct WelcomeView: View {
     private var block: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(Copy.text(.appName))
-                .font(.system(size: 15, weight: .medium))
+                .font(Theme.Font.heading)
                 .foregroundColor(Theme.accentText)
             Text(Copy.text(.welcomeTitle))
-                .font(.system(size: 22, weight: .medium))
+                .font(Theme.Font.title)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(Array(Self.lines.enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Image(systemName: line.symbol)
-                        .font(.system(size: 14))
+                        .font(.system(size: 15))
                         .foregroundColor(Theme.accent)
                         .frame(width: 20)
                         .accessibilityHidden(true)
                     Text(Copy.text(line.key))
-                        .font(.system(size: 13))
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -59,14 +59,14 @@ struct WelcomeView: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(model.progress ?? Copy.text(.scanning))
-                        .font(.system(size: 13)).foregroundColor(Theme.textSecondary).lineLimit(1)
+                        .font(Theme.Font.body).foregroundColor(Theme.textSecondary).lineLimit(1)
                 }
                 .opacity(model.isBusy ? 1 : 0)
                 .accessibilityHidden(!model.isBusy)
             }
             HStack(spacing: 4) {
                 Text(Copy.text(.welcomeTeamsLine))
-                    .font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+                    .font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                 Button(Copy.text(.welcomeLearnMore)) { ExternalLinks.openScenerySite() }
                     .scnButton(.link, size: .small, leavesApp: true)
                     .accessibilityHint(Copy.text(.opensInBrowser))

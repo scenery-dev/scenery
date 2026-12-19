@@ -15,7 +15,7 @@ struct QuietMoreButton: View {
             presenter.show(menu())
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textTertiary)
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())

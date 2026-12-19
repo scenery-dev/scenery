@@ -9,9 +9,9 @@ struct ToolColumnsTests {
 
     @Test func freeAllTools() {
         #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: false))
-            == ["name:flex", "kind:130", "where:140", "status:150", "check:130", "actions:36"])
+            == ["name:flex", "kind:136", "where:150", "status:156", "check:138", "actions:36"])
         #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: true, anyRemovedRow: false))
-            == ["name:flex", "kind:104", "where:100", "status:118", "check:100", "actions:36"])
+            == ["name:flex", "kind:104", "where:108", "status:120", "check:104", "actions:36"])
         #expect(pairs(ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: true)).last == "actions:76")
         let cols = ToolColumns.allTools(teamsMode: false, minimum: false, anyRemovedRow: false)
         #expect(cols.first?.sortable == true && cols.last?.title == "" && cols.last?.sortable == false)
@@ -23,18 +23,18 @@ struct ToolColumnsTests {
     }
 
     @Test func otherLists() {
-        #expect(pairs(ToolColumns.actionNeeded(teamsMode: false)) == ["name:200", "kind:110", "why:flex", "actions:170"])
+        #expect(pairs(ToolColumns.actionNeeded(teamsMode: false)) == ["name:180", "kind:104", "why:flex", "actions:170"])
         #expect(pairs(ToolColumns.actionNeeded(teamsMode: true))
             == ["name:flex", "kind:96", "status:80", "why:170", "actions:144"])
         #expect(pairs(ToolColumns.archive()) == ["name:flex", "kind:130", "removed:160", "actions:112"])
         #expect(pairs(ToolColumns.catalog(minimum: false))
-            == ["name:170", "kind:130", "description:flex", "check:120", "status:130", "actions:104"])
+            == ["name:180", "kind:136", "description:flex", "check:132", "status:146", "actions:104"])
         #expect(pairs(ToolColumns.catalog(minimum: true))
-            == ["name:150", "kind:104", "description:flex", "check:108", "status:120", "actions:104"])
+            == ["name:144", "kind:96", "description:flex", "check:118", "status:132", "actions:104"])
     }
 
     /// Name keeps at least 160 pt in Action needed at the 900 pt minimum window (Teams: the flexible column; free: its
-    /// fixed 200 pt, with 160 pt left for Why).
+    /// fixed 180 pt, with 160 pt left for Why).
     @Test func actionNeededMinimumWidthFits() {
         let content: CGFloat = 900 - 210 - 16
         let teams = ToolColumns.actionNeeded(teamsMode: true)

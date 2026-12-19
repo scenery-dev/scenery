@@ -41,7 +41,7 @@ struct WelcomeLayoutTests {
     @Test func preferredSize() async throws {
         let (welcome, f1) = try await started(nil); defer { cleanUp(f1) }
         #expect(welcome.route == .welcome)
-        #expect(welcome.preferredContentSize == CGSize(width: 600, height: 380))
+        #expect(welcome.preferredContentSize == CGSize(width: 600, height: 396))
         let (results, f2) = try await started("inventory-managed.json"); defer { cleanUp(f2) }
         #expect(results.route == .results)
         #expect(results.preferredContentSize == nil)
@@ -69,9 +69,9 @@ struct WelcomeLayoutTests {
     @Test func minimumContentSize() {
         typealias S = WelcomeWindowSizing
         // Welcome cannot be dragged below its own block; every other screen keeps the main window's minimum.
-        #expect(S.minimumContentSize(preferred: S.welcomeSize) == CGSize(width: 600, height: 380))
+        #expect(S.minimumContentSize(preferred: S.welcomeSize) == CGSize(width: 600, height: 396))
         #expect(S.minimumContentSize(preferred: nil) == CGSize(width: 900, height: 560))
-        #expect(S.clamped(CGSize(width: 500, height: 300), preferred: S.welcomeSize) == CGSize(width: 600, height: 380))
+        #expect(S.clamped(CGSize(width: 500, height: 300), preferred: S.welcomeSize) == CGSize(width: 600, height: 396))
         #expect(S.clamped(CGSize(width: 700, height: 500), preferred: S.welcomeSize) == CGSize(width: 700, height: 500))
         #expect(S.clamped(CGSize(width: 700, height: 500), preferred: nil) == CGSize(width: 900, height: 560))
     }
@@ -84,7 +84,7 @@ struct WelcomeLayoutTests {
     }
 
     @Test func sizingDecision() {
-        let size = CGSize(width: 600, height: 380)
+        let size = CGSize(width: 600, height: 396)
         typealias S = WelcomeWindowSizing
         // Entering Welcome shrinks the window, unless it is full screen or the user resized it.
         #expect(S.action(preferred: size, isFullScreen: false, userResized: false, shrunk: false) == .shrink(size))

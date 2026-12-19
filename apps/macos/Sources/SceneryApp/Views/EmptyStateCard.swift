@@ -11,7 +11,7 @@ struct EmptyStateCard: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 30))
+                .font(.system(size: 31))
                 .foregroundColor(Theme.textSecondary)
                 .accessibilityHidden(true)
             Text(line)

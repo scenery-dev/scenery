@@ -35,9 +35,9 @@ public enum ToolColumns {
         if teamsMode {
             return [col("name", .columnName, nil), col("kind", .columnKind, 140), col("status", .columnStatus, 180), action]
         }
-        return [col("name", .columnName, nil), col("kind", .columnKind, minimum ? 104 : 130),
-                col("where", .columnWhere, minimum ? 100 : 140), col("status", .columnStatus, minimum ? 118 : 150),
-                col("check", .columnCheck, minimum ? 100 : 130), action]
+        return [col("name", .columnName, nil), col("kind", .columnKind, minimum ? 104 : 136),
+                col("where", .columnWhere, minimum ? 108 : 150), col("status", .columnStatus, minimum ? 120 : 156),
+                col("check", .columnCheck, minimum ? 104 : 138), action]
     }
 
     public static func actionNeeded(teamsMode: Bool) -> [ColumnSpec] {
@@ -46,7 +46,7 @@ public enum ToolColumns {
             return [col("name", .columnName, nil), col("kind", .columnKind, 96), col("status", .columnStatus, 80),
                     col("why", .columnWhy, 170), actions(144)]
         }
-        return [col("name", .columnName, 200), col("kind", .columnKind, 110), col("why", .columnWhy, nil), actions(170)]
+        return [col("name", .columnName, 180), col("kind", .columnKind, 104), col("why", .columnWhy, nil), actions(170)]
     }
 
     public static func archive() -> [ColumnSpec] {
@@ -58,10 +58,10 @@ public enum ToolColumns {
     public static func catalog(minimum: Bool) -> [ColumnSpec] {
         let description = ColumnSpec(id: "description", title: Copy.text(.columnDescription), width: nil, minWidth: 80)
         if minimum {
-            return [col("name", .columnName, 150), col("kind", .columnKind, 104), description,
-                    col("check", .columnCheck, 108), col("status", .columnStatus, 120), actions(104)]
+            return [col("name", .columnName, 144), col("kind", .columnKind, 96), description,
+                    col("check", .columnCheck, 118), col("status", .columnStatus, 132), actions(104)]
         }
-        return [col("name", .columnName, 170), col("kind", .columnKind, 130), description,
-                col("check", .columnCheck, 120), col("status", .columnStatus, 130), actions(104)]
+        return [col("name", .columnName, 180), col("kind", .columnKind, 136), description,
+                col("check", .columnCheck, 132), col("status", .columnStatus, 146), actions(104)]
     }
 }

@@ -2,7 +2,7 @@ import SceneryKit
 import SwiftUI
 
 /// One catalog item's page, built like an installed tool's: the name with one meta row (kind, status, check) and
-/// the actions at the top right, then a main column of unboxed sections and a 280 pt facts column beside it (under
+/// the actions at the top right, then a main column of unboxed sections and a 300 pt facts column beside it (under
 /// it when the page is narrower than 700 pt). A plugin's main column reads what each AI client would get, its
 /// skills and the basic check. Nothing actionable sits below the header.
 struct CatalogDetailView<Banners: View>: View {
@@ -30,7 +30,7 @@ struct CatalogDetailView<Banners: View>: View {
 
     private var item: CatalogItem { detail.item }
     private var isPlugin: Bool { item.kind == "plugin" }
-    private static var factsWidth: CGFloat { 280 }
+    private static var factsWidth: CGFloat { Theme.Metric.factsWidth }
     private static var columnGap: CGFloat { 32 }
     private var sideBySide: Bool { width >= 700 }
 
@@ -183,7 +183,7 @@ struct CatalogDetailView<Banners: View>: View {
     private func memberRow(_ row: CatalogRow) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: ItemKind.skill.symbolName)
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.kindIcon)
                 .accessibilityHidden(true)
             Button { onOpen(row.id) } label: {

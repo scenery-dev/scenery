@@ -15,7 +15,7 @@ struct StatusLabel: View {
                     .accessibilityHidden(true)
             }
             Text(status.word)
-                .font(.system(size: 13))
+                .font(Theme.Font.body)
                 .foregroundColor(status.tone == .none ? Theme.textSecondary : Theme.text)
         }
         .accessibilityElement(children: .ignore)

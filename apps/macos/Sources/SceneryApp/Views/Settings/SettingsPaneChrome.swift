@@ -143,7 +143,7 @@ struct RunnerWorkNotices: View {
         if let work = model.runnerWork {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(Copy.text(Self.workText(work))).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+                Text(Copy.text(Self.workText(work))).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
             }
             .padding(.horizontal, 10)
         }

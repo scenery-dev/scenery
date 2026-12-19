@@ -23,7 +23,7 @@ enum DetailMetric {
 enum DetailActionsWidth {
     static func of(_ titles: [String], extra: CGFloat = 0) -> CGFloat {
         guard !titles.isEmpty || extra > 0 else { return 0 }
-        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let font = Theme.Font.NS.bodySemibold
         let text = titles.map { ($0 as NSString).size(withAttributes: [.font: font]).width + 26 }.reduce(0, +)
         let parts = titles.count + (extra > 0 ? 1 : 0)
         return ceil(text + extra + CGFloat(max(parts - 1, 0)) * DetailMetric.actionSpacing)
@@ -244,7 +244,7 @@ struct ToolMetaRow: View {
                 if index == 0 {
                     HStack(spacing: 6) {
                         Image(systemName: kind.symbolName)
-                            .font(.system(size: 13))
+                            .font(Theme.Font.body)
                             .foregroundColor(Theme.kindIcon)
                             .accessibilityHidden(true)
                         Text(word.word).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
@@ -329,7 +329,7 @@ struct DetailFactsColumn: View {
                             if let place = fact.revealLabel {
                                 Button { onReveal(fact.value) } label: {
                                     Image(systemName: "folder")
-                                        .font(.system(size: 13))
+                                        .font(Theme.Font.body)
                                         .foregroundColor(Theme.textSecondary)
                                         .frame(width: 18, height: 18)
                                         .contentShape(Rectangle())
@@ -435,7 +435,7 @@ struct DetailCopiesTable: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { onReveal(copy.path) } label: {
                         Image(systemName: "folder")
-                            .font(.system(size: 13))
+                            .font(Theme.Font.body)
                             .foregroundColor(Theme.textSecondary)
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())

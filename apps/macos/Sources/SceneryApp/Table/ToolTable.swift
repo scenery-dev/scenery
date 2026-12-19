@@ -463,7 +463,7 @@ final class ToolHeaderCell: NSTableHeaderCell {
         }
         let color = sorted != nil ? Theme.Tokens.text.nsColor : Theme.Tokens.textSecondary.nsColor
         let text = NSAttributedString(string: stringValue, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color,
+            .font: Theme.Font.NS.captionMedium, .foregroundColor: color,
         ])
         let size = text.size()
         let y = cellFrame.minY + (cellFrame.height - size.height) / 2

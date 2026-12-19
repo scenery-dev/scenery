@@ -139,24 +139,45 @@ public enum Theme {
     public static let removeWord = Tokens.removeWord.color
 
 
-    /// The portal's type scale on the system font: sizes 11, 13, 15, 22; regular and medium only.
-    /// SF Mono only for paths, commands and ids.
+    /// The portal's type scale plus one point, by owner decision (2026-12-18), on the system font:
+    /// sizes 12, 14, 16, 24; regular and medium only. SF Mono only for paths, commands and ids.
+    /// Every size the app sets goes through here (`NS` for AppKit); nothing else carries a literal size.
     public enum Font {
-        public static let caption = SwiftUI.Font.system(size: 11, weight: .regular)
-        public static let captionMedium = SwiftUI.Font.system(size: 11, weight: .medium)
-        public static let body = SwiftUI.Font.system(size: 13, weight: .regular)
-        public static let bodyMedium = SwiftUI.Font.system(size: 13, weight: .medium)
-        public static let heading = SwiftUI.Font.system(size: 15, weight: .medium)
-        public static let title = SwiftUI.Font.system(size: 22, weight: .medium)
-        public static let mono = SwiftUI.Font.system(size: 12, weight: .regular, design: .monospaced)
-        public static let monoSmall = SwiftUI.Font.system(size: 11, weight: .regular, design: .monospaced)
+        public enum Size {
+            public static let caption: CGFloat = 12
+            public static let body: CGFloat = 14
+            public static let heading: CGFloat = 16
+            public static let title: CGFloat = 24
+            public static let mono: CGFloat = 13
+            public static let monoSmall: CGFloat = 12
+            /// The sidebar count (one point above caption, as before).
+            public static let count: CGFloat = 13
+        }
+
+        public static let caption = SwiftUI.Font.system(size: Size.caption, weight: .regular)
+        public static let captionMedium = SwiftUI.Font.system(size: Size.caption, weight: .medium)
+        public static let body = SwiftUI.Font.system(size: Size.body, weight: .regular)
+        public static let bodyMedium = SwiftUI.Font.system(size: Size.body, weight: .medium)
+        public static let heading = SwiftUI.Font.system(size: Size.heading, weight: .medium)
+        public static let title = SwiftUI.Font.system(size: Size.title, weight: .medium)
+        public static let mono = SwiftUI.Font.system(size: Size.mono, weight: .regular, design: .monospaced)
+        public static let monoSmall = SwiftUI.Font.system(size: Size.monoSmall, weight: .regular, design: .monospaced)
 
         /// Every size and weight above, so a test can pin them.
         public static let scale: [(size: CGFloat, weight: SwiftUI.Font.Weight)] = [
-            (11, .regular), (11, .medium), (13, .regular), (13, .medium), (15, .medium), (22, .medium),
-            (12, .regular),
+            (12, .regular), (12, .medium), (14, .regular), (14, .medium), (16, .medium), (24, .medium),
+            (13, .regular),
         ]
 
+        /// The same scale for AppKit views.
+        public enum NS {
+            public static let caption = NSFont.systemFont(ofSize: Size.caption, weight: .regular)
+            public static let captionMedium = NSFont.systemFont(ofSize: Size.caption, weight: .medium)
+            public static let body = NSFont.systemFont(ofSize: Size.body, weight: .regular)
+            public static let bodyMedium = NSFont.systemFont(ofSize: Size.body, weight: .medium)
+            public static let bodySemibold = NSFont.systemFont(ofSize: Size.body, weight: .semibold)
+            public static let countDigits = NSFont.monospacedDigitSystemFont(ofSize: Size.count, weight: .regular)
+        }
     }
 
     public enum Metric {
@@ -195,7 +216,7 @@ public enum Theme {
         public static let sidebarRowHeight: CGFloat = 32
         public static let rowRadius: CGFloat = 6
         public static let groupRadius: CGFloat = 12
-        public static let factsWidth: CGFloat = 280
+        public static let factsWidth: CGFloat = 300
         public static let detailPadding: CGFloat = 28
         public static let detailTop: CGFloat = 12
 

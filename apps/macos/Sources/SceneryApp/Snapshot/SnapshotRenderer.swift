@@ -1214,7 +1214,7 @@ enum SnapshotRenderer {
                 AnyView(BellPopoverSnapshot(model: try await c.model(inventory: try c.freeCalmInventory())))
             },
             Scenario(name: "components", fit: true) { AnyView(ComponentsGallery()) },
-            Scenario(name: "welcome", size: CGSize(width: 600, height: 380)) { root(try await c.model(inventory: nil, status: "status-none.json")) },
+            Scenario(name: "welcome", size: CGSize(width: 600, height: 396)) { root(try await c.model(inventory: nil, status: "status-none.json")) },
             Scenario(name: "results-unmanaged") { root(try await c.model()) },
             Scenario(name: "results-free-marks") {
                 // Free All tools after a run: the failing skill (critical), one turned off earlier (warning), the MCP lock.
@@ -1977,7 +1977,7 @@ enum SnapshotRenderer {
 /// Task 2's shared controls in one column.
 private struct ComponentsGallery: View {
     private func label(_ text: String) -> some View {
-        Text(text).font(.system(size: 11)).foregroundColor(Theme.textSecondary)
+        Text(text).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
     }
 
     private func action(_ title: String) -> some View { Button(title) {} }
@@ -2036,7 +2036,7 @@ struct DrawnMenu: View {
                     Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 3)
                 } else {
                     Text(entry.title)
-                        .font(.system(size: 13))
+                        .font(Theme.Font.body)
                         .foregroundColor(!entry.enabled ? Theme.textTertiary : (entry.destructive ? Theme.danger : Theme.text))
                         .padding(.horizontal, 10)
                         .frame(height: 22, alignment: .leading)

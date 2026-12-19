@@ -128,7 +128,7 @@ struct CopyChoiceSheet: View {
                     Text(o.path).font(Theme.Font.monoSmall).foregroundColor(Theme.textSecondary)
                         .lineLimit(1).truncationMode(.middle).help(o.path)
                     Button { onShow(o.id) } label: {
-                        Image(systemName: "folder").font(.system(size: 12)).foregroundColor(Theme.textSecondary)
+                        Image(systemName: "folder").font(.system(size: 13)).foregroundColor(Theme.textSecondary)
                     }
                     .buttonStyle(.plain)
                     .help(Copy.text(.showInFinder))

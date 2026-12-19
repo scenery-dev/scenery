@@ -101,7 +101,7 @@ struct ThemeTests {
     @Test func fontWeightsAreRegularOrMedium() {
         #expect(!Theme.Font.scale.isEmpty)
         for entry in Theme.Font.scale {
-            #expect([11, 12, 13, 15, 22].contains(entry.size), "size \(entry.size)")
+            #expect([12, 13, 14, 16, 24].contains(entry.size), "size \(entry.size)")
             #expect(entry.weight == .regular || entry.weight == .medium)
         }
     }
@@ -113,7 +113,7 @@ struct ThemeTests {
         #expect(Theme.Metric.input == 6 && Theme.Metric.card == 8)
         #expect(Theme.Metric.hairline == 1)
         #expect(Theme.Metric.rowHeight == 32 && Theme.Metric.headerHeight == 28 && Theme.Metric.rowRadius == 6)
-        #expect(Theme.Metric.groupRadius == 12 && Theme.Metric.factsWidth == 280 && Theme.Metric.pageTitleTracking == 0)
+        #expect(Theme.Metric.groupRadius == 12 && Theme.Metric.factsWidth == 300 && Theme.Metric.pageTitleTracking == 0)
         #expect(Theme.Metric.pagePadding == 32 && Theme.Metric.headerBottom == 24)
     }
 }

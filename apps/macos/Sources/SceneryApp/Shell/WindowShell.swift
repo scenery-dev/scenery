@@ -75,7 +75,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
         window.delegate = self
     }
 
-    /// Welcome's minimum is its block (600 x 380), enforced here on a drag with the title bar and toolbar measured
+    /// Welcome's minimum is its block (600 x 396), enforced here on a drag with the title bar and toolbar measured
     /// on the live window: AppKit's own `contentMinSize` turns into a frame minimum 20 points too tall for this
     /// window (it counted the toolbar twice), which snapped the fitted window back up, so Welcome sets none.
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {

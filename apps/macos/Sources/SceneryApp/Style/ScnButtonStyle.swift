@@ -124,7 +124,7 @@ struct ScnNativeButtonStyle: ButtonStyle {
         @Environment(\.isEnabled) private var isEnabled
 
         private var small: Bool { size == .small }
-        private var fontSize: CGFloat { small ? 11 : 13 }
+        private var fontSize: CGFloat { small ? Theme.Font.Size.caption : Theme.Font.Size.body }
 
         var body: some View {
             if kind == .link { link } else if #available(macOS 26, *) { boxed(Capsule()) } else { boxed(RoundedRectangle(cornerRadius: 6, style: .continuous)) }

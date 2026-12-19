@@ -42,6 +42,10 @@ The window has a sidebar and a list. The sidebar has All tools, Skills, MCP serv
 - **Rescan (Teams mode):** the list is rescanned once at launch and when the runner reports a change, while the window shows, the app is idle and no sheet is up. It never moves the user off the open page.
 - **Start at login:** on macOS 13 and later, Teams mode registers the app as a login item. A login launch shows no window. Free mode never does.
 
+### Type scale
+
+The type is the portal's scale plus one point, by owner decision (2026-12-18): caption 12, body 14, heading 16, title 24, mono 13 (small mono 12), regular and medium only. Every size is set in `Theme.Font` (`Theme.Font.NS` for AppKit); system menus and the menu bar keep the system size. Welcome's window is 600 x 396.
+
 ### Launching a test build over SSH
 
 Open the app with its SSH variables removed:
