@@ -7,8 +7,16 @@ struct RunnerPane: View {
     @ObservedObject var model: AppModel
     @State private var showAll = false
 
+    /// The Last sync row's age is re-read every 30 seconds while this pane is on screen (nothing runs once Settings
+    /// closes). The window subtitle has no clock of its own: it changes when the model does.
     var body: some View {
-        if let section = model.runnerSection {
+        TimelineView(.periodic(from: Date(), by: 30)) { context in
+            content(model.runnerSection(at: context.date))
+        }
+    }
+
+    @ViewBuilder private func content(_ section: RunnerSectionPresentation?) -> some View {
+        if let section {
             let busy = model.isBusy
             if let unknown = section.detailsUnknown {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {

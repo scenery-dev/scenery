@@ -1150,4 +1150,35 @@ struct MenuBarModelTests {
         await free.menu.settle()
         #expect(free.attentionCalls == 0)
     }
+
+    // MARK: The Runner pane's Last sync row is the window subtitle's value
+
+    @Test func the_runner_pane_last_sync_follows_the_model_not_the_launch_status_snapshot() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        // The launch status said 2026-12-02. A sync since moved the model's time (the menu bar read), and the status
+        // snapshot was not re-read: the row must show the model's time, like the subtitle.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        r.app.setLastSync(now.addingTimeInterval(-24))
+        func row() -> String? { r.app.runnerSection(at: now)?.rows.first { $0.label == "Last sync" }?.value }
+        #expect(row() == "just now")
+        r.app.setLastSync(now.addingTimeInterval(-132))
+        #expect(row() == "2 minutes ago")
+        #expect(row() == ResultsModel.agoText(r.app.lastSync, now: now))
+    }
+
+    @Test func the_runner_pane_last_sync_keeps_counting_as_the_clock_moves() async throws {
+        let r = try Rig(status: "status-user-agent-signed-in.json")
+        defer { cleanUp(r.folder) }
+        await r.app.start()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        r.app.setLastSync(t0)
+        func row(_ later: TimeInterval) -> String? {
+            r.app.runnerSection(at: t0.addingTimeInterval(later))?.rows.first { $0.label == "Last sync" }?.value
+        }
+        #expect(row(30) == "just now")
+        #expect(row(150)?.contains("2 minutes ago") == true)
+        #expect(row(3_600 * 3)?.contains("3 hours ago") == true)
+    }
 }

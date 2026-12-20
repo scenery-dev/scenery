@@ -58,7 +58,17 @@ public struct RunnerSectionPresentation: Equatable {
                                   pairAgainVisible: false, pairAgainNote: nil)
     }
 
+    /// The last sync is the one in `s` (its `last_sync` text).
     public static func make(_ s: RunnerStatus, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
+                            locale: Locale = .current) -> RunnerSectionPresentation {
+        make(s, lastSync: s.lastSync.flatMap(RunnerJSON.parseDate), appInstalledAgent: appInstalledAgent,
+             toolErrors: toolErrors, now: now, locale: locale)
+    }
+
+    /// `lastSync` is the app's one last-sync time (`AppModel.lastSync`), the value the window subtitle and the menu
+    /// bar read, so the Last sync row cannot disagree with them. Not the status snapshot's, which is read only
+    /// at launch and a few other moments.
+    public static func make(_ s: RunnerStatus, lastSync: Date?, appInstalledAgent: Bool, toolErrors: Int?, now: Date,
                             locale: Locale = .current) -> RunnerSectionPresentation {
         var rows: [RunnerRow] = []
         let state: StatusWord? = s.detailsKnown
@@ -66,7 +76,7 @@ public struct RunnerSectionPresentation: Equatable {
                          tone: s.daemonRunning ? .ok : .bad)
             : nil
         if s.detailsKnown {
-            rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(s.lastSync, now: now, locale: locale)))
+            rows.append(RunnerRow(label: Copy.text(.runnerRowLastSync), value: lastSyncText(lastSync, now: now)))
             if let version = s.daemonVersion, !version.isEmpty {
                 rows.append(RunnerRow(label: Copy.text(.runnerRowVersion), value: version, isCode: true))
             } else {
@@ -107,12 +117,9 @@ public struct RunnerSectionPresentation: Equatable {
                 ? Copy.text(.runnerPairAgainNoServer) : nil)
     }
 
-    private static func lastSyncText(_ raw: String?, now: Date, locale: Locale) -> String {
-        guard let raw, let date = RunnerJSON.parseDate(raw) else { return Copy.text(.runnerLastSyncNever) }
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .full
-        f.locale = locale
-        return f.localizedString(for: date, relativeTo: now)
+    /// The same words as the window subtitle ("just now" under a minute, then "2 minutes ago").
+    private static func lastSyncText(_ date: Date?, now: Date) -> String {
+        ResultsModel.agoText(date, now: now) ?? Copy.text(.runnerLastSyncNever)
     }
 
     private static func installedBy(_ kind: InstallKind?, appInstalledAgent: Bool) -> String? {

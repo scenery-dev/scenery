@@ -29,12 +29,16 @@ extension AppModel {
 
     /// The section's rows and buttons; nil in free mode. With sync on but no
     /// status read, a notice and Refresh.
-    public var runnerSection: RunnerSectionPresentation? {
+    public var runnerSection: RunnerSectionPresentation? { runnerSection(at: now()) }
+
+    /// The same at a given time: the Runner pane re-reads it as the clock moves so "2 minutes ago" keeps counting.
+    /// The Last sync row reads `lastSync`, the value the window subtitle shows.
+    public func runnerSection(at time: Date) -> RunnerSectionPresentation? {
         guard runnerControlsVisible else { return nil }
         guard let s = status else { return .unknown }
         return RunnerSectionPresentation.make(
-            s, appInstalledAgent: enableRecords.load()?.appInstalledAgent == true,
-            toolErrors: runnerSync?.toolErrorCount, now: Date())
+            s, lastSync: lastSync, appInstalledAgent: enableRecords.load()?.appInstalledAgent == true,
+            toolErrors: runnerSync?.toolErrorCount, now: time)
     }
 
     /// The text "Copy for support" puts on the clipboard.
