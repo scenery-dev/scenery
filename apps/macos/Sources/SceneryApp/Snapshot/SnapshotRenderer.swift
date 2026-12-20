@@ -2040,7 +2040,7 @@ private struct ComponentsGallery: View {
                 StatusLabel(StatusWord(word: "Installed", tone: .ok))
                 StatusLabel(StatusWord(word: "Held", tone: .cue))
                 StatusLabel(StatusWord(word: "Failed", tone: .bad))
-                StatusLabel(StatusWord(word: "Waiting for IT", tone: .busy))
+                StatusLabel(StatusWord(word: "Awaiting approval", tone: .busy))
                 StatusLabel(StatusWord(word: "Local", tone: .idle))
                 StatusLabel(StatusWord(word: "No findings", tone: .none))
             }

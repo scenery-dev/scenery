@@ -36,7 +36,7 @@ struct TeamsStatePresenterTests {
         let table: [(SyncState, String?, String?)] = [
             (.synced, nil, nil), (.approved, nil, nil), (.tracked, nil, nil), (.notSent, nil, nil),
             (.unknown, nil, nil),
-            (.inReview, nil, "Waiting for IT"), (.rejected, nil, "Rejected"),
+            (.inReview, nil, "Awaiting approval"), (.rejected, nil, "Rejected"),
             (.blocked, nil, "Revoked"), (.failed, nil, "Couldn't sync"), (.turnedOff, nil, "Turned off"),
             (.held, "slug_collision", "Copies differ"), (.held, "secrets_detected", "Contains a secret"),
             (.held, "contains_symlink", "Links to a file elsewhere"), (.held, "pack_refused", "Links to a file elsewhere"),

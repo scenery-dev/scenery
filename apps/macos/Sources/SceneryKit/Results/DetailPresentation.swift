@@ -95,7 +95,7 @@ public struct DetailPresentation: Equatable, Identifiable {
     public var removalNote: String? = nil
     /// The names of the skills a plugin bundles (they are not separate tools). Empty otherwise.
     public var skillNames: [String] = []
-    /// The state in a few words, for the header ("On", "Waiting for IT review", "Blocked by your company");
+    /// The state in a few words, for the header ("On", "Awaiting approval", "Blocked by your company");
     /// empty when there is no state to show.
     public var headline: String = ""
     /// Short lines under the header that explain the state or a missing action (why there is no Remove,

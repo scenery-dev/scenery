@@ -226,7 +226,7 @@ struct CopyTests {
             (.syncChipPortal, "Portal"), (.syncChipLocal, "Local"),
             (.syncReasonTurnedOff, "Turned off"), (.syncReasonBlocked, "Revoked"),
             (.syncReasonFailed, "Couldn't sync"), (.syncReasonRejected, "Rejected"),
-            (.syncReasonInReview, "Waiting for IT"),
+            (.syncReasonInReview, "Awaiting approval"),
             (.holdWhyCopiesDiffer, "copies differ"), (.holdWhySecret, "contains a secret"),
             (.holdWhyLink, "links to a file elsewhere"), (.holdWhySuspicious, "flagged by the check"),
             (.holdWhyDuplicate, "same name as another skill"), (.holdWhyUnreadable, "can't be read"),

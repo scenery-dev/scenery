@@ -47,7 +47,7 @@ struct RowMarkTests {
         let held = RowPresenter.make(teamsItem("x", .held, reason: "slug_collision"), managementAllowed: false, teamsMode: true)
         #expect(held.markHelp == "Warning: Copies differ")
         let review = RowPresenter.make(teamsItem("x", .inReview), managementAllowed: false, teamsMode: true)
-        #expect(review.markHelp == "Syncing: Waiting for IT")
+        #expect(review.markHelp == "Syncing: Awaiting approval")
         let synced = RowPresenter.make(teamsItem("x", .synced), managementAllowed: false, teamsMode: true)
         #expect(synced.markHelp == RowMark.online.help)
     }

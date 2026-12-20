@@ -59,7 +59,7 @@ struct DetailHeaderTests {
         let synced = DetailPresenter.make(teamsItem("a", .synced), managementAllowed: false, teamsMode: true)
         #expect(synced.headline == "Online")
         let review = DetailPresenter.make(teamsItem("b", .inReview), managementAllowed: false, teamsMode: true)
-        #expect(review.subtitle == "Skill · Waiting for IT")
+        #expect(review.subtitle == "Skill · Awaiting approval")
         let held = DetailPresenter.make(teamsItem("c", .held, reason: "secrets_detected"), managementAllowed: false,
                                         teamsMode: true)
         #expect(held.headline == "Contains a secret")

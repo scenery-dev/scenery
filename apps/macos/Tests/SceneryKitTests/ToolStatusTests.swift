@@ -64,7 +64,7 @@ struct ToolStatusTests {
 
     @Test func teamsTrackedIsLocal() { #expect(teams(.tracked) == word("Local", .idle)) }
     @Test func teamsNotSentIsSyncing() { #expect(teams(.notSent) == word("Syncing", .busy)) }
-    @Test func teamsInReviewWaitsForIT() { #expect(teams(.inReview) == word("Waiting for IT", .busy)) }
+    @Test func teamsInReviewWaitsForIT() { #expect(teams(.inReview) == word("Awaiting approval", .busy)) }
 
     @Test func teamsHeldForAnyReason() {
         for reason in [nil, "slug_collision", "secrets_detected", "suspicious", "whatever"] {
