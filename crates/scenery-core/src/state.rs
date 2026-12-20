@@ -1539,7 +1539,7 @@ CREATE TABLE IF NOT EXISTS skill_local_state (
     updated_at        INTEGER NOT NULL DEFAULT 0
 );
 -- The server's status for each of this Mac's discoveries (Teams mode), cached
--- by the discoveries tick so the Mac app can show "Waiting for IT review" etc.
+-- by the discoveries tick so the Mac app can show "Awaiting approval" etc.
 -- Replaced whole on every successful read; never cleared by a failed one.
 CREATE TABLE IF NOT EXISTS discovery_status (
     kind            TEXT NOT NULL,
