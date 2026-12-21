@@ -34,8 +34,9 @@ public enum PortalLinks {
     public static func shareSkills(registry: URL) -> URL { importedSkills(registry) }
     public static func mySkills(registry: URL) -> URL { build(registry, ["portal", "skills", "mine"]) }
 
-    /// A skill with a server id: its page. Any other skill: the page of the user's own skills. An MCP server:
-    /// the imported servers. A plugin: the imported plugins.
+    /// The item's own portal page: a skill by its server id, an MCP server by its catalog id, a plugin by its
+    /// slug. An item the portal has no page for yet (no id) opens the matching list: the user's own skills, the
+    /// imported servers, the imported plugins.
     public static func url(for item: InventoryItem, registry: URL) -> URL {
         switch item.kind {
         case .skill:
@@ -43,8 +44,16 @@ public enum PortalLinks {
                 return build(registry, ["portal", "browse"], encodedTail: segment)
             }
             return importedSkills(registry)
-        case .mcp: return build(registry, ["portal", "mcp", "imported"])
-        case .plugin: return build(registry, ["portal", "imported"])
+        case .mcp:
+            if let id = item.portalId, let segment = safeSegment(id) {
+                return build(registry, ["portal", "mcp"], encodedTail: segment)
+            }
+            return build(registry, ["portal", "mcp", "imported"])
+        case .plugin:
+            if let id = item.portalId, let segment = safeSegment(id) {
+                return build(registry, ["portal", "plugins"], encodedTail: segment)
+            }
+            return build(registry, ["portal", "imported"])
         case .unknown: return home(registry: registry)
         }
     }

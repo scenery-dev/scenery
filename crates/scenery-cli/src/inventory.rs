@@ -227,6 +227,7 @@ mod tests {
             sync: None,
             removable: None,
             stored_path: None,
+            portal_id: None,
         }
     }
 

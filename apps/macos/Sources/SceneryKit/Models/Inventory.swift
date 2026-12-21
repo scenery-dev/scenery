@@ -66,6 +66,9 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
     /// A skill Scenery turned off in free mode: where its files are now (`~`-masked). `path` is then where it goes
     /// back to when turned on, and is empty meanwhile. Nil on every other item.
     public let storedPath: String?
+    /// An MCP server or plugin installed through Scenery: the id its portal page is addressed by (the catalog
+    /// server id; the plugin's slug). Nil on every other item. A skill's id is `sync.skillId`.
+    public let portalId: String?
 
     /// Where Show in Finder goes: the parked copy of a turned-off skill, else `path`.
     public var revealPath: String { state == .disabled ? (storedPath ?? path) : path }
@@ -74,7 +77,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
                 contentHash: String?, state: ItemState, enabled: Bool?, marketplace: String?,
                 protected: Bool, paidOnly: Bool, check: CheckResult, source: InventorySource? = nil,
                 clients: [InventoryClient]? = nil, parts: PluginParts? = nil, sync: ItemSync? = nil,
-                removable: Bool? = nil, storedPath: String? = nil) {
+                removable: Bool? = nil, storedPath: String? = nil, portalId: String? = nil) {
         self.id = id
         self.kind = kind
         self.client = client
@@ -93,6 +96,7 @@ public struct InventoryItem: Codable, Equatable, Identifiable {
         self.sync = sync
         self.removable = removable
         self.storedPath = storedPath
+        self.portalId = portalId
     }
 }
 

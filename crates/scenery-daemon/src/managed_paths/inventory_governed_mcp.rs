@@ -114,6 +114,7 @@ pub(super) fn fold(conn: &Connection, home: &Path, root: &Path, items: &mut Vec<
             parts: None,
             removable: None,
             stored_path: None,
+            portal_id: Some(row.server_id.clone()),
             sync: Some(SyncView {
                 state: if blocked { "blocked" } else { "synced" },
                 reason: blocked.then(|| "revoked".to_string()),

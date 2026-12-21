@@ -1001,6 +1001,9 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(linear["path"], "~/.claude.json#linear");
     assert_eq!(linear["sync"]["state"], "synced");
     assert_eq!(linear["sync"]["own"], false);
+    // The portal's page for a Scenery-installed tool is addressed by this id.
+    assert_eq!(linear["portal_id"], LINEAR_SERVER);
+    assert_eq!(item(&v, "mcp:shared:jira")["portal_id"], "srv-jira");
     // A catalog plugin IT installed: one item, its bundled skill and its MCP
     // server folded in (never offered Remove on their own).
     let toolkit = item(&v, "plugin:shared:toolkit@scenery");
@@ -1008,6 +1011,9 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(toolkit["protected"], false);
     assert_eq!(toolkit["sync"]["state"], "synced");
     assert_eq!(toolkit["sync"]["own"], false);
+    assert_eq!(toolkit["portal_id"], "toolkit");
+    // Anything else has none (a skill's id is `sync.skill_id`).
+    assert!(item(&v, "skill:shared:mine").get("portal_id").is_none());
     assert_eq!(toolkit["parts"]["skills"], json!(["pdf"]));
     assert_eq!(toolkit["parts"]["mcp_servers"], json!(["Notion"]));
     for gone in ["mcp:shared:notion", "plugin:claude-code:toolkit@scenery"] {

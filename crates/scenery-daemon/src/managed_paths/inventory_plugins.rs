@@ -97,6 +97,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         sync: None,
         removable: None,
         stored_path: None,
+        portal_id: None,
     }
 }
 

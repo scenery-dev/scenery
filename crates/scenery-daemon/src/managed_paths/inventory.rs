@@ -90,6 +90,12 @@ pub struct InventoryItem {
     /// place it goes back to when turned on, which is empty meanwhile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_path: Option<String>,
+    /// The id the portal's page for this tool is addressed by (MCP server:
+    /// the catalog server id; plugin: its slug). Only a tool installed
+    /// through Scenery has one; absent on every other item (skills carry
+    /// theirs in `sync.skill_id`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portal_id: Option<String>,
 }
 
 /// What one AI client got of a marketplace plugin.
@@ -449,6 +455,7 @@ fn plugin_item(
         sync: None,
         removable: None,
         stored_path: None,
+        portal_id: None,
     }
 }
 
@@ -603,6 +610,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 sync: None,
                 removable: None,
                 stored_path: None,
+                portal_id: None,
             });
         }
     }
@@ -684,6 +692,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
             sync: None,
             removable: None,
             stored_path: Some(mask(&tree.to_string_lossy(), home)),
+            portal_id: None,
         });
     }
     out
@@ -720,6 +729,7 @@ fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 sync: None,
                 removable: None,
                 stored_path: None,
+                portal_id: None,
             }
         })
         .collect()

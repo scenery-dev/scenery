@@ -95,6 +95,7 @@ pub(super) fn fold(conn: &Connection, home: &Path, items: &mut Vec<InventoryItem
             }),
             removable: None,
             stored_path: None,
+            portal_id: Some(p.slug.clone()),
             sync: Some(SyncView {
                 state: if blocked { "blocked" } else { "synced" },
                 reason: blocked.then(|| "revoked".to_string()),
