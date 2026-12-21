@@ -225,3 +225,57 @@ fn audit_scan_reports_lookalikes() {
     found.sort();
     assert_eq!(found, vec!["Claude Code:notion", "Claude Code:scenery"]);
 }
+
+/// The binary rule with an injected running executable: the same file
+/// (through a link too), or, for a Homebrew cellar exe, a `scenery` file in
+/// the same `<prefix>/Cellar/scenery/`, also after `brew upgrade` deleted the
+/// running version (Linux reports it with a ` (deleted)` suffix). Nothing
+/// else, wherever it sits.
+#[cfg(unix)]
+#[test]
+fn runner_binary_is_the_running_exe_or_its_own_cellar() {
+    use crate::ownership::runner_binary_matches;
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let mk = |rel: &str| {
+        let p = t.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "#!/bin/sh\n").unwrap();
+        p
+    };
+    // A pkg-style runner (no cellar) and look-alikes beside it.
+    let pkg = mk("pkg/bin/scenery");
+    let local = mk("home/.local/bin/scenery");
+    let app = mk("home/Applications/Scenery.app/Contents/MacOS/scenery");
+    std::os::unix::fs::symlink(&pkg, t.join("pkg-link")).unwrap();
+    assert!(runner_binary_matches(&pkg, &pkg));
+    assert!(runner_binary_matches(&t.join("pkg-link"), &pkg));
+    assert!(!runner_binary_matches(&local, &pkg));
+    assert!(!runner_binary_matches(&app, &pkg));
+    assert!(!runner_binary_matches(
+        std::path::Path::new("scenery"),
+        &pkg
+    ));
+
+    // Homebrew: the daemon runs 2.9.0, `brew upgrade` installed 2.9.1 and
+    // deleted 2.9.0; the stable link points at 2.9.1.
+    let old = mk("brew/Cellar/scenery/2.9.0/bin/scenery");
+    let new = mk("brew/Cellar/scenery/2.9.1/bin/scenery");
+    fs::create_dir_all(t.join("brew/bin")).unwrap();
+    std::os::unix::fs::symlink(&new, t.join("brew/bin/scenery")).unwrap();
+    fs::remove_file(&old).unwrap();
+    let deleted = PathBuf::from(format!("{} (deleted)", old.display()));
+    for exe in [&old, &deleted] {
+        assert!(runner_binary_matches(&t.join("brew/bin/scenery"), exe));
+        assert!(runner_binary_matches(&new, exe));
+        assert!(!runner_binary_matches(&local, exe));
+        assert!(!runner_binary_matches(&pkg, exe));
+    }
+    // Another prefix's cellar, or another file in the same cellar.
+    let other = mk("other/Cellar/scenery/2.9.1/bin/scenery");
+    let helper = mk("brew/Cellar/scenery/2.9.1/bin/helper");
+    assert!(!runner_binary_matches(&other, &old));
+    assert!(!runner_binary_matches(&helper, &old));
+    // A cellar binary does not vouch for anything when the exe is a pkg.
+    assert!(!runner_binary_matches(&new, &pkg));
+}

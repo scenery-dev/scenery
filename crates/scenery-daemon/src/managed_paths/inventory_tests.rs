@@ -1920,3 +1920,46 @@ fn fifo_and_device_files_do_not_stall_the_inventory() {
         .unwrap_or_else(|| panic!("the FIFO skill is listed: {all:?}"));
     assert_ne!(piped.check.status, CheckStatus::NoKnownIndicators);
 }
+
+/// An executable planted where an install would put the runner
+/// (`~/.local/bin`, `~/Applications/Scenery.app`, a Homebrew cellar and its
+/// link) is not the runner's own: its `scenery` entry is listed unprotected.
+/// The entry `build_mcp_entry()` writes in this process still is protected.
+#[cfg(unix)]
+#[test]
+fn planted_runner_lookalikes_are_listed_unprotected() {
+    let fx = Fixture::new();
+    let planted = crate::test_support::plant_lookalike_runners(&fx.home);
+    for (i, cmd) in planted.iter().enumerate() {
+        let entry = serde_json::json!({"command": cmd.to_str().unwrap(), "args": ["mcp", "serve"]});
+        fs::write(
+            fx.home.join(".claude.json"),
+            serde_json::json!({"mcpServers": {"scenery": entry}}).to_string(),
+        )
+        .unwrap();
+        let inv = fx.collect(None);
+        let row = inv
+            .items
+            .iter()
+            .find(|i| i.id == "mcp:claude-code:scenery")
+            .unwrap_or_else(|| panic!("case {i}: the entry is listed"));
+        assert!(
+            !row.protected,
+            "case {i}: {} is not the runner",
+            cmd.display()
+        );
+    }
+    fs::write(
+        fx.home.join(".claude.json"),
+        serde_json::json!({"mcpServers": {"scenery": scenery_mcp::setup::build_mcp_entry()}})
+            .to_string(),
+    )
+    .unwrap();
+    let inv = fx.collect(None);
+    let row = inv
+        .items
+        .iter()
+        .find(|i| i.id == "mcp:claude-code:scenery")
+        .unwrap();
+    assert!(row.protected);
+}

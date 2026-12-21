@@ -165,7 +165,8 @@ impl RunnerEntryRecords<'_> {
 ///    the stale-entry repair): key `scenery`, `{"command": <abs path>, "args":
 ///    ["mcp", "serve"]}` plus `"type": "stdio"` for VS Code
 ///    (`setup::mcp_entry_for`). The command must be an absolute path that
-///    resolves to the runner's own binary ([`is_runner_binary`]). No
+///    resolves to the binary this process runs ([`is_runner_binary`]), so an
+///    entry naming another install on the same machine is not recognised. No
 ///    `state.db` record names this entry, so the exact shape is the test; the
 ///    bare word (`setup` falls back to it only when `current_exe` cannot be
 ///    read) is not accepted: the client resolves it on its own `PATH`.
@@ -266,83 +267,78 @@ pub fn is_runner_written_mcp_entry(key: &str, value: &Value, records: &RunnerEnt
     url_ok && oauth_ok && headers_ok
 }
 
-/// True when `command` (an absolute path) resolves, symlinks followed, to the
-/// runner's own binary: the running executable (`scn` mapped to `scenery`),
-/// or the file one of the runner's install locations resolves to, when that
-/// file is where that install puts the runner (a Homebrew link must resolve
-/// into `<prefix>/Cellar/scenery/`; the pkg, curl and app-bundle locations
-/// must be the file itself, not a link elsewhere). A `scenery` file anywhere
-/// else is not the runner's.
+/// True when `command` (an absolute path) is the runner binary this process
+/// runs: it resolves (symlinks followed) to the running executable (`scn`
+/// mapped to `scenery`), or the running executable sits in a Homebrew cellar
+/// `<prefix>/Cellar/scenery/<version>/` and `command` resolves to a `scenery`
+/// file in that same `<prefix>/Cellar/scenery/` (a daemon still running the
+/// old version after `brew upgrade`). Nothing is trusted by its path alone:
+/// a `scenery` file anywhere else, even where another install would put it,
+/// is not the runner's.
 pub fn is_runner_binary(command: &Path) -> bool {
+    match crate::setup::current_exe_unaliased() {
+        Ok(exe) => runner_binary_matches(command, &exe),
+        Err(_) => false,
+    }
+}
+
+/// [`is_runner_binary`] against an injected running executable `exe`.
+pub(crate) fn runner_binary_matches(command: &Path, exe: &Path) -> bool {
     if !command.is_absolute() {
         return false;
     }
     let Ok(target) = std::fs::canonicalize(command) else {
         return false;
     };
-    if let Ok(exe) = crate::setup::current_exe_unaliased() {
-        if std::fs::canonicalize(&exe).is_ok_and(|e| e == target) {
-            return true;
-        }
+    let exe = resolve_running_exe(exe);
+    if exe == target {
+        return true;
     }
-    runner_install_locations()
-        .into_iter()
-        .any(|(location, brew_prefix)| {
-            install_location_resolves_to(&location, brew_prefix, &target)
-        })
-}
-
-/// The runner's install locations, each with its Homebrew prefix when it is
-/// a Homebrew link.
-fn runner_install_locations() -> Vec<(PathBuf, Option<PathBuf>)> {
-    let mut out: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    for prefix in ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] {
-        let prefix = PathBuf::from(prefix);
-        out.push((prefix.join("bin/scenery"), Some(prefix.clone())));
-        out.push((prefix.join("opt/scenery/bin/scenery"), Some(prefix)));
-    }
-    // The curl installer's system location, the pkg and the app bundle.
-    out.push((PathBuf::from("/usr/local/bin/scenery"), None));
-    out.push((
-        PathBuf::from("/Library/Application Support/Scenery/bin/scenery"),
-        None,
-    ));
-    out.push((
-        PathBuf::from("/Applications/Scenery.app/Contents/MacOS/scenery"),
-        None,
-    ));
-    if let Some(home) = dirs::home_dir() {
-        out.push((home.join(".local/bin/scenery"), None));
-        out.push((
-            home.join("Applications/Scenery.app/Contents/MacOS/scenery"),
-            None,
-        ));
-    }
-    out
-}
-
-fn install_location_resolves_to(
-    location: &Path,
-    brew_prefix: Option<PathBuf>,
-    target: &Path,
-) -> bool {
-    let Ok(resolved) = std::fs::canonicalize(location) else {
+    let Some(cellar) = scenery_cellar_of(&exe) else {
         return false;
     };
-    if resolved != target {
-        return false;
+    scenery_cellar_of(&target).as_deref() == Some(cellar.as_path())
+        && target.file_name() == Some(std::ffi::OsStr::new(crate::setup::MCP_COMMAND))
+}
+
+/// The running executable with symlinks resolved. Its file may be gone (a
+/// `brew upgrade` removed the old version; Linux then reports the path with
+/// a ` (deleted)` suffix): the suffix is dropped and the deepest folder that
+/// still exists is resolved, the rest kept as it is.
+fn resolve_running_exe(exe: &Path) -> PathBuf {
+    let raw = exe.to_string_lossy();
+    let exe = PathBuf::from(raw.strip_suffix(" (deleted)").unwrap_or(&raw));
+    if let Ok(p) = std::fs::canonicalize(&exe) {
+        return p;
     }
-    match brew_prefix {
-        Some(prefix) => {
-            let cellar = std::fs::canonicalize(&prefix)
-                .unwrap_or(prefix)
-                .join("Cellar/scenery");
-            resolved.starts_with(&cellar)
-                && resolved.file_name() == Some(std::ffi::OsStr::new("scenery"))
+    let mut rest = Vec::new();
+    let mut base = exe.as_path();
+    while let Some(parent) = base.parent() {
+        if let Some(name) = base.file_name() {
+            rest.push(name.to_os_string());
         }
-        // Not a link: the file itself (its folder may resolve, e.g. /private).
-        None => std::fs::symlink_metadata(location).is_ok_and(|m| m.file_type().is_file()),
+        if let Ok(p) = std::fs::canonicalize(parent) {
+            return rest.iter().rev().fold(p, |acc, n| acc.join(n));
+        }
+        base = parent;
     }
+    exe
+}
+
+/// `<prefix>/Cellar/scenery` when `path` is inside
+/// `<prefix>/Cellar/scenery/<version>/`.
+fn scenery_cellar_of(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = path.components().collect();
+    let at = parts.windows(3).position(|w| {
+        w[0].as_os_str() == "Cellar"
+            && w[1].as_os_str() == "scenery"
+            && matches!(w[2], std::path::Component::Normal(_))
+    })?;
+    // Something below the version folder, so the path is inside it.
+    if parts.len() <= at + 3 {
+        return None;
+    }
+    Some(parts[..at + 2].iter().collect())
 }
 
 // ── known_marketplaces.json parsing ─────────────────────────────────────────────

@@ -1677,6 +1677,49 @@ mod tests {
         );
     }
 
+    /// Executables planted at `~/.local/bin/scenery`, in
+    /// `~/Applications/Scenery.app` and in a fake Homebrew cellar (and its
+    /// link) are not the runner's own: each `scenery` entry naming one is
+    /// reported. The entry `build_mcp_entry()` writes here still is not.
+    #[cfg(unix)]
+    #[test]
+    fn planted_runner_lookalikes_are_reported() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", home.path());
+        let planted = crate::test_support::plant_lookalike_runners(home.path());
+        let (state, _guard) = temp_state();
+        let mut reported = Vec::new();
+        for (i, cmd) in planted.iter().enumerate() {
+            let client = write_json_client(
+                &home.path().join(format!("c{i}")),
+                "Cursor",
+                "mcpServers",
+                serde_json::json!({"scenery": {"command": cmd.to_str().unwrap(), "args": ["mcp", "serve"]}}),
+            );
+            reported.push(keys_of(&collect_mcp_discoveries(
+                std::slice::from_ref(&client),
+                &state,
+            )));
+        }
+        let own = write_json_client(
+            &home.path().join("own"),
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({"scenery": scenery_mcp::setup::build_mcp_entry()}),
+        );
+        let own_reported = collect_mcp_discoveries(std::slice::from_ref(&own), &state);
+        match prev {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        for (i, keys) in reported.iter().enumerate() {
+            assert_eq!(keys, &vec!["Cursor:scenery".to_string()], "case {i}");
+        }
+        assert!(own_reported.is_empty());
+    }
+
     /// A client config that is a FIFO or a link to `/dev/zero` (JSON and
     /// Codex TOML) reads as empty at once; the other clients are still
     /// reported, in the discoveries view, the inventory view and the audit

@@ -271,3 +271,27 @@ pub(crate) fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stati
         Err(_) => panic!("the scan hung"),
     }
 }
+
+/// Plant an executable `scenery` at each place a look-alike could sit in a
+/// fixture `home`: `~/.local/bin`, `~/Applications/Scenery.app` and a fake
+/// Homebrew prefix (`<home>/brew/Cellar/scenery/9.9.9/bin/scenery`, linked
+/// from `<home>/brew/bin/scenery`). Returns the command paths to write.
+#[cfg(unix)]
+pub(crate) fn plant_lookalike_runners(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let local = home.join(".local/bin/scenery");
+    let app = home.join("Applications/Scenery.app/Contents/MacOS/scenery");
+    let cellar = home.join("brew/Cellar/scenery/9.9.9/bin/scenery");
+    for p in [&local, &app, &cellar] {
+        let Some(dir) = p.parent() else {
+            panic!("no parent");
+        };
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let link = home.join("brew/bin/scenery");
+    std::fs::create_dir_all(home.join("brew/bin")).unwrap();
+    std::os::unix::fs::symlink(&cellar, &link).unwrap();
+    vec![local, app, cellar, link]
+}
