@@ -66,6 +66,8 @@ fn with_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The kill switch takes the skill out of the clients, but edits are never
 /// deleted without a backup: with the backup failing, the tree is set aside
 /// whole in the data folder and the failure is reported.
@@ -92,6 +94,8 @@ fn a_failing_backup_during_revoke_sets_the_edited_copy_aside_not_deletes_it() {
     assert!(note.contains("back up") && note.contains("kept"), "{note}");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Even the set-aside fails: the copy stays where it is and the error says so.
 #[test]
 fn a_revoke_that_can_neither_back_up_nor_set_aside_keeps_the_copy() {
@@ -102,6 +106,8 @@ fn a_revoke_that_can_neither_back_up_nor_set_aside_keeps_the_copy() {
     assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), b"user edits");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_failing_backup_during_user_removal_keeps_the_skill() {
     let (pusher, _data, home, dir) = edited_skill_with_broken_backups();

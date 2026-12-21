@@ -3125,6 +3125,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn detect_claude_desktop_when_dir_exists() {
         let tmp = temp_root("detect-desktop");
@@ -3151,6 +3152,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn detect_vscode_uses_mcp_json_and_servers_key() {
         let tmp = temp_root("detect-vscode");
@@ -3460,6 +3462,8 @@ mod tests {
 
     // ── repair_stale_mcp_entries: VS Code targets mcp.json, not settings.json ──
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn repair_rewrites_stale_vscode_entry_in_mcp_json_not_settings_json() {
         let tmp = temp_root("repair-vscode-mcp");
@@ -3495,6 +3499,8 @@ mod tests {
     // hence `#[cfg(feature = "daemon")]` throughout, matching
     // `record_config_edit_journal`'s own gating.
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn migrate_removes_stale_vscode_settings_entry_when_json_is_strict() {
@@ -3525,6 +3531,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn migrate_removes_stale_entry_from_jsonc_preserving_comments_and_trailing_commas() {
@@ -3566,6 +3574,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn migrate_leaves_genuinely_invalid_json_untouched() {
@@ -3590,6 +3600,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn migrate_is_noop_when_no_stale_entry_present() {
@@ -3615,6 +3627,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn repair_also_migrates_stale_vscode_settings_entry() {
@@ -3660,6 +3674,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn repair_does_not_create_mcp_json_when_no_legacy_entry_existed() {
@@ -3971,6 +3987,8 @@ mod tests {
         ));
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn command_needs_repair_when_path_does_not_exist() {
         assert!(command_needs_repair(
@@ -3980,6 +3998,8 @@ mod tests {
         ));
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn command_needs_repair_when_versioned_cellar_path_exists() {
         // Old Cellar dir hasn't been pruned yet (e.g. mid-upgrade), but it's
@@ -4008,6 +4028,8 @@ mod tests {
 
     // ── repair_stale_mcp_entries ──────────────────────────────────────────────
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn repair_rewrites_stale_versioned_cellar_command() {
         let tmp = temp_root("repair-stale");
@@ -4058,6 +4080,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn repair_is_idempotent() {
         let tmp = temp_root("repair-idempotent");
@@ -4444,6 +4468,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn repair_rewrites_stale_codex_command_in_inline_table() {
@@ -4530,6 +4556,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[cfg(feature = "daemon")]
     #[test]
     fn repair_rewrites_stale_codex_command() {

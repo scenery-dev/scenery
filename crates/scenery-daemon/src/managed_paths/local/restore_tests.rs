@@ -4,7 +4,9 @@
 
 use super::ops::{run_command, OpHooks, OpStage};
 use super::restore::{restore_all_with, RestoreHooks};
-use super::tests::{only, skill, snapshot, Env};
+#[cfg(unix)]
+use super::tests::snapshot;
+use super::tests::{only, skill, Env};
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +21,7 @@ fn id(slug: &str) -> String {
     format!("skill:shared:{slug}")
 }
 
+#[cfg(unix)]
 /// The tree without Scenery's sidecar.
 fn plain(p: &Path) -> Tree {
     let mut t = snapshot(p);
@@ -37,6 +40,7 @@ fn manage(env: &Env, slug: &str, paths: &[PathBuf]) {
     }
 }
 
+#[cfg(unix)]
 /// A Claude-only skill, managed, then edited in its shared copy.
 fn managed_and_edited(env: &Env, slug: &str) -> Tree {
     skill(&env.claude(slug), &format!("body of {slug}"));
@@ -101,6 +105,7 @@ fn sidecars(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(unix)]
 /// Folders under `~/Scenery-restored` whose tree equals `tree`.
 fn kept_copies(env: &Env, tree: &Tree) -> usize {
     fs::read_dir(env.home.join("Scenery-restored"))
@@ -121,6 +126,7 @@ fn assert_clean(env: &Env) {
     }
 }
 
+#[cfg(unix)]
 /// A Claude-only skill that ships its own `.scenery-managed.json`, managed
 /// (Scenery's sidecar replaces it), then edited. Returns what restore must
 /// put back: the edited tree plus the user's own sidecar.
@@ -144,6 +150,7 @@ fn own_sidecar_managed_and_edited(env: &Env, slug: &str) -> Tree {
 
 // ── Behavior ────────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 #[test]
 fn restore_returns_edited_content_to_original_paths() {
     let env = Env::new();
@@ -159,6 +166,7 @@ fn restore_returns_edited_content_to_original_paths() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_collapsed_skill_returns_to_both_paths() {
     let env = Env::new();
@@ -175,6 +183,7 @@ fn restore_collapsed_skill_returns_to_both_paths() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_in_place_skill_keeps_the_shared_copy_and_fills_the_claude_path() {
     let env = Env::new();
@@ -191,6 +200,7 @@ fn restore_in_place_skill_keeps_the_shared_copy_and_fills_the_claude_path() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_disabled_skill() {
     let env = Env::new();
@@ -204,6 +214,7 @@ fn restore_disabled_skill() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_removed_skill_from_backup() {
     let env = Env::new();
@@ -219,6 +230,7 @@ fn restore_removed_skill_from_backup() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_only_acts_on_rows_not_stray_journal_entries() {
     let env = Env::new();
@@ -264,6 +276,7 @@ fn restore_turns_plugins_back_on() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_never_overwrites_a_recreated_original() {
     let env = Env::new();
@@ -282,6 +295,7 @@ fn restore_never_overwrites_a_recreated_original() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_puts_back_the_users_own_sidecar() {
     let env = Env::new();
@@ -296,6 +310,7 @@ fn restore_puts_back_the_users_own_sidecar() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_removed_or_set_aside_skill_gets_the_users_own_sidecar_back() {
     // Removed, then restored from the removal backup.
@@ -319,6 +334,7 @@ fn a_removed_or_set_aside_skill_gets_the_users_own_sidecar_back() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_leaves_unrelated_marker_dirs_alone() {
     let env = Env::new();
@@ -337,6 +353,7 @@ fn restore_leaves_unrelated_marker_dirs_alone() {
     assert_eq!(snapshot(&env.home), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_falls_back_to_the_backup_when_the_current_copy_is_gone() {
     let env = Env::new();
@@ -351,6 +368,7 @@ fn restore_falls_back_to_the_backup_when_the_current_copy_is_gone() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unusable_row_is_failed_and_left_alone() {
     let env = Env::new();
@@ -380,6 +398,7 @@ fn a_stray_turned_off_copy_without_a_row_fails_the_restore() {
     assert_eq!(fs::read(stray.join("SKILL.md")).unwrap(), b"only copy");
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_first_finishes_an_interrupted_turn_off() {
     let env = Env::new();
@@ -396,6 +415,7 @@ fn restore_first_finishes_an_interrupted_turn_off() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_refuses_while_another_command_holds_the_lock() {
     let env = Env::new();
@@ -422,6 +442,7 @@ fn crash_hooks() -> RestoreHooks {
     }
 }
 
+#[cfg(unix)]
 /// Five skills in every shape restore handles. Returns what each original
 /// path must hold afterwards, and the trees that must be kept exactly once
 /// under `~/Scenery-restored`.
@@ -464,6 +485,7 @@ fn scenario(env: &Env) -> (Vec<(PathBuf, Tree)>, Vec<Tree>) {
     (expect, vec![b])
 }
 
+#[cfg(unix)]
 #[test]
 fn a_restore_stopped_at_any_step_finishes_on_the_next_run_with_nothing_lost() {
     let mut stop = 0;
@@ -504,6 +526,7 @@ fn a_restore_stopped_at_any_step_finishes_on_the_next_run_with_nothing_lost() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cross_device_restore_copies_and_verifies() {
     let env = Env::new();
@@ -537,6 +560,7 @@ fn c1_hooks() -> Hooks {
     }
 }
 
+#[cfg(unix)]
 /// `x` from `~/.claude/skills` managed, edited and removed; then a new `x`
 /// in `~/.agents/skills`. Returns (old content, new content).
 fn removed_then_new(env: &Env) -> (Tree, Tree) {
@@ -547,6 +571,7 @@ fn removed_then_new(env: &Env) -> (Tree, Tree) {
     (old, plain(&env.agents("x")))
 }
 
+#[cfg(unix)]
 /// Folders under HOME (outside the data dir) holding exactly `tree`.
 fn copies(env: &Env, tree: &Tree) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -565,6 +590,7 @@ fn copies(env: &Env, tree: &Tree) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(unix)]
 #[test]
 fn managing_a_removed_name_keeps_the_removed_skill_restorable() {
     let env = Env::new();
@@ -579,6 +605,7 @@ fn managing_a_removed_name_keeps_the_removed_skill_restorable() {
     assert_clean(&env);
 }
 
+#[cfg(unix)]
 /// A crash at any point between stashing the removed record and the end of
 /// the manage, then restore: nothing is lost.
 #[test]
@@ -618,6 +645,8 @@ fn a_crash_after_stashing_the_removed_record_loses_nothing() {
 
 use super::market_install_tests::{install as market_install, item_id, update_to};
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_deletes_unedited_market_skill() {
     let env = Env::new();
@@ -640,6 +669,8 @@ fn restore_deletes_unedited_market_skill() {
     assert_eq!(local_markers(&env), 0);
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_sets_aside_edited_market_skill() {
     let env = Env::new();
@@ -660,6 +691,8 @@ fn restore_sets_aside_edited_market_skill() {
     assert!(rows(&env).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_handles_a_turned_off_market_skill() {
     let env = Env::new();
@@ -675,6 +708,8 @@ fn restore_handles_a_turned_off_market_skill() {
     assert!(rows(&env).is_empty());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_drops_removed_market_rows_and_their_backups() {
     let env = Env::new();
@@ -693,6 +728,8 @@ fn restore_drops_removed_market_rows_and_their_backups() {
     assert!(!env.agents("x").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_mixes_market_and_managed_skills() {
     let env = Env::new();
@@ -709,6 +746,8 @@ fn restore_mixes_market_and_managed_skills() {
     assert!(rows(&env).is_empty());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_after_an_update_crash_leaves_no_edited_copy() {
     // The update died after its commit: the row still names the old version,
@@ -725,6 +764,8 @@ fn restore_after_an_update_crash_leaves_no_edited_copy() {
 // A market skill's files that the dropping survey leaves out are still the
 // user's: they are never deleted by restore.
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_keeps_a_hidden_file_the_user_added_to_a_market_skill() {
     let env = Env::new();
@@ -740,6 +781,8 @@ fn restore_keeps_a_hidden_file_the_user_added_to_a_market_skill() {
     assert!(!env.agents("x").exists());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_keeps_a_hidden_folder_the_user_added_to_a_market_skill() {
     let env = Env::new();
@@ -754,6 +797,8 @@ fn restore_keeps_a_hidden_folder_the_user_added_to_a_market_skill() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_keeps_the_edits_an_update_promised_to_keep() {
     let env = Env::new();
@@ -781,6 +826,8 @@ fn restore_keeps_the_edits_an_update_promised_to_keep() {
     assert!(!Path::new(&backups[0]).exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_keeps_the_edits_an_uninstall_promised_to_keep() {
     let env = Env::new();
@@ -807,6 +854,8 @@ fn restore_purges_backups_that_hold_nothing_of_the_users() {
     assert!(rep.set_aside.is_empty(), "{rep:?}");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_removes_the_skill_folders_an_install_created() {
     let env = Env::new();
@@ -984,6 +1033,7 @@ mod plugins {
         put(&w.env.home.join(".codex/config.toml"), "model = \"x\"\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_removes_market_plugin_from_every_client() {
         let w = World::new(&[".codex"]);
@@ -1014,6 +1064,7 @@ mod plugins {
         w.env.home.join(".codex/agents/proof-agent.toml")
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_removes_codex_parts_and_sets_aside_edits() {
         let w = World::new(&[".claude", ".codex"]);
@@ -1051,6 +1102,7 @@ mod plugins {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_of_disabled_plugin_removes_parked_parts() {
         let w = World::new(&[".claude", ".codex"]);
@@ -1092,6 +1144,7 @@ mod plugins {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_with_four_clients_leaves_the_home_as_it_was() {
         let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);
@@ -1117,6 +1170,7 @@ mod plugins {
         assert!(rep.set_aside.is_empty(), "{:?}", rep.set_aside);
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_after_a_part_folder_was_deleted_by_hand() {
         let w = World::new(&[".codex"]);
@@ -1142,6 +1196,7 @@ mod plugins {
         assert_eq!(now, was);
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_creates_no_file_that_was_absent_and_deletes_files_it_created() {
         let w = World::new(&[".claude", ".codex"]);
@@ -1167,6 +1222,7 @@ mod plugins {
         assert!(rows(&w.env).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_sets_aside_edited_plugin_folder() {
         let w = World::new(&[".codex"]);
@@ -1205,6 +1261,7 @@ mod plugins {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_with_settings_now_symlinked_fails_that_plugin_and_keeps_data() {
         let w = World::new(&[".codex"]);
@@ -1226,6 +1283,7 @@ mod plugins {
         assert!(ids.contains(&format!("marketplace:{M}")), "{ids:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_disabled_market_plugin() {
         let w = World::new(&[".claude", ".codex"]);
@@ -1245,6 +1303,7 @@ mod plugins {
         assert!(!w.env.root().join("disabled").join("proof-skill").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_undoes_an_interrupted_install() {
         let w = World::new(&[".claude", ".codex"]);
@@ -1282,6 +1341,8 @@ mod plugins {
         assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
     }
 
+    // Windows: paths come out with backslash separators (Files plan).
+    #[cfg(unix)]
     #[test]
     fn restore_moves_kept_scratch_folders_and_removes_the_scratch_folder() {
         let w = World::new(&[".claude"]);
@@ -1363,6 +1424,7 @@ mod plugins {
         ]
     }
 
+    #[cfg(unix)]
     #[test]
     fn restore_reverses_every_config_edit_and_sets_aside_edited() {
         let w = World::new(&[".claude", ".codex", ".cursor", ".gemini"]);
@@ -1398,6 +1460,7 @@ mod plugins {
         assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
     }
 
+    #[cfg(unix)]
     /// Two parts clients whose config cannot all be taken out: the record
     /// keeps, for each, only what is still in its files.
     #[test]
@@ -1477,6 +1540,7 @@ mod plugins {
         assert!(rows(&w.env).is_empty(), "{:?}", rows(&w.env));
     }
 
+    #[cfg(unix)]
     #[test]
     fn acceptance_restore_returns_a_busy_home_byte_for_byte() {
         let w = World::new(&[]);
@@ -1503,6 +1567,7 @@ mod plugins {
         let _ = OTHER_M;
     }
 
+    #[cfg(unix)]
     #[test]
     fn acceptance_restore_sets_edited_copies_aside_and_names_them() {
         let w = World::new(&[]);
@@ -1542,6 +1607,7 @@ mod plugins {
 mod finder_noise {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn restore_after_a_finder_visit_ends_byte_identical_with_nothing_set_aside() {
         let w = super::plugins::world_for_noise();

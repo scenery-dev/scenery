@@ -5,7 +5,9 @@
 
 use super::market_plugin::{install_with, update_with, PluginHooks};
 use super::market_plugin::{missing_clients_with, plan_store_root};
-use super::tests::{snapshot, Env};
+#[cfg(unix)]
+use super::tests::snapshot;
+use super::tests::Env;
 use super::*;
 use crate::market::adapters::claude::{ApplyHooks, StepHook};
 use crate::market::adapters::proof_fixture as fx;
@@ -309,6 +311,7 @@ fn existing_enabled_key_not_ours_blocks_claude_only() {
     assert!(market_marketplaces(&f.conn()).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn findings_without_accept_write_nothing() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -336,6 +339,7 @@ fn findings_without_accept_write_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn changed_snapshot_is_changed_and_writes_nothing() {
     let f = Fx::new(&[".claude"]);
@@ -414,6 +418,7 @@ fn shared_skill_failure_fails_every_other_client_and_keeps_claude() {
         .is_dir());
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_after_each_step_is_undone_by_the_next_command() {
     let mut cases: Vec<(String, PluginHooks)> = (1..=5u8)
@@ -445,6 +450,7 @@ fn crash_after_each_step_is_undone_by_the_next_command() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn second_plugin_from_same_repo_shares_marketplace_and_last_uninstall_releases_it() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -471,6 +477,7 @@ fn second_plugin_from_same_repo_shares_marketplace_and_last_uninstall_releases_i
     assert_eq!(snapshot(&f.env.home), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_reverses_everything() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -602,6 +609,8 @@ fn change_proof_skill(f: &Fx, body: &str) {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_same_version_new_content_swaps_cache() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -769,6 +778,7 @@ fn turning_a_plugin_on_when_a_value_is_already_equal_writes_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn part_skill_refuses_direct_toggle_and_remove() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -849,6 +859,7 @@ fn plan_of_an_installed_plugin_still_discloses_hooks_and_mcp() {
     assert!(plan.clients[1].installed);
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_of_a_turned_off_plugin_reverses_everything() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -921,6 +932,7 @@ fn add_new_skills(f: &Fx) {
     }
 }
 
+#[cfg(unix)]
 /// The home as a map, with the files whose bytes hold paths or times blanked.
 fn comparable(home: &Path) -> BTreeMap<String, String> {
     // Config entries name Scenery's copy of the plugin, whose path holds the
@@ -964,6 +976,7 @@ fn restored_dirs(f: &Fx, prefix: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 #[test]
 fn failed_update_leaves_no_orphan_part_skills() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -987,6 +1000,8 @@ fn failed_update_leaves_no_orphan_part_skills() {
     assert_eq!(f.backups_left(), 0);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_same_version_sets_aside_edited_cache() {
     let f = Fx::new(&[".claude"]);
@@ -1010,6 +1025,8 @@ fn update_same_version_sets_aside_edited_cache() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_new_version_sets_aside_edited_cache() {
     let f = Fx::new(&[".claude"]);
@@ -1034,6 +1051,7 @@ fn update_new_version_sets_aside_edited_cache() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_at_each_update_step_then_update_again_or_uninstall_leaves_nothing() {
     for name in ["scn-proof", "scn-proof-root"] {
@@ -1083,6 +1101,7 @@ fn crash_at_each_update_step_then_update_again_or_uninstall_leaves_nothing() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn crashed_add_later_claude_install_releases_the_marketplace() {
     let f = Fx::new(&[".codex"]);
@@ -1160,6 +1179,7 @@ fn prepare_big_update(f: &Fx) {
     change_proof_skill(f, "Say proof two.");
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_in_the_skill_phase_or_before_step_one_then_update_again_or_uninstall() {
     // What an uninterrupted update gives.
@@ -1274,6 +1294,8 @@ fn an_edited_cache_survives_a_crash_and_recovery() {
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn an_old_cache_that_cannot_be_set_aside_is_kept_and_reported() {
     let f = Fx::new(&[".claude"]);
@@ -1348,6 +1370,8 @@ fn hooks_with_fail(step: u8) -> PluginHooks {
     h
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn failed_update_after_the_cache_was_set_aside_names_the_kept_copy() {
     for step in 1..=4u8 {
@@ -1398,6 +1422,7 @@ fn folders_kept_in_plugin_scratch_are_listed() {
     assert!(!tmp.join("old-b").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_part_skill_cut_off_after_its_folder_was_written_is_undone_by_its_row() {
     use super::market_install::install_with as install_skill_with;
@@ -1475,6 +1500,7 @@ fn finder_visit(f: &Fx) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn finder_noise_does_not_make_uninstall_set_anything_aside() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -1532,6 +1558,7 @@ fn delete_part(f: &Fx, whole_folder: bool) {
     fs::remove_dir_all(p).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_after_the_part_folder_was_deleted_by_hand() {
     for whole_folder in [false, true] {
@@ -1613,6 +1640,7 @@ fn update_puts_back_a_part_folder_the_user_deleted() {
 
 // ── B2: a part skill is not updated alone ────────────────────────────────────
 
+#[cfg(unix)]
 #[test]
 fn a_part_skill_is_not_updated_on_its_own() {
     use super::market_install::{update_market_skill, MarketInstallRequest};
@@ -1884,6 +1912,7 @@ fn codex_agent_clash_is_reported_and_left_alone() {
     assert!(gone(&cmd_skill(&f)));
 }
 
+#[cfg(unix)]
 #[test]
 fn parts_failure_fails_codex_only() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -1919,6 +1948,7 @@ fn parts_failure_fails_codex_only() {
     assert!(installs[0].record.adding.is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_mid_codex_is_undone_by_next_command() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -1938,6 +1968,7 @@ fn crash_mid_codex_is_undone_by_next_command() {
     assert!(!store_dir(&f).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_mid_codex_when_adding_it_later_keeps_the_rest() {
     let f = Fx::new(&[".claude"]);
@@ -1958,6 +1989,7 @@ fn crash_mid_codex_when_adding_it_later_keeps_the_rest() {
     assert!(!store_dir(&f).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_removes_parts_store_and_created_folders() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2176,6 +2208,7 @@ fn change_command(f: &Fx, body: &str) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn update_is_refused_while_a_client_is_turned_off() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2368,6 +2401,7 @@ fn store_crash(step: u8) -> PluginHooks {
     h
 }
 
+#[cfg(unix)]
 #[test]
 fn a_crash_at_each_step_of_the_store_swap_is_undone() {
     for step in 0..3u8 {
@@ -2498,6 +2532,7 @@ fn register_fake_cursor() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn parts_clients_update_all_or_nothing_with_the_store() {
     register_fake_cursor();
@@ -2647,6 +2682,7 @@ fn all_four_files(f: &Fx) -> Vec<PathBuf> {
     ]
 }
 
+#[cfg(unix)]
 #[test]
 fn four_clients_install_update_turn_off_on_and_uninstall() {
     let f = Fx::new(&ALL_FOUR);
@@ -2737,6 +2773,7 @@ fn four_clients_install_update_turn_off_on_and_uninstall() {
     assert!(!store_dir(&f).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_put_back_of_the_store_keeps_the_record_for_recovery() {
     let f = Fx::new(&[".claude", ".codex", ".cursor"]);
@@ -2778,6 +2815,7 @@ fn a_failed_put_back_of_the_store_keeps_the_record_for_recovery() {
 const CMD_SKILL_ID: &str = "skill:shared:scn-proof-proof-cmd";
 const OWNED_MSG: &str = "This is part of the scn-proof plugin. Manage the plugin instead.";
 
+#[cfg(unix)]
 #[test]
 fn local_verbs_refuse_a_folder_a_plugin_owns_and_change_nothing() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2880,6 +2918,7 @@ fn set_plugin_state(f: &Fx, state: &str) {
         .unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_pending_plugins_folder_is_refused_by_every_local_verb() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2928,6 +2967,8 @@ fn another_clients_id_for_a_plugin_folder_says_the_name_is_in_use() {
     assert!(!r.message.contains("part of"), "{}", r.message);
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_users_turned_off_skill_keeps_its_name_against_a_plugin_command() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2955,6 +2996,7 @@ fn a_users_turned_off_skill_keeps_its_name_against_a_plugin_command() {
     assert!(cmd_skill(&f).join("SKILL.md").is_file());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_users_own_row_on_a_name_a_plugin_holds_gets_the_name_in_use_message() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -2998,6 +3040,7 @@ fn an_install_result_that_is_partial_says_parts_were_not_added() {
     assert!(codex.message.contains("2 parts were"), "{}", codex.message);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_plugins_part_skill_keeps_its_own_refusal_while_adding_names_it() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -3150,6 +3193,8 @@ fn two_plugins_sharing_client_folders_remove_in_either_order() {
     }
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn recovery_reports_what_it_set_aside_and_restore_lists_it() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -3248,6 +3293,7 @@ fn another_plugins_part_row_does_not_unhide_a_folder() {
     assert!(!r.message.contains("belongs to"), "{}", r.message);
 }
 
+#[cfg(unix)]
 #[test]
 fn hashing_never_follows_a_link_or_blocks_on_a_fifo() {
     use std::os::unix::ffi::OsStrExt;
@@ -3292,6 +3338,8 @@ fn an_interrupted_plugin_is_routed_and_its_claude_copy_is_not_listed() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn turn_on_leaves_out_a_file_whose_place_the_user_took_and_says_so() {
     let f = Fx::new(&[".claude", ".cursor"]);
@@ -3370,6 +3418,8 @@ fn a_second_enable_puts_a_parked_file_back_once_its_place_is_free() {
     assert!(rec.clients.iter().all(|c| c.parked.is_empty()));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn local_verbs_on_an_interrupted_install_say_it_was_undone() {
     for verb in ["disable", "enable", "remove"] {
@@ -3394,6 +3444,7 @@ fn local_verbs_on_an_interrupted_install_say_it_was_undone() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_partial_restore_keeps_the_plugin_whole_and_a_second_run_finishes() {
     use std::os::unix::fs::PermissionsExt;
@@ -3550,6 +3601,7 @@ fn finish_install_is_not_offered_while_the_plugin_is_off() {
     assert!(missing_clients_with(&f.env.home, &f.conn(), p, &|| None).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_after_a_partial_failure_does_not_touch_a_file_made_at_a_removed_clients_path() {
     use std::os::unix::fs::PermissionsExt;
@@ -3590,6 +3642,8 @@ fn uninstall_after_a_partial_failure_does_not_touch_a_file_made_at_a_removed_cli
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn an_edited_store_is_set_aside_by_uninstall_and_reported() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -3619,6 +3673,7 @@ fn an_edited_store_is_set_aside_by_uninstall_and_reported() {
     assert!(!Path::new(&store.path).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_partial_uninstall_settles_the_ledger_of_each_client_that_came_out() {
     use std::os::unix::fs::PermissionsExt;
@@ -3663,6 +3718,8 @@ fn pending_with_a_set_aside_edit_and_a_failing_recovery(f: &Fx) {
     fs::write(agent_toml(f), "# my own edit\n").unwrap();
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn install_and_update_name_what_recovery_set_aside_when_it_then_fails() {
     for update in [false, true] {
@@ -3766,6 +3823,8 @@ fn only_parts(t: BTreeMap<String, String>) -> BTreeMap<String, String> {
     parts_view(t)
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[test]
 fn install_writes_mcp_entries_and_codex_hooks() {
     let f = Fx::new(&ALL_FOUR);
@@ -3842,6 +3901,7 @@ fn install_writes_mcp_entries_and_codex_hooks() {
     assert_eq!(config_bytes(&f), bytes);
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_leaves_every_config_byte_identical() {
     // With the user's own entries in the files.
@@ -3876,6 +3936,7 @@ fn uninstall_leaves_every_config_byte_identical() {
     assert_eq!(snapshot(&g.env.home), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn config_failure_fails_that_client_only() {
     let f = Fx::new(&ALL_FOUR);
@@ -3904,6 +3965,7 @@ fn config_failure_fails_that_client_only() {
     assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_between_codex_files_is_undone_by_next_command() {
     let f = Fx::new(&ALL_FOUR);
@@ -3925,6 +3987,7 @@ fn crash_between_codex_files_is_undone_by_next_command() {
     assert!(!f.env.home.join("Scenery-restored").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn crash_mid_update_restores_old_entries() {
     let f = Fx::new(&ALL_FOUR);
@@ -4077,6 +4140,7 @@ fn update_changes_server_args_and_keeps_edited_entry_aside() {
     assert_eq!(f.uninstall("scn-proof").result, MarketOutcome::Uninstalled);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failing_config_update_puts_every_client_and_the_store_back() {
     let f = Fx::new(&ALL_FOUR);
@@ -4107,6 +4171,7 @@ fn a_failing_config_update_puts_every_client_and_the_store_back() {
     assert_eq!(r.result, MarketOutcome::Updated, "{}", r.message);
 }
 
+#[cfg(unix)]
 #[test]
 fn parts_record_without_config_is_missing_and_finish_install_adds_it() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4173,6 +4238,7 @@ fn parts_record_without_config_is_missing_and_finish_install_adds_it() {
     assert_eq!(snapshot(&f.env.home), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_finish_install_of_config_leaves_the_client_as_it_was() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4202,6 +4268,8 @@ fn a_failed_finish_install_of_config_leaves_the_client_as_it_was() {
     assert!(market_plugin_installs(&f.conn())[0].record.adding.is_none());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn toml_removal_that_cannot_be_verified_keeps_the_record() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4329,6 +4397,7 @@ fn add_second_server(f: &Fx) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_update_that_cannot_take_out_what_it_added_keeps_it_in_the_record() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4489,6 +4558,7 @@ fn a_client_with_no_record_is_offered_a_plugin_that_gives_it_only_config_parts()
     assert!(missing_clients(&g.env.home, &g.conn(), &installs[0]).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_half_uninstalled_client_is_not_offered_finish_install() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4529,6 +4599,7 @@ fn a_half_uninstalled_client_is_not_offered_finish_install() {
     assert!(f.market_rows().is_empty(), "{:?}", f.market_rows());
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_drops_a_client_taken_out_between_two_failing_ones() {
     use std::os::unix::fs::symlink;
@@ -4608,6 +4679,8 @@ fn live_states(f: &Fx) -> Vec<(String, PartState)> {
         .collect()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn an_unwritten_edit_does_not_hide_a_users_differing_entry() {
     let f = Fx::new(&[".claude", ".codex", ".cursor"]);
@@ -4664,6 +4737,7 @@ fn an_unwritten_edit_does_not_hide_a_users_differing_entry() {
     assert!(owns(&f, &as_written));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fifo_or_a_link_at_a_config_path_is_unreadable_and_never_waited_on() {
     use std::os::unix::fs::symlink;
@@ -4728,6 +4802,8 @@ fn two_groups_edited(f: &Fx) {
         .contains("--mine"));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn f1_uninstall_with_an_edited_later_hook_group_works() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4738,6 +4814,8 @@ fn f1_uninstall_with_an_edited_later_hook_group_works() {
     assert!(f.market_rows().is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn f1_turn_off_and_restore_with_an_edited_later_hook_group_work() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4795,6 +4873,8 @@ fn cursor_hook_plugin(f: &Fx) {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn f7_turn_off_and_on_recreates_a_cursor_hooks_file_with_its_version() {
     let f = Fx::new(&[".claude", ".cursor"]);
@@ -4823,6 +4903,7 @@ fn f7_turn_off_and_on_recreates_a_cursor_hooks_file_with_its_version() {
     assert!(!cursor_hooks(&f).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn f9_restore_removes_the_folders_scenery_made() {
     // Straight after install, after off, after off/on, and after a failed
@@ -4887,6 +4968,8 @@ fn aside_files(f: &Fx) -> Vec<String> {
     out
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn r1_both_hook_groups_edited_uninstall_finishes() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4901,6 +4984,8 @@ fn r1_both_hook_groups_edited_uninstall_finishes() {
     assert!(f.market_rows().is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn r1_both_hook_groups_edited_turn_off_and_restore_finish() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4923,6 +5008,8 @@ fn r1_both_hook_groups_edited_turn_off_and_restore_finish() {
     assert!(f.market_rows().is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn r1_restore_with_both_groups_edited_finishes() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4940,6 +5027,8 @@ fn r1_restore_with_both_groups_edited_finishes() {
     assert_eq!(aside_files(&f).len(), 2);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn r1_one_group_deleted_one_edited_sets_the_edited_one_aside() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -4960,6 +5049,8 @@ fn r1_one_group_deleted_one_edited_sets_the_edited_one_aside() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn r1_more_candidates_than_edits_leaves_them_alone_and_finishes() {
     let f = Fx::new(&[".claude", ".codex"]);
@@ -5009,6 +5100,7 @@ fn add_second_cursor_plugin(f: &Fx) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn r3_restore_with_two_plugins_sharing_the_cursor_hooks_file_removes_it() {
     // Either plugin may be the creator; restore removes them in row order, so

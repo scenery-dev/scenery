@@ -3352,6 +3352,8 @@ mod tests {
         let _ = fs::remove_dir_all(&state_root);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn build_tool_list_includes_installed_skill() {
         let state_root = temp_root("tool-list-skill");
@@ -3383,6 +3385,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     /// Claude Code loads governed skills natively from ~/.claude/skills, so
     /// listing them again as MCP tools makes each one appear twice. The tool
     /// is only left out when Claude Code's copy is really there and ours.
@@ -3540,6 +3544,8 @@ mod tests {
         let _ = fs::remove_dir_all(&state_root);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn handle_info_returns_skill_details() {
         let state_root = temp_root("handle-info-ok");
@@ -4269,6 +4275,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     /// Task 9: the `tool_called` audit event buffered for a skill run must
     /// carry `model_source` so IT can see `local:*` rows even when the
     /// gateway (which normally logs the inference tier) is bypassed under

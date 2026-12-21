@@ -5428,7 +5428,8 @@ mod plugin_tests;
 #[path = "revoke_reconciler_tests.rs"]
 mod revoke_tests;
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 #[path = "own_off_revoke_tests.rs"]
 mod own_off_revoke_tests;
 

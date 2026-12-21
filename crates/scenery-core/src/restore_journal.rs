@@ -1049,8 +1049,8 @@ mod tests {
         let c2 = journal
             .backup_file_for_client("t2", "VS Code", &b_dir.join("mcp.json"))
             .expect("vscode");
-        assert!(c1.as_str().contains("/cursor/"), "{c1}");
-        assert!(c2.as_str().contains("/vs-code/"), "{c2}");
+        assert!(c1.components().any(|c| c.as_str() == "cursor"), "{c1}");
+        assert!(c2.components().any(|c| c.as_str() == "vs-code"), "{c2}");
         assert_eq!(fs::read_to_string(c2.as_std_path()).expect("read"), "BBB");
         let _ = fs::remove_dir_all(root.as_std_path());
     }

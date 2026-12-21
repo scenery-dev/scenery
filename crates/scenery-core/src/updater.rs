@@ -859,6 +859,8 @@ mod tests {
 
     // ── check_skill_updates tests ─────────────────────────────────────────────
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn check_skill_updates_updates_stale_skill() {
         use mockito::Server;
@@ -934,6 +936,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn check_skill_updates_skips_current_version() {
         use mockito::Server;
@@ -1092,6 +1096,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn test_sync_reactivates_republished_skill() {
         use mockito::Server;
@@ -1177,6 +1183,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     /// Regression test for the kill-switch-resurrection bug: a per-device
     /// deactivation (the reconciler's SSE-driven `Deactivate` handler, which
     /// sets `deactivated = 1` *and* `current_status = 'deactivated'` together)

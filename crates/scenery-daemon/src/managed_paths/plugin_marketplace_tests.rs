@@ -24,6 +24,8 @@ fn bundle() -> PluginBundle {
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn install_plugin_bundle_writes_full_state() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,6 +89,8 @@ fn install_plugin_bundle_writes_full_state() {
     assert!(extra_mkt_ok, "settings declares the marketplace");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn install_plugin_bundle_writes_imported_file_tree_verbatim() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -364,6 +368,8 @@ fn install_plugin_bundle_refuses_traversal_in_version_or_slug() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -399,6 +405,8 @@ fn uninstall_plugin_bundle_refuses_traversal_in_slug() {
     assert!(cache_kept, "plugin cache must survive");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_plugin_bundle_runs_every_step_when_installed_plugins_is_corrupt() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -501,6 +509,8 @@ fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     r
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn unparseable_user_settings_json_is_left_untouched_and_install_errors() {
     with_home(|h| {
@@ -515,6 +525,8 @@ fn unparseable_user_settings_json_is_left_untouched_and_install_errors() {
     });
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn unparseable_installed_plugins_json_is_left_untouched_on_uninstall() {
     with_home(|h| {
@@ -527,6 +539,8 @@ fn unparseable_installed_plugins_json_is_left_untouched_on_uninstall() {
     });
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn absent_user_files_are_created() {
     with_home(|h| {

@@ -553,14 +553,16 @@ mod json_edit_tests;
 #[cfg(test)]
 mod toml_block_tests;
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 mod ops_tests;
 
 #[cfg(test)]
 mod device_remove_plugin_tests;
 #[cfg(test)]
 mod device_remove_tests;
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 mod own_toggle_tests;
 
 #[cfg(test)]
@@ -569,7 +571,8 @@ mod plugins_tests;
 #[cfg(test)]
 mod restore_tests;
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 mod choose_tests;
 
 #[cfg(test)]

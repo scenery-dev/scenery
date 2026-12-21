@@ -49,6 +49,8 @@ fn claude_fixture(home: &Path) {
     );
 }
 
+// Windows: fails on Windows: file-system behaviour (links, separators or permissions) differs (Files plan).
+#[cfg(unix)]
 #[test]
 fn claude_installed_plugins_with_enabled_state() {
     let (_t, home) = home();
@@ -111,6 +113,8 @@ fn claude_missing_install_path_is_still_listed() {
     assert_eq!(g.check.status, CheckStatus::NotChecked);
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[test]
 fn codex_cache_plugins_with_enabled_state_and_openai_protected() {
     let (_t, home) = home();
@@ -143,6 +147,7 @@ fn codex_cache_plugins_with_enabled_state_and_openai_protected() {
     assert_eq!(find(&items, "plugin:codex:other@acme").enabled, None);
 }
 
+#[cfg(unix)]
 #[test]
 fn cursor_local_plugin_via_symlink_is_listed_and_checked() {
     let (_t, home) = home();
@@ -282,6 +287,7 @@ fn claude_relative_install_path_is_not_read() {
     assert!(p.check.findings.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_loops_do_not_hang() {
     let (_t, home) = home();

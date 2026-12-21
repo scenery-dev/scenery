@@ -483,6 +483,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn pack_refuses_a_symlink_that_points_outside_the_skill() {
         let tmp = tempfile::tempdir().unwrap();

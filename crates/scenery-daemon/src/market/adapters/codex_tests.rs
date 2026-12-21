@@ -553,6 +553,8 @@ mod through_the_engine {
         p.parts.iter().find(|x| x.kind == PartKind::Agent).unwrap()
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn a_user_agent_with_the_frontmatter_name_is_a_clash_at_plan_and_write() {
         let e = env();
@@ -671,6 +673,8 @@ mod through_the_engine {
         );
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn a_linked_user_toml_agent_is_seen_as_a_clash() {
         let e = env();

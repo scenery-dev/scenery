@@ -538,6 +538,8 @@ for line in sys.stdin:
         StdioProcess::spawn("python3", &["-c", ECHO_SCRIPT], &env).expect("spawn echo server")
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn initialize_completes_handshake() {
         let mut proc = spawn_echo();
@@ -545,6 +547,8 @@ for line in sys.stdin:
         assert!(proc.initialized);
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn initialize_is_idempotent() {
         let mut proc = spawn_echo();
@@ -553,6 +557,8 @@ for line in sys.stdin:
             .expect("second initialize should be no-op");
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn list_tools_returns_expected_tools() {
         let mut proc = spawn_echo();
@@ -562,6 +568,8 @@ for line in sys.stdin:
         assert!(tools[0].description.is_some());
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn call_tool_round_trips_arguments() {
         let mut proc = spawn_echo();
@@ -690,12 +698,16 @@ for line in sys.stdin:
         assert!(gone, "the orphan is still running");
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn is_alive_returns_true_for_running_process() {
         let mut proc = spawn_echo();
         assert!(proc.is_alive());
     }
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[test]
     fn shutdown_terminates_process() {
         let mut proc = spawn_echo();

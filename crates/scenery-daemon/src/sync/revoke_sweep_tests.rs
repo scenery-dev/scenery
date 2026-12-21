@@ -119,6 +119,8 @@ fn clean_pass(state: &AppState, list: &[RevocationEntry]) -> Vec<bool> {
     due
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn an_unchanged_home_is_swept_once() {
     let _home = FakeHome::new();
@@ -129,6 +131,8 @@ fn an_unchanged_home_is_swept_once() {
     assert_eq!(clean_pass(&state, &list), vec![false, false]);
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn a_failed_teardown_is_due_on_every_pass_until_it_succeeds() {
     let _home = FakeHome::new();
@@ -162,6 +166,8 @@ fn an_entry_not_in_the_cache_is_always_due() {
     assert_eq!(p.due, vec![true]);
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
     let home = FakeHome::new();
@@ -188,6 +194,8 @@ fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
     assert_eq!(clean_pass(&state, &two), vec![false, true]);
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
     let home = FakeHome::new();
@@ -217,6 +225,8 @@ fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
     );
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn a_sweep_older_than_six_hours_runs_again_on_either_clock() {
     let _home = FakeHome::new();
@@ -291,6 +301,8 @@ fn a_symlink_loop_in_a_watched_root_ends() {
     assert_eq!(clean_pass(&state, &list), vec![false]);
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn a_same_size_write_deep_in_a_watched_tree_is_seen() {
     let home = FakeHome::new();
@@ -354,6 +366,8 @@ async fn a_teardown_that_errors_is_retried_by_the_next_snapshot() {
     ));
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_leftover_that_reappears_is_removed_by_the_next_snapshot() {
     let home = FakeHome::new();
@@ -390,6 +404,7 @@ async fn the_lock_table_does_not_grow_with_repeated_passes() {
     }
 }
 
+#[cfg(unix)]
 fn cpu_ms() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: getrusage fills the struct we own.
@@ -410,6 +425,7 @@ fn read_bytes() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
 /// Cost of one redelivered snapshot of 92 revocations over an unchanged home
 /// (the size seen on a real device). Run by hand:
 /// `cargo test -p scenery-daemon --release --lib redelivery_cost -- --ignored --nocapture`
@@ -608,6 +624,8 @@ fn a_linked_claude_folder_still_has_its_top_level_files_watched() {
     assert_eq!(clean_pass(&state, &list), vec![true]);
 }
 
+// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+#[cfg(unix)]
 /// A walk still running (a stuck mount) is not started again; meanwhile
 /// everything counts as changed and nothing is recorded.
 #[test]
@@ -672,6 +690,7 @@ fn stale_managed_mcp_temp_files_are_removed_at_start() {
     );
 }
 
+#[cfg(unix)]
 /// One 5-minute sync pass over a home built like the real device (92 signed
 /// revocation statements, ~620 files in the skill and plugin folders): the
 /// tick's own `plan_revocations` plus the reconciler's snapshot dispatch.

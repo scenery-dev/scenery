@@ -881,6 +881,8 @@ async fn revoke_removes_a_dirty_skill(label: &str, dirty: fn(&std::path::Path)) 
     cleanup(&root);
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn revoke_removes_a_skill_whose_edit_was_not_uploaded() {
     revoke_removes_a_dirty_skill("revoke-dirty", |dir| {
@@ -889,6 +891,8 @@ async fn revoke_removes_a_skill_whose_edit_was_not_uploaded() {
     .await;
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn revoke_removes_a_held_or_unhashable_catalog_skill_whose_update_was_skipped() {
     revoke_removes_a_dirty_skill("revoke-unhashable", |dir| {

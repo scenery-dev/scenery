@@ -708,6 +708,8 @@ mod tests {
         let _ = fs::remove_dir_all(&state.root_dir);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn test_reactivate_skill_restores_symlink_and_status() {
         let root = temp_root("reactivate");

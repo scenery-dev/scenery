@@ -817,6 +817,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// **Regression (rollback is not pivot-aware).**
     ///
     /// F1 adopted a user skill in place at `~/.claude/skills/<slug>` and wrote
@@ -1146,6 +1147,7 @@ mod tests {
 
     // ── Free-mode skills ──────────────────────────────────────────────────────
 
+    #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn migrate_rollback_keeps_local_managed_row() {

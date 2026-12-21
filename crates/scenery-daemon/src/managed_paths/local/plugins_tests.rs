@@ -96,6 +96,7 @@ fn second_off_keeps_the_first_previous_value() {
     assert_eq!(read(&env)["enabledPlugins"][KEY], json!(true));
 }
 
+#[cfg(unix)]
 #[test]
 fn other_keys_are_untouched() {
     use std::os::unix::fs::PermissionsExt;
@@ -138,6 +139,7 @@ fn other_clients_are_unsupported() {
     assert_eq!(read(&env)["enabledPlugins"][KEY], json!(true));
 }
 
+#[cfg(unix)]
 #[test]
 fn unknown_plugin_and_symlinked_settings() {
     let env = Env::new();
@@ -327,6 +329,7 @@ fn stale_row_cases_are_idempotent() {
     assert!(local_state::get(&env.conn(), ID).unwrap().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_settings_on_on_is_unsupported() {
     let env = Env::new();

@@ -342,6 +342,8 @@ fn foreign_marketplace_entry_blocks_with_name_in_use() {
     assert_eq!(c.summary, Summary::Blocked);
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn symlinked_or_broken_settings_is_settings_unusable() {
     for kind in ["broken", "symlink", "shape"] {

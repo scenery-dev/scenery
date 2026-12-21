@@ -78,6 +78,8 @@ fn link_dir_refuses_to_clobber_a_real_directory() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn link_dir_replaces_its_own_prior_copy_materialisation() {
     // Simulates the Windows-without-Developer-Mode fallback: `link_path` is
@@ -187,6 +189,8 @@ fn link_dir_does_not_churn_backups_when_the_copy_already_matches_canonical() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn link_dir_still_replaces_a_copy_that_has_diverged() {
     // The identity check must not suppress healing: once the copy differs from
@@ -221,6 +225,8 @@ fn link_dir_still_replaces_a_copy_that_has_diverged() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn link_dir_treats_a_copy_with_an_extra_file_as_diverged() {
     // Same-name/same-content is not enough: a superset must not read as
@@ -268,6 +274,8 @@ fn find_link_backup(home: &std::path::Path, name: &str) -> Option<std::path::Pat
     None
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn link_dir_refuses_to_remove_when_the_backup_cannot_be_made() {
     // If the directory cannot be preserved, the removal must not happen:
@@ -320,6 +328,8 @@ fn link_is_intact_is_false_when_replaced_by_a_real_dir() {
     assert!(!link_is_intact(&canonical, &link_path).unwrap());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn unlink_dir_removes_the_link_but_not_the_canonical_dir() {
     let (_tmp, canonical, link_path) = fixture();
@@ -380,6 +390,8 @@ fn unlink_dir_refuses_to_delete_an_unmanaged_real_dir() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 /// The `LinkMode::Copy` steady state: a real directory at the link path that
 /// Scenery *did* materialise (it carries the marker). `unlink_dir` may
 /// remove it — but, like every other destructive step on this branch, only

@@ -43,6 +43,8 @@ fn argv_diagnostics(pid: u32, child: &mut Child) -> String {
     }
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn same_uid_alive_true_for_our_own_child() {
     let mut child = spawn_dummy_child();
@@ -54,6 +56,8 @@ fn same_uid_alive_true_for_our_own_child() {
     let _ = child.wait();
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn same_uid_alive_none_after_process_exits_and_is_reaped() {
     let mut child = spawn_dummy_child();
@@ -69,6 +73,8 @@ fn same_uid_alive_none_after_process_exits_and_is_reaped() {
     );
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn real_argv_of_dummy_child_is_rejected_by_the_production_matcher() {
     let mut child = spawn_dummy_child();
@@ -99,6 +105,8 @@ fn real_argv_of_dummy_child_is_rejected_by_the_production_matcher() {
     let _ = child.wait();
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn all_pids_includes_our_own_child() {
     let mut child = spawn_dummy_child();
@@ -126,6 +134,8 @@ fn exe_replaced_or_deleted_is_false_for_our_own_still_running_binary() {
     );
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn exe_replaced_or_deleted_does_not_panic_on_an_unrelated_process() {
     // Contract check only: calling this on a pid outside its intended
@@ -139,6 +149,8 @@ fn exe_replaced_or_deleted_does_not_panic_on_an_unrelated_process() {
     let _ = child.wait();
 }
 
+// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(unix)]
 #[test]
 fn kill_on_already_reaped_pid_returns_an_error_not_a_panic() {
     let mut child = spawn_dummy_child();

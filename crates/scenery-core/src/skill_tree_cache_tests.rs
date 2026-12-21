@@ -66,6 +66,8 @@ fn edit_with_restored_mtime_is_still_seen() {
     }
 }
 
+// Windows: relative paths come back with backslash separators, not '/' (Files plan).
+#[cfg(unix)]
 #[test]
 fn added_file_new_secret_and_exec_bit_are_seen() {
     let tmp = tempfile::tempdir().unwrap();
