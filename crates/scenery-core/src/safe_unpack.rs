@@ -272,14 +272,20 @@ fn unpack_tar_gz(archive_path: &Utf8Path, dest: &Utf8Path) -> Result<()> {
         let path = entry.path().context("invalid tar entry path")?.into_owned();
         check_entry_type(ty, &path)?;
         let mut comps = normal_components(&path)?;
-        if strip.is_some() {
-            if comps.len() <= 1 && ty.is_dir() {
-                continue; // the wrapper directory itself
-            }
-            comps.remove(0);
-        }
         if comps.is_empty() {
-            continue;
+            continue; // `.` or `./` names no file (as in `unpack_github_tarball`)
+        }
+        if strip.is_some() {
+            comps.remove(0);
+            if comps.is_empty() {
+                if ty.is_dir() {
+                    continue; // the wrapper directory itself
+                }
+                anyhow::bail!(
+                    "archive file entry has the wrapper folder's name: {}",
+                    path.display()
+                );
+            }
         }
         if ty.is_dir() {
             ensure_dirs(dest.as_std_path(), &comps)?;

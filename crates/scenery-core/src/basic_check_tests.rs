@@ -411,3 +411,48 @@ fn check_files_never_blocks_on_a_fifo_or_follows_a_link() {
     assert!(r.findings.is_empty(), "{r:?}");
     assert_eq!(r.status, CheckStatus::Incomplete);
 }
+
+/// Command lines too large or binary to scan (over 1 MiB, or a NUL in the
+/// first 8,192 chars) must never read as "no known indicators".
+fn unscannable_commands() -> Vec<String> {
+    vec![
+        "a".repeat(MAX_FILE_BYTES as usize + 1),
+        "npx\0server".to_string(),
+    ]
+}
+
+#[test]
+fn unscannable_mcp_command_is_incomplete() {
+    for text in unscannable_commands() {
+        let r = check_command("srv", &text, &[]);
+        assert_eq!(r.status, CheckStatus::Incomplete);
+        assert_eq!(r.files_checked, 0);
+        assert_eq!(r.files_skipped, 1);
+        assert!(r.findings.is_empty());
+    }
+    // The NUL or the size can also come from an argument.
+    let r = check_command("srv", "npx", &["a\0b".to_string()]);
+    assert_eq!(r.status, CheckStatus::Incomplete);
+    assert_eq!((r.files_checked, r.files_skipped), (0, 1));
+    let r = check_command("srv", "npx", &["a".repeat(MAX_FILE_BYTES as usize)]);
+    assert_eq!(r.status, CheckStatus::Incomplete);
+    // A normal command still reads as checked.
+    let r = check_command("srv", "npx", &["-y".to_string(), "pkg".to_string()]);
+    assert_eq!(r.status, CheckStatus::NoKnownIndicators);
+    assert_eq!((r.files_checked, r.files_skipped), (1, 0));
+}
+
+#[test]
+fn unscannable_command_entry_in_check_files_is_skipped() {
+    for text in unscannable_commands() {
+        let cmds = vec![
+            ("hook claude-code PreToolUse".to_string(), text),
+            ("mcp claude-code ok".to_string(), "npx -y pkg".to_string()),
+        ];
+        let r = check_files(&[], &cmds);
+        assert_eq!(r.status, CheckStatus::Incomplete);
+        assert_eq!(r.files_checked, 1);
+        assert_eq!(r.files_skipped, 1);
+        assert!(r.findings.is_empty());
+    }
+}

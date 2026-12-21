@@ -478,6 +478,11 @@ fn check_listed(
         findings.extend(check_text(rel, &text));
     }
     for (name, command) in commands {
+        // A command line too large or binary to scan is skipped, like a file.
+        if !is_checkable_text(command) {
+            skipped += 1;
+            continue;
+        }
         checked += 1;
         findings.extend(check_tool_text(name, command));
     }
@@ -499,11 +504,15 @@ pub fn open_regular(path: &Path) -> Option<fs::File> {
 }
 
 /// MCP config entry: `check_tool_text(name, "<command> <args joined by space>")`.
+/// A command line too large or binary to scan reads as skipped (Incomplete).
 pub fn check_command(name: &str, command: &str, args: &[String]) -> CheckResult {
     let mut text = command.to_string();
     for a in args {
         text.push(' ');
         text.push_str(a);
+    }
+    if !is_checkable_text(&text) {
+        return finish(Vec::new(), 0, 1, false);
     }
     finish(check_tool_text(name, &text), 1, 0, false)
 }

@@ -355,3 +355,41 @@ fn free_mode_skill_is_reported_plain_not_suspicious() {
         "the scan created the data dir"
     );
 }
+
+/// MCP args carry paths masked the same way as `source_path`: this home
+/// (outside the `/Users` and `/home` layouts here) and any person's home.
+#[test]
+fn masks_home_in_mcp_args() {
+    let fx = Fixture::new();
+    let home = fx.home.to_string_lossy().to_string();
+    let mcp = serde_json::json!({"mcpServers": {"local": {
+        "command": "node",
+        "args": [format!("{home}/srv/server.js"), "--from", format!("{home}/pkgs/x"),
+                 "/Users/alice/data.json", format!("{home}/x=1")],
+    }}});
+    fs::write(fx.home.join(".cursor/mcp.json"), mcp.to_string()).unwrap();
+    let items = fx.collect(true);
+    let local = kinds(&items, "mcp")
+        .into_iter()
+        .find(|i| i.slug.contains("local"))
+        .expect("local mcp item");
+    let args = local.detail.as_ref().unwrap()["args"].clone();
+    let args: Vec<&str> = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    // The temp home's random name is high-entropy, so its paths may be
+    // redacted whole rather than masked; either way the home never shows.
+    for a in [args[0], args[2]] {
+        assert!(a == "<redacted>" || a.starts_with("~/"), "{a}");
+    }
+    assert_eq!(args[1], "--from");
+    assert_eq!(args[3], "~/data.json");
+    assert_eq!(args[4], "<redacted>");
+    let abs = fx.tmp.path().to_string_lossy().to_string();
+    let json = serde_json::to_string(&items).unwrap();
+    assert!(!json.contains(&abs), "absolute temp path leaked: {json}");
+    assert!(!json.contains("alice"), "{json}");
+}

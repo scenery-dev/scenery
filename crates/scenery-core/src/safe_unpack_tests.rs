@@ -462,3 +462,57 @@ fn the_same_path_twice_is_not_a_collision() {
     });
     unpack_cskill_archive(&ar, &root.join("out")).unwrap();
 }
+
+/// A regular-file entry whose path names no file (`./`, `.`) next to a
+/// wrapper folder that is stripped: skipped (as `unpack_github_tarball`
+/// does), never a panic.
+#[test]
+fn file_entry_with_an_empty_path_is_skipped_not_a_panic() {
+    for name in [&b"./"[..], &b"."[..]] {
+        let (_d, root) = tmp();
+        let ar = tar_with(&root, |b| {
+            add_file(b, "bundle/SKILL.md", b"hello");
+            add_raw_name(b, name, b"evil");
+        });
+        let dest = root.join("out");
+        unpack_cskill_archive(&ar, &dest).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), "hello");
+        let names: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["SKILL.md"], "{name:?}");
+    }
+}
+
+/// The wrapper folder's bare name as a regular file: no wrapper is stripped,
+/// and the archive is refused (a file cannot also be the folder).
+#[test]
+fn file_entry_named_like_the_wrapper_is_refused_not_a_panic() {
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_file(b, "bundle/SKILL.md", b"hello");
+        add_raw_name(b, b"bundle", b"evil");
+    });
+    let dest = root.join("out");
+    assert!(unpack_cskill_archive(&ar, &dest).is_err());
+    let (_d, root) = tmp();
+    let ar = tar_with(&root, |b| {
+        add_raw_name(b, b"bundle", b"evil");
+        add_file(b, "bundle/SKILL.md", b"hello");
+    });
+    assert!(unpack_cskill_archive(&ar, &root.join("out")).is_err());
+}
+
+#[test]
+fn github_tarball_file_entry_with_an_empty_path_is_skipped() {
+    let (_d, root) = tmp();
+    let ar = gh_tar(&root, |b| {
+        add_file(b, "repo-abc/SKILL.md", b"hello");
+        add_raw_name(b, b"./", b"evil");
+    });
+    let dest = root.join("out");
+    let r = unpack_github_tarball(ar.as_std_path(), dest.as_std_path()).unwrap();
+    assert_eq!(r.files, 1);
+    assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), "hello");
+}

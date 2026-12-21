@@ -96,7 +96,7 @@ fn secret_keys_are_dropped_and_the_home_path_is_masked() {
         "INSERT INTO sync_state VALUES ('mcp_local_key', 'SECRETVALUE1');
          INSERT INTO sync_state VALUES ('refresh_token_memo', 'SECRETVALUE2');
          INSERT INTO sync_state VALUES ('api_secret', 'SECRETVALUE3');
-         INSERT INTO sync_state VALUES ('last_upload', '{\"path\":\"/Users/ada/notes/a.md\"}');
+         INSERT INTO sync_state VALUES ('edit_upload_now:/Users/ada/notes/a.md', '1');
          INSERT INTO installed_skills (skill_id, active_version, install_root, source, installed_at)
          VALUES ('s', '1', '/r', '/Users/ada/src', '2026-12-01');",
     )
@@ -111,5 +111,51 @@ fn secret_keys_are_dropped_and_the_home_path_is_masked() {
         assert!(!out.contains("/Users/ada"), "{out}");
         assert!(out.contains("~/notes/a.md"), "{out}");
         assert!(out.contains("~/src"), "{out}");
+    }
+}
+
+/// Only allow-listed keys are shown: the drift salt and any key this build
+/// does not know are hidden, in text and JSON alike.
+#[test]
+fn only_allow_listed_keys_are_shown() {
+    let c = db();
+    c.execute_batch(
+        "INSERT INTO sync_state VALUES ('drift_mcp_hash_salt', 'SALTVALUE');
+         INSERT INTO sync_state VALUES ('some_future_key', 'FUTUREVALUE');
+         INSERT INTO sync_state VALUES ('unmanaged_mcp_reported', '[]');
+         INSERT INTO sync_state VALUES ('discoveries_upload_memo', 'MEMOVALUE');
+         INSERT INTO sync_state VALUES ('device_id', 'dev-1');
+         INSERT INTO sync_state VALUES ('registry_url', 'https://dev.scenery.dev');
+         INSERT INTO sync_state VALUES ('account_identity', '{}');
+         INSERT INTO sync_state VALUES ('legacy_secrets_moved', '1');
+         INSERT INTO sync_state VALUES ('update_blocked:notes', '1');
+         INSERT INTO sync_state VALUES ('local_handover_version:notes', 'v');",
+    )
+    .unwrap();
+    let r = collect(&c, None).unwrap();
+    let keys: Vec<&str> = r.sync_state.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "account_identity",
+            "device_id",
+            "legacy_secrets_moved",
+            "local_handover_version:notes",
+            "registry_url",
+            "update_blocked:notes",
+        ]
+    );
+    let json = serde_json::to_string(&r).unwrap();
+    let text = render_text(&r);
+    for out in [&json, &text] {
+        for hidden in [
+            "SALTVALUE",
+            "drift_mcp_hash_salt",
+            "some_future_key",
+            "FUTUREVALUE",
+            "MEMOVALUE",
+        ] {
+            assert!(!out.contains(hidden), "{hidden} in {out}");
+        }
     }
 }
