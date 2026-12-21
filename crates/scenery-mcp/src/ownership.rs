@@ -359,6 +359,15 @@ pub fn read_known_marketplaces() -> Option<serde_json::Map<String, Value>> {
 /// self-consistent with a caller-supplied plugins dir (and testable). Returns
 /// `None` if missing / unreadable / malformed.
 pub fn read_known_marketplaces_at(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    // Bounded and non-blocking in the daemon, whose scans read it (a FIFO
+    // here must not stall them).
+    #[cfg(feature = "daemon")]
+    let bytes = scenery_core::bounded_read::read_regular(
+        path,
+        scenery_core::bounded_read::PLUGIN_FILE_MAX_BYTES,
+    )
+    .ok()?;
+    #[cfg(not(feature = "daemon"))]
     let bytes = std::fs::read(path).ok()?;
     let root: Value = serde_json::from_slice(&bytes).ok()?;
     root.as_object().cloned()

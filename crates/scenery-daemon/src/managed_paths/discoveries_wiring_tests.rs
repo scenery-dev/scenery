@@ -597,3 +597,50 @@ fn claude_skills_root_hides_only_what_state_db_records() {
         "unverified_managed_marker"
     );
 }
+
+// ── A FIFO or device file never stalls the scan ───────────────────────────────
+
+#[cfg(unix)]
+use crate::test_support::mkfifo;
+use crate::test_support::within_5s;
+
+/// A `SKILL.md` that is a FIFO or a link to `/dev/zero` makes that one skill
+/// held `unreadable`; the scan returns at once and reports the others.
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_device_skill_md_is_held_unreadable_and_the_scan_goes_on() {
+    let env = Env::new();
+    let agents = env.agents();
+    fs::create_dir_all(agents.join("piped")).unwrap();
+    mkfifo(&agents.join("piped/SKILL.md"));
+    fs::create_dir_all(agents.join("zeroed")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", agents.join("zeroed/SKILL.md")).unwrap();
+    env.skill(&agents, "fine");
+
+    let state = Arc::clone(&env.state);
+    let roots = vec![agents.clone()];
+    let items = within_5s(move || collect_discoveries(&roots, &state));
+    let mut found: Vec<(String, Option<String>)> = items
+        .iter()
+        .filter(|i| i.kind == "skill")
+        .map(|i| {
+            (
+                i.slug.clone(),
+                i.detail
+                    .as_ref()
+                    .and_then(|d| d.get("hold_reason"))
+                    .and_then(|r| r.as_str())
+                    .map(str::to_string),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found[0].0, "fine");
+    assert_eq!(
+        &found[1..],
+        &[
+            ("piped".to_string(), Some("unreadable".to_string())),
+            ("zeroed".to_string(), Some("unreadable".to_string())),
+        ]
+    );
+}

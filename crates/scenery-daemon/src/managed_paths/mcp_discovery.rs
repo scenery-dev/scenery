@@ -282,7 +282,7 @@ fn collect_mcp_entries(
         }
         let toml_doc = (!owned.is_empty()
             && client.format == scenery_mcp::setup::ConfigFormat::Toml)
-            .then(|| std::fs::read_to_string(&client.config_path).ok())
+            .then(|| scenery_mcp::setup::read_client_config(&client.config_path))
             .flatten()
             .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
 
@@ -1675,6 +1675,55 @@ mod tests {
             )),
             vec!["Claude Code:notion-mcp".to_string()]
         );
+    }
+
+    /// A client config that is a FIFO or a link to `/dev/zero` (JSON and
+    /// Codex TOML) reads as empty at once; the other clients are still
+    /// reported, in the discoveries view, the inventory view and the audit
+    /// scan.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_device_client_config_does_not_stall_the_scan() {
+        use crate::test_support::{mkfifo, within_5s};
+        let tmp = tempfile::tempdir().unwrap();
+        let fine = write_json_client(
+            &tmp.path().join("fine"),
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({"mine": {"command": "node", "args": ["x.js"]}}),
+        );
+        let piped_path = tmp.path().join("piped.json");
+        mkfifo(&piped_path);
+        let zeroed_path = tmp.path().join("zeroed.toml");
+        std::os::unix::fs::symlink("/dev/zero", &zeroed_path).unwrap();
+        let mk = |name: &str, path: PathBuf, format: ConfigFormat, key: &str| ClientConfig {
+            name: name.to_string(),
+            config_path: path,
+            mcp_key: key.to_string(),
+            already_configured: false,
+            format,
+        };
+        let clients = vec![
+            mk("Claude Code", piped_path, ConfigFormat::Json, "mcpServers"),
+            mk("Codex", zeroed_path, ConfigFormat::Toml, "mcp_servers"),
+            fine,
+        ];
+        let (state, _guard) = temp_state();
+        let state = std::sync::Arc::new(state);
+        let (reported, listed, audited) = within_5s(move || {
+            let reported = keys_of(&collect_mcp_discoveries(&clients, &state));
+            let conn = Connection::open(&state.db_path).unwrap();
+            let listed = keys_of(&collect_mcp_inventory_in(&conn, &clients));
+            let audited: Vec<String> =
+                scenery_mcp::setup::audit_unmanaged_servers_in(&clients, None, &|_, _| false)
+                    .into_iter()
+                    .map(|u| format!("{}:{}", u.client_name, u.server_name))
+                    .collect();
+            (reported, listed, audited)
+        });
+        assert_eq!(reported, vec!["Cursor:mine".to_string()]);
+        assert_eq!(listed, vec!["Cursor:mine".to_string()]);
+        assert_eq!(audited, vec!["Cursor:mine".to_string()]);
     }
 
     // ── 14. A URL entry on the registry host is NOT Scenery's own ─────────────

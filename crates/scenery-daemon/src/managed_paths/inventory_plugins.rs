@@ -108,10 +108,12 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
 }
 
 /// Read a file that may legitimately be absent: `Ok(None)` when missing.
+/// Bounded and non-blocking: a FIFO or a device here is an error at once.
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
+    use scenery_core::bounded_read::{read_regular_to_string, ReadFailure, PLUGIN_FILE_MAX_BYTES};
+    match read_regular_to_string(path, PLUGIN_FILE_MAX_BYTES) {
         Ok(t) => Ok(Some(t)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(ReadFailure::Missing) => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", dir_name(path))),
     }
 }

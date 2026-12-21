@@ -248,3 +248,26 @@ pub(crate) fn sign_org_policy(
     );
     serde_json::to_string(&envelope(1, TEST_KID, &st, Some(&payload))).unwrap_or_default()
 }
+
+/// Make a FIFO at `path`.
+#[cfg(unix)]
+pub(crate) fn mkfifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        panic!("path holds a NUL byte");
+    };
+    // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+}
+
+/// Run `f` on a thread and fail if it takes longer than 5 s.
+pub(crate) fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => panic!("the scan hung"),
+    }
+}

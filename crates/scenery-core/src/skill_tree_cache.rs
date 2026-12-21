@@ -103,7 +103,8 @@ pub fn sha256_file_cached(path: &Path) -> std::io::Result<String> {
             }
         }
     }
-    let bytes = fs::read(path)?;
+    // Bounded and non-blocking: a FIFO or device here must not stall a scan.
+    let bytes = crate::bounded_read::read_regular(path, crate::bounded_read::SKILL_MD_MAX_BYTES)?;
     let hash = hex::encode(Sha256::digest(&bytes));
     if let Some((s, newest)) = stamp {
         let settled = newest.is_some_and(|t| {

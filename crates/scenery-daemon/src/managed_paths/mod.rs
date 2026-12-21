@@ -528,9 +528,13 @@ fn own_marketplace_names(
         })
         .unwrap_or_default();
     let base = home.join(".claude/plugins/marketplaces");
-    let known = std::fs::read_to_string(plugins_dir.join("known_marketplaces.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    // Bounded and non-blocking: this runs under the setup gate.
+    let known = scenery_core::bounded_read::read_regular_to_string(
+        &plugins_dir.join("known_marketplaces.json"),
+        scenery_core::bounded_read::PLUGIN_FILE_MAX_BYTES,
+    )
+    .ok()
+    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(map) = known.as_ref().and_then(|v| v.as_object()) {
         for (name, entry) in map {
             let src = entry.get("source");

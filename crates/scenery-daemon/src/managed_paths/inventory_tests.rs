@@ -1886,3 +1886,37 @@ fn free_mode_inventory_keeps_mcp_installations_out_of_the_list() {
         .unwrap();
     assert!(entry.protected && entry.paid_only && entry.sync.is_none());
 }
+
+/// A FIFO or a link to `/dev/zero` where the inventory reads (a skill's
+/// `SKILL.md`, Claude Code's plugin list and settings, Codex's config, an MCP
+/// client config) never stalls it: the skill is still listed, not fully
+/// checked, and the other items are listed as usual.
+#[cfg(unix)]
+#[test]
+fn fifo_and_device_files_do_not_stall_the_inventory() {
+    use crate::test_support::{mkfifo, within_5s};
+    let fx = Fixture::new();
+    let agents = fx.home.join(".agents/skills");
+    fs::create_dir_all(agents.join("piped")).unwrap();
+    mkfifo(&agents.join("piped/SKILL.md"));
+    skill(&agents, "fine", "body");
+    fs::create_dir_all(fx.home.join(".claude/plugins")).unwrap();
+    mkfifo(&fx.home.join(".claude/plugins/installed_plugins.json"));
+    std::os::unix::fs::symlink("/dev/zero", fx.home.join(".claude/settings.json")).unwrap();
+    fs::create_dir_all(fx.home.join(".codex/plugins/cache/acme/tool")).unwrap();
+    mkfifo(&fx.home.join(".codex/config.toml"));
+    mkfifo(&fx.home.join(".claude.json"));
+    mcp_config(&fx.home);
+
+    let home = fx.home.clone();
+    let inv = within_5s(move || collect(&home, None, OffsetDateTime::UNIX_EPOCH).unwrap());
+    let all = ids(&inv);
+    assert!(all.contains(&"skill:shared:fine"), "{all:?}");
+    assert!(all.contains(&"mcp:cursor:gh"), "{all:?}");
+    let piped = inv
+        .items
+        .iter()
+        .find(|i| i.id == "skill:shared:piped")
+        .unwrap_or_else(|| panic!("the FIFO skill is listed: {all:?}"));
+    assert_ne!(piped.check.status, CheckStatus::NoKnownIndicators);
+}

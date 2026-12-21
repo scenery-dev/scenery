@@ -759,7 +759,19 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                             "hold_reason": "suspicious",
                         }));
                     }
-                    let mut cls = foreign::classify_skill(path, &item.slug, &classify_ctx);
+                    // An unreadable `SKILL.md` is never handed to the
+                    // classifier (it parses the manifest): held as it is.
+                    let mut cls = if scanned_unreadable(&item) {
+                        foreign::Classification {
+                            treatment: Treatment::Hold(HOLD_UNREADABLE.into()),
+                            tree_hash: scenery_core::skill_tree::survey(path)
+                                .map(|s| s.tree_hash)
+                                .unwrap_or_default(),
+                            recently_modified: false,
+                        }
+                    } else {
+                        foreign::classify_skill(path, &item.slug, &classify_ctx)
+                    };
                     if reason.is_some() {
                         // `suspicious` implies hold: never uploaded or converted.
                         cls.treatment = Treatment::Hold("suspicious".into());
@@ -1082,12 +1094,20 @@ pub(super) fn scan_root(root: &Path) -> Result<Vec<DiscoveryItem>> {
         let skill_md = path.join("SKILL.md");
 
         // Memoised against the file's stamp: an unchanged SKILL.md is not
-        // re-read and re-hashed every tick.
-        let canonical_hash = match scenery_core::skill_tree_cache::sha256_file_cached(&skill_md) {
-            Ok(h) => h,
+        // re-read and re-hashed every tick. Read bounded and without
+        // blocking: a SKILL.md that is a FIFO, a device or oversize makes
+        // this one skill held `unreadable` (reported, never hidden) and the
+        // scan goes on.
+        let (canonical_hash, detail) = match scenery_core::skill_tree_cache::sha256_file_cached(
+            &skill_md,
+        ) {
+            Ok(h) => (h, None),
             Err(e) => {
-                warn!(slug = %slug, error = %e, "discoveries: cannot read SKILL.md — skipping");
-                continue;
+                warn!(slug = %slug, error = %e, "discoveries: cannot read SKILL.md — holding it as unreadable");
+                (
+                    hex::encode(Sha256::digest(b"")),
+                    Treatment::Hold(HOLD_UNREADABLE.into()).detail(),
+                )
             }
         };
         // Kept absolute here: adopt/takeover, the pusher, the migrator and
@@ -1101,12 +1121,24 @@ pub(super) fn scan_root(root: &Path) -> Result<Vec<DiscoveryItem>> {
             slug,
             source_path,
             canonical_hash,
-            detail: None,
+            detail,
             local: None,
         });
     }
 
     Ok(items)
+}
+
+/// The hold reason of a skill whose `SKILL.md` cannot be read.
+const HOLD_UNREADABLE: &str = "unreadable";
+
+/// Did [`scan_root`] find this item's `SKILL.md` unreadable?
+fn scanned_unreadable(item: &DiscoveryItem) -> bool {
+    item.detail
+        .as_ref()
+        .and_then(|d| d.get("hold_reason"))
+        .and_then(|r| r.as_str())
+        == Some(HOLD_UNREADABLE)
 }
 
 // ── HTTP report ───────────────────────────────────────────────────────────────

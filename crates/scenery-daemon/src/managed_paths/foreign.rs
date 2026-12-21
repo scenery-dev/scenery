@@ -530,7 +530,11 @@ fn npx_skills_lock_lists(home: &Path, slug: &str) -> bool {
 
 /// The folded skill names in the `npx skills` lock, `None` without one.
 fn npx_lock_names(home: &Path) -> Option<std::collections::HashSet<String>> {
-    let text = fs::read_to_string(home.join(".agents").join(".skill-lock.json")).ok()?;
+    let text = scenery_core::bounded_read::read_regular_to_string(
+        &home.join(".agents").join(".skill-lock.json"),
+        scenery_core::bounded_read::PLUGIN_FILE_MAX_BYTES,
+    )
+    .ok()?;
     let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     Some(
         v.get("skills")
