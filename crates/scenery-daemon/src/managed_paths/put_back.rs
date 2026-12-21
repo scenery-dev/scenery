@@ -2,23 +2,35 @@
 //! (the `put_back` drift resolution).
 //!
 //! When strict mode quarantines a drifted skill or plugin, the copy goes to
-//! `~/.claude/.scenery-quarantine/<stamp>/<kind>/<slug>` and, next to it, a
-//! small `<slug>.origin.json` records where it came from (the folder, the hash
-//! the drift report carried, the marker's provenance). `put_back` reads that
-//! record, so the right copy is found even when the same file was moved aside
-//! more than once.
+//! `~/.claude/.scenery-quarantine/<stamp>/<kind>/<slug>` and its provenance is
+//! recorded in `state.db` (table `quarantine_provenance`, keyed by the copy's
+//! path): where it came from, the hash the drift report carried, the whole-tree
+//! hash of what was moved aside and the marker's provenance (origin, registry
+//! id, uuid). `put_back` reads that row, so the right copy is found even when
+//! the same file was moved aside more than once.
+//!
+//! The quarantine folder lives in `~/.claude`, where the user and any agent can
+//! write, so nothing in it is trusted: from disk put-back takes only the copy
+//! itself (its location and its bytes). The `<slug>.origin.json` written next
+//! to the copy is a note for people and is never trusted: it is read only to
+//! refuse a put-back when it says something else than `state.db` (someone
+//! tampered with the quarantine; a missing note is fine). The copy's whole-tree
+//! hash must equal the recorded one (a mismatch, or no recorded hash, refuses).
+//! A copy with no row (moved aside by an older runner) is refused.
 //!
 //! The way back is crash-safe and never destructive:
-//! 1. copy the quarantined folder to a hidden temp sibling of the original path
+//! 1. under the skill-removal lock (the one every revoke teardown takes), check
+//!    the revocation cache again, so a revoke that lands meanwhile wins;
+//! 2. copy the quarantined folder to a hidden temp sibling of the original path
 //!    (symlinks are recreated, never followed; file modes are kept);
-//! 2. rename it into place, but only if nothing exists at the path any more;
-//! 3. write the marker row plus the whole-tree baseline, so the next scan sees
+//! 3. rename it into place, but only if nothing exists at the path any more;
+//! 4. write the marker row plus the whole-tree baseline, so the next scan sees
 //!    a clean skill and does not move it aside again;
-//! 4. only then delete the quarantined copy and its record.
+//! 5. only then delete the quarantined copy and its row.
 //!
 //! Any failure leaves the quarantined copy in place. A repeat of the same event
-//! is a no-op: a finished put-back finds no record and an existing marker; a
-//! half-finished one finds the record and finishes.
+//! is a no-op: a finished put-back finds no row and an existing marker; a
+//! half-finished one finds the row and finishes.
 
 use super::drift::current_hash_for;
 use super::marker::{
@@ -42,7 +54,8 @@ const ORIGIN_SUFFIX: &str = ".origin.json";
 /// One put-back at a time: the event can arrive twice and run twice at once.
 static PUT_BACK_LOCK: Mutex<()> = Mutex::new(());
 
-/// Where a quarantined copy came from. Local file only; never uploaded.
+/// Where a quarantined copy came from. Kept in `state.db` (and, for people,
+/// in a note beside the copy that is never trusted); never uploaded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Origin {
     original_path: String,
@@ -69,13 +82,110 @@ struct Candidate {
     sort_key: (u128, String),
 }
 
+// ── Provenance in state.db ───────────────────────────────────────────────────
+
+/// Created on first use (by quarantine or put-back); no migration needed.
+const PROVENANCE_SQL: &str = "CREATE TABLE IF NOT EXISTS quarantine_provenance (
+    copy_path         TEXT PRIMARY KEY,
+    kind              TEXT NOT NULL,
+    slug              TEXT NOT NULL,
+    original_path     TEXT NOT NULL,
+    current_hash      TEXT NOT NULL,
+    tree_hash         TEXT,
+    installation_id   TEXT,
+    origin            TEXT,
+    skill_id          TEXT,
+    skill_uuid        TEXT,
+    quarantined_at_ns TEXT NOT NULL,
+    recorded_at       TEXT NOT NULL
+)";
+
+fn provenance_conn(state: &AppState) -> Result<Connection> {
+    let conn = Connection::open(state.db_path.as_std_path())
+        .context("put_back: failed to open state DB")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch(PROVENANCE_SQL)
+        .context("put_back: failed to create quarantine_provenance")?;
+    Ok(conn)
+}
+
+fn save_provenance(state: &AppState, copy: &Path, o: &Origin) -> Result<()> {
+    let conn = provenance_conn(state)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO quarantine_provenance \
+             (copy_path, kind, slug, original_path, current_hash, tree_hash, installation_id, \
+              origin, skill_id, skill_uuid, quarantined_at_ns, recorded_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        rusqlite::params![
+            copy.to_string_lossy(),
+            o.kind,
+            o.slug,
+            o.original_path,
+            o.current_hash,
+            o.tree_hash,
+            o.installation_id,
+            o.origin,
+            o.skill_id,
+            o.skill_uuid,
+            o.quarantined_at_ns.to_string(),
+            scenery_core::timefmt::now_rfc3339(),
+        ],
+    )
+    .context("put_back: failed to record the quarantine provenance")?;
+    Ok(())
+}
+
+/// Every recorded quarantine of `slug` (`kind`), as `(copy path, origin)`.
+fn load_provenance(state: &AppState, kind: &str, slug: &str) -> Result<Vec<(PathBuf, Origin)>> {
+    let conn = provenance_conn(state)?;
+    let mut stmt = conn.prepare(
+        "SELECT copy_path, original_path, current_hash, tree_hash, installation_id, origin, \
+                skill_id, skill_uuid, quarantined_at_ns \
+         FROM quarantine_provenance WHERE kind = ?1 AND slug = ?2",
+    )?;
+    let rows = stmt
+        .query_map([kind, slug], |r| {
+            Ok((
+                PathBuf::from(r.get::<_, String>(0)?),
+                Origin {
+                    original_path: r.get(1)?,
+                    kind: kind.to_string(),
+                    slug: slug.to_string(),
+                    current_hash: r.get(2)?,
+                    tree_hash: r.get(3)?,
+                    installation_id: r.get(4)?,
+                    origin: r.get(5)?,
+                    skill_id: r.get(6)?,
+                    skill_uuid: r.get(7)?,
+                    quarantined_at_ns: r.get::<_, String>(8)?.parse().unwrap_or(0),
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn forget_provenance(state: &AppState, copy: &Path) {
+    let res = provenance_conn(state).and_then(|c| {
+        c.execute(
+            "DELETE FROM quarantine_provenance WHERE copy_path = ?1",
+            [copy.to_string_lossy()],
+        )
+        .map_err(anyhow::Error::from)
+    });
+    if let Err(e) = res {
+        warn!(error = %e, "put_back: could not drop the quarantine record");
+    }
+}
+
 pub(super) fn quarantine_root() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".claude").join(".scenery-quarantine"))
 }
 
-/// Write the origin record next to a freshly quarantined skill or plugin
-/// folder. A failure is logged: the copy is still there, but a later put-back
-/// then falls back to the default location.
+/// Record where a freshly quarantined skill or plugin folder came from, in
+/// `state.db` (the record put-back trusts), plus a note beside the copy for
+/// people (never trusted). A failure is logged: the copy is still there, but it
+/// cannot be put back automatically (no fallback to the file).
 pub(super) fn record_origin(
     state: &AppState,
     kind: &str,
@@ -108,6 +218,9 @@ pub(super) fn record_origin(
         skill_uuid: prov.skill_uuid,
         quarantined_at_ns: ns,
     };
+    if let Err(e) = save_provenance(state, quarantined_to, &origin) {
+        warn!(slug, error = %e, "drift: could not record where the quarantined copy came from; it cannot be put back automatically");
+    }
     let record = quarantined_to.with_file_name(format!("{slug}{ORIGIN_SUFFIX}"));
     let write = serde_json::to_vec_pretty(&origin)
         .map_err(anyhow::Error::from)
@@ -115,7 +228,7 @@ pub(super) fn record_origin(
             atomic_file::write_atomic(&record, &b, Some(0o600)).map_err(anyhow::Error::from)
         });
     if let Err(e) = write {
-        warn!(slug, error = %e, "drift: could not record where the quarantined copy came from");
+        warn!(slug, error = %e, "drift: could not write the note beside the quarantined copy");
     }
 }
 
@@ -267,10 +380,32 @@ pub fn put_back(
             slug,
         ));
     };
-    let picked = pick_candidate(slug, kind, want)?;
-    let Some((cand, tree)) = picked else {
-        return finish_if_already_done(state, slug, kind, want);
+    let (cand, tree) = match pick_candidate(state, slug, kind, want)? {
+        Pick::Found(c, t) => (*c, t),
+        Pick::None => return finish_if_already_done(state, slug, kind, want),
+        Pick::Unrecorded => {
+            return finish_if_already_done(state, slug, kind, want).map_err(|_| {
+                refuse_code(
+                    FailureCode::NotCheckable,
+                    "This copy was moved aside by an older version of Scenery and has no record on this device, so it was not put back. The copy was kept.",
+                    slug,
+                )
+            })
+        }
     };
+    refuse_if_revoked(state, kind, slug, &cand.origin)?;
+    #[cfg(test)]
+    run_before_lock_hook();
+    // The check and the copy run under the lock every revoke teardown takes:
+    // a revoke that lands now either is seen below or removes what this puts
+    // back once the lock is free.
+    let _removal_lock =
+        super::marker::lock_skill_removal(state.db_path.as_std_path()).map_err(|e| {
+            refuse(
+                "The file could not be put back on this device.",
+                &e.to_string(),
+            )
+        })?;
     refuse_if_revoked(state, kind, slug, &cand.origin)?;
     let dest = PathBuf::from(&cand.origin.original_path);
     check_destination(&dest, kind, slug).map_err(|e| {
@@ -310,6 +445,7 @@ pub fn put_back(
             return Ok(()); // the record stays, so a repeat finishes the clean-up
         }
     }
+    forget_provenance(state, &cand.copy);
     let _ = fs::remove_file(&cand.record);
     info!(slug, kind, "drift: put back a moved-aside item");
     Ok(())
@@ -519,48 +655,63 @@ fn finish_if_already_done(state: &AppState, slug: &str, kind: &str, want: &str) 
     ))
 }
 
-/// The newest copy whose own bytes hash to `want` (with its whole-tree hash).
-/// A copy that matches but changed in quarantine fails; others are left alone.
-fn pick_candidate(
-    slug: &str,
-    kind: &str,
-    want: &str,
-) -> Result<Option<(Candidate, Option<String>)>> {
+/// What [`pick_candidate`] found.
+enum Pick {
+    /// The copy to put back, with its whole-tree hash (`None` when the copy is
+    /// already gone: a run that stopped after the move).
+    Found(Box<Candidate>, Option<String>),
+    /// No recorded copy matches.
+    None,
+    /// No recorded copy matches, but a copy with no record is there (moved
+    /// aside before provenance was kept in `state.db`).
+    Unrecorded,
+}
+
+/// The newest recorded copy whose own bytes hash to `want` and whose whole
+/// tree is still exactly what was quarantined. Provenance comes from
+/// `state.db` only; from disk only the copy is read. A matching copy whose
+/// tree changed (or that has no recorded tree hash) refuses the put-back;
+/// other copies are left alone.
+fn pick_candidate(state: &AppState, slug: &str, kind: &str, want: &str) -> Result<Pick> {
     let Some(root) = quarantine_root() else {
         bail!("put_back: HOME is not resolvable");
     };
-    let Ok(stamps) = fs::read_dir(&root) else {
-        return Ok(None);
-    };
     let mut found: Vec<Candidate> = Vec::new();
-    for stamp in stamps.flatten() {
-        if !stamp.file_type().is_ok_and(|t| t.is_dir()) {
+    for (copy, origin) in load_provenance(state, kind, slug)? {
+        // The row names `<root>/<stamp>/<kind>/<slug>`; anything else is not
+        // a quarantined copy.
+        let stamp_dir = copy.parent().and_then(Path::parent);
+        let in_place = copy.file_name().is_some_and(|n| n == slug)
+            && copy
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == kind)
+            && stamp_dir.and_then(Path::parent) == Some(root.as_path())
+            && !copy.components().any(|c| matches!(c, Component::ParentDir));
+        if !in_place {
             continue;
         }
-        let kind_dir = stamp.path().join(kind);
-        let copy = kind_dir.join(slug);
-        let record = kind_dir.join(format!("{slug}{ORIGIN_SUFFIX}"));
-        let stamp_name = stamp.file_name().to_string_lossy().to_string();
-        if let Some(origin) = read_origin(&record, &copy, slug, kind) {
-            if origin.slug == slug && origin.kind == kind {
-                let key = (origin.quarantined_at_ns, stamp_name);
-                found.push(Candidate {
-                    origin,
-                    copy,
-                    record,
-                    sort_key: key,
-                });
-            }
-        }
+        let stamp_name = stamp_dir
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let record = copy.with_file_name(format!("{slug}{ORIGIN_SUFFIX}"));
+        found.push(Candidate {
+            sort_key: (origin.quarantined_at_ns, stamp_name),
+            origin,
+            copy,
+            record,
+        });
     }
     found.sort_by(|a, b| b.sort_key.cmp(&a.sort_key));
     let mut changed = false;
+    let mut unhashed = false;
     for cand in found {
         let present = fs::symlink_metadata(&cand.copy).is_ok();
         if !present {
             // A run that stopped after the move: the record names the content.
             if cand.origin.current_hash == want {
-                return Ok(Some((cand, None)));
+                return Ok(Pick::Found(Box::new(cand), None));
             }
             continue;
         }
@@ -575,18 +726,23 @@ fn pick_candidate(
             }
             continue;
         }
+        let Some(recorded) = cand.origin.tree_hash.as_deref() else {
+            unhashed = true;
+            continue;
+        };
         let tree = tree_hash_of(&cand.copy);
-        if tree.is_none()
-            || cand
-                .origin
-                .tree_hash
-                .as_ref()
-                .is_some_and(|t| Some(t) != tree.as_ref())
-        {
+        if tree.as_deref() != Some(recorded) {
             changed = true;
             continue;
         }
-        return Ok(Some((cand, tree)));
+        if note_disagrees(&cand) {
+            return Err(refuse_code(
+                FailureCode::NotAllowed,
+                "The record beside the moved-aside copy was changed, so it was not put back. The copy was kept.",
+                slug,
+            ));
+        }
+        return Ok(Pick::Found(Box::new(cand), tree));
     }
     if changed {
         return Err(refuse_code(
@@ -595,27 +751,50 @@ fn pick_candidate(
             slug,
         ));
     }
-    Ok(None)
+    if unhashed {
+        return Err(refuse_code(
+            FailureCode::NotCheckable,
+            "The moved-aside copy has no recorded fingerprint, so it could not be checked and was not put back. The copy was kept.",
+            slug,
+        ));
+    }
+    if unrecorded_copy_exists(state, &root, kind, slug) {
+        return Ok(Pick::Unrecorded);
+    }
+    Ok(Pick::None)
 }
 
-/// The record, or (a copy from before records existed) the default location.
-fn read_origin(record: &Path, copy: &Path, slug: &str, kind: &str) -> Option<Origin> {
-    if let Ok(bytes) = fs::read(record) {
-        return serde_json::from_slice(&bytes).ok();
-    }
-    fs::symlink_metadata(copy).ok()?;
-    let root = managed_roots(kind).into_iter().next()?;
-    Some(Origin {
-        original_path: root.join(slug).to_string_lossy().to_string(),
-        kind: kind.to_string(),
-        slug: slug.to_string(),
-        current_hash: String::new(),
-        tree_hash: None,
-        installation_id: None,
-        origin: None,
-        skill_id: None,
-        skill_uuid: None,
-        quarantined_at_ns: 0,
+/// The note beside the copy is never trusted, but one that says something
+/// else than `state.db` (a changed origin, id, uuid, path or tree hash, or a
+/// note that no longer parses) shows someone tampered with the quarantine:
+/// refuse rather than put back. A missing note is fine.
+fn note_disagrees(cand: &Candidate) -> bool {
+    let Ok(bytes) = fs::read(&cand.record) else {
+        return false;
+    };
+    let Ok(note) = serde_json::from_slice::<Origin>(&bytes) else {
+        return true;
+    };
+    let o = &cand.origin;
+    note.origin != o.origin
+        || note.skill_id != o.skill_id
+        || note.skill_uuid != o.skill_uuid
+        || note.original_path != o.original_path
+        || note.tree_hash != o.tree_hash
+        || note.installation_id != o.installation_id
+}
+
+/// Is there a `<root>/<stamp>/<kind>/<slug>` with no provenance row?
+fn unrecorded_copy_exists(state: &AppState, root: &Path, kind: &str, slug: &str) -> bool {
+    let recorded: Vec<PathBuf> = load_provenance(state, kind, slug)
+        .map(|v| v.into_iter().map(|(p, _)| p).collect())
+        .unwrap_or_default();
+    let Ok(stamps) = fs::read_dir(root) else {
+        return false;
+    };
+    stamps.flatten().any(|stamp| {
+        let copy = stamp.path().join(kind).join(slug);
+        fs::symlink_metadata(&copy).is_ok() && !recorded.contains(&copy)
     })
 }
 
@@ -809,6 +988,26 @@ fn run_before_rename_hook(dest: &Path) {
     let hook = before_rename_hook().lock().ok().and_then(|g| g.clone());
     if let Some(h) = hook {
         h(dest);
+    }
+}
+
+/// Test seam: runs after the first revocation check and before the removal
+/// lock is taken (where a revoke can land).
+#[cfg(test)]
+type BeforeLockHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+fn before_lock_hook() -> &'static std::sync::Mutex<Option<BeforeLockHook>> {
+    static HOOK: std::sync::OnceLock<std::sync::Mutex<Option<BeforeLockHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(test)]
+fn run_before_lock_hook() {
+    let hook = before_lock_hook().lock().ok().and_then(|g| g.clone());
+    if let Some(h) = hook {
+        h();
     }
 }
 

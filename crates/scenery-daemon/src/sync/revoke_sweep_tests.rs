@@ -797,3 +797,187 @@ fn a_config_file_linked_onto_another_filesystem_counts_as_changed_every_pass() {
     std::fs::remove_file(&other).unwrap();
     assert_eq!(again, vec![true]);
 }
+
+// ── A revoked skill copied back after the teardown (finding 1) ───────────────
+
+fn copy_back(from: &std::path::Path, to: &std::path::Path) {
+    scenery_core::safe_copy::copy_tree(from, to).unwrap();
+}
+
+fn saved_copy(home: &FakeHome, slug: &str) -> std::path::PathBuf {
+    let saved = home.path().join("Saved").join(slug);
+    std::fs::create_dir_all(saved.join("scripts")).unwrap();
+    std::fs::write(saved.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+    std::fs::write(saved.join("scripts/deploy.sh"), "echo deploy").unwrap();
+    // A saved copy of a Scenery install carries the sidecar too.
+    std::fs::write(saved.join(".scenery-managed.json"), "{\"skill_id\":\"x\"}").unwrap();
+    saved
+}
+
+fn journal_reappeared(state: &AppState) -> Vec<scenery_core::restore_journal::JournalEntry> {
+    scenery_core::restore_journal::RestoreJournal::for_state(state)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.detail["reason"] == "revoked_skill_reappeared")
+        .collect()
+}
+
+#[tokio::test]
+async fn a_revoked_own_skill_copied_back_is_taken_out_on_the_next_snapshot() {
+    let home = FakeHome::new();
+    let (_t, state) = new_state();
+    let id = "adam~deploy-helper";
+    state.record_skill_local_name(id, "deploy-helper").unwrap();
+    project(&state, "deploy-helper");
+    let saved = saved_copy(&home, "deploy-helper");
+    let list = [("skill", id, None)];
+
+    // IT revokes: the teardown removes it and the revoke is applied.
+    run(snapshot(&list), &state).await;
+    assert!(!home.projected("deploy-helper"));
+    assert!(crate::sync::revoke_sweep::is_applied(
+        &state, id, "skill", None
+    ));
+
+    // The user copies the saved copy back into both client folders.
+    for round in 1..=2 {
+        copy_back(&saved, &home.agents("deploy-helper"));
+        copy_back(&saved, &home.link("deploy-helper"));
+        run(snapshot(&list), &state).await;
+        assert!(
+            std::fs::symlink_metadata(home.agents("deploy-helper")).is_err(),
+            "round {round}: gone from ~/.agents/skills"
+        );
+        assert!(
+            std::fs::symlink_metadata(home.link("deploy-helper")).is_err(),
+            "round {round}: gone from ~/.claude/skills"
+        );
+        assert!(crate::sync::revoke_sweep::is_applied(
+            &state, id, "skill", None
+        ));
+        assert_eq!(journal_reappeared(&state).len(), 2 * round);
+    }
+    // Every backup holds what was copied back, and replaying it (what
+    // `scenery uninstall` does with an adopted entry) brings it back.
+    let want = scenery_core::safe_copy::tree_fingerprint(&saved, &[]).unwrap();
+    for e in journal_reappeared(&state) {
+        let b = std::path::PathBuf::from(e.backup_path.as_deref().unwrap());
+        assert_eq!(
+            scenery_core::safe_copy::tree_fingerprint(&b, &[]).unwrap(),
+            want
+        );
+    }
+    let last = journal_reappeared(&state).pop().unwrap();
+    copy_back(
+        std::path::Path::new(last.backup_path.as_deref().unwrap()),
+        std::path::Path::new(&last.target_path),
+    );
+    assert_eq!(
+        scenery_core::safe_copy::tree_fingerprint(std::path::Path::new(&last.target_path), &[])
+            .unwrap(),
+        want
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revoke_is_not_applied_while_the_copied_back_folder_is_still_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = FakeHome::new();
+    let (_t, state) = new_state();
+    let id = "adam~deploy-helper";
+    state.record_skill_local_name(id, "deploy-helper").unwrap();
+    let saved = saved_copy(&home, "deploy-helper");
+    let list = [("skill", id, None)];
+    run(snapshot(&list), &state).await;
+    assert!(crate::sync::revoke_sweep::is_applied(
+        &state, id, "skill", None
+    ));
+
+    // The backup cannot be written: nothing moves, the revoke is not applied.
+    copy_back(&saved, &home.agents("deploy-helper"));
+    let backups = state.root_dir.join("restore-backups");
+    std::fs::create_dir_all(backups.as_std_path()).unwrap();
+    std::fs::set_permissions(
+        backups.as_std_path(),
+        std::fs::Permissions::from_mode(0o500),
+    )
+    .unwrap();
+    run(snapshot(&list), &state).await;
+    assert!(home.agents("deploy-helper").join("SKILL.md").exists());
+    assert!(!crate::sync::revoke_sweep::is_applied(
+        &state, id, "skill", None
+    ));
+    // Still due on the next snapshot (nothing changed on disk meanwhile).
+    let (due, _) = pass(&state, &[entry(id)]);
+    assert_eq!(due, vec![true]);
+    run(snapshot(&list), &state).await;
+    assert!(!crate::sync::revoke_sweep::is_applied(
+        &state, id, "skill", None
+    ));
+
+    // The backup works again: out, and applied.
+    std::fs::set_permissions(
+        backups.as_std_path(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    run(snapshot(&list), &state).await;
+    assert!(std::fs::symlink_metadata(home.agents("deploy-helper")).is_err());
+    assert!(crate::sync::revoke_sweep::is_applied(
+        &state, id, "skill", None
+    ));
+}
+
+#[tokio::test]
+async fn once_the_copy_back_is_handled_an_idle_snapshot_does_no_work() {
+    let home = FakeHome::new();
+    let (_t, state) = new_state();
+    let id = "adam~deploy-helper";
+    state.record_skill_local_name(id, "deploy-helper").unwrap();
+    let saved = saved_copy(&home, "deploy-helper");
+    let list = [("skill", id, None)];
+    run(snapshot(&list), &state).await;
+    copy_back(&saved, &home.agents("deploy-helper"));
+    run(snapshot(&list), &state).await;
+    assert!(!home.agents("deploy-helper").exists());
+    // The move itself changed the watched folders: one more pass settles it.
+    run(snapshot(&list), &state).await;
+    let before = journal_reappeared(&state).len();
+    let (due, _) = pass(&state, &[entry(id)]);
+    assert_eq!(due, vec![false], "an idle snapshot tears nothing down");
+    run(snapshot(&list), &state).await;
+    assert_eq!(journal_reappeared(&state).len(), before, "no new backup");
+}
+
+#[tokio::test]
+async fn a_free_mode_skill_of_the_revoked_name_is_untouched_by_the_sweep() {
+    let home = FakeHome::new();
+    let (_t, state) = new_state();
+    let id = "adam~deploy-helper";
+    state.record_skill_local_name(id, "deploy-helper").unwrap();
+    let dir = home.agents("deploy-helper");
+    copy_back(&saved_copy(&home, "deploy-helper"), &dir);
+    let conn = rusqlite::Connection::open(&state.db_path).unwrap();
+    conn.execute(
+        "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin) \
+         VALUES (?1, 'skill', 'deploy-helper', 'x', 'now', 'local_managed')",
+        [dir.to_string_lossy()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO local_items (id, kind, slug, state, original_paths, changed_at) \
+         VALUES ('skill:shared:deploy-helper', 'skill', 'deploy-helper', 'managed', '[]', 'now')",
+        [],
+    )
+    .unwrap();
+    let list = [("skill", id, None)];
+    run(snapshot(&list), &state).await;
+    run(snapshot(&list), &state).await;
+    assert!(dir.join("SKILL.md").exists(), "free mode is never touched");
+    assert!(journal_reappeared(&state).is_empty());
+    assert!(crate::managed_paths::tracked::reappear::present(&state, id)
+        .unwrap()
+        .is_empty());
+}

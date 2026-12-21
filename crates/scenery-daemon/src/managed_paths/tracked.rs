@@ -43,6 +43,11 @@ use super::foreign::fold_slug;
 
 pub const DISABLED_SUFFIX: &str = ".scenery-disabled";
 
+/// A revoked skill that is not tracked but comes back (copied back into a
+/// client folder) is taken out by its own module, on the same passes.
+#[path = "revoked_reappear.rs"]
+pub mod reappear;
+
 pub const REASON_SKILL_REVOKED: &str = "skill_revoked";
 pub const REASON_USER_REVOKED: &str = "user_revoked";
 pub const REASON_DEVICE_REVOKED: &str = "device_revoked";
@@ -529,6 +534,9 @@ pub fn desired_neutralization(state: &AppState, row: &TrackedRow) -> Option<&'st
 /// what must be, restore what no longer must be. Idempotent and cheap; called
 /// on every discovery tick and after revoke/unrevoke/user-revoke/device-revoke.
 pub fn reconcile(state: &AppState) {
+    // A revoked skill copied back into a client folder: out again, with a
+    // backup (`reappear`). Cheap when nothing is revoked or nothing is back.
+    let _ = reappear::sweep(state);
     let rows = match list(state) {
         Ok(r) => r,
         Err(e) => {
@@ -574,14 +582,16 @@ pub fn reconcile(state: &AppState) {
 /// when the revocation is version-scoped) was revoked. Neutralizes the tracked
 /// skills that carry exactly that id. Returns whether anything changed on disk.
 pub fn on_skill_revoked(state: &AppState, skill_id: &str, version: Option<&str>) -> bool {
+    // A copy of the revoked skill that is not Scenery's (copied back after an
+    // earlier teardown) is taken out too, with a backup.
+    let mut changed = reappear::sweep_one(state, skill_id).changed();
     let rows = match list(state) {
         Ok(r) => r,
         Err(e) => {
             warn!(error = %e, "tracked: cannot list tracked skills");
-            return false;
+            return changed;
         }
     };
-    let mut changed = false;
     for row in rows {
         if row.skill_id.as_deref() != Some(skill_id) {
             continue;
