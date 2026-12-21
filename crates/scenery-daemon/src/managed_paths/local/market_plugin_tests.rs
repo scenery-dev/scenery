@@ -13,7 +13,7 @@ use crate::market::adapters::{
     plan_plugin, ClientId, ClientRecord, Delivery, MarketPluginRecord, PartDelivery, PartKind,
     PartPlan, PlanCtx, SkipReason,
 };
-use crate::market::plugin::{plugin_check, plugin_hash, PluginDescription};
+use crate::market::plugin::{marketplace_name, plugin_check, plugin_hash, PluginDescription};
 use crate::market::{ClientResult, MarketOutcome, MarketResult};
 use std::collections::BTreeMap;
 
@@ -5038,4 +5038,169 @@ fn r3_restore_with_two_plugins_sharing_the_cursor_hooks_file_removes_it() {
         assert!(!cursor_hooks(&f).exists());
         assert_eq!(snapshot(&f.env.home), before, "{order:?}");
     }
+}
+
+// ── Two repos, one name ─────────────────────────────────────────────────────
+
+/// The proof repo's `scn-proof` plugin as linked from `owner/repo`.
+fn desc_from(f: &Fx, owner: &str, repo: &str) -> (PluginDescription, String) {
+    let d = fx::describe_plugin_in(&f.snap, owner, repo, "scn-proof");
+    let h = plugin_hash(&f.snap, &d).unwrap();
+    (d, h)
+}
+
+fn req<'a>(f: &'a Fx, d: &'a PluginDescription, h: &'a str) -> PluginRequest<'a> {
+    PluginRequest {
+        desc: d,
+        snapshot: &f.snap,
+        expected_hash: h,
+        accept_findings: true,
+    }
+}
+
+/// Every `market_*` row with its full value.
+fn market_values(f: &Fx) -> BTreeMap<String, (String, Option<String>)> {
+    local_state::list(&f.conn())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind.starts_with("market_"))
+        .map(|r| (r.id, (r.state, r.prev_value)))
+        .collect()
+}
+
+fn plan_of(f: &Fx, d: &PluginDescription, h: &str) -> crate::market::adapters::PluginPlan {
+    let conn = f.conn();
+    let inputs = plan_inputs(&f.env.home, Some(&conn), d);
+    let store = plan_store_root(f.env.root().as_path(), d);
+    plan_plugin(
+        d,
+        h,
+        plugin_check(&f.snap, d),
+        &PlanCtx {
+            home: &f.env.home,
+            shared_taken: &inputs.shared_taken,
+            owned_marketplaces: &inputs.owned_marketplaces,
+            installed: inputs.installed.as_ref(),
+            source: Some(&f.snap.join(&d.folder)),
+            store_root: Some(&store),
+            other_config: &inputs.other_config,
+        },
+    )
+}
+
+/// `acme/dev-tools` and `acme-dev/tools` (once one marketplace name, so one
+/// row): after installing from the first, every command against the second
+/// leaves the first's files and record exactly as they were.
+#[test]
+fn second_repo_with_a_lookalike_name_never_touches_the_first() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    let (a, ha) = desc_from(&f, "acme", "dev-tools");
+    let (b, hb) = desc_from(&f, "acme-dev", "tools");
+    let same_names = marketplace_name(&a.repo) == marketplace_name(&b.repo);
+    let r = install_market_plugin(&f.env.state, &f.env.home, &req(&f, &a, &ha));
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let ma = marketplace_name(&a.repo);
+    let a_paths = [
+        f.claude(&format!("plugins/cache/{ma}")),
+        f.claude(&format!("plugins/marketplaces/{ma}")),
+        f.env.root().join(format!("market/plugins/{ma}")),
+        f.env.home.join(".codex"),
+        f.env.home.join(".cursor"),
+        f.env.home.join(".agents"),
+    ];
+    let a_row = row_id_for(&a);
+    let row_a = || local_state::get(&f.conn(), &a_row).unwrap().unwrap();
+    let before_row = row_a();
+    let before_files: Vec<_> = a_paths.iter().map(|p| snapshot(p)).collect();
+    let untouched = |step: &str, files_too: bool| {
+        let now = row_a();
+        assert_eq!(
+            (now.state, now.prev_value),
+            (before_row.state.clone(), before_row.prev_value.clone()),
+            "{step}"
+        );
+        if files_too {
+            let files: Vec<_> = a_paths.iter().map(|p| snapshot(p)).collect();
+            assert_eq!(files, before_files, "{step}");
+        }
+    };
+    let refused =
+        |r: &MarketResult| matches!(r.result, MarketOutcome::NotFound | MarketOutcome::NameTaken);
+
+    let plan = plan_of(&f, &b, &hb);
+    assert!(plan.clients.iter().all(|c| !c.installed), "{plan:?}");
+    untouched("plan", true);
+    let r = update_market_plugin(&f.env.state, &f.env.home, &req(&f, &b, &hb));
+    assert!(refused(&r), "{:?} {}", r.result, r.message);
+    untouched("update", true);
+    let r = uninstall_market_plugin(&f.env.state, &f.env.home, &b.item_id);
+    assert!(refused(&r), "{:?} {}", r.result, r.message);
+    untouched("uninstall", true);
+    let r = install_market_plugin(&f.env.state, &f.env.home, &req(&f, &b, &hb));
+    if same_names {
+        assert_eq!(r.result, MarketOutcome::NameTaken, "{}", r.message);
+        assert!(r.message.contains("acme/dev-tools"), "{}", r.message);
+        untouched("install", true);
+    } else {
+        // Its own names: Claude Code keeps the first plugin only, and what
+        // the second writes elsewhere is its own.
+        assert_ne!(r.result, MarketOutcome::Failed, "{}", r.message);
+        assert_eq!(by(&r, ClientId::ClaudeCode).result, "skipped", "{r:?}");
+        untouched("install", false);
+        let r = uninstall_market_plugin(&f.env.state, &f.env.home, &b.item_id);
+        assert_ne!(r.result, MarketOutcome::Failed, "{}", r.message);
+        untouched("uninstall after install", true);
+    }
+    let rec: MarketPluginRecord =
+        serde_json::from_str(row_a().prev_value.as_deref().unwrap()).unwrap();
+    assert_eq!(rec.provenance.repo, "acme/dev-tools");
+    assert_eq!(rec.provenance.item_id, a.item_id);
+}
+
+fn row_id_for(d: &PluginDescription) -> String {
+    format!("plugin:shared:{}@{}", d.name, marketplace_name(&d.repo))
+}
+
+/// Whatever the name: a row (or marketplace) under this plugin's names that
+/// another repo made is refused by install, update and plan, and nothing
+/// changes. Simulated by moving the installed row's provenance to another repo.
+#[test]
+fn a_row_another_repo_made_is_refused_and_left_alone() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    let (d, h) = f.desc("scn-proof");
+    let r = install_market_plugin(&f.env.state, &f.env.home, &req(&f, &d, &h));
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let id = row_id("scn-proof");
+    f.conn()
+        .execute(
+            "UPDATE local_items SET prev_value = json_set(prev_value, \
+             '$.provenance.repo', 'other/repo', '$.provenance.item_id', \
+             'market:other/repo:plugin:scn-proof') WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let rows = market_values(&f);
+    let home = snapshot(&f.env.home);
+    let still = |step: &str| {
+        assert_eq!(market_values(&f), rows, "{step}");
+        assert_eq!(snapshot(&f.env.home), home, "{step}");
+    };
+    // A newer hash, so update would really write.
+    let r = install_market_plugin(&f.env.state, &f.env.home, &req(&f, &d, &h));
+    assert_eq!(r.result, MarketOutcome::NameTaken, "{}", r.message);
+    assert!(r.message.contains("other/repo"), "{}", r.message);
+    still("install");
+    let r = update_market_plugin(&f.env.state, &f.env.home, &req(&f, &d, "newer"));
+    assert_eq!(r.result, MarketOutcome::NameTaken, "{}", r.message);
+    still("update");
+    let r = uninstall_market_plugin(&f.env.state, &f.env.home, &d.item_id);
+    assert_eq!(r.result, MarketOutcome::NotFound, "{}", r.message);
+    still("uninstall");
+    let plan = plan_of(&f, &d, &h);
+    for c in plan.clients.iter().filter(|c| c.present) {
+        let b = c.blocked.as_ref().expect("blocked");
+        assert_eq!(b.reason, "name_in_use", "{c:?}");
+        assert!(!c.installed && c.starts_mcp.is_empty() && c.runs_hooks.is_empty());
+    }
+    still("plan");
 }
