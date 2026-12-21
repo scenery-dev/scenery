@@ -1,12 +1,17 @@
 //! Starts one child process with a timeout and collects its output. Used
 //! only by [`crate::runner`]; blocks, so never call it on the UI thread.
 //!
-//! On Windows the child starts suspended, is put in a job object of its
-//! own and only then resumed, so everything it starts is in the job too: a
-//! timeout ends the whole tree (`TerminateJobObject`), and if the tray
-//! itself dies the job's kill-on-close ends it. When the child exits by
-//! itself the job lets go first, so whatever it started on purpose (a
-//! browser, a detached daemon) keeps running.
+//! On Windows a [`Scope::Tree`] call starts suspended, is put in a job
+//! object of its own and only then resumed, so everything it starts is in
+//! the job too: a timeout ends the whole tree (`TerminateJobObject`), and
+//! if the tray itself dies the job's kill-on-close ends it. When the child
+//! exits by itself the job lets go first, so whatever it started on
+//! purpose (a detached daemon) keeps running.
+//!
+//! A [`Scope::ChildOnly`] call (sign-in and pairing, which open the
+//! user's browser) gets no job at all: a browser it starts is the user's,
+//! with the tabs they open, and neither a timeout nor the tray dying may
+//! end it. A timeout there ends the direct child only.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -31,6 +36,15 @@ pub(crate) const PAIR_CODE_ENV: &str = "SCN_PAIR_CODE";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// What a timeout (or the tray dying) ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The child and everything it started (Windows; elsewhere the child).
+    Tree,
+    /// The child only: what it started is the user's (a browser).
+    ChildOnly,
+}
+
 /// What one runner call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOutput {
@@ -45,15 +59,27 @@ pub struct RunOutput {
 /// Runs `exe` with `args` and `env` added to this process's environment,
 /// stdin closed and, on Windows, no console window. Blocks until the child
 /// exits or `timeout` passes; then the child is killed and reaped and
-/// `timed_out` is set. Not for the UI thread.
+/// `timed_out` is set. A timeout ends the whole tree ([`Scope::Tree`]).
+/// Not for the UI thread.
 pub fn run(
     exe: &Path,
     args: &[&str],
     env: &[(&str, &str)],
     timeout: Duration,
 ) -> io::Result<RunOutput> {
+    run_scoped(exe, args, env, timeout, Scope::Tree)
+}
+
+/// [`run`] with a choice of what a timeout or the tray dying ends.
+pub fn run_scoped(
+    exe: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+    scope: Scope,
+) -> io::Result<RunOutput> {
     let mut child = command(exe, args, env).spawn()?;
-    let tree = match Tree::adopt(&child) {
+    let tree = match Tree::adopt(&child, scope) {
         Ok(tree) => tree,
         Err(e) => {
             kill_and_reap(&mut child);
@@ -201,7 +227,7 @@ struct Tree;
 
 #[cfg(not(windows))]
 impl Tree {
-    fn adopt(_child: &Child) -> io::Result<Tree> {
+    fn adopt(_child: &Child, _scope: Scope) -> io::Result<Tree> {
         Ok(Tree)
     }
     fn kill(&self) {}
@@ -235,12 +261,15 @@ mod windows_tree {
     }
 
     impl Tree {
-        /// Puts the suspended `child` in a new kill-on-close job, then
+        /// For [`Scope::Tree`], puts the suspended `child` in a new
+        /// kill-on-close job; for [`Scope::ChildOnly`], in none. Then
         /// resumes it. Fails only when the child cannot be resumed.
-        pub(super) fn adopt(child: &Child) -> io::Result<Tree> {
-            let tree = Tree {
-                job: join_new_job(child),
+        pub(super) fn adopt(child: &Child, scope: super::Scope) -> io::Result<Tree> {
+            let job = match scope {
+                super::Scope::Tree => join_new_job(child),
+                super::Scope::ChildOnly => None,
             };
+            let tree = Tree { job };
             resume_threads(child.id())?;
             Ok(tree)
         }

@@ -479,3 +479,43 @@ fn sleep_for_limits_the_sleep_to_one_command() {
     .unwrap();
     assert!(out.timed_out);
 }
+
+/// On Windows, a sign-in-style call (`Scope::ChildOnly`) that times out
+/// ends its direct child only: a grandchild (the browser it opened) keeps
+/// running. It is in no job of the tray's, so the tray dying cannot end it
+/// either.
+#[cfg(windows)]
+#[test]
+fn child_only_timeout_spares_the_grandchild() {
+    use scenery_agent::runner::{run_scoped, Scope};
+    let dir = TempDir::new();
+    let dir_s = dir.path().to_string_lossy().into_owned();
+    let out = run_scoped(
+        &fake_exe(),
+        &["auth", "login"],
+        &[
+            ("FAKE_SCENERY_DIR", &dir_s),
+            ("FAKE_SCENERY_SPAWN", "8000"),
+            ("FAKE_SCENERY_SLEEP_MS", "20000"),
+        ],
+        Duration::from_millis(1500),
+        Scope::ChildOnly,
+    )
+    .unwrap();
+    assert!(out.timed_out);
+    let log = dir.calls();
+    let child: u32 = log
+        .lines()
+        .find_map(|l| l.strip_prefix("pid\t"))
+        .expect("child logged")
+        .parse()
+        .unwrap();
+    let grandchild: u32 = log
+        .lines()
+        .find_map(|l| l.strip_prefix("spawned\t"))
+        .expect("grandchild logged")
+        .parse()
+        .unwrap();
+    assert!(!is_alive(child), "child {child} still running");
+    assert!(is_alive(grandchild), "grandchild {grandchild} was killed");
+}

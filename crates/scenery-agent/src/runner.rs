@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::child::PAIR_CODE_ENV;
-pub use crate::child::{run, RunOutput};
+pub use crate::child::{run, run_scoped, RunOutput, Scope};
 use crate::model::Status;
 use crate::support::Doctor;
 
@@ -106,6 +106,17 @@ fn failure_message(stderr: &str) -> Option<String> {
         }
     }
     found.map(str::to_string)
+}
+
+/// What a timeout (or the tray dying) may end for a call. `auth login` and
+/// `auth pair` open the user's browser, which may become their child: it is
+/// the user's, so those calls end the direct child only and run in no job.
+/// Every other call ends its whole tree.
+pub(crate) fn scope_for(args: &[&str]) -> Scope {
+    match args {
+        ["auth", "login", ..] | ["auth", "pair", ..] => Scope::ChildOnly,
+        _ => Scope::Tree,
+    }
 }
 
 /// `base` plus `--registry-url <R>` when the registry is known.
@@ -221,7 +232,7 @@ impl Runner {
             all.push((key.as_str(), value.as_str()));
         }
         all.extend_from_slice(env);
-        run(&self.exe, args, &all, timeout)
+        run_scoped(&self.exe, args, &all, timeout, scope_for(args))
     }
 
     /// The exit code is not checked: only output that parses counts.

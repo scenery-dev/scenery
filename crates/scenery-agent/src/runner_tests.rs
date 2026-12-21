@@ -118,3 +118,28 @@ fn with_env_ignores_the_pair_code() {
         vec![("FAKE_SCENERY_DIR".to_string(), "d".to_string())]
     );
 }
+
+#[test]
+fn only_sign_in_and_pair_spare_what_they_start() {
+    let reg = Some("https://r.example");
+    assert_eq!(
+        scope_for(&with_registry(&["auth", "login"], None)),
+        Scope::ChildOnly
+    );
+    assert_eq!(
+        scope_for(&with_registry(&["auth", "login"], reg)),
+        Scope::ChildOnly
+    );
+    assert_eq!(
+        scope_for(&with_registry(&["auth", "pair"], reg)),
+        Scope::ChildOnly
+    );
+    for args in [
+        vec!["status", "--json"],
+        vec!["doctor", "--json"],
+        vec!["daemon", "restart", "--json"],
+        with_registry(&["auth", "logout", "--json"], reg),
+    ] {
+        assert_eq!(scope_for(&args), Scope::Tree, "{args:?}");
+    }
+}
