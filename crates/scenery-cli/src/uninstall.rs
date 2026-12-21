@@ -338,7 +338,7 @@ fn failure_result(report: &RestoreReport) -> Result<()> {
 
 /// Tests: steps 3 and 5 of [`run`] in order (the restore replay, then the
 /// managed-artifact sweep), without the daemon, sign-out or journal steps.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn replay_then_sweep(
     entries: &[JournalEntry],
     report: &mut RestoreReport,
@@ -355,7 +355,7 @@ pub(crate) fn replay_then_sweep(
 }
 
 /// Tests: would `run` clear the journal for this report?
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn journal_would_be_cleared(report: &RestoreReport) -> bool {
     journal_clearable(report)
 }
@@ -503,10 +503,12 @@ pub(crate) mod test_steps {
     }
 
     /// Take the steps logged so far (and clear the log).
+    #[cfg(unix)]
     pub(crate) fn take() -> Vec<&'static str> {
         std::mem::take(&mut *STEPS.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    #[cfg(unix)]
     pub(crate) fn set_stop_fails(on: bool) {
         *STOP_FAILS.lock().unwrap_or_else(|e| e.into_inner()) = on;
     }
@@ -981,7 +983,7 @@ fn load_journal_entries(report: &mut RestoreReport) -> Vec<JournalEntry> {
 ///
 /// A directory restore never destroys what is there now: see
 /// [`restore_one_entry`].
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn restore_from_journal(entries: &[JournalEntry], report: &mut RestoreReport) {
     restore_from_journal_in(entries, report, &report_folder(&UninstallOpts::default()));
 }
@@ -1312,6 +1314,7 @@ pub(crate) mod tests_after_save {
     thread_local! {
         static HOOK: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
     }
+    #[cfg(unix)]
     pub(crate) fn set(h: Option<fn(&Path)>) {
         HOOK.with(|c| c.set(h));
     }

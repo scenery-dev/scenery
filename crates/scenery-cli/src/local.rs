@@ -291,7 +291,7 @@ fn emit(
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn run_to(args: LocalArgs, env: &LocalEnv, out: &mut dyn std::io::Write) -> Result<i32> {
     run_to_kick(args, env, out).map(|(code, _)| code)
 }

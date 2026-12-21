@@ -1018,11 +1018,14 @@ pub(crate) fn reap_stray_daemon_via_socket(socket_path: &str) -> bool {
 mod tests {
     use super::{
         cgroup_is_service, cgroup_owning_service, cmdline_is_daemon_run, exe_is_stale,
-        exec_start_is_daemon_run, find_other_owning_daemon_unit, home_is_overridden,
-        install_decision, parse_exec_start_from_unit_file, parse_unit_file_state,
-        should_remove_our_unit, should_start_other_unit, unit_file_state_counts_as_owner,
-        unit_is_healthy, InstallDecision, SystemdState, UnitFileState,
+        exec_start_is_daemon_run, find_other_owning_daemon_unit, install_decision,
+        parse_exec_start_from_unit_file, parse_unit_file_state, should_remove_our_unit,
+        should_start_other_unit, unit_file_state_counts_as_owner, unit_is_healthy, InstallDecision,
+        SystemdState, UnitFileState,
     };
+    // `home_is_overridden` is Unix-only (it compares HOME with the passwd entry).
+    #[cfg(unix)]
+    use super::home_is_overridden;
 
     #[test]
     fn install_refuses_when_pkg_managed() {
@@ -1032,6 +1035,7 @@ mod tests {
 
     // ── home_is_overridden ─────────────────────────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn home_equal_paths_is_not_overridden() {
         assert!(!home_is_overridden(
@@ -1040,6 +1044,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_trailing_slash_difference_is_not_overridden() {
         // A single trailing slash is not a meaningful difference.
@@ -1053,6 +1058,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_genuine_mismatch_is_overridden() {
         // The live Homebrew post_install repro.
@@ -1062,11 +1068,13 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_env_none_is_conservatively_not_overridden() {
         assert!(!home_is_overridden(None, Some("/home/testhost")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_passwd_none_is_conservatively_not_overridden() {
         assert!(!home_is_overridden(
@@ -1075,11 +1083,13 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_both_none_is_not_overridden() {
         assert!(!home_is_overridden(None, None));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_both_empty_strings_are_equal_so_not_overridden() {
         assert!(!home_is_overridden(Some(""), Some("")));

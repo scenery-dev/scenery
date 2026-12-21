@@ -52,7 +52,7 @@ mod rotating_file;
 mod scan;
 
 /// Serializes every test in this crate that mutates the process-global `HOME`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod skill_edits;
 mod status;
