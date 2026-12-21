@@ -293,3 +293,58 @@ fn scan_plugin_marketplaces_payload_is_allowlisted() {
     assert_eq!(items.len(), 1);
     assert_plugin_payload_allowlisted(&items[0].payload);
 }
+
+// ── A FIFO or device manifest never stalls the scan ───────────────────────────
+
+/// A `plugin.json` (and `known_marketplaces.json`) that is a FIFO or a link
+/// to `/dev/zero` is skipped at once; the other plugins are still found.
+#[cfg(unix)]
+#[test]
+fn fifo_or_device_manifests_do_not_stall_the_plugin_scans() {
+    use crate::test_support::{mkfifo, within_5s};
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    // Marketplace layout.
+    let mkt = plugins.join("marketplaces/m/plugins");
+    let piped = mkt.join("piped/.claude-plugin");
+    fs::create_dir_all(&piped).unwrap();
+    mkfifo(&piped.join("plugin.json"));
+    let zeroed = mkt.join("zeroed/.claude-plugin");
+    fs::create_dir_all(&zeroed).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", zeroed.join("plugin.json")).unwrap();
+    write_plugin_dir(&mkt, "fine", r#"{"name":"fine"}"#);
+    fs::write(plugins.join("known_marketplaces.json"), "{}").unwrap();
+    // Top-level layout.
+    let top = plugins.join("piped-top/.claude-plugin");
+    fs::create_dir_all(&top).unwrap();
+    mkfifo(&top.join("plugin.json"));
+    write_plugin_dir(&plugins, "fine-top", r#"{"name":"fine-top"}"#);
+
+    let (market, top_level) = within_5s(move || {
+        let market: Vec<String> = scan_plugin_marketplaces(&plugins, &Default::default())
+            .unwrap()
+            .into_iter()
+            .map(|i| i.slug)
+            .collect();
+        let top: Vec<String> = scan_plugins_dir(&plugins)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.slug)
+            .collect();
+        (market, top)
+    });
+    assert_eq!(market, vec!["fine".to_string()]);
+    assert_eq!(top_level, vec!["fine-top".to_string()]);
+
+    // A FIFO `known_marketplaces.json` returns at once too (and, unreadable,
+    // keeps the fail-safe: no marketplace plugin is offered for adoption).
+    let plugins = tmp.path().join("plugins");
+    fs::remove_file(plugins.join("known_marketplaces.json")).unwrap();
+    mkfifo(&plugins.join("known_marketplaces.json"));
+    let market = within_5s(move || {
+        scan_plugin_marketplaces(&plugins, &Default::default())
+            .unwrap()
+            .len()
+    });
+    assert_eq!(market, 0);
+}

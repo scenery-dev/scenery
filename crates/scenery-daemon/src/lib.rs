@@ -3078,7 +3078,22 @@ fn flush_ratings_and_scan(
     // `unmanaged_audit`): IT admins use this stream to detect shadow MCP
     // installations that bypass governance, and an unchanged machine must not
     // re-send the same events every tick.
-    let unmanaged = detect_unmanaged_servers();
+    let unmanaged = match rusqlite::Connection::open(&state.db_path) {
+        Ok(conn) => {
+            let marked = |config: &std::path::Path, key: &str| {
+                managed_paths::mcp_discovery::has_mcp_marker(
+                    &conn,
+                    &format!("{}:{key}", config.display()),
+                )
+            };
+            detect_unmanaged_servers(
+                managed_paths::mcp_discovery::recorded_http_port(&conn),
+                &marked,
+            )
+        }
+        // No record can be read: only shapes that need none count as ours.
+        Err(_) => detect_unmanaged_servers(None, &|_, _| false),
+    };
     let fresh = unmanaged_audit::newly_seen(state, &unmanaged);
     // Servers whose event was not buffered: not recorded as reported, so the
     // next tick tries again.

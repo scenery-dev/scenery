@@ -27,6 +27,7 @@ pub mod audit;
 pub mod authoring;
 pub mod basic_check;
 pub mod binary_path;
+pub mod bounded_read;
 pub mod crash;
 mod crash_redact;
 pub mod device_uninstall_outbox;

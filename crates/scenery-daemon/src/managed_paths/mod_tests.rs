@@ -153,3 +153,51 @@ async fn startup_migration_skips_scenery_made_marketplace_even_without_a_readabl
         None => std::env::remove_var("HOME"),
     }
 }
+
+// ── Scenery's own linked-repo marketplaces ────────────────────────────────────
+
+/// A home whose `known_marketplaces.json` registers `scn-lookalike` as a
+/// directory marketplace where Scenery would put one.
+fn home_with_scn_marketplace() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().to_path_buf();
+    let plugins = home.join(".claude/plugins");
+    let dir = plugins.join("marketplaces/scn-lookalike");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        plugins.join("known_marketplaces.json"),
+        serde_json::json!({"scn-lookalike": {
+            "source": {"source": "directory", "path": dir},
+            "installLocation": dir,
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    (tmp, home)
+}
+
+/// With a readable `state.db` that has no `market_marketplace` row for it, a
+/// `scn-*` marketplace is an ordinary one: its plugins are not skipped.
+#[test]
+fn scn_marketplace_without_a_record_is_not_scenerys() {
+    let (_tmp, home) = home_with_scn_marketplace();
+    let root = tempfile::tempdir().unwrap();
+    let state =
+        AppState::bootstrap_in(camino::Utf8PathBuf::from_path_buf(root.path().into()).unwrap())
+            .unwrap();
+    let names = own_marketplace_names(&state.db_path, &home.join(".claude/plugins"), &home);
+    assert!(names.is_empty(), "{names:?}");
+}
+
+/// When `state.db` cannot be read, the name-based guess still keeps a
+/// `scn-*` marketplace out of adoption.
+#[test]
+fn scn_marketplace_is_skipped_when_state_db_is_unreadable() {
+    let (_tmp, home) = home_with_scn_marketplace();
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("state.db");
+    std::fs::write(&db, b"this is not a sqlite database at all, not even close").unwrap();
+    let db = camino::Utf8PathBuf::from_path_buf(db).unwrap();
+    let names = own_marketplace_names(&db, &home.join(".claude/plugins"), &home);
+    assert!(names.contains("scn-lookalike"), "{names:?}");
+}

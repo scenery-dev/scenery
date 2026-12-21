@@ -28,6 +28,29 @@ pub struct ScanReport {
     pub scanned_at: String,
     pub device: ReportDevice,
     pub items: Vec<DiscoveryItem>,
+    /// How many items were left out to fit the backend's limits (skills
+    /// first; see `scan_collect::enforce_limits`). Absent when none were.
+    /// The backend accepts the report with it but does not store it yet.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub items_left_out: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The plain line printed (to stderr) when items were left out, `None` when
+/// the report is whole.
+pub fn left_out_line(report: &ScanReport) -> Option<String> {
+    (report.items_left_out > 0).then(|| {
+        format!(
+            "Warning: {} items were left out of this scan report to fit the upload \
+             limits ({} items sent). Skills are left out first, so every MCP server \
+             and plugin is sent unless they alone are over the limits.",
+            report.items_left_out,
+            report.items.len(),
+        )
+    })
 }
 
 /// Build a report for this machine. `platform` and `arch` come from
@@ -38,6 +61,7 @@ pub fn build(items: Vec<DiscoveryItem>, now: OffsetDateTime) -> Result<ScanRepor
         format: REPORT_FORMAT.to_string(),
         scanner_version: env!("CARGO_PKG_VERSION").to_string(),
         scanned_at: now.format(&Rfc3339).context("formatting scan time")?,
+        items_left_out: 0,
         device: ReportDevice {
             scan_identity: id.hash,
             identity_basis: id.basis,

@@ -12,7 +12,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-const REGISTRY: &str = "https://app.scenery.dev";
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// A temp `HOME` holding the brief's fixture. Holds `ENV_MUTEX` and restores
@@ -58,7 +57,7 @@ impl Fixture {
     }
 
     fn collect(&self, include_args: bool) -> Vec<DiscoveryItem> {
-        collect_for_scan(&self.home, REGISTRY, include_args).unwrap()
+        collect_for_scan(&self.home, include_args).unwrap().items
     }
 }
 
@@ -183,7 +182,6 @@ fn matches_daemon_collector() {
         &extra_roots(),
         &scenery_mcp::setup::detect_ai_clients(),
         &state,
-        REGISTRY,
     );
     let daemon_mcp = kinds(&daemon, "mcp");
     let scan_mcp = kinds(&fx.collect(false), "mcp");
@@ -392,4 +390,43 @@ fn masks_home_in_mcp_args() {
     let json = serde_json::to_string(&items).unwrap();
     assert!(!json.contains(&abs), "absolute temp path leaked: {json}");
     assert!(!json.contains("alice"), "{json}");
+}
+
+// ── Item cap: skills go first, MCP servers and plugins never ─────────────────
+
+/// Over the backend's item limit only skills are left out: every MCP server
+/// and plugin stays in the report, and the report says how many were cut.
+#[test]
+fn over_the_item_limit_only_skills_are_cut() {
+    let fx = Fixture::new();
+    let root = fx.home.join(".agents/skills");
+    for i in 0..=MAX_REPORT_ITEMS {
+        skill(&root, &format!("stub-{i:05}"));
+    }
+    let got = collect_for_scan(&fx.home, false).unwrap();
+    let items = got.items;
+    assert_eq!(items.len(), MAX_REPORT_ITEMS);
+    assert_eq!(kinds(&items, "mcp").len(), 1, "the MCP server is kept");
+    assert_eq!(kinds(&items, "plugin").len(), 1, "the plugin is kept");
+    // 5001 stubs + the fixture's 2 skills, 1 MCP server and 1 plugin.
+    assert_eq!(got.dropped, MAX_REPORT_ITEMS + 1 + 4 - MAX_REPORT_ITEMS);
+}
+
+/// Over the byte budget, skills are dropped before an MCP server or plugin.
+#[test]
+fn over_the_byte_budget_skills_are_dropped_first() {
+    let skill_item = |slug: &str| DiscoveryItem {
+        kind: "skill".into(),
+        slug: slug.into(),
+        source_path: format!("~/.agents/skills/{slug}"),
+        canonical_hash: "h".into(),
+        detail: None,
+        local: None,
+    };
+    let mut items = vec![skill_item("a"), mcp_item(vec![]), skill_item("b")];
+    let mcp_only = serde_json::to_vec(&items[1..2]).unwrap().len();
+    let dropped = enforce_limits(&mut items, MAX_REPORT_ITEMS, mcp_only);
+    assert_eq!(dropped, 2);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, "mcp");
 }

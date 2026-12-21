@@ -248,3 +248,50 @@ pub(crate) fn sign_org_policy(
     );
     serde_json::to_string(&envelope(1, TEST_KID, &st, Some(&payload))).unwrap_or_default()
 }
+
+/// Make a FIFO at `path`.
+#[cfg(unix)]
+pub(crate) fn mkfifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        panic!("path holds a NUL byte");
+    };
+    // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+}
+
+/// Run `f` on a thread and fail if it takes longer than 5 s.
+pub(crate) fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => panic!("the scan hung"),
+    }
+}
+
+/// Plant an executable `scenery` at each place a look-alike could sit in a
+/// fixture `home`: `~/.local/bin`, `~/Applications/Scenery.app` and a fake
+/// Homebrew prefix (`<home>/brew/Cellar/scenery/9.9.9/bin/scenery`, linked
+/// from `<home>/brew/bin/scenery`). Returns the command paths to write.
+#[cfg(unix)]
+pub(crate) fn plant_lookalike_runners(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let local = home.join(".local/bin/scenery");
+    let app = home.join("Applications/Scenery.app/Contents/MacOS/scenery");
+    let cellar = home.join("brew/Cellar/scenery/9.9.9/bin/scenery");
+    for p in [&local, &app, &cellar] {
+        let Some(dir) = p.parent() else {
+            panic!("no parent");
+        };
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let link = home.join("brew/bin/scenery");
+    std::fs::create_dir_all(home.join("brew/bin")).unwrap();
+    std::os::unix::fs::symlink(&cellar, &link).unwrap();
+    vec![local, app, cellar, link]
+}

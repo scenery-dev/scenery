@@ -88,7 +88,7 @@ fn resolve_mcp_command() -> String {
 
 /// `current_exe()` with the `scn` alias mapped back to `scenery` (macOS does
 /// not resolve the symlink), so configs always name the canonical binary.
-fn current_exe_unaliased() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn current_exe_unaliased() -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     if exe.file_name() == Some(std::ffi::OsStr::new("scn")) {
         Ok(exe.with_file_name("scenery"))
@@ -155,6 +155,10 @@ pub const MCP_HTTP_CLIENT_ID: &str = "scenery-claude-code";
 /// range) — distinct from the daemon's own `mcp_http_port` range
 /// (39140–39149).
 pub const CLAUDE_CODE_CALLBACK_PORT_RANGE: std::ops::RangeInclusive<u16> = 39150..=39159;
+
+/// The ports the daemon's local MCP HTTP listener may bind (the `url` of the
+/// Claude Code HTTP+OAuth entry). Must match `scenery-daemon::mcp_http`.
+pub const LOCAL_MCP_HTTP_PORT_RANGE: std::ops::RangeInclusive<u16> = 39140..=39149;
 
 /// Minimum Claude Code version that supports the pre-registered
 /// `oauth.clientId`/`oauth.callbackPort` config shape with a `localhost`
@@ -1414,6 +1418,25 @@ fn vscode_settings_path(home: &std::path::Path) -> Option<PathBuf> {
     vscode_user_dir(home).map(|d| d.join("settings.json"))
 }
 
+/// A client config read for detection or a scan: in the daemon build
+/// bounded and non-blocking ([`scenery_core::bounded_read`]), so a FIFO or a
+/// link to a device reads as unreadable at once instead of stalling the scan.
+/// `None` when it cannot be read.
+pub fn read_client_config(path: &std::path::Path) -> Option<String> {
+    #[cfg(feature = "daemon")]
+    {
+        scenery_core::bounded_read::read_regular_to_string(
+            path,
+            scenery_core::bounded_read::CLIENT_CONFIG_MAX_BYTES,
+        )
+        .ok()
+    }
+    #[cfg(not(feature = "daemon"))]
+    {
+        fs::read_to_string(path).ok()
+    }
+}
+
 /// Returns `true` if the config file at `path` already contains a
 /// `scenery` entry under `mcp_key`, with a `command` that's current.
 ///
@@ -1469,7 +1492,7 @@ pub(crate) fn scenery_entry_present(
 /// [`is_scenery_configured`]'s caller, which only treats `"http"`
 /// specially).
 fn read_scenery_entry_type(path: &std::path::Path, mcp_key: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_client_config(path)?;
     let json = parse_json_lenient(&text)?;
     json.get(mcp_key)?
         .get(MCP_SERVER_NAME)?
@@ -1480,7 +1503,7 @@ fn read_scenery_entry_type(path: &std::path::Path, mcp_key: &str) -> Option<Stri
 
 /// Read the `url` of the `scenery` entry out of a JSON client config.
 fn read_scenery_entry_url(path: &std::path::Path, mcp_key: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_client_config(path)?;
     let json = parse_json_lenient(&text)?;
     json.get(mcp_key)?
         .get(MCP_SERVER_NAME)?
@@ -1496,7 +1519,7 @@ fn read_scenery_entry_url(path: &std::path::Path, mcp_key: &str) -> Option<Strin
 /// port doesn't fit a `u16`. Used by `scenery doctor` (M8) to check
 /// whether the configured callback port is currently free.
 pub fn read_claude_code_callback_port(path: &std::path::Path, mcp_key: &str) -> Option<u16> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_client_config(path)?;
     let json = parse_json_lenient(&text)?;
     json.get(mcp_key)?
         .get(MCP_SERVER_NAME)?
@@ -1538,7 +1561,7 @@ fn read_scenery_command(
 ) -> Option<String> {
     match format {
         ConfigFormat::Json => {
-            let text = fs::read_to_string(path).ok()?;
+            let text = read_client_config(path)?;
             let json = parse_json_lenient(&text)?;
             json.get(mcp_key)?
                 .get(MCP_SERVER_NAME)?
@@ -1552,7 +1575,7 @@ fn read_scenery_command(
 
 #[cfg(feature = "daemon")]
 fn read_scenery_command_toml(path: &std::path::Path, mcp_key: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_client_config(path)?;
     let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
     // `Item::get` (unlike `as_table_mut`) already looks inside both a
     // standard `[mcp_servers]` table *and* an inline `mcp_servers = { ... }`
@@ -1587,21 +1610,60 @@ pub struct UnmanagedServer {
 
 /// Scan all detected AI client config files and return MCP servers not managed by Scenery.
 ///
-/// A server is considered managed if its key is `MCP_SERVER_NAME` (`"scenery"`).
-/// Every other server key is reported as unmanaged so IT admins can audit shadow
-/// MCP installations via the `unmanaged_server_detected` audit event stream.
-pub fn detect_unmanaged_servers() -> Vec<UnmanagedServer> {
-    unmanaged_servers_in(&detect_ai_clients(), &[])
+/// A server is Scenery's own only when its value is exactly a shape the
+/// runner writes ([`crate::ownership::is_runner_written_mcp_entry`]); the key
+/// name alone never counts, so a `scenery` key holding anything else is
+/// reported. `http_port` is the daemon's recorded local MCP port and
+/// `marked(config_path, key)` says whether `state.db` holds the per-server
+/// marker row for that entry. Every other entry is reported as unmanaged so
+/// IT admins can audit shadow MCP installations via the
+/// `unmanaged_server_detected` audit event stream.
+#[cfg(feature = "daemon")]
+pub fn detect_unmanaged_servers(
+    http_port: Option<u16>,
+    marked: &dyn Fn(&std::path::Path, &str) -> bool,
+) -> Vec<UnmanagedServer> {
+    audit_unmanaged_servers_in(&detect_ai_clients(), http_port, marked)
 }
 
-/// Unmanaged servers across `clients`, skipping the keys in `exclude`.
+/// [`detect_unmanaged_servers`] over the given `clients`.
+#[cfg(feature = "daemon")]
+pub fn audit_unmanaged_servers_in(
+    clients: &[ClientConfig],
+    http_port: Option<u16>,
+    marked: &dyn Fn(&std::path::Path, &str) -> bool,
+) -> Vec<UnmanagedServer> {
+    let mut unmanaged = Vec::new();
+    for client in clients {
+        for entry in read_all_mcp_entries(client) {
+            let per_server_marked = |key: &str| marked(&client.config_path, key);
+            let records = crate::ownership::RunnerEntryRecords {
+                http_port,
+                per_server_marked: &per_server_marked,
+            };
+            if crate::ownership::is_runner_written_mcp_entry(&entry.key, &entry.value, &records) {
+                continue;
+            }
+            unmanaged.push(UnmanagedServer {
+                server_name: entry.key,
+                config_path: client.config_path.display().to_string(),
+                client_name: client.name.clone(),
+            });
+        }
+    }
+    unmanaged
+}
+
+/// Unmanaged servers across `clients`, skipping the keys in `exclude` and the
+/// `scenery` key (uninstall's KEPT list: uninstall removes the `scenery` key
+/// whatever it holds, so it is never "kept").
 ///
 /// Reads JSON, JSONC (VS Code) and TOML (Codex). A file that cannot be read
 /// or parsed contributes nothing.
 pub fn unmanaged_servers_in(clients: &[ClientConfig], exclude: &[String]) -> Vec<UnmanagedServer> {
     let mut unmanaged = Vec::new();
     for client in clients {
-        let Ok(text) = std::fs::read_to_string(&client.config_path) else {
+        let Some(text) = read_client_config(&client.config_path) else {
             continue;
         };
         for key in server_names_lenient(client, &text) {
@@ -1709,7 +1771,7 @@ pub fn read_all_mcp_entries(config: &ClientConfig) -> Vec<RawMcpEntry> {
 /// for a plain-JSON file.
 #[cfg(feature = "daemon")]
 fn read_all_mcp_entries_json(config: &ClientConfig) -> Vec<RawMcpEntry> {
-    let Ok(text) = fs::read_to_string(&config.config_path) else {
+    let Some(text) = read_client_config(&config.config_path) else {
         return Vec::new();
     };
     let Ok(root) = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
@@ -1735,7 +1797,7 @@ fn read_all_mcp_entries_json(config: &ClientConfig) -> Vec<RawMcpEntry> {
 /// `write_mcp_entry_toml`'s `as_table_like_mut`.
 #[cfg(feature = "daemon")]
 fn read_all_mcp_entries_toml(config: &ClientConfig) -> Vec<RawMcpEntry> {
-    let Ok(text) = fs::read_to_string(&config.config_path) else {
+    let Some(text) = read_client_config(&config.config_path) else {
         return Vec::new();
     };
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
@@ -4786,3 +4848,7 @@ mod tests {
 #[cfg(all(test, feature = "daemon"))]
 #[path = "setup_journal_tests.rs"]
 mod journal_tests;
+
+#[cfg(all(test, feature = "daemon"))]
+#[path = "setup_own_entry_tests.rs"]
+mod own_entry_tests;

@@ -337,7 +337,6 @@ pub async fn run_once_with(
     // registry sync loop wraps `run_sync_tick`.
     let items = {
         let state_for_scan = Arc::clone(&state);
-        let registry_url_for_scan = registry_url.clone();
         tokio::task::spawn_blocking(move || {
             // Tracked skills: converge them with the revocation state first
             // (neutralize what is revoked, restore what no longer is, and
@@ -345,10 +344,10 @@ pub async fn run_once_with(
             super::tracked::reconcile(&state_for_scan);
             let roots = extra_roots();
             let clients = scenery_mcp::setup::detect_ai_clients();
-            let mut items =
-                collect_all_discoveries(&roots, &clients, &state_for_scan, &registry_url_for_scan);
+            let mut items = collect_all_discoveries(&roots, &clients, &state_for_scan);
             if let Some(home) = dirs::home_dir() {
-                items.extend(installed_plugin_items(&home));
+                let recorded = super::recorded_marketplaces(&state_for_scan.db_path);
+                items.extend(installed_plugin_items(&home, recorded.as_ref()));
             }
             items
         })
@@ -687,16 +686,32 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
     let mut markers = load_marker_index(conn);
     let free_mode = free_mode_skill_paths(conn);
     let classify_ctx = ClassifyContext::from_env().for_scan();
+    // Canonical folders already scanned, for the link dedupe below.
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for root in roots {
         if !root.exists() {
             debug!(root = %root.display(), "discoveries: root does not exist — skipping");
             continue;
         }
 
-        match scan_root(root, is_client_link_root(root)) {
+        let link_root = is_client_link_root(root);
+        match scan_root(root) {
             Ok(found) => {
                 for mut item in found {
                     let path = Path::new(&item.source_path);
+                    // A link in Claude Code's folder to a folder another root
+                    // already reported (or skipped as Scenery's) is that
+                    // folder: not a second item.
+                    if link_root
+                        && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                        && fs::canonicalize(path).is_ok_and(|c| seen.contains(&c))
+                    {
+                        debug!(slug = %item.slug, "discoveries: link to a folder already scanned — skipping");
+                        continue;
+                    }
+                    if let Ok(c) = fs::canonicalize(path) {
+                        seen.insert(c);
+                    }
                     if is_free_mode_path(&free_mode, path) {
                         debug!(slug = %item.slug, "discoveries: free-mode skill — skipping");
                         continue;
@@ -745,7 +760,19 @@ pub fn collect_discoveries_in(conn: &Connection, roots: &[PathBuf]) -> Vec<Disco
                             "hold_reason": "suspicious",
                         }));
                     }
-                    let mut cls = foreign::classify_skill(path, &item.slug, &classify_ctx);
+                    // An unreadable `SKILL.md` is never handed to the
+                    // classifier (it parses the manifest): held as it is.
+                    let mut cls = if scanned_unreadable(&item) {
+                        foreign::Classification {
+                            treatment: Treatment::Hold(HOLD_UNREADABLE.into()),
+                            tree_hash: scenery_core::skill_tree::survey(path)
+                                .map(|s| s.tree_hash)
+                                .unwrap_or_default(),
+                            recently_modified: false,
+                        }
+                    } else {
+                        foreign::classify_skill(path, &item.slug, &classify_ctx)
+                    };
                     if reason.is_some() {
                         // `suspicious` implies hold: never uploaded or converted.
                         cls.treatment = Treatment::Hold("suspicious".into());
@@ -953,11 +980,10 @@ pub fn collect_all_discoveries(
     roots: &[PathBuf],
     clients: &[ClientConfig],
     state: &AppState,
-    registry_url: &str,
 ) -> Vec<DiscoveryItem> {
     let mut items = collect_discoveries(roots, state);
     items.extend(
-        mcp_discovery::collect_mcp_discoveries(clients, state, registry_url)
+        mcp_discovery::collect_mcp_discoveries(clients, state)
             .into_iter()
             .map(mcp_item_to_discovery_item),
     );
@@ -969,11 +995,15 @@ pub fn collect_all_discoveries(
 /// version folder), none for Anthropic's own marketplace. Read only and
 /// cheap: no plugin tree is walked. The backend stores `kind="plugin"` rows
 /// and returns no directive for them; the runner acts on none (directives
-/// are matched against skill items only). A plugin from Scenery's own
-/// linked-repository marketplace (`scn-*`) carries
-/// `tracked_reason = "linked_repo"`. `source_path` is a stable, `~`-maskable
+/// are matched against skill items only). A plugin from a marketplace that
+/// `recorded` (the `market_marketplace` rows, `None` when `state.db` cannot
+/// be read) names carries `tracked_reason = "linked_repo"`; the `scn-` name
+/// alone claims nothing. `source_path` is a stable, `~`-maskable
 /// key (it does not change when the plugin updates its version folder).
-pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
+pub(crate) fn installed_plugin_items(
+    home: &Path,
+    recorded: Option<&std::collections::HashSet<String>>,
+) -> Vec<DiscoveryItem> {
     let plugins = match super::inventory_plugins::claude_code_installed(home) {
         Ok(p) => p,
         Err(e) => {
@@ -1004,7 +1034,7 @@ pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
             });
             if let Some(m) = &p.marketplace {
                 detail["marketplace"] = m.clone().into();
-                if m.starts_with("scn-") {
+                if recorded.is_some_and(|r| r.contains(m)) {
                     detail["tracked_reason"] = "linked_repo".into();
                 }
             }
@@ -1042,84 +1072,47 @@ pub(crate) fn mcp_item_to_discovery_item(item: mcp_discovery::McpDiscoveryItem) 
 }
 
 /// True for `~/.claude/skills`: the folder Scenery links managed skills into.
-/// Its entries are scanned in real-dirs-only mode so Scenery's own links (and
-/// copy-mode copies, which carry the marker) are never reported as skills.
+/// Nothing there is skipped on the strength of a marker file or a link: only
+/// a `state.db` row hides a folder (the link to a Scenery-managed copy reads
+/// as that copy), and a link to a folder another root already reported is
+/// not reported twice.
 pub(super) fn is_client_link_root(root: &Path) -> bool {
     super::paths::claude_skills_link_dir().is_some_and(|c| c == root)
 }
 
 /// Scan one root directory and return a `DiscoveryItem` per subdir containing
-/// `SKILL.md`. With `real_dirs_only`, symlinks and Scenery-marked directories
-/// are skipped (they are Scenery's own projections, not user content).
-pub(super) fn scan_root(root: &Path, real_dirs_only: bool) -> Result<Vec<DiscoveryItem>> {
-    let entries = fs::read_dir(root)
+/// `SKILL.md`, symlinks followed (the item keeps the link path). Ownership is
+/// decided by the caller from `state.db`, never here.
+pub(super) fn scan_root(root: &Path) -> Result<Vec<DiscoveryItem>> {
+    // Fail loudly on an unreadable root (the caller logs and moves on).
+    fs::read_dir(root)
         .with_context(|| format!("discoveries: failed to read dir {}", root.display()))?;
 
     let mut items = Vec::new();
 
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(error = %e, "discoveries: error reading dir entry — skipping");
-                continue;
-            }
-        };
-
-        let path = entry.path();
-
-        if real_dirs_only {
-            let is_real_dir = fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_dir())
-                .unwrap_or(false);
-            if !is_real_dir || scenery_mcp::ownership::is_scenery_managed(&path) {
-                continue;
-            }
-        }
-
-        let meta = match fs::metadata(&path) {
-            Ok(m) => m,
-            Err(e) => {
-                warn!(path = %path.display(), error = %e, "discoveries: cannot stat entry — skipping");
-                continue;
-            }
-        };
-
-        if !meta.is_dir() {
-            continue;
-        }
-
-        // No ownership decision here (F13): `~/.agents/skills/` is also
-        // Scenery's own write location, but a `.scenery-managed.json`
-        // file proves nothing — `collect_discoveries` checks the DB row.
-
-        let slug = match path.file_name().and_then(|n| n.to_str()) {
-            Some(s) => s.to_string(),
-            None => {
-                warn!(path = %path.display(), "discoveries: non-UTF-8 dir name — skipping");
-                continue;
-            }
-        };
-
-        // Hidden directories are never skills. In particular the in-place
-        // conversion's `.<slug>.scenery-staging-*` / `.scenery-old-*` siblings
-        // (see `conversion`) must not be rediscovered as a user skill.
-        if slug.starts_with('.') {
-            continue;
-        }
-
+    // The inventory's enumeration: links followed, hidden entries (e.g. the
+    // in-place conversion's `.<slug>.scenery-staging-*` siblings), dangling
+    // links and loops skipped. No ownership decision here (F13): a
+    // `.scenery-managed.json` file proves nothing, `collect_discoveries`
+    // checks the DB row.
+    for (path, _real, slug) in super::inventory::skill_dirs(root) {
         let skill_md = path.join("SKILL.md");
-        if !skill_md.exists() {
-            continue;
-        }
 
         // Memoised against the file's stamp: an unchanged SKILL.md is not
-        // re-read and re-hashed every tick.
-        let canonical_hash = match scenery_core::skill_tree_cache::sha256_file_cached(&skill_md) {
-            Ok(h) => h,
+        // re-read and re-hashed every tick. Read bounded and without
+        // blocking: a SKILL.md that is a FIFO, a device or oversize makes
+        // this one skill held `unreadable` (reported, never hidden) and the
+        // scan goes on.
+        let (canonical_hash, detail) = match scenery_core::skill_tree_cache::sha256_file_cached(
+            &skill_md,
+        ) {
+            Ok(h) => (h, None),
             Err(e) => {
-                warn!(slug = %slug, error = %e, "discoveries: cannot read SKILL.md — skipping");
-                continue;
+                warn!(slug = %slug, error = %e, "discoveries: cannot read SKILL.md — holding it as unreadable");
+                (
+                    hex::encode(Sha256::digest(b"")),
+                    Treatment::Hold(HOLD_UNREADABLE.into()).detail(),
+                )
             }
         };
         // Kept absolute here: adopt/takeover, the pusher, the migrator and
@@ -1133,12 +1126,24 @@ pub(super) fn scan_root(root: &Path, real_dirs_only: bool) -> Result<Vec<Discove
             slug,
             source_path,
             canonical_hash,
-            detail: None,
+            detail,
             local: None,
         });
     }
 
     Ok(items)
+}
+
+/// The hold reason of a skill whose `SKILL.md` cannot be read.
+const HOLD_UNREADABLE: &str = "unreadable";
+
+/// Did [`scan_root`] find this item's `SKILL.md` unreadable?
+fn scanned_unreadable(item: &DiscoveryItem) -> bool {
+    item.detail
+        .as_ref()
+        .and_then(|d| d.get("hold_reason"))
+        .and_then(|r| r.as_str())
+        == Some(HOLD_UNREADABLE)
 }
 
 // ── HTTP report ───────────────────────────────────────────────────────────────
@@ -1362,7 +1367,7 @@ mod tests {
         write_skill(&root, ".demo.scenery-staging-abc");
         write_skill(&root, ".demo.scenery-old-abc");
 
-        let items = scan_root(&root, false).unwrap();
+        let items = scan_root(&root).unwrap();
         let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
         assert_eq!(slugs, vec!["demo"]);
     }
@@ -1886,8 +1891,7 @@ mod tests {
         };
 
         let (state, _guard) = temp_state();
-        let items =
-            collect_all_discoveries(&[skill_root], &[client], &state, "https://app.scenery.dev");
+        let items = collect_all_discoveries(&[skill_root], &[client], &state);
 
         assert_eq!(
             items.len(),
@@ -1966,7 +1970,7 @@ mod tests {
         };
 
         let (state, _guard) = temp_state();
-        let items = collect_all_discoveries(&[], &[client], &state, "https://app.scenery.dev");
+        let items = collect_all_discoveries(&[], &[client], &state);
         assert_eq!(items.len(), 2, "both leaky-mcp and remote-leaky reported");
 
         // Build the exact upload payload shape post_discoveries serializes.

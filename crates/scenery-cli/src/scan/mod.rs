@@ -165,12 +165,10 @@ pub(crate) async fn run_to(
         return flow::upload_flow(&args, env, out).await;
     }
     // Dry run: never reads the session, so MCP args stay out of the output.
-    let items = scenery_daemon::managed_paths::scan_collect::collect_for_scan(
-        &env.home,
-        &args.registry_url,
-        false,
-    )?;
-    let report = report::build(items, env.now)?;
+    let got = scenery_daemon::managed_paths::scan_collect::collect_for_scan(&env.home, false)?;
+    let mut report = report::build(got.items, env.now)?;
+    report.items_left_out = got.dropped;
+    flow::warn_left_out(&report);
     if let Some(out) = &args.out {
         let path = report::save(&report, Some(out))?;
         eprintln!("Report saved to {}", path.display());

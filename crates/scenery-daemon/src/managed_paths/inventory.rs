@@ -15,7 +15,7 @@ use crate::market::adapters::{ClientId, Delivery, PartKind, PartPlan, PluginPart
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use scenery_core::basic_check::{
-    check_command, check_tree, check_tree_full, not_checked, CheckResult,
+    check_command, check_tree, check_tree_full, not_checked, CheckResult, CheckStatus,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -538,10 +538,11 @@ fn open_marker_db(state_db: Option<&Path>) -> Result<(Connection, bool)> {
 
 /// Skill directories directly under `root`, symlinks followed. Each entry is
 /// `(link path, canonical directory, slug)`. Hidden entries, non-directories,
-/// dangling links, link loops and directories without `SKILL.md` are skipped.
+/// dangling links, link loops and directories without a `SKILL.md` entry are
+/// skipped (an irregular `SKILL.md` is kept: the caller reads it bounded).
 /// Nothing is excluded on the strength of a marker file: ownership is decided
 /// by `state.db` alone.
-fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
+pub(super) fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -562,7 +563,9 @@ fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
         let Ok(real) = std::fs::canonicalize(&link) else {
             continue;
         };
-        if !real.is_dir() || !real.join("SKILL.md").is_file() {
+        // Any `SKILL.md` entry counts, a FIFO or a link to a device too: such
+        // a skill is listed (and read as unreadable), never hidden.
+        if !real.is_dir() || std::fs::symlink_metadata(real.join("SKILL.md")).is_err() {
             continue;
         }
         out.push((link, real, slug));
@@ -603,7 +606,7 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
                 marketplace: None,
                 protected: false,
                 paid_only: false,
-                check: check_tree(&real),
+                check: skill_check(&real),
                 source: None,
                 clients: Vec::new(),
                 parts: None,
@@ -615,6 +618,24 @@ fn collect_skills(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
         }
     }
     out
+}
+
+/// The basic check of a skill tree; a `SKILL.md` that cannot be read as a
+/// regular file (a FIFO, a device, oversize) makes it not fully checked.
+fn skill_check(real: &Path) -> CheckResult {
+    let mut check = check_tree(real);
+    let readable = scenery_core::bounded_read::read_regular(
+        &real.join("SKILL.md"),
+        scenery_core::bounded_read::SKILL_MD_MAX_BYTES,
+    )
+    .is_ok();
+    if !readable {
+        check.files_skipped += 1;
+        if matches!(check.status, CheckStatus::NoKnownIndicators) {
+            check.status = CheckStatus::Incomplete;
+        }
+    }
+    check
 }
 
 /// A plugin Scenery turned off (a `local_items` plugin row in state `off`)
@@ -700,7 +721,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
 
 fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
     let clients = scenery_mcp::setup::detect_ai_clients();
-    mcp_discovery::collect_mcp_inventory_in(conn, &clients, scenery_core::DEFAULT_REGISTRY_URL)
+    mcp_discovery::collect_mcp_inventory_in(conn, &clients)
         .into_iter()
         .map(|m| {
             let client = mcp_client_label(&m.detail.client_name);

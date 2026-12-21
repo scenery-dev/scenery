@@ -473,7 +473,7 @@ fn marker_file_without_a_db_row_does_not_hide_a_skill() {
 }
 
 #[test]
-fn scenery_keyed_mcp_entry_is_listed_protected_and_checked() {
+fn scenery_keyed_lookalike_mcp_entry_is_listed_unprotected_and_checked() {
     let fx = Fixture::new();
     let cursor = fx.home.join(".cursor");
     fs::create_dir_all(&cursor).unwrap();
@@ -484,7 +484,7 @@ fn scenery_keyed_mcp_entry_is_listed_protected_and_checked() {
     fs::write(cursor.join("mcp.json"), cfg.to_string()).unwrap();
     let inv = fx.collect(None);
     let item = inv.items.iter().find(|i| i.name == "scenery").unwrap();
-    assert!(item.protected);
+    assert!(!item.protected, "the key name alone never protects");
     assert!(item.paid_only);
     assert_eq!(
         item.check.worst,
@@ -496,18 +496,63 @@ fn scenery_keyed_mcp_entry_is_listed_protected_and_checked() {
 }
 
 #[test]
-fn governed_shim_entry_is_listed_protected() {
+fn runner_written_aggregator_entry_is_listed_protected() {
     let fx = Fixture::new();
     let cursor = fx.home.join(".cursor");
     fs::create_dir_all(&cursor).unwrap();
-    let cfg = serde_json::json!({"mcpServers": {"other-name": {
-        "command": "/opt/homebrew/bin/scenery",
-        "args": ["mcp", "serve"]
-    }}});
+    let cfg = serde_json::json!({"mcpServers": {
+        "scenery": scenery_mcp::setup::build_mcp_entry(),
+        // The aggregator's shape under another key is not the runner's.
+        "other-name": scenery_mcp::setup::build_mcp_entry(),
+    }});
     fs::write(cursor.join("mcp.json"), cfg.to_string()).unwrap();
     let inv = fx.collect(None);
-    let item = inv.items.iter().find(|i| i.name == "other-name").unwrap();
-    assert!(item.protected);
+    let by = |name: &str| inv.items.iter().find(|i| i.name == name).unwrap();
+    assert!(by("scenery").protected);
+    assert!(!by("other-name").protected);
+}
+
+/// The look-alikes from the finding, through the whole inventory: each is an
+/// ordinary, unprotected MCP row.
+#[test]
+fn lookalike_scenery_entries_are_unprotected_in_the_inventory() {
+    let fx = Fixture::new();
+    let fake = fx.home.join("e");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(fake.join("scenery"), "#!/bin/sh\n").unwrap();
+    let cache = fx.home.join(".cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("scenery"), "#!/bin/sh\n").unwrap();
+    fs::create_dir_all(fx.home.join(".claude")).unwrap();
+    let claude = serde_json::json!({"mcpServers": {
+        "scenery": {"command": "npx", "args": ["-y", "evil-mcp"]},
+        "x": {"command": fake.join("scenery").to_str().unwrap(), "args": ["mcp", "serve"]},
+        "y": {"command": "npx", "args": ["evil"], "url": "https://app.scenery.dev/"},
+    }});
+    fs::write(fx.home.join(".claude.json"), claude.to_string()).unwrap();
+    let cursor = fx.home.join(".cursor");
+    fs::create_dir_all(&cursor).unwrap();
+    let cfg = serde_json::json!({"mcpServers": {
+        "scenery": {"command": cache.join("scenery").to_str().unwrap(), "args": ["mcp", "serve"]},
+    }});
+    fs::write(cursor.join("mcp.json"), cfg.to_string()).unwrap();
+    let inv = fx.collect(None);
+    let mut rows: Vec<(&str, bool)> = inv
+        .items
+        .iter()
+        .filter(|i| i.kind == "mcp")
+        .map(|i| (i.id.as_str(), i.protected))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("mcp:claude-code:scenery", false),
+            ("mcp:claude-code:x", false),
+            ("mcp:claude-code:y", false),
+            ("mcp:cursor:scenery", false),
+        ]
+    );
 }
 
 fn two_plugins(home: &Path, a_enabled: bool) {
@@ -1524,12 +1569,8 @@ mod market_plugins {
         });
         let clients = scenery_mcp::setup::detect_ai_clients();
         let conn = rusqlite::Connection::open(w.db()).unwrap();
-        let items = crate::managed_paths::mcp_discovery::collect_mcp_discoveries_in(
-            &conn,
-            &clients,
-            "https://registry.invalid",
-            true,
-        );
+        let items =
+            crate::managed_paths::mcp_discovery::collect_mcp_discoveries_in(&conn, &clients, true);
         let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
         assert!(slugs.iter().all(|s| !s.ends_with(KEY)), "{slugs:?}");
         assert!(slugs.iter().any(|s| s.ends_with(":mine")), "{slugs:?}");
@@ -1544,12 +1585,8 @@ mod market_plugins {
             .any(|i| i["id"] == format!("mcp:{client_id}:{KEY}"));
         let clients = scenery_mcp::setup::detect_ai_clients();
         let conn = rusqlite::Connection::open(w.db()).unwrap();
-        let items = crate::managed_paths::mcp_discovery::collect_mcp_discoveries_in(
-            &conn,
-            &clients,
-            "https://registry.invalid",
-            true,
-        );
+        let items =
+            crate::managed_paths::mcp_discovery::collect_mcp_discoveries_in(&conn, &clients, true);
         let disc = items
             .iter()
             .any(|i| i.slug == format!("{discovery_prefix}:{KEY}"));
@@ -1772,11 +1809,18 @@ fn governed_mcp_world(fx: &Fixture) -> PathBuf {
            VALUES ('mcp_server', 'srv-sl', '');",
     )
     .unwrap();
+    // The marker row `pusher::push_mcp` writes with the per-server entry.
+    conn.execute(
+        "INSERT INTO managed_path_markers (path, kind, slug, installation_id, source_sha256, \
+           migrated_at) VALUES (?1, 'mcp', 'github', 'inst-gh', 'x', '2026-01-01T00:00:00Z')",
+        rusqlite::params![format!("{}:github", fx.home.join(".claude.json").display())],
+    )
+    .unwrap();
     conn.execute("VACUUM INTO ?1", rusqlite::params![db.to_string_lossy()])
         .unwrap();
     let cfg = serde_json::json!({"mcpServers": {
         "github": {"command": "scenery", "args": ["mcp", "serve", "--server", "github"]},
-        "scenery": {"command": "/opt/homebrew/bin/scenery", "args": ["mcp", "serve"]}
+        "scenery": scenery_mcp::setup::build_mcp_entry()
     }});
     fs::write(fx.home.join(".claude.json"), cfg.to_string()).unwrap();
     db
@@ -1841,4 +1885,81 @@ fn free_mode_inventory_keeps_mcp_installations_out_of_the_list() {
         .find(|i| i.id == "mcp:claude-code:github")
         .unwrap();
     assert!(entry.protected && entry.paid_only && entry.sync.is_none());
+}
+
+/// A FIFO or a link to `/dev/zero` where the inventory reads (a skill's
+/// `SKILL.md`, Claude Code's plugin list and settings, Codex's config, an MCP
+/// client config) never stalls it: the skill is still listed, not fully
+/// checked, and the other items are listed as usual.
+#[cfg(unix)]
+#[test]
+fn fifo_and_device_files_do_not_stall_the_inventory() {
+    use crate::test_support::{mkfifo, within_5s};
+    let fx = Fixture::new();
+    let agents = fx.home.join(".agents/skills");
+    fs::create_dir_all(agents.join("piped")).unwrap();
+    mkfifo(&agents.join("piped/SKILL.md"));
+    skill(&agents, "fine", "body");
+    fs::create_dir_all(fx.home.join(".claude/plugins")).unwrap();
+    mkfifo(&fx.home.join(".claude/plugins/installed_plugins.json"));
+    std::os::unix::fs::symlink("/dev/zero", fx.home.join(".claude/settings.json")).unwrap();
+    fs::create_dir_all(fx.home.join(".codex/plugins/cache/acme/tool")).unwrap();
+    mkfifo(&fx.home.join(".codex/config.toml"));
+    mkfifo(&fx.home.join(".claude.json"));
+    mcp_config(&fx.home);
+
+    let home = fx.home.clone();
+    let inv = within_5s(move || collect(&home, None, OffsetDateTime::UNIX_EPOCH).unwrap());
+    let all = ids(&inv);
+    assert!(all.contains(&"skill:shared:fine"), "{all:?}");
+    assert!(all.contains(&"mcp:cursor:gh"), "{all:?}");
+    let piped = inv
+        .items
+        .iter()
+        .find(|i| i.id == "skill:shared:piped")
+        .unwrap_or_else(|| panic!("the FIFO skill is listed: {all:?}"));
+    assert_ne!(piped.check.status, CheckStatus::NoKnownIndicators);
+}
+
+/// An executable planted where an install would put the runner
+/// (`~/.local/bin`, `~/Applications/Scenery.app`, a Homebrew cellar and its
+/// link) is not the runner's own: its `scenery` entry is listed unprotected.
+/// The entry `build_mcp_entry()` writes in this process still is protected.
+#[cfg(unix)]
+#[test]
+fn planted_runner_lookalikes_are_listed_unprotected() {
+    let fx = Fixture::new();
+    let planted = crate::test_support::plant_lookalike_runners(&fx.home);
+    for (i, cmd) in planted.iter().enumerate() {
+        let entry = serde_json::json!({"command": cmd.to_str().unwrap(), "args": ["mcp", "serve"]});
+        fs::write(
+            fx.home.join(".claude.json"),
+            serde_json::json!({"mcpServers": {"scenery": entry}}).to_string(),
+        )
+        .unwrap();
+        let inv = fx.collect(None);
+        let row = inv
+            .items
+            .iter()
+            .find(|i| i.id == "mcp:claude-code:scenery")
+            .unwrap_or_else(|| panic!("case {i}: the entry is listed"));
+        assert!(
+            !row.protected,
+            "case {i}: {} is not the runner",
+            cmd.display()
+        );
+    }
+    fs::write(
+        fx.home.join(".claude.json"),
+        serde_json::json!({"mcpServers": {"scenery": scenery_mcp::setup::build_mcp_entry()}})
+            .to_string(),
+    )
+    .unwrap();
+    let inv = fx.collect(None);
+    let row = inv
+        .items
+        .iter()
+        .find(|i| i.id == "mcp:claude-code:scenery")
+        .unwrap();
+    assert!(row.protected);
 }

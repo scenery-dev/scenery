@@ -510,27 +510,50 @@ impl ManagedPathsReconciler {
     }
 }
 
-/// The marketplaces Scenery made in Claude Code for linked repos: those its
-/// records name, and, so a `state.db` that will not open cannot make the
-/// answer smaller, every `scn-*` marketplace that `known_marketplaces.json`
+/// The marketplaces Scenery made for linked repos, as `state.db`'s
+/// `market_marketplace` rows name them. `None` when `state.db` cannot be
+/// opened (read-only, never created) or read.
+pub(crate) fn recorded_marketplaces(
+    db_path: &camino::Utf8Path,
+) -> Option<std::collections::HashSet<String>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    // The rows are read through `local_state`; this read tells a readable
+    // database with no row apart from one that cannot be read.
+    scenery_core::local_state::list(&conn).ok()?;
+    Some(
+        local::market_marketplaces(&conn)
+            .into_iter()
+            .map(|m| m.name)
+            .collect(),
+    )
+}
+
+/// The marketplaces Scenery made in Claude Code for linked repos, whose
+/// plugins migration leaves alone: those `state.db` records. Only when
+/// `state.db` cannot be read does the name decide (conservatively, for this
+/// skip only): every `scn-*` marketplace that `known_marketplaces.json`
 /// registers as a `directory` under `<home>/.claude/plugins/marketplaces/`.
 fn own_marketplace_names(
     db_path: &camino::Utf8Path,
     plugins_dir: &std::path::Path,
     home: &std::path::Path,
 ) -> std::collections::HashSet<String> {
-    let mut names: std::collections::HashSet<String> = rusqlite::Connection::open(db_path)
-        .map(|c| {
-            local::market_marketplaces(&c)
-                .into_iter()
-                .map(|m| m.name)
-                .collect()
-        })
-        .unwrap_or_default();
+    if let Some(names) = recorded_marketplaces(db_path) {
+        return names;
+    }
+    let mut names = std::collections::HashSet::new();
     let base = home.join(".claude/plugins/marketplaces");
-    let known = std::fs::read_to_string(plugins_dir.join("known_marketplaces.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    // Bounded and non-blocking: this runs under the setup gate.
+    let known = scenery_core::bounded_read::read_regular_to_string(
+        &plugins_dir.join("known_marketplaces.json"),
+        scenery_core::bounded_read::PLUGIN_FILE_MAX_BYTES,
+    )
+    .ok()
+    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(map) = known.as_ref().and_then(|v| v.as_object()) {
         for (name, entry) in map {
             let src = entry.get("source");

@@ -12,6 +12,7 @@ use super::inventory::InventoryItem;
 use scenery_core::basic_check::{check_tree, not_checked, CheckResult};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
 
@@ -21,6 +22,9 @@ const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
 pub fn is_official_claude_marketplace(marketplace: &str) -> bool {
     marketplace == CLAUDE_OFFICIAL_MARKETPLACE
 }
+/// Codex marketplaces with this prefix are listed `protected` (nothing offers
+/// Remove), but Codex is not known to reserve the prefix, so their plugins
+/// are still hashed and checked like any other.
 const CODEX_PROTECTED_PREFIX: &str = "openai-";
 
 /// Every plugin on this machine for the four supported clients.
@@ -48,6 +52,9 @@ struct Plugin<'a> {
     dir: Option<&'a Path>,
     enabled: Option<bool>,
     protected: bool,
+    /// Skip the hash and the basic check: only Anthropic's official Claude
+    /// Code marketplace (exact name).
+    unchecked: bool,
 }
 
 /// The inventory id of a plugin: `plugin:<client>:<name>[@<marketplace>]`.
@@ -67,7 +74,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         .filter(|d| d.is_absolute())
         .map(|d| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
     let (check, content_hash): (CheckResult, Option<String>) = match real {
-        Some(real) if !p.protected && real.is_dir() => (
+        Some(real) if !p.unchecked && real.is_dir() => (
             check_tree(&real),
             scenery_core::skill_tree::survey(&real)
                 .ok()
@@ -84,7 +91,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
             .dir
             .map(|d| scenery_core::path_mask::mask_user_paths_in(&d.to_string_lossy(), Some(home)))
             .unwrap_or_default(),
-        content_hash: if p.protected { None } else { content_hash },
+        content_hash,
         state: "unmanaged".to_string(),
         enabled: p.enabled,
         marketplace: p.marketplace.map(str::to_string),
@@ -102,10 +109,12 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
 }
 
 /// Read a file that may legitimately be absent: `Ok(None)` when missing.
+/// Bounded and non-blocking: a FIFO or a device here is an error at once.
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
+    use scenery_core::bounded_read::{read_regular_to_string, ReadFailure, PLUGIN_FILE_MAX_BYTES};
+    match read_regular_to_string(path, PLUGIN_FILE_MAX_BYTES) {
         Ok(t) => Ok(Some(t)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(ReadFailure::Missing) => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", dir_name(path))),
     }
 }
@@ -166,16 +175,27 @@ pub fn claude_code_installed(home: &Path) -> Result<Vec<InstalledClaudePlugin>, 
         .and_then(|p| p.as_object())
         .ok_or("installed_plugins.json: `plugins` is not an object")?;
 
-    let enabled = match read_optional(&claude.join("settings.json"))? {
-        None => None,
-        Some(t) => {
-            let v: serde_json::Value =
-                serde_json::from_str(&t).map_err(|e| format!("settings.json: {e}"))?;
-            match v.get("enabledPlugins") {
+    // A settings file that cannot be read or parsed never hides the plugins:
+    // they are listed with their enabled state unknown.
+    let enabled = match read_optional(&claude.join("settings.json")) {
+        Ok(None) => None,
+        Ok(Some(t)) => match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(v) => match v.get("enabledPlugins") {
                 None => None,
                 Some(serde_json::Value::Object(m)) => Some(m.clone()),
-                Some(_) => return Err("settings.json: `enabledPlugins` is not an object".into()),
+                Some(_) => {
+                    warn!("settings.json: `enabledPlugins` is not an object; plugin enabled state unknown");
+                    None
+                }
+            },
+            Err(e) => {
+                warn!(error = %e, "settings.json does not parse; plugin enabled state unknown");
+                None
             }
+        },
+        Err(e) => {
+            warn!(error = %e, "settings.json cannot be read; plugin enabled state unknown");
+            None
         }
     };
 
@@ -224,6 +244,7 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     enabled: p.enabled,
                     // Protected by marketplace name only, never by install path.
                     protected: p.is_official(),
+                    unchecked: p.is_official(),
                 },
             );
             // The same read-only checks `scenery local remove` makes first.
@@ -269,6 +290,7 @@ fn codex(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(&plugin_dir),
                     enabled,
                     protected: marketplace.starts_with(CODEX_PROTECTED_PREFIX),
+                    unchecked: false,
                 },
             ));
         }
@@ -289,6 +311,7 @@ fn cursor(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(dir),
                     enabled: None,
                     protected: false,
+                    unchecked: false,
                 },
             )
         })
@@ -309,6 +332,7 @@ fn gemini(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(dir),
                     enabled: None,
                     protected: false,
+                    unchecked: false,
                 },
             )
         })

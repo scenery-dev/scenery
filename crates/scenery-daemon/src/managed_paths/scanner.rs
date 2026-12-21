@@ -93,7 +93,7 @@ pub fn scan_plugins_dir(plugins_dir: &Path) -> Result<Vec<MigrationItem>> {
             continue;
         }
 
-        let manifest_bytes = match fs::read(&manifest_path) {
+        let manifest_bytes = match read_manifest(&manifest_path) {
             Ok(b) => b,
             Err(e) => {
                 warn!(slug = %slug, error = %e, "managed_paths/scanner: cannot read plugin manifest — skipping");
@@ -237,7 +237,7 @@ pub fn scan_plugin_marketplaces(
                     continue;
                 }
 
-                let manifest_bytes = match fs::read(&manifest_path) {
+                let manifest_bytes = match read_manifest(&manifest_path) {
                     Ok(b) => b,
                     Err(e) => {
                         warn!(slug = %slug, error = %e, "managed_paths/scanner: cannot read plugin manifest — skipping");
@@ -290,6 +290,17 @@ pub(crate) fn sanitize_plugin_manifest(manifest: &serde_json::Value) -> serde_js
         }
     }
     serde_json::Value::Object(out)
+}
+
+/// A plugin manifest, read bounded and without blocking: a FIFO or a link to
+/// a device is skipped at once instead of stalling the scan (which runs while
+/// `signed_in_setup` holds the write gate).
+fn read_manifest(path: &Path) -> std::io::Result<Vec<u8>> {
+    scenery_core::bounded_read::read_regular(
+        path,
+        scenery_core::bounded_read::PLUGIN_FILE_MAX_BYTES,
+    )
+    .map_err(Into::into)
 }
 
 // ── SHA-256 helper ────────────────────────────────────────────────────────────
