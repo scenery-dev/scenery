@@ -29,7 +29,7 @@ struct ClientPlanTable: View {
             }
             if let absent = folded.absentLine {
                 if !folded.present.isEmpty { ScnRowDivider() }
-                Text(absent)
+                Text(shown: absent)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -42,11 +42,11 @@ struct ClientPlanTable: View {
     private func row(_ line: ClientLine) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Self.gap) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(line.title)
+                Text(shown: line.title)
                     .font(Theme.Font.body)
                     .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                     .lineLimit(1)
-                Text(line.status)
+                Text(shown: line.status)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -70,8 +70,8 @@ struct ClientPlanTable: View {
     }
 
     private func changeText(_ change: ChangeLine) -> Text {
-        guard let mono = change.mono else { return Text(change.text).font(Theme.Font.body) }
-        let lead = change.text.isEmpty ? Text("") : Text(change.text + " ").font(Theme.Font.body)
-        return lead + Text(mono).font(Theme.Font.mono)
+        guard let mono = change.mono else { return Text(shown: change.text).font(Theme.Font.body) }
+        let lead = change.text.isEmpty ? Text("") : Text(shown: change.text + " ").font(Theme.Font.body)
+        return lead + Text(shown: mono).font(Theme.Font.mono)
     }
 }

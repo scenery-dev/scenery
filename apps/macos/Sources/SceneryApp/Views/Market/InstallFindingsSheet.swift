@@ -16,7 +16,7 @@ struct InstallFindingsSheet: View {
                 if index > 0 { Divider().background(Theme.hairline) }
                 VStack(alignment: .leading, spacing: 10) {
                     if items.count > 1 {
-                        Text(item.name).font(Theme.Font.body).foregroundColor(Theme.text)
+                        Text(shown: item.name).font(Theme.Font.body).foregroundColor(Theme.text)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     ForEach(Array(DetailPresenter.detailFindings(item.check).enumerated()), id: \.offset) { _, finding in
@@ -33,7 +33,7 @@ struct InstallFindingsSheet: View {
         let confirmation = Confirmation.installAnyway(names: items.map(\.name))
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(confirmation.title)
-            Text(confirmation.message)
+            Text(shown: confirmation.message)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

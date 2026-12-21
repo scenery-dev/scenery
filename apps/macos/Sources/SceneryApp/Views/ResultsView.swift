@@ -404,7 +404,7 @@ struct SearchNoMatchesView: View {
     var body: some View {
         VStack {
             Spacer(minLength: 0)
-            Text(line)
+            Text(shown: line)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)

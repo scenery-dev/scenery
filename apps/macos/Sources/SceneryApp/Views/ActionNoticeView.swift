@@ -13,7 +13,7 @@ struct ActionNoticeView: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                        Text(shown: line)
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -40,7 +40,7 @@ struct RemoveNoticeView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(notice.text)
+                Text(shown: notice.text)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +77,7 @@ struct PlainNoticeView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(text)
+            Text(shown: text)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)

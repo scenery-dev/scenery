@@ -20,7 +20,7 @@ struct ScnDialogTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text)
+        Text(shown: text)
             .font(Theme.Font.heading)
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
@@ -33,7 +33,7 @@ struct ScnFieldLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text)
+        Text(shown: text)
             .font(Theme.Font.bodyMedium)
             .foregroundColor(Theme.text)
             .accessibilityHidden(true)

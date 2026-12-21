@@ -100,19 +100,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             case .separator:
                 menu.addItem(.separator())
             case .status:
-                let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                let item = NSMenuItem(title: VisibleText.escaped(entry.title), action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 menu.addItem(item)
             case .tool:
                 menu.addItem(toolLine(entry))
             case .more:
-                let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                let line = NSMenuItem(title: VisibleText.escaped(entry.title), action: nil, keyEquivalent: "")
                 line.isEnabled = false
                 menu.addItem(line)
             case .item, .needsYou:
                 // "No action needed" has no item behind it: a plain disabled line.
                 if entry.item == nil {
-                    let line = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
+                    let line = NSMenuItem(title: VisibleText.escaped(entry.title), action: nil, keyEquivalent: "")
                     line.isEnabled = false
                     menu.addItem(line)
                 } else {
@@ -133,7 +133,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func action(_ entry: MenuEntry, _ selector: Selector, represented: MenuItem? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: entry.title, action: selector, keyEquivalent: entry.keyEquivalent)
+        let item = NSMenuItem(title: VisibleText.escaped(entry.title), action: selector, keyEquivalent: entry.keyEquivalent)
         item.keyEquivalentModifierMask = .command
         item.target = self
         item.isEnabled = entry.enabled
@@ -153,7 +153,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             .font: font, .paragraphStyle: style, .foregroundColor: NSColor.secondaryLabelColor]))
         item.attributedTitle = text
         item.setAccessibilityLabel((entry.item?.title ?? entry.title) + ", " + entry.detail)
-        item.toolTip = entry.item?.title
+        item.toolTip = entry.item.map { VisibleText.escaped($0.title) }
         return item
     }
 

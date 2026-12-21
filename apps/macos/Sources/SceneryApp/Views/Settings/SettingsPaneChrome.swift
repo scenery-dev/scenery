@@ -84,7 +84,7 @@ struct SettingsHeading<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(title).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
+            Text(shown: title).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             trailing
@@ -130,7 +130,7 @@ struct SettingsValue: View {
     var mono = false
 
     var body: some View {
-        Text(text).font(mono ? Theme.Font.mono : Theme.Font.body).foregroundColor(Theme.textSecondary)
+        Text(shown: text).font(mono ? Theme.Font.mono : Theme.Font.body).foregroundColor(Theme.textSecondary)
             .textSelection(.enabled)
     }
 }
@@ -148,7 +148,7 @@ struct RunnerWorkNotices: View {
             .padding(.horizontal, 10)
         }
         if let message = model.runnerMessage {
-            Text(message).font(Theme.Font.caption).foregroundColor(Theme.text)
+            Text(shown: message).font(Theme.Font.caption).foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)

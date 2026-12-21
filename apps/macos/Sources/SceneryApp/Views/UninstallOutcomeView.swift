@@ -37,7 +37,7 @@ struct UninstallOutcomeView: View {
     }
 
     private func notice(_ text: String) -> some View {
-        Text(text).font(Theme.Font.body).foregroundColor(Theme.text)
+        Text(shown: text).font(Theme.Font.body).foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .scnNotice()
@@ -48,14 +48,14 @@ struct UninstallOutcomeView: View {
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(summary.lines, id: \.self) { line in
-                    Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
+                    Text(shown: line).font(Theme.Font.body).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !summary.problems.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(summary.problems, id: \.self) { line in
-                        Text(line).font(Theme.Font.body).foregroundColor(Theme.text)
+                        Text(shown: line).font(Theme.Font.body).foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -67,8 +67,8 @@ struct UninstallOutcomeView: View {
                     Text(Copy.text(.uninstallSetAsideIntro)).font(Theme.Font.body).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(summary.setAside, id: \.self) { path in
-                        Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
-                            .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+                        Text(shown: path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                            .lineLimit(1).truncationMode(.middle).shownHelp(path).textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,7 +100,7 @@ struct UninstallOutcomeView: View {
                 .foregroundColor(outcome.exitCode == 0 ? Theme.textSecondary : Theme.danger)
                 .textSelection(.enabled)
             ScrollView {
-                Text(outcome.text)
+                Text(shown: outcome.text)
                     .font(Theme.Font.mono)
                     .foregroundColor(Theme.text)
                     .textSelection(.enabled)

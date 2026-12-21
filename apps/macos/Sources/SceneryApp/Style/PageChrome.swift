@@ -50,7 +50,7 @@ struct PageHeader<Actions: View>: View {
                 if let busyText = shownBusyText {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text(busyText)
+                        Text(shown: busyText)
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.textSecondary)
                             .lineLimit(1)
@@ -107,7 +107,7 @@ struct BusyLine: View {
             if shown, let text {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(text)
+                    Text(shown: text)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
@@ -162,7 +162,7 @@ struct SystemNoticeView: View {
         case .launch:
             if let notice = model.launchNotice {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(notice)
+                    Text(shown: notice)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -177,11 +177,11 @@ struct SystemNoticeView: View {
             if let notice = model.syncNotice {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(notice.text)
+                        Text(shown: notice.text)
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.text)
                         if let detail = notice.detail {
-                            Text(detail)
+                            Text(shown: detail)
                                 .font(Theme.Font.body)
                                 .foregroundColor(Theme.textSecondary)
                         }
@@ -199,7 +199,7 @@ struct SystemNoticeView: View {
         case .signIn:
             if let notice = model.signInNotice {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(notice.text)
+                    Text(shown: notice.text)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -216,7 +216,7 @@ struct SystemNoticeView: View {
             // One typed line and one button: the runner facts the Status page used to carry.
             if let notice = model.runnerListNotice {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(notice.text)
+                    Text(shown: notice.text)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)

@@ -9,7 +9,7 @@ struct AdoptionReportCard: View {
         if let message = model.adoptionNotice {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(message)
+                    Text(shown: message)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)

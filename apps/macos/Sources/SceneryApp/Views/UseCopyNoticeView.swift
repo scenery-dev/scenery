@@ -13,7 +13,7 @@ struct UseCopyNoticeView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(notice.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
+                    Text(shown: line)
                         .font(Theme.Font.body).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -21,8 +21,8 @@ struct UseCopyNoticeView: View {
                     Text(Copy.text(.useCopyBackupsIntro)).font(Theme.Font.body).foregroundColor(Theme.text)
                     ForEach(notice.backups, id: \.self) { path in
                         HStack {
-                            Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
-                                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+                            Text(shown: path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                                .lineLimit(1).truncationMode(.middle).shownHelp(path).textSelection(.enabled)
                             Spacer(minLength: 12)
                             Button(Copy.text(.showInFinder)) { onShow(path) }
                                 .buttonStyle(ScnButtonStyle(.secondary, size: .sm))

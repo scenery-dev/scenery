@@ -197,10 +197,12 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
     /// actions. Items are swapped only when the set changes; their enabled state follows the model every time.
     private func syncToolbarItems() {
         guard let toolbar, let model else { return }
-        if window.title != model.windowTitle { window.title = model.windowTitle }
+        let windowTitle = VisibleText.escaped(model.windowTitle)
+        if window.title != windowTitle { window.title = windowTitle }
         let titleVisibility: NSWindow.TitleVisibility = model.showsWindowTitle ? .visible : .hidden
         if window.titleVisibility != titleVisibility { window.titleVisibility = titleVisibility }
-        if window.subtitle != model.windowSubtitle { window.subtitle = model.windowSubtitle }
+        let windowSubtitle = VisibleText.escaped(model.windowSubtitle)
+        if window.subtitle != windowSubtitle { window.subtitle = windowSubtitle }
         var wanted: [NSToolbarItem.Identifier] = model.canGoBack ? [Item.back] : []
         wanted.append(.flexibleSpace)
         wanted += model.toolbarActions.map(Item.of)

@@ -20,7 +20,7 @@ struct RunnerPane: View {
             let busy = model.isBusy
             if let unknown = section.detailsUnknown {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(unknown).font(Theme.Font.caption).foregroundColor(Theme.text)
+                    Text(shown: unknown).font(Theme.Font.caption).foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Button(Copy.text(.runnerRefresh)) { Task { await model.refreshRunner() } }
@@ -31,7 +31,7 @@ struct RunnerPane: View {
                 .scnNotice()
             }
             if let notice = outdatedNotice {
-                Text(notice).font(Theme.Font.caption).foregroundColor(Theme.text)
+                Text(shown: notice).font(Theme.Font.caption).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .scnNotice()
@@ -61,7 +61,7 @@ struct RunnerPane: View {
         if let command = section.brewRestartCommand {
             // Homebrew runs the runner: the explanation and the command instead of a button.
             FormRow(label: Copy.text(.runnerRestartRow), sub: Copy.text(.runnerBrewRestartHint)) {
-                Text(command).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
+                Text(shown: command).font(Theme.Font.mono).foregroundColor(Theme.text).textSelection(.enabled)
             }
         } else if section.restartVisible {
             FormRow(label: Copy.text(.runnerRestartRow), sub: Copy.text(.runnerRestartBody)) {

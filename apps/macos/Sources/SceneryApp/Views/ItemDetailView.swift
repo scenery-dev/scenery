@@ -57,7 +57,7 @@ struct ItemDetailView<Banners: View>: View {
     }
 
     private func notice(_ line: String) -> some View {
-        Text(line)
+        Text(shown: line)
             .font(Theme.Font.body)
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
@@ -136,7 +136,7 @@ struct ItemDetailView<Banners: View>: View {
     private var facts: some View { DetailFactsColumn(groups: detail.factGroups, onReveal: onReveal) }
 
     private func value(_ text: String) -> some View {
-        Text(text).font(Theme.Font.body).foregroundColor(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        Text(shown: text).font(Theme.Font.body).foregroundColor(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
     }
 
     /// An installed plugin from a repository: what each AI client got.
@@ -177,11 +177,11 @@ struct ItemDetailView<Banners: View>: View {
     }
 
     private func body13(_ text: String) -> some View {
-        Text(text).font(Theme.Font.body).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
+        Text(shown: text).font(Theme.Font.body).foregroundColor(Theme.text).fixedSize(horizontal: false, vertical: true)
     }
 
     private func names(_ list: [String]) -> some View {
-        Text(list.joined(separator: ", "))
+        Text(shown: list.joined(separator: ", "))
             .font(Theme.Font.mono)
             .foregroundColor(Theme.text)
             .textSelection(.enabled)
@@ -203,7 +203,7 @@ struct ItemDetailView<Banners: View>: View {
                     VStack(alignment: .leading, spacing: 0) {
                         if groupIndex > 0 { ScnRowDivider().padding(.bottom, 12) }
                         if let label = group.clientLabel {
-                            Text(label)
+                            Text(shown: label)
                                 .font(Theme.Font.bodyMedium)
                                 .foregroundColor(Theme.textSecondary)
                                 .padding(.bottom, 8)
@@ -220,7 +220,7 @@ struct ItemDetailView<Banners: View>: View {
                 }
                 if let note = detail.notFullyCheckedNote { DetailQuietLine(text: note, mark: .warning) }
                 if let note = detail.checkNote {
-                    Text(note)
+                    Text(shown: note)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

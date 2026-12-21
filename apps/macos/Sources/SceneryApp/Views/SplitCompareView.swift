@@ -47,8 +47,9 @@ enum DiffStyle {
     }
 
     /// The text with the changed words on the stronger tint. `ranges` are UTF-16 offsets into `text`.
+    /// Hidden characters are shown as codes (`VisibleText.escapedLine`) and the ranges move with them.
     static func attributed(_ text: String, kind: DiffLineKind, ranges: [Range<Int>]) -> AttributedString {
-        let shown = DiffView.visible(text)
+        let (shown, ranges) = VisibleText.escapedLine(text, ranges: ranges)
         var out = AttributedString(shown)
         let count = shown.utf16.count
         for r in ranges {
@@ -118,6 +119,10 @@ struct SplitCompareView: View {
     private func ready(_ pair: CopyPair) -> some View {
         let file = pair.files.first { $0.path == selected } ?? pair.files.first
         return VStack(alignment: .leading, spacing: 8) {
+            if let notice = pair.hiddenCharactersNotice {
+                Text(shown: notice).font(Theme.Font.body).foregroundColor(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if pair.files.isEmpty {
                 Text(Copy.text(.compareNoDifferences)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             } else if let file {
@@ -137,7 +142,7 @@ struct SplitCompareView: View {
                     .font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
             }
             if let note = pair.truncatedNote {
-                Text(note).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                Text(shown: note).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -150,10 +155,10 @@ struct SplitCompareView: View {
                 let on = file.path == current.path
                 Button { selected = file.path } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(file.path).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
+                        Text(VisibleText.escaped(file.path)).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 8)
-                        Text(file.statusText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                        Text(shown: file.statusText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                     }
                     .padding(.horizontal, 10)
                     .frame(height: Self.fileRowHeight)
@@ -178,19 +183,19 @@ struct SplitCompareView: View {
     private func fileDiff(_ file: CopyPair.File) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(file.path).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
+                Text(VisibleText.escaped(file.path)).font(Theme.Font.monoSmall).foregroundColor(Theme.text)
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(file.differsText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                Text(shown: file.differsText).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             Rectangle().fill(Theme.hairline).frame(height: Theme.Metric.hairline)
             if case .split = file.body {
                 HStack(spacing: 0) {
-                    Text(left.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
+                    Text(shown: left.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
                     Rectangle().fill(Theme.hairline).frame(width: Theme.Metric.hairline)
-                    Text(right.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
+                    Text(shown: right.title).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
                 }
                 .font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                 .padding(.vertical, 4)
@@ -236,7 +241,7 @@ struct SplitRowsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if let header = row.header {
-                    Text(header)
+                    Text(shown: header)
                         .font(Theme.Font.monoSmall)
                         .foregroundColor(Theme.textTertiary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -320,8 +325,8 @@ struct SplitRowsView: View {
 
     private func label(_ cell: SplitCell, name: String) -> String {
         switch cell.kind {
-        case .added, .removed: return Copy.format(.copyDiffOnlyLine, name, cell.number, cell.text)
-        case .context: return Copy.format(.compareContextLine, cell.number, cell.text)
+        case .added, .removed: return Copy.format(.copyDiffOnlyLine, name, cell.number, VisibleText.escapedLine(cell.text))
+        case .context: return Copy.format(.compareContextLine, cell.number, VisibleText.escapedLine(cell.text))
         }
     }
 }
@@ -356,7 +361,7 @@ struct DiffView: View {
                 // leaves rows undrawn.
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(hunks.enumerated()), id: \.offset) { _, hunk in
-                        Text(hunk.header)
+                        Text(shown: hunk.header)
                             .font(Theme.Font.monoSmall)
                             .foregroundColor(Theme.textTertiary)
                             .padding(.horizontal, 8).padding(.vertical, 3)
@@ -413,16 +418,15 @@ struct DiffView: View {
             .accessibilityHidden(true)
     }
 
-    /// A carriage return at the end of a line (CRLF) is shown, so a line-ending change can be seen.
-    static func visible(_ text: String) -> String {
-        text.hasSuffix("\r") ? String(text.dropLast()) + "\u{240D}" : text
-    }
+    /// A carriage return at the end of a line (CRLF) is shown, so a line-ending change can be seen; every hidden
+    /// character is shown as a code (`VisibleText.escapedLine`).
+    static func visible(_ text: String) -> String { VisibleText.escapedLine(text) }
 
     private func accessibility(_ line: DiffLine) -> String {
         switch line.kind {
-        case .added: return Copy.format(.compareAddedLine, line.newNumber ?? 0, line.text)
-        case .removed: return Copy.format(.compareRemovedLine, line.oldNumber ?? 0, line.text)
-        case .context: return Copy.format(.compareContextLine, line.newNumber ?? 0, line.text)
+        case .added: return Copy.format(.compareAddedLine, line.newNumber ?? 0, Self.visible(line.text))
+        case .removed: return Copy.format(.compareRemovedLine, line.oldNumber ?? 0, Self.visible(line.text))
+        case .context: return Copy.format(.compareContextLine, line.newNumber ?? 0, Self.visible(line.text))
         }
     }
 }

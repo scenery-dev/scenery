@@ -16,7 +16,7 @@ struct BellPopoverView: View {
         let bell = model.actionNeededBell
         VStack(spacing: 0) {
             if let empty = bell.emptyLine {
-                Text(empty)
+                Text(shown: empty)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
                     .frame(maxWidth: .infinity)
@@ -28,7 +28,7 @@ struct BellPopoverView: View {
                 if let title = bell.showAllTitle {
                     Button(action: showAll) {
                         HStack {
-                            Text(title).font(Theme.Font.body).foregroundColor(Theme.accentText)
+                            Text(shown: title).font(Theme.Font.body).foregroundColor(Theme.accentText)
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
                                 .font(Theme.Font.captionMedium).foregroundColor(Theme.textTertiary)
@@ -81,7 +81,7 @@ private struct BellRowView: View {
                 Image(systemName: ResultsView.symbol(row.kindLabel))
                     .font(Theme.Font.body).foregroundColor(Theme.kindIcon)
                     .frame(width: 16).accessibilityHidden(true)
-                Text(row.name).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
+                Text(shown: row.name).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 if let button = row.button { fixButton(button) }
@@ -89,13 +89,13 @@ private struct BellRowView: View {
             // At most two lines, then the tail is cut; the whole text is the tooltip. The button stays on the name line.
             HStack(alignment: .top, spacing: 6) {
                 if row.showsDot { StatusDot(tone: row.why.tone).padding(.top, 4).accessibilityHidden(true) }
-                Text(row.why.word).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                Text(shown: row.why.word).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                     .lineLimit(2).truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.leading, 24)
-            .help(row.why.word)
+            .shownHelp(row.why.word)
         }
         .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 8)
         .contentShape(Rectangle())
@@ -110,7 +110,7 @@ private struct BellRowView: View {
         let enabled = !busy || button.worksWhileBusy
         return Button { fix(row.row) } label: {
             HStack(spacing: 4) {
-                Text(button.title)
+                Text(shown: button.title)
                 if button == .openInPortal {
                     Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
                 }

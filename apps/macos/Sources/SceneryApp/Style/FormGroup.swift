@@ -47,13 +47,13 @@ struct FormRow<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(Theme.Font.body).foregroundColor(Theme.text)
+                Text(shown: label).font(Theme.Font.body).foregroundColor(Theme.text)
                 if let sub {
                     if subIsPath {
-                        Text(sub).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
-                            .lineLimit(1).truncationMode(.middle).help(sub).textSelection(.enabled)
+                        Text(shown: sub).font(Theme.Font.mono).foregroundColor(Theme.textSecondary)
+                            .lineLimit(1).truncationMode(.middle).shownHelp(sub).textSelection(.enabled)
                     } else {
-                        Text(sub).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                        Text(shown: sub).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

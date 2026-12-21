@@ -86,7 +86,9 @@ struct ReportBuilderTests {
             for tail in ["\u{301}", "\u{200D}"] {
                 let out = ReportBuilder.escape("a" + ch + tail + "b")
                 #expect(!out.unicodeScalars.contains(ch.unicodeScalars.first!) || ch == "&", "\(ch)")
-                #expect(out.unicodeScalars.elementsEqual(("a" + entity + tail + "b").unicodeScalars), "\(ch) \(tail.unicodeScalars.first!.value)")
+                // A joiner outside an emoji sequence is shown as a code, as on screen (`VisibleText`).
+                let shown = tail == "\u{200D}" ? "⟨U+200D⟩" : tail
+                #expect(out.unicodeScalars.elementsEqual(("a" + entity + shown + "b").unicodeScalars), "\(ch) \(tail.unicodeScalars.first!.value)")
             }
         }
     }

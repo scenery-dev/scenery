@@ -10,7 +10,7 @@ struct ErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(message ?? Copy.message(for: error))
+            Text(shown: message ?? Copy.message(for: error))
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)

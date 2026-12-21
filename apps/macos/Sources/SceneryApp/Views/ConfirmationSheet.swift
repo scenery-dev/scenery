@@ -12,7 +12,7 @@ struct ConfirmationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ScnDialogTitle(confirmation.title)
-            Text(confirmation.message)
+            Text(shown: confirmation.message)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
