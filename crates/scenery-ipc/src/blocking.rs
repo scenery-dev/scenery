@@ -2,15 +2,22 @@
 //! installer, and the daemon's own takeover probe before its runtime is up.
 
 use crate::endpoint::Endpoint;
+#[cfg(unix)]
 use crate::unix::peer_creds;
+#[cfg(windows)]
+use crate::windows::BlockingStream;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// A connected blocking stream. Implements `std::io::Read + Write`.
 #[derive(Debug)]
 pub struct Stream {
+    #[cfg(unix)]
     inner: UnixStream,
+    #[cfg(windows)]
+    inner: BlockingStream,
 }
 
 impl Stream {
@@ -23,7 +30,10 @@ impl Stream {
     /// stream's initial read and write timeout, so a caller that never calls
     /// [`Stream::set_timeouts`] still cannot hang on a silent server.
     pub fn connect(endpoint: &Endpoint, timeout: Duration) -> io::Result<Stream> {
+        #[cfg(unix)]
         let inner = UnixStream::connect(endpoint.as_path())?;
+        #[cfg(windows)]
+        let inner = BlockingStream::connect(endpoint)?;
         inner.set_read_timeout(Some(timeout))?;
         inner.set_write_timeout(Some(timeout))?;
         Ok(Stream { inner })
@@ -37,12 +47,18 @@ impl Stream {
 
     /// Kernel-reported pid of the process serving this endpoint.
     pub fn server_pid(&self) -> Option<u32> {
-        peer_creds(&self.inner).pid
+        #[cfg(unix)]
+        return peer_creds(&self.inner).pid;
+        #[cfg(windows)]
+        return self.inner.server_pid();
     }
 
     /// Kernel-reported uid of the peer. Always `None` on Windows.
     pub fn server_uid(&self) -> Option<u32> {
-        peer_creds(&self.inner).uid
+        #[cfg(unix)]
+        return peer_creds(&self.inner).uid;
+        #[cfg(windows)]
+        return self.inner.server_uid();
     }
 }
 

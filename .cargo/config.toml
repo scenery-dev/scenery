@@ -1,3 +1,6 @@
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
 # Tests and `cargo run` never touch the developer's real OS keychain: a debug
 # binary that does leaves test sign-ins behind and makes macOS ask for access.
 # Release binaries are not affected (this is set by cargo, not compiled in).

@@ -167,6 +167,7 @@ pub(crate) fn refuse_uninstall(pkg_managed: bool, local_only: bool) -> bool {
 
 /// Entry point wired from `main.rs`.
 pub async fn run(opts: UninstallOpts) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("uninstall")?;
     run_with_system_plist(opts, Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH)).await
 }
 

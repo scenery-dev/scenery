@@ -419,8 +419,7 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
             .or_else(|_| fs::remove_dir_all(&active_path))
             .ok();
     }
-    #[cfg(target_family = "unix")]
-    std::os::unix::fs::symlink(&version_dir, &active_path)?;
+    link_active(&version_dir, &active_path)?;
 
     // Reset `deactivated`/`deactivated_at` alongside `current_status` even
     // though `deactivated` is already 0 here (checked above) — this keeps the
@@ -439,6 +438,19 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     let _ = (active_path, Utf8PathBuf::new);
 
     Ok(true)
+}
+
+/// Point `active` at `version_dir` (a symlink).
+#[cfg(unix)]
+fn link_active(version_dir: &std::path::Path, active_path: &std::path::Path) -> Result<()> {
+    std::os::unix::fs::symlink(version_dir, active_path)?;
+    Ok(())
+}
+
+/// Windows: the versioned layout's `active` link is not built yet.
+#[cfg(windows)]
+fn link_active(_version_dir: &std::path::Path, _active_path: &std::path::Path) -> Result<()> {
+    crate::platform::require_unix_for_now("installer: active link")
 }
 
 /// Where an installed skill lives: in the global user store, or local to a project.

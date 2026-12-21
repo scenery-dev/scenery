@@ -439,6 +439,7 @@ async fn ensure_started_is_noop_after_sse_clients_own_internal_refresh() {
 /// call ever regresses back to `ensure_started().await` directly, the
 /// equivalent of that hang would show up here as this test timing out
 /// instead of finishing in well under a second.
+#[cfg(unix)]
 #[tokio::test]
 async fn boot_time_sync_start_does_not_block_socket_accept() {
     let _guard = KeychainOff::enable();

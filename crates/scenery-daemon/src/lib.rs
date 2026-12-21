@@ -65,6 +65,7 @@
 //!   loop or per-connection handlers without adding `spawn_blocking`.
 
 mod auth_dispatch;
+#[cfg(unix)]
 mod binary_watch;
 mod crash_upload;
 pub mod daemon_takeover;
@@ -83,6 +84,7 @@ pub mod peer_handshake;
 pub mod process_probe;
 mod protocol_frame;
 mod socket_dispatch;
+#[cfg(unix)]
 mod socket_watch;
 pub mod sync;
 mod sync_retry;
@@ -102,7 +104,9 @@ use scenery_core::{
     registry::{HttpPolicyClient, RegistryClient},
     state::AppState,
 };
-use scenery_ipc::{Endpoint, IpcListener, IpcStream};
+#[cfg(unix)]
+use scenery_ipc::IpcStream;
+use scenery_ipc::{Endpoint, IpcListener};
 use scenery_mcp::sampling::HybridModelClient;
 use scenery_mcp::{
     aggregator::{BackendEntry, BackendRegistry, BackendTransport, ToolVisibility},
@@ -110,10 +114,7 @@ use scenery_mcp::{
     tools::UpdateCheckCache,
 };
 use std::sync::Arc;
-use tokio::{
-    signal::unix::{signal, SignalKind},
-    sync::{broadcast, mpsc, Notify},
-};
+use tokio::sync::{broadcast, mpsc, Notify};
 use tracing::{debug, error, info, warn};
 
 pub use oauth_state::OAuthState;
@@ -235,6 +236,7 @@ const WIRE_POLL: std::time::Duration = std::time::Duration::from_secs(60);
 ///
 /// **Tracing must be initialized by the caller** before invoking this function.
 pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("daemon run")?;
     // Hand free heap pages back to the OS now and then (glibc only): sync work
     // grows the heap, and without this an idle daemon keeps the high-water mark.
     tokio::spawn(async {
@@ -261,8 +263,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     };
     // The socket file itself (stale-file reclaim, identity watch, removal at
     // shutdown) is a Unix concern the daemon still handles by path.
-    let socket_path = camino::Utf8PathBuf::from_path_buf(endpoint.as_path().to_path_buf())
-        .map_err(|p| anyhow::anyhow!("daemon socket path is not UTF-8: {}", p.display()))?;
+    let socket_path = endpoint_socket_path(&endpoint)?;
 
     // ── Automatic takeover of a verified stale daemon ────────────────────
     //
@@ -968,63 +969,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // somehow does, the watch is simply skipped for this run rather than
     // failing daemon startup over a non-critical safeguard.
     let (relisten_tx, mut relisten_rx) = mpsc::channel::<IpcListener>(1);
-    if let Some(mut recorded) = socket_watch::stat_identity(&socket_path) {
-        let watch_path = socket_path.clone();
-        let watch_endpoint = endpoint.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                socket_watch::SOCKET_WATCH_INTERVAL_SECS,
-            ));
-            // Skip the immediate first tick — let the accept loop start first.
-            interval.tick().await;
-
-            loop {
-                interval.tick().await;
-
-                let stat_path = watch_path.clone();
-                let current =
-                    tokio::task::spawn_blocking(move || socket_watch::stat_identity(&stat_path))
-                        .await
-                        .unwrap_or(None);
-
-                if !socket_watch::socket_changed(recorded, current) {
-                    continue;
-                }
-
-                warn!(
-                    path = %watch_path,
-                    "socket watch: socket path no longer resolves to the inode we bound \
-                     — probing for a thief"
-                );
-
-                let Some(new_listener) =
-                    attempt_socket_rebind_takeover(&watch_path, &watch_endpoint).await
-                else {
-                    // Logged inside attempt_socket_rebind_takeover; nothing
-                    // more to do this tick — try again on the next one.
-                    continue;
-                };
-
-                // Rebound successfully: our baseline identity is now the
-                // fresh bind, not the stolen one, so the next tick compares
-                // against reality instead of immediately re-detecting a
-                // "change" against ourselves.
-                recorded = socket_watch::stat_identity(&watch_path).unwrap_or(recorded);
-
-                if relisten_tx.send(new_listener).await.is_err() {
-                    // The main accept loop has already shut down — nothing
-                    // left to hand the new listener to.
-                    return;
-                }
-            }
-        });
-    } else {
-        warn!(
-            path = %socket_path,
-            "socket watch: could not stat the socket we just bound — watch disabled \
-             for this run"
-        );
-    }
+    spawn_socket_watch(&socket_path, &endpoint, relisten_tx);
 
     // ── Binary-replacement watch ─────────────────────────────────────────────
     //
@@ -1045,78 +990,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // a non-zero code (see `binary_watch::BINARY_REPLACED_EXIT_CODE`).
     let mut binary_replaced = false;
     let binary_watch_notify = Arc::new(Notify::new());
-    if binary_watch::watch_disabled() {
-        info!("SCN_NO_BINARY_WATCH set — binary-replacement watch disabled");
-    } else {
-        match binary_watch::resolve_watch_path() {
-            Ok(watch_path) => match binary_watch::stat_identity(&watch_path) {
-                Some(recorded) => {
-                    info!(
-                        watch_path = %watch_path.display(),
-                        dev = recorded.dev,
-                        ino = recorded.ino,
-                        "binary-replacement watch armed"
-                    );
-                    let notify = Arc::clone(&binary_watch_notify);
-                    tokio::spawn(async move {
-                        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                            binary_watch::BINARY_WATCH_INTERVAL_SECS,
-                        ));
-                        // Skip the immediate first tick — let the accept loop start first.
-                        interval.tick().await;
+    spawn_binary_watch(Arc::clone(&binary_watch_notify));
 
-                        loop {
-                            interval.tick().await;
-
-                            let stat_path = watch_path.clone();
-                            let current = tokio::task::spawn_blocking(move || {
-                                binary_watch::stat_identity(&stat_path)
-                            })
-                            .await
-                            .unwrap_or(None);
-
-                            if binary_watch::binary_changed(recorded, current) {
-                                // `binary_changed` only returns true for `Some`, so this
-                                // unwrap is safe by construction.
-                                let new_id = current.expect("binary_changed implies Some");
-                                warn!(
-                                    watch_path = %watch_path.display(),
-                                    old_dev = recorded.dev,
-                                    old_ino = recorded.ino,
-                                    new_dev = new_id.dev,
-                                    new_ino = new_id.ino,
-                                    "binary at watch path was replaced (upgrade) — \
-                                     exiting cleanly so the service manager restarts \
-                                     the daemon on the new version"
-                                );
-                                notify.notify_one();
-                                return;
-                            }
-                        }
-                    });
-                }
-                None => {
-                    warn!(
-                        watch_path = %watch_path.display(),
-                        "binary-replacement watch: could not stat watch path at \
-                         startup — watch disabled for this run"
-                    );
-                }
-            },
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "binary-replacement watch: failed to resolve watch path — \
-                     watch disabled for this run"
-                );
-            }
-        }
-    }
-
-    let mut sigterm =
-        signal(SignalKind::terminate()).context("failed to register SIGTERM handler")?;
-    let mut sigint =
-        signal(SignalKind::interrupt()).context("failed to register SIGINT handler")?;
+    let shutdown = shutdown_signal()?;
+    tokio::pin!(shutdown);
 
     let socket_path_for_cleanup = socket_path.clone();
 
@@ -1144,12 +1021,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                     }
                 }
             }
-            _ = sigterm.recv() => {
-                info!("received SIGTERM — shutting down");
-                break;
-            }
-            _ = sigint.recv() => {
-                info!("received SIGINT — shutting down");
+            () = &mut shutdown => {
                 break;
             }
             _ = binary_watch_notify.notified() => {
@@ -1230,12 +1102,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // `binary_watch::BINARY_REPLACED_EXIT_CODE`. All shutdown work above has
     // already run, so exiting the process directly here is safe.
     if binary_replaced {
-        warn!(
-            code = binary_watch::BINARY_REPLACED_EXIT_CODE,
-            "binary was replaced — exiting non-zero so the service manager \
-             starts the new build"
-        );
-        std::process::exit(binary_watch::BINARY_REPLACED_EXIT_CODE);
+        exit_binary_replaced();
     }
 
     Ok(())
@@ -1283,6 +1150,229 @@ async fn spawn_crash_upload(
     if let Err(e) = joined {
         warn!(error = %e, "crash report upload task failed");
     }
+}
+
+/// The daemon socket's path. The socket file itself (stale-file reclaim,
+/// identity watch, removal at shutdown) is a Unix concern the daemon still
+/// handles by path.
+#[cfg(unix)]
+fn endpoint_socket_path(endpoint: &Endpoint) -> Result<camino::Utf8PathBuf> {
+    camino::Utf8PathBuf::from_path_buf(endpoint.as_path().to_path_buf())
+        .map_err(|p| anyhow::anyhow!("daemon socket path is not UTF-8: {}", p.display()))
+}
+
+/// Windows: the named-pipe endpoint has no socket file; not built yet.
+#[cfg(windows)]
+fn endpoint_socket_path(_endpoint: &Endpoint) -> Result<camino::Utf8PathBuf> {
+    scenery_core::platform::require_unix_for_now("daemon socket path")?;
+    Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY))
+}
+
+/// Resolves on the first shutdown request: SIGTERM or SIGINT on Unix.
+#[cfg(unix)]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm =
+        signal(SignalKind::terminate()).context("failed to register SIGTERM handler")?;
+    let mut sigint =
+        signal(SignalKind::interrupt()).context("failed to register SIGINT handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = sigterm.recv() => info!("received SIGTERM — shutting down"),
+            _ = sigint.recv() => info!("received SIGINT — shutting down"),
+        }
+    })
+}
+
+/// Resolves on the first shutdown request: Ctrl-C on Windows.
+#[cfg(windows)]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    Ok(async {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => info!("received Ctrl-C — shutting down"),
+            Err(e) => error!(error = %e, "Ctrl-C handler failed — shutting down"),
+        }
+    })
+}
+
+/// Socket-identity watch: see the call site in `run_daemon` and
+/// `socket_watch`'s module docs.
+#[cfg(unix)]
+fn spawn_socket_watch(
+    socket_path: &camino::Utf8Path,
+    endpoint: &Endpoint,
+    relisten_tx: mpsc::Sender<IpcListener>,
+) {
+    let socket_path = socket_path.to_path_buf();
+    let endpoint = endpoint.clone();
+    if let Some(mut recorded) = socket_watch::stat_identity(&socket_path) {
+        let watch_path = socket_path.clone();
+        let watch_endpoint = endpoint;
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                socket_watch::SOCKET_WATCH_INTERVAL_SECS,
+            ));
+            // Skip the immediate first tick — let the accept loop start first.
+            interval.tick().await;
+
+            loop {
+                interval.tick().await;
+
+                let stat_path = watch_path.clone();
+                let current =
+                    tokio::task::spawn_blocking(move || socket_watch::stat_identity(&stat_path))
+                        .await
+                        .unwrap_or(None);
+
+                if !socket_watch::socket_changed(recorded, current) {
+                    continue;
+                }
+
+                warn!(
+                    path = %watch_path,
+                    "socket watch: socket path no longer resolves to the inode we bound \
+                     — probing for a thief"
+                );
+
+                let Some(new_listener) =
+                    attempt_socket_rebind_takeover(&watch_path, &watch_endpoint).await
+                else {
+                    // Logged inside attempt_socket_rebind_takeover; nothing
+                    // more to do this tick — try again on the next one.
+                    continue;
+                };
+
+                // Rebound successfully: our baseline identity is now the
+                // fresh bind, not the stolen one, so the next tick compares
+                // against reality instead of immediately re-detecting a
+                // "change" against ourselves.
+                recorded = socket_watch::stat_identity(&watch_path).unwrap_or(recorded);
+
+                if relisten_tx.send(new_listener).await.is_err() {
+                    // The main accept loop has already shut down — nothing
+                    // left to hand the new listener to.
+                    return;
+                }
+            }
+        });
+    } else {
+        warn!(
+            path = %socket_path,
+            "socket watch: could not stat the socket we just bound — watch disabled \
+             for this run"
+        );
+    }
+}
+
+/// Windows: a named pipe has no file identity to watch; the daemon does
+/// not run on Windows yet (`run_daemon` refuses first), so this is never
+/// reached.
+#[cfg(windows)]
+fn spawn_socket_watch(
+    _socket_path: &camino::Utf8Path,
+    _endpoint: &Endpoint,
+    _relisten_tx: mpsc::Sender<IpcListener>,
+) {
+}
+
+/// Binary-replacement watch: see the call site in `run_daemon` and
+/// `binary_watch`'s module docs.
+#[cfg(unix)]
+fn spawn_binary_watch(binary_watch_notify: Arc<Notify>) {
+    if binary_watch::watch_disabled() {
+        info!("SCN_NO_BINARY_WATCH set — binary-replacement watch disabled");
+    } else {
+        match binary_watch::resolve_watch_path() {
+            Ok(watch_path) => match binary_watch::stat_identity(&watch_path) {
+                Some(recorded) => {
+                    info!(
+                        watch_path = %watch_path.display(),
+                        dev = recorded.dev,
+                        ino = recorded.ino,
+                        "binary-replacement watch armed"
+                    );
+                    let notify = Arc::clone(&binary_watch_notify);
+                    tokio::spawn(async move {
+                        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                            binary_watch::BINARY_WATCH_INTERVAL_SECS,
+                        ));
+                        // Skip the immediate first tick — let the accept loop start first.
+                        interval.tick().await;
+
+                        loop {
+                            interval.tick().await;
+
+                            let stat_path = watch_path.clone();
+                            let current = tokio::task::spawn_blocking(move || {
+                                binary_watch::stat_identity(&stat_path)
+                            })
+                            .await
+                            .unwrap_or(None);
+
+                            if binary_watch::binary_changed(recorded, current) {
+                                // `binary_changed` only returns true for `Some`, so this
+                                // unwrap is safe by construction.
+                                let new_id = current.expect("binary_changed implies Some");
+                                warn!(
+                                    watch_path = %watch_path.display(),
+                                    old_dev = recorded.dev,
+                                    old_ino = recorded.ino,
+                                    new_dev = new_id.dev,
+                                    new_ino = new_id.ino,
+                                    "binary at watch path was replaced (upgrade) — \
+                                     exiting cleanly so the service manager restarts \
+                                     the daemon on the new version"
+                                );
+                                notify.notify_one();
+                                return;
+                            }
+                        }
+                    });
+                }
+                None => {
+                    warn!(
+                        watch_path = %watch_path.display(),
+                        "binary-replacement watch: could not stat watch path at \
+                         startup — watch disabled for this run"
+                    );
+                }
+            },
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "binary-replacement watch: failed to resolve watch path — \
+                     watch disabled for this run"
+                );
+            }
+        }
+    }
+}
+
+/// Windows: no binary watch yet; the daemon does not run on Windows yet
+/// (`run_daemon` refuses first), so this is never reached.
+#[cfg(windows)]
+fn spawn_binary_watch(_binary_watch_notify: Arc<Notify>) {}
+
+/// Stand down with `binary_watch::BINARY_REPLACED_EXIT_CODE`.
+#[cfg(unix)]
+fn exit_binary_replaced() -> ! {
+    warn!(
+        code = binary_watch::BINARY_REPLACED_EXIT_CODE,
+        "binary was replaced — exiting non-zero so the service manager \
+         starts the new build"
+    );
+    std::process::exit(binary_watch::BINARY_REPLACED_EXIT_CODE);
+}
+
+/// Windows: unreachable, nothing sets `binary_replaced` there.
+#[cfg(windows)]
+fn exit_binary_replaced() {}
+
+/// Windows: binding the daemon endpoint is not built yet.
+#[cfg(windows)]
+async fn acquire_socket(_path: &camino::Utf8Path) -> Result<IpcListener> {
+    scenery_core::platform::require_unix_for_now("daemon listener")?;
+    Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY))
 }
 
 /// Acquire the daemon's Unix socket at `path`, refusing to steal it from a
@@ -1481,6 +1571,7 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, endpoint: &Endpoint) {
 /// connect+probe, signal, bounded sleep) run inside `spawn_blocking`,
 /// matching this crate's documented spawn_blocking discipline; only the
 /// final rebind (`acquire_socket`, tokio-native) runs on the executor.
+#[cfg(unix)]
 async fn attempt_socket_rebind_takeover(
     socket_path: &camino::Utf8Path,
     endpoint: &Endpoint,
@@ -3531,7 +3622,7 @@ mod refresh_loop_tests;
 #[path = "sync_tick_tests.rs"]
 mod sync_tick_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod idle_cost_bench;
 
 mod unmanaged_audit;

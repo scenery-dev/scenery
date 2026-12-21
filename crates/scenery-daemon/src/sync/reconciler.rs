@@ -3898,6 +3898,19 @@ async fn check_version_local(state: &Arc<AppState>, skill_id: &str, version: &st
     Ok(version_dir.exists())
 }
 
+/// Point `active` at `version_dir` (a symlink).
+#[cfg(unix)]
+fn link_active_dir(version_dir: &camino::Utf8Path, active_dir: &camino::Utf8Path) -> Result<()> {
+    std::os::unix::fs::symlink(version_dir, active_dir)?;
+    Ok(())
+}
+
+/// Windows: the versioned layout's `active` link is not built yet.
+#[cfg(windows)]
+fn link_active_dir(_version_dir: &camino::Utf8Path, _active_dir: &camino::Utf8Path) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("reconciler: active link")
+}
+
 /// Flip the `active/` symlink to point at an already-installed version directory.
 async fn flip_active_symlink(
     state: Arc<AppState>,
@@ -3915,12 +3928,8 @@ async fn flip_active_symlink(
                 .ok();
         }
 
-        #[cfg(target_family = "unix")]
-        std::os::unix::fs::symlink(&version_dir, &active_dir)
+        link_active_dir(&version_dir, &active_dir)
             .with_context(|| format!("failed to create active symlink for {skill_id}@{version}"))?;
-
-        #[cfg(not(target_family = "unix"))]
-        anyhow::bail!("symlink not supported on this platform");
 
         // Update SQLite row.
         let conn = rusqlite::Connection::open(&state.db_path)

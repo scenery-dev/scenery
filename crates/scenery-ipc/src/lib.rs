@@ -9,16 +9,22 @@
 //! This crate is linked by the shim, so it stays small: no `scenery-core`,
 //! no `camino`, no background thread or timer.
 
-#[cfg(not(unix))]
-compile_error!("scenery-ipc has no transport backend for this target yet");
+#[cfg(not(any(unix, windows)))]
+compile_error!("scenery-ipc has no transport backend for this target");
 
 pub mod blocking;
 mod endpoint;
+#[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 pub use endpoint::Endpoint;
+#[cfg(unix)]
 pub use unix::{IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf};
+#[cfg(windows)]
+pub use windows::{IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "tests.rs"]
 mod tests;

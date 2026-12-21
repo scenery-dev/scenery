@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// File name of the daemon socket.
+#[cfg(unix)]
 const SOCKET_FILE: &str = "agent.sock";
 
 /// Where the daemon listens. Unix: a socket path. Windows: a pipe name.
@@ -33,6 +34,7 @@ impl Endpoint {
     ///
     /// A `XDG_RUNTIME_DIR` that is not valid UTF-8 is ignored and the data
     /// dir is used, as the daemon always has on Linux.
+    #[cfg(unix)]
     pub fn in_data_dir(root: &Path) -> io::Result<Endpoint> {
         #[cfg(target_os = "linux")]
         {
@@ -46,6 +48,13 @@ impl Endpoint {
         Ok(Endpoint {
             path: root.join(SOCKET_FILE),
         })
+    }
+
+    /// Windows: the pipe name is derived by the named-pipe backend, which is
+    /// not built yet, so there is no endpoint to derive (`Unsupported`).
+    #[cfg(windows)]
+    pub fn in_data_dir(_root: &Path) -> io::Result<Endpoint> {
+        Err(crate::windows::unsupported())
     }
 
     /// An explicit endpoint: a socket path on Unix, a full pipe name on

@@ -10,7 +10,7 @@
 //! single cross-platform API. Windows is deferred — the seam is clean because
 //! the cfg gates are per-function, not wrapping the whole module.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -31,11 +31,15 @@ pub mod linux;
 /// install on behalf of a service account. Those are legitimate; this var
 /// lets them opt out of the gate explicitly rather than silently disabling
 /// it.
+#[cfg(unix)]
 pub const ALLOW_HOME_MISMATCH_ENV: &str = "SCN_ALLOW_HOME_MISMATCH";
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Result of [`status`], consumed by the `doctor` command.
+// No service manager is wired up on Windows yet, so only `NotInstalled` is
+// built there.
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallStatus {
     /// No auto-start unit file found.
@@ -112,6 +116,8 @@ pub fn install() -> Result<()> {
 }
 
 /// What [`uninstall`] did.
+// Never built on Windows yet: `uninstall` always fails there.
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentRemoval {
     Removed,
@@ -292,6 +298,7 @@ pub fn status() -> Result<InstallStatus> {
 /// symlink and the other its target; the caller may canonicalize both sides
 /// first (see `check_home_not_overridden`) when it can do so without
 /// failing, and fall back to these raw values otherwise.
+#[cfg(unix)]
 pub(crate) fn home_is_overridden(env_home: Option<&str>, passwd_home: Option<&str>) -> bool {
     match (env_home, passwd_home) {
         (Some(env), Some(passwd)) => {
@@ -397,7 +404,9 @@ fn check_home_not_overridden() -> Result<()> {
 ///
 /// For any other install location (manual, cargo install, etc.) the
 /// `std::env::current_exe()` result is returned unchanged.
+#[cfg(unix)]
 pub(crate) fn resolve_daemon_bin_path() -> Result<std::path::PathBuf> {
+    use anyhow::Context;
     let exe = std::env::current_exe().context("failed to resolve current binary path")?;
     Ok(scenery_core::binary_path::rewrite_homebrew_cellar_to_symlink(&exe))
 }

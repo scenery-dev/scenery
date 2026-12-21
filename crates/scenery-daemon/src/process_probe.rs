@@ -65,6 +65,7 @@ pub trait ProcessKiller {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemProcessOps;
 
+#[cfg(unix)]
 impl ProcessKiller for SystemProcessOps {
     fn terminate(&self, pid: u32) -> io::Result<()> {
         send_signal(pid, libc::SIGTERM)
@@ -75,6 +76,28 @@ impl ProcessKiller for SystemProcessOps {
     }
 }
 
+/// Windows: signalling another process is not built yet (Plan 2), so every
+/// call fails and a takeover never kills anything.
+#[cfg(windows)]
+impl ProcessKiller for SystemProcessOps {
+    fn terminate(&self, _pid: u32) -> io::Result<()> {
+        Err(not_ready())
+    }
+
+    fn kill(&self, _pid: u32) -> io::Result<()> {
+        Err(not_ready())
+    }
+}
+
+#[cfg(windows)]
+fn not_ready() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        scenery_core::platform::WINDOWS_NOT_READY,
+    )
+}
+
+#[cfg(unix)]
 fn send_signal(pid: u32, sig: libc::c_int) -> io::Result<()> {
     // SAFETY: `kill` with a valid pid and signal number is always safe to
     // call; it either succeeds or sets `errno`, never undefined behaviour.
@@ -112,6 +135,7 @@ impl ProcessInspector for SystemProcessOps {
 ///
 /// This process never runs as root, so success here is a reliable proxy
 /// for "same effective uid as us."
+#[cfg(unix)]
 fn same_uid_alive(pid: u32) -> Option<bool> {
     // SAFETY: signal 0 sends nothing; `kill` only performs its permission
     // and existence checks and returns.
@@ -123,6 +147,13 @@ fn same_uid_alive(pid: u32) -> Option<bool> {
         Some(libc::EPERM) => Some(false),
         _ => None, // ESRCH (gone) or anything else: undetermined, be conservative
     }
+}
+
+/// Windows: not built yet (Plan 2); `None` is the trait's "undetermined",
+/// which never counts as a match.
+#[cfg(windows)]
+fn same_uid_alive(_pid: u32) -> Option<bool> {
+    None
 }
 
 #[cfg(target_os = "linux")]
