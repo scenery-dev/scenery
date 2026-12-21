@@ -61,7 +61,7 @@ struct PairAgainSheet: View {
                 }
             }
             if let error, !progress {
-                Text(error)
+                Text(shown: error)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)

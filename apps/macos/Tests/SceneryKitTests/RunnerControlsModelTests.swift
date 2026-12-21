@@ -96,6 +96,26 @@ struct RunnerControlsModelTests {
         #expect(r.model.runnerCheck == nil)
     }
 
+    /// The check runs only against a server `AppConfig.validRegistry` accepts; anything else never reaches the
+    /// runner and the page says why.
+    @Test func check_never_runs_doctor_with_an_invalid_server() async throws {
+        let data = try Fixtures.data("status-user-agent-signed-in.json")
+        for bad in ["--help", "https://evil.example.com", "http://dev.scenery.dev", "https://dev.scenery.dev/x?y=1"] {
+            let r = try Rig(status: "status-user-agent-signed-in.json")
+            defer { cleanUp(r.folder) }
+            let text = String(decoding: data, as: UTF8.self)
+                .replacingOccurrences(of: "\"https://dev.scenery.dev\"", with: "\"\(bad)\"")
+            r.handover.statusResult = .success(try RunnerJSON.decoder().decode(RunnerStatus.self, from: Data(text.utf8)))
+            r.runner.doctorResult = .success(try Fixtures.doctor("doctor-signed-in.json"))
+            await r.model.start()
+            await r.model.launchScanTask?.value
+            await r.model.runCheck()
+            #expect(!r.runner.calls.contains { if case .doctor = $0 { return true } else { return false } }, "\(bad)")
+            #expect(r.model.runnerMessage == Copy.text(.runnerCheckNoServer), "\(bad)")
+            #expect(r.model.runnerCheck == nil && r.model.runnerWork == nil && !r.model.isBusy)
+        }
+    }
+
     @Test func restart_reads_status_after_and_blocks_other_actions() async throws {
         let r = try Rig(status: "status-user-agent-signed-in.json")
         defer { cleanUp(r.folder) }

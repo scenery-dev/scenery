@@ -25,7 +25,7 @@ struct AccountFooterView: View {
     private func avatar(_ footer: AccountFooter) -> some View {
         Group {
             if let initials = footer.initials {
-                Text(initials)
+                Text(shown: initials)
                     .font(Theme.Font.captionMedium)
                     .foregroundColor(Theme.accentText)
                     .frame(width: Theme.Metric.footerIcon + 6, height: Theme.Metric.footerIcon + 6)
@@ -44,12 +44,12 @@ struct AccountFooterView: View {
         HStack(spacing: Theme.Metric.gapMedium) {
             avatar(footer)
             VStack(alignment: .leading, spacing: 1) {
-                Text(footer.primary)
+                Text(shown: footer.primary)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .lineLimit(1).truncationMode(.middle)
                 if let caption = footer.caption {
-                    Text(caption)
+                    Text(shown: caption)
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
@@ -98,7 +98,7 @@ struct AccountFooterView: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .background(MenuAnchor(presenter: presenter))
-        .help(footer.tooltip)
+        .shownHelp(footer.tooltip)
         .accessibilityLabel(footer.accessibilityLabel)
         .accessibilityHint(Copy.text(.settingsPaneAccount))
     }

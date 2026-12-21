@@ -127,7 +127,7 @@ struct SyncStateTests {
         for file in ["sync-choose.json", "sync-choose-refused.json"] {
             let exec = try FakeExecutor(fixture: file)
             let r = try await client(exec).chooseCopy(keep: "skill:shared:notes")
-            #expect(exec.calls.first?.arguments == ["sync", "choose", "--keep", "skill:shared:notes", "--json"])
+            #expect(exec.calls.first?.arguments == ["sync", "choose", "--keep=skill:shared:notes", "--json"])
             #expect(r.exitCode == (try Fixtures.entry(file).exit), "\(file)")
         }
     }

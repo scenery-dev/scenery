@@ -16,6 +16,18 @@ enum TableCellValue: Equatable {
         case .empty: return ""
         }
     }
+
+    /// The value as the cell draws it: hidden characters in a runner-provided name, path or word shown as codes
+    /// (`VisibleText.escaped`). Sorting and type-select keep the raw value.
+    var shown: TableCellValue {
+        switch self {
+        case .name(let text, let symbol): return .name(VisibleText.escaped(text), symbol: symbol)
+        case .text(let text, let secondary, let truncation):
+            return .text(VisibleText.escaped(text), secondary: secondary, truncation: truncation)
+        case .status(let status): return .status(StatusWord(word: VisibleText.escaped(status.word), tone: status.tone))
+        case .empty: return .empty
+        }
+    }
 }
 
 /// The one small visible button of a row (Undo, a fix, Add back, Install).
@@ -239,7 +251,8 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
                            onMore: { [weak self] anchor in self?.showMenu(ids: [data.id], from: anchor) })
             return cell
         }
-        switch data.cells[id] ?? .empty {
+        let help = data.cellHelp[id].map(VisibleText.escaped)
+        switch (data.cells[id] ?? .empty).shown {
         case .name(let text, let symbol):
             let cell = reuse(tableView, "name") { NameCellView() }
             cell.configure(text, symbol: symbol, dimmed: data.dimmed)
@@ -247,11 +260,11 @@ final class ToolTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         case .text(let text, let secondary, let truncation):
             let cell = reuse(tableView, "text") { TextCellView() }
             cell.configure(text, color: data.dimmed ? TableTone.tertiary : (secondary ? TableTone.secondary : TableTone.text),
-                           truncation: truncation, help: data.cellHelp[id])
+                           truncation: truncation, help: help)
             return cell
         case .status(let status):
             let cell = reuse(tableView, "status") { StatusCellView() }
-            cell.configure(status, dimmed: data.dimmed, help: data.cellHelp[id])
+            cell.configure(status, dimmed: data.dimmed, help: help)
             return cell
         case .empty:
             let cell = reuse(tableView, "text") { TextCellView() }

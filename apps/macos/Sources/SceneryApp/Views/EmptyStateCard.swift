@@ -14,12 +14,12 @@ struct EmptyStateCard: View {
                 .font(.system(size: 31))
                 .foregroundColor(Theme.textSecondary)
                 .accessibilityHidden(true)
-            Text(line)
+            Text(shown: line)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .multilineTextAlignment(.center)
             if let hint {
-                Text(hint)
+                Text(shown: hint)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
             }

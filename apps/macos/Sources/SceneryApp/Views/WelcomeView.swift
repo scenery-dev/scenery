@@ -58,7 +58,7 @@ struct WelcomeView: View {
                 // Always laid out, drawn only while a run goes, so starting one never changes the block's height.
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(model.progress ?? Copy.text(.scanning))
+                    Text(shown: model.progress ?? Copy.text(.scanning))
                         .font(Theme.Font.body).foregroundColor(Theme.textSecondary).lineLimit(1)
                 }
                 .opacity(model.isBusy ? 1 : 0)

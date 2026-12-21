@@ -74,18 +74,18 @@ struct DetailHeader<Mark: View, Actions: View>: View {
                     mark().frame(width: DetailMetric.markSize, height: DetailMetric.markSize)
                         .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 10 }
                 }
-                Text(name)
+                Text(shown: name)
                     .font(Theme.Font.title)
                     .kerning(Theme.Metric.pageTitleTracking)
                     .foregroundColor(Theme.text)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(name)
+                    .shownHelp(name)
                     .accessibilityAddTraits(.isHeader)
             }
             if !subtitle.isEmpty {
-                Text(subtitle)
+                Text(shown: subtitle)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -95,7 +95,7 @@ struct DetailHeader<Mark: View, Actions: View>: View {
             if !notes.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(notes, id: \.self) { note in
-                        Text(note)
+                        Text(shown: note)
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -127,12 +127,12 @@ struct DetailSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(title)
+                Text(shown: title)
                     .font(Theme.Font.heading)
                     .foregroundColor(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 if let count {
-                    Text(count).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                    Text(shown: count).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                 }
             }
             content()
@@ -148,7 +148,7 @@ struct DetailFieldRow<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
+            Text(shown: label)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: DetailMetric.labelWidth, alignment: .leading)
@@ -168,13 +168,13 @@ struct FindingRow: View {
             RowMarkView(mark: finding.severity == .critical ? .critical : .warning, help: finding.severityTitle, size: 16)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
-                Text(finding.what)
+                Text(shown: finding.what)
                     .font(Theme.Font.body.weight(.medium))
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                (Text(finding.severityTitle).font(Theme.Font.body)
+                (Text(shown: finding.severityTitle).font(Theme.Font.body)
                     + Text(finding.whereLine.isEmpty ? "" : "  ·  ").font(Theme.Font.body)
-                    + Text(finding.whereLine).font(Theme.Font.mono))
+                    + Text(shown: finding.whereLine).font(Theme.Font.mono))
                     .foregroundColor(Theme.textSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -182,7 +182,7 @@ struct FindingRow: View {
                     Text(Copy.text(.detailHowToFix))
                         .font(Theme.Font.body.weight(.semibold))
                         .foregroundColor(Theme.textSecondary)
-                    Text(finding.remediation)
+                    Text(shown: finding.remediation)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -209,7 +209,7 @@ struct DetailQuietLine: View {
                 RowMarkView(mark: mark, help: text, size: 14)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
             }
-            Text(text)
+            Text(shown: text)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -247,7 +247,7 @@ struct ToolMetaRow: View {
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.kindIcon)
                             .accessibilityHidden(true)
-                        Text(word.word).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                        Text(shown: word.word).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(word.word)
@@ -275,13 +275,13 @@ struct ToolDetailHeader<Meta: View, Actions: View>: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(name)
+                    Text(shown: name)
                         .font(Theme.Font.title)
                         .foregroundColor(Theme.text)
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
-                        .help(name)
+                        .shownHelp(name)
                         .accessibilityAddTraits(.isHeader)
                     meta()
                 }
@@ -314,13 +314,13 @@ struct DetailFactsColumn: View {
         return VStack(alignment: .leading, spacing: 24) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(group.title)
+                    Text(shown: group.title)
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(Array(group.facts.enumerated()), id: \.offset) { _, fact in
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(fact.label)
+                            Text(shown: fact.label)
                                 .font(Theme.Font.body)
                                 .foregroundColor(Theme.textSecondary)
                                 .lineLimit(1)
@@ -350,15 +350,15 @@ struct DetailFactsColumn: View {
         if let status = fact.status {
             StatusLabel(status)
         } else if fact.mono {
-            Text(fact.value)
+            Text(shown: fact.value)
                 .font(Theme.Font.mono)
                 .foregroundColor(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-                .help(fact.value)
+                .shownHelp(fact.value)
         } else {
-            Text(fact.value)
+            Text(shown: fact.value)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -375,20 +375,20 @@ struct DetailFindingRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 StatusLabel(finding.severityWord)
-                Text(finding.title)
+                Text(shown: finding.title)
                     .font(Theme.Font.bodyMedium)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !finding.whereLine.isEmpty {
-                Text(finding.whereLine)
+                Text(shown: finding.whereLine)
                     .font(Theme.Font.monoSmall)
                     .foregroundColor(Theme.textSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             (Text(Copy.text(.detailHowToFixColon)).font(Theme.Font.bodyMedium)
-                + Text(" ") + Text(finding.remediation).font(Theme.Font.body))
+                + Text(" ") + Text(shown: finding.remediation).font(Theme.Font.body))
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -420,18 +420,18 @@ struct DetailCopiesTable: View {
             ScnRowDivider()
             ForEach(Array(copies.enumerated()), id: \.element.id) { _, copy in
                 HStack(spacing: 12) {
-                    Text(copy.clientLabel)
+                    Text(shown: copy.clientLabel)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
                         .frame(width: 100, alignment: .leading)
-                    Text(copy.path)
+                    Text(shown: copy.path)
                         .font(Theme.Font.mono)
                         .foregroundColor(Theme.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
-                        .help(copy.path)
+                        .shownHelp(copy.path)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { onReveal(copy.revealPath ?? copy.path) } label: {
                         Image(systemName: "folder")

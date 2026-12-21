@@ -67,7 +67,7 @@ struct CopyChoiceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScnDialogTitle(title)
-            Text(text)
+            Text(shown: text)
                 .font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             copies
@@ -123,10 +123,10 @@ struct CopyChoiceSheet: View {
         return HStack(alignment: .top, spacing: 10) {
             if isChoosing { Radio(on: on, enabled: o.canKeep) }
             VStack(alignment: .leading, spacing: 3) {
-                Text(o.title).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
+                Text(shown: o.title).font(Theme.Font.bodyMedium).foregroundColor(Theme.text)
                 HStack(spacing: 6) {
-                    Text(o.path).font(Theme.Font.monoSmall).foregroundColor(Theme.textSecondary)
-                        .lineLimit(1).truncationMode(.middle).help(o.path)
+                    Text(shown: o.path).font(Theme.Font.monoSmall).foregroundColor(Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.middle).shownHelp(o.path)
                     Button { onShow(o.id) } label: {
                         Image(systemName: "folder").font(.system(size: 13)).foregroundColor(Theme.textSecondary)
                     }
@@ -136,7 +136,7 @@ struct CopyChoiceSheet: View {
                 }
                 if let check = o.check { CheckLabel(word: check) }
                 ForEach(o.notes, id: \.self) { note in
-                    Text(note).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
+                    Text(shown: note).font(Theme.Font.caption).foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -254,7 +254,7 @@ private struct CheckLabel: View {
             case .ok: Circle().fill(Theme.positive).frame(width: 7, height: 7)
             case .none: EmptyView()
             }
-            Text(word.word).font(Theme.Font.body)
+            Text(shown: word.word).font(Theme.Font.body)
                 .foregroundColor(word.tone == .none || word.tone == .busy ? Theme.textSecondary : Theme.text)
         }
         .accessibilityElement(children: .combine)

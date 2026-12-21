@@ -66,7 +66,7 @@ struct CatalogDetailView<Banners: View>: View {
     }
 
     private func notice(_ text: String) -> some View {
-        Text(text)
+        Text(shown: text)
             .font(Theme.Font.body)
             .foregroundColor(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
@@ -94,7 +94,7 @@ struct CatalogDetailView<Banners: View>: View {
     private var mainColumn: some View {
         VStack(alignment: .leading, spacing: DetailMetric.sectionSpacing) {
             if let description = item.description, !description.isEmpty {
-                Text(description)
+                Text(shown: description)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -124,7 +124,7 @@ struct CatalogDetailView<Banners: View>: View {
         DetailSection(title: heading.title, count: cardAction == .install ? heading.intro : nil) {
             VStack(alignment: .leading, spacing: 12) {
                 if cardAction != .install, let intro = heading.intro {
-                    Text(intro).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                    Text(shown: intro).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 planContent
@@ -151,7 +151,7 @@ struct CatalogDetailView<Banners: View>: View {
             .accessibilityElement(children: .combine)
         } else if let planError {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(planError)
+                Text(shown: planError)
                     .font(Theme.Font.body).foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -187,13 +187,13 @@ struct CatalogDetailView<Banners: View>: View {
                 .foregroundColor(Theme.kindIcon)
                 .accessibilityHidden(true)
             Button { onOpen(row.id) } label: {
-                Text(row.name).font(Theme.Font.body).foregroundColor(Theme.text)
+                Text(shown: row.name).font(Theme.Font.body).foregroundColor(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(row.description)
+            .shownHelp(row.description)
             if let status = row.status { StatusLabel(status) }
         }
         .padding(.vertical, 10)

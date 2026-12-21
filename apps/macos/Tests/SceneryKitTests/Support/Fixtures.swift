@@ -149,3 +149,12 @@ extension Fixtures {
         LocalCommandResult(report: try report(file), exitCode: try entry(file).exit)
     }
 }
+
+extension Fixtures {
+    /// Hand-written inventories for app-only cases the runner fixtures do not cover (`apps/macos/Fixtures/app/`).
+    static let appDirectory = packageRoot.appendingPathComponent("Fixtures/app")
+
+    static func appInventory(_ file: String) throws -> Inventory {
+        try RunnerJSON.decoder().decode(Inventory.self, from: Data(contentsOf: appDirectory.appendingPathComponent(file)))
+    }
+}

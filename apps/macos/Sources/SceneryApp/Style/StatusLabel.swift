@@ -14,7 +14,7 @@ struct StatusLabel: View {
                     .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 3.5 }
                     .accessibilityHidden(true)
             }
-            Text(status.word)
+            Text(shown: status.word)
                 .font(Theme.Font.body)
                 .foregroundColor(status.tone == .none ? Theme.textSecondary : Theme.text)
         }

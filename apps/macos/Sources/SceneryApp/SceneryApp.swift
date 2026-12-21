@@ -364,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             : onArchive ? model.archiveMenuEntries(for: model.selectedArchiveRowIDs)
             : model.menuEntries(for: model.selectedRows.map(\.id))
         let remove = menu.items.first { $0.action == #selector(toolRemove) }
-        remove?.title = entries.last(where: { $0.action == .row(.remove) })?.title ?? Copy.text(.remove)
+        remove?.title = VisibleText.escaped(entries.last(where: { $0.action == .row(.remove) })?.title ?? Copy.text(.remove))
         guard let anchor = menu.items.firstIndex(where: { $0.action == #selector(toolShowInFinder) }) else { return }
         var at = anchor + 1
         for entry in entries {
@@ -375,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } else {
                 guard case .row(let action) = entry.action, action != .remove else { continue }
             }
-            let item = NSMenuItem(title: entry.title, action: #selector(toolRun(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: VisibleText.escaped(entry.title), action: #selector(toolRun(_:)), keyEquivalent: "")
             item.target = self
             item.tag = 100
             item.isEnabled = entry.enabled

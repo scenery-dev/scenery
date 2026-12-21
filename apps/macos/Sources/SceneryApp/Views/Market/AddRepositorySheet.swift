@@ -45,10 +45,10 @@ struct AddRepositorySheet: View {
                     ForEach(suggestions) { suggestion in
                         HStack(spacing: Theme.Metric.gapSmall) {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(suggestion.id)
+                                Text(shown: suggestion.id)
                                     .font(Theme.Font.body)
                                     .foregroundColor(Theme.text)
-                                Text(suggestion.description)
+                                Text(shown: suggestion.description)
                                     .font(Theme.Font.body)
                                     .foregroundColor(Theme.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -65,7 +65,7 @@ struct AddRepositorySheet: View {
             if let progress {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(progress)
+                    Text(shown: progress)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                         .lineLimit(1)
@@ -73,7 +73,7 @@ struct AddRepositorySheet: View {
                 }
             }
             if let error, !busy {
-                Text(error)
+                Text(shown: error)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)

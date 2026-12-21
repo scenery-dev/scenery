@@ -22,7 +22,7 @@ struct QuietMoreButton: View {
         }
         .buttonStyle(.borderless)
         .background(QuietMenuAnchor(presenter: presenter))
-        .help(moreLabel)
+        .shownHelp(moreLabel)
         .accessibilityLabel(moreLabel)
     }
 }

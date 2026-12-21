@@ -135,7 +135,12 @@ public enum RowPresenter {
     /// shows only alerts (a finding, a tool turned off earlier) and the Teams lock.
     private static func mark(_ item: InventoryItem, teamsMode: Bool, sync: ItemSync?,
                              verdict: CheckVerdict) -> (RowMark, String) {
-        if item.protected { return (.none, "") }
+        // A protected item has no Scenery state to show; only a finding, when the app lists it (`isListed`).
+        if item.protected {
+            guard ResultsSections.isListed(item), case .fail = verdict else { return (.none, "") }
+            let mark = RowMark.free(verdict: verdict, turnedOffEarlier: false, teamsFeature: false)
+            return (mark, RowMark.help(mark, reason: DetailPresenter.detailFindings(item.check).first?.message))
+        }
         if teamsMode {
             let mark = RowMark.teams(sync)
             return (mark, RowMark.help(mark, reason: TeamsStatePresenter.reason(sync)))
@@ -365,6 +370,7 @@ public enum RowPresenter {
 
     private static func baseActions(_ item: InventoryItem, managementAllowed: Bool,
                                     market: [String: PluginMarketState], teamsMode: Bool) -> [RowAction] {
+        // Protected items are read-only, also when listed for a finding (`ResultsSections.isListed`).
         if item.protected { return [] }
         if isTeamsFeature(item, teamsMode: teamsMode) { return [.teamsFeature] }
         switch item.kind {

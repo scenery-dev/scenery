@@ -31,13 +31,13 @@ private struct ClientLineRow: View {
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: 18)
                 .accessibilityHidden(true)
-            Text(line.title)
+            Text(shown: line.title)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .frame(width: 104, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
-                Text(line.status)
+                Text(shown: line.status)
                     .font(Theme.Font.body)
                     .foregroundColor(line.muted ? Theme.textSecondary : Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -47,7 +47,7 @@ private struct ClientLineRow: View {
                 }
                 deliveredBlock
                 ForEach(Array(line.detail.enumerated()), id: \.offset) { _, text in
-                    Text(text)
+                    Text(shown: text)
                         .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -72,23 +72,23 @@ extension ClientLineRow {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(part.headline)
+                        Text(shown: part.headline)
                             .font(Theme.Font.body)
                             .foregroundColor(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                         if let path = part.path {
-                            Text(path)
+                            Text(shown: path)
                                 .font(Theme.Font.mono)
                                 .foregroundColor(Theme.text)
                                 .lineLimit(2)
                                 .truncationMode(.middle)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .help(path)
+                                .shownHelp(path)
                                 .padding(.leading, 12)
                         }
                         ForEach(Array(part.losses.enumerated()), id: \.offset) { _, loss in
-                            Text(loss)
+                            Text(shown: loss)
                                 .font(Theme.Font.body)
                                 .foregroundColor(Theme.text)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -130,13 +130,13 @@ private struct DisclosureView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Theme.cueText)
                     .accessibilityHidden(true)
-                Text(disclosure.headline)
+                Text(shown: disclosure.headline)
                     .font(Theme.Font.body)
                     .foregroundColor(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(disclosure.lines.enumerated()), id: \.offset) { _, command in
-                Text(command)
+                Text(shown: command)
                     .font(Theme.Font.mono)
                     .foregroundColor(Theme.text)
                     .textSelection(.enabled)

@@ -84,7 +84,7 @@ public enum ResultsSections {
         }
     }
 
-    /// The same, for what the app lists under one kind category (`listed`: every tool except the protected ones).
+    /// The same, for what the app lists under one kind category (`listed`: every tool `isListed` keeps).
     /// Action needed has its own rows (`ActionNeeded.rows`); this never takes `.needsYou`.
     public static func rows(_ inventory: Inventory, category: SidebarCategory, managementAllowed: Bool,
                             actionsAllowed: Bool = true, unmanageable: Set<String> = [],
@@ -94,8 +94,7 @@ public enum ResultsSections {
     }
 
     /// What All tools (and the kind rows) list: every tool there is on this Mac, whatever its state (blocked, turned
-    /// off, switched off, not added yet). Only the protected items (Anthropic's official plugin and Scenery's own
-    /// entries) are left out. What waits on the user is also in Action needed.
+    /// off, switched off, not added yet). Only the protected items with nothing to show are left out (`isListed`). What waits on the user is also in Action needed.
     public static func listed(_ inventory: Inventory) -> Inventory { visible(inventory) }
 
     /// Turned off earlier, by Scenery's runner (the app never turns anything off).
@@ -135,7 +134,7 @@ public enum ResultsSections {
         [item.kind.rawValue, item.name, item.marketplace ?? ""].joined(separator: "\u{1F}")
     }
 
-    /// Every copy of the tool that `id` belongs to (protected items left out), sorted by id; empty when it is not listed.
+    /// Every copy of the tool that `id` belongs to (only what `isListed` keeps), sorted by id; empty when it is not listed.
     public static func copies(of id: String, in inventory: Inventory) -> [InventoryItem] {
         let items = visible(inventory).items
         guard let item = items.first(where: { $0.id == id }) else { return [] }
@@ -155,13 +154,22 @@ public enum ResultsSections {
                       clients: Set(inventory.items.map(\.client)).count)
     }
 
-    /// What the app lists: Anthropic's official and built-in items and
-    /// Scenery's own entries (`protected`) are left out of the table, the
-    /// counts, the detail pages and the report. The saved scan and the runner still carry them.
+    /// What the app lists: a protected item (Anthropic's official marketplace, Codex `openai-*` marketplaces,
+    /// Scenery's own entries) is left out of the table, the counts, the detail pages, Action needed and the report,
+    /// unless its check has something to say (see `isListed`). The saved scan and the runner still carry them.
     public static func visible(_ inventory: Inventory) -> Inventory {
         Inventory(schema: inventory.schema, runnerVersion: inventory.runnerVersion,
-                  scannedAt: inventory.scannedAt, items: inventory.items.filter { !$0.protected },
+                  scannedAt: inventory.scannedAt, items: inventory.items.filter(isListed),
                   syncUnavailable: inventory.syncUnavailable)
+    }
+
+    /// The one rule for protected items. Every unprotected item is listed. A protected one is listed (read-only,
+    /// no actions) when its check found something or was cut short (`incomplete`: a file skipped or the cap
+    /// reached). It stays hidden when the check found nothing, or was not run by design (`not_checked`, as for
+    /// Anthropic's official plugins), or reports a status this app does not know and no findings.
+    public static func isListed(_ item: InventoryItem) -> Bool {
+        guard item.protected else { return true }
+        return !item.check.findings.isEmpty || item.check.status == .findings || item.check.status == .incomplete
     }
 
     /// The counts line's numbers for what the table lists.

@@ -9,7 +9,7 @@ struct AddBackRefusedSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ScnDialogTitle(refusal.title)
-            Text(refusal.message)
+            Text(shown: refusal.message)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

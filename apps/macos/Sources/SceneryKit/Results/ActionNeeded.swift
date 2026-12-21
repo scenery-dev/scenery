@@ -145,7 +145,7 @@ public enum ActionNeeded {
         var seen = Set<String>()
         for item in attention {
             let key = [item.kind.rawValue, item.name, ""].joined(separator: "\u{1F}")
-            // A protected item is never listed (`NeedsYou` leaves it out too).
+            // An item the scan has is handled above; a protected one the app does not list is left out (as in `NeedsYou`).
             guard !all.contains(item.id), !listedKeys.contains(key), seen.insert(key).inserted else { continue }
             let sync = ItemSync(state: item.state, reason: item.reason, own: false)
             let status = ToolStatus.teams(sync)

@@ -40,7 +40,7 @@ struct EnableSyncView: View {
             .padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                Text(shown: notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
             outcome
             HStack {
@@ -94,14 +94,14 @@ struct EnableSyncView: View {
                 Text(Copy.text(.enableWaiting)).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
         case .failed(let text):
-            Text(text)
+            Text(shown: text)
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .scnNotice()
         case .cancelled:
-            Text(enable.failureText ?? Copy.text(.enableSignInFailed))
+            Text(shown: enable.failureText ?? Copy.text(.enableSignInFailed))
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)

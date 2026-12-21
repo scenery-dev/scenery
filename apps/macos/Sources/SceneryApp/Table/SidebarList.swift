@@ -196,7 +196,7 @@ final class SidebarListCoordinator: NSObject, NSTableViewDataSource, NSTableView
         let menu = NSMenu()
         menu.autoenablesItems = false
         for entry in entries {
-            let menuItem = NSMenuItem(title: entry.title, action: #selector(pick(_:)), keyEquivalent: "")
+            let menuItem = NSMenuItem(title: VisibleText.escaped(entry.title), action: #selector(pick(_:)), keyEquivalent: "")
             menuItem.target = self
             menuItem.isEnabled = entry.enabled
             if entry.linksOut { menuItem.image = ExternalLinkArrow.image }
@@ -320,7 +320,7 @@ final class SidebarRowCellView: NSTableCellView {
 
     func configure(_ data: SidebarRowData) {
         let isAdd = data.item == .addRepository
-        title.stringValue = data.title
+        title.stringValue = VisibleText.escaped(data.title)
         title.textColor = isAdd ? Theme.Tokens.textTertiary.nsColor : Theme.Tokens.text.nsColor
         title.lineBreakMode = .byTruncatingTail
         if let symbol = data.symbol {

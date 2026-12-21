@@ -32,10 +32,10 @@ struct PopUpMenuButton: View {
             if let symbol {
                 Image(systemName: symbol)
                     .accessibilityLabel(title)
-                    .help(title)
+                    .shownHelp(title)
             } else {
                 HStack(spacing: 6) {
-                    Text(title)
+                    Text(shown: title)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .accessibilityHidden(true)

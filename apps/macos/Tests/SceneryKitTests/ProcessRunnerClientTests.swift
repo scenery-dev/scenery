@@ -51,8 +51,8 @@ struct ProcessRunnerClientTests {
     @Test func manage_ids_with_keep_argv() async throws {
         let exec = try FakeExecutor(fixture: "local-manage-keep.json")
         let p = "/tmp/inventory.json"
-        _ = try await client(exec).manage(from: URL(fileURLWithPath: p), selection: .ids(["a", "b"]), keep: ["b"])
-        #expect(exec.calls.first?.arguments == ["local", "manage", "--from", p, "--id", "a", "--id", "b", "--keep", "b", "--json"])
+        _ = try await client(exec).manage(from: URL(fileURLWithPath: p), selection: .ids(["skill:a:x", "skill:b:x"]), keep: ["skill:b:x"])
+        #expect(exec.calls.first?.arguments == ["local", "manage", "--from", p, "--id=skill:a:x", "--id=skill:b:x", "--keep=skill:b:x", "--json"])
     }
 
     @Test func disable_enable_remove_restore_argv() async throws {

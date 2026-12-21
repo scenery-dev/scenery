@@ -31,7 +31,7 @@ struct LeadFormView: View {
                 .scnNotice()
             }
             if let notice = model.registryNotice {
-                Text(notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
+                Text(shown: notice).font(Theme.Font.body).foregroundColor(Theme.textSecondary)
             }
             Text(Copy.text(.leadSmallPrint))
                 .font(Theme.Font.caption)

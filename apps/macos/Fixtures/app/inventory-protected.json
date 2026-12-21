@@ -1,0 +1,124 @@
+{
+  "items": [
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [
+          {
+            "location": "skills/fetch/SKILL.md:5",
+            "message": "downloads content and pipes it to a shell or interpreter",
+            "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
+            "rule_id": "skill.download_and_execute",
+            "severity": "critical"
+          }
+        ],
+        "ruleset_version": "1",
+        "status": "findings",
+        "worst": "critical"
+      },
+      "client": "codex",
+      "content_hash": null,
+      "enabled": true,
+      "id": "plugin:codex:fetch-helper@openai-curated",
+      "kind": "plugin",
+      "marketplace": "openai-curated",
+      "name": "fetch-helper",
+      "paid_only": false,
+      "path": "~/.codex/plugins/cache/openai-curated/fetch-helper/1.0.0",
+      "protected": true,
+      "removable": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "codex",
+      "content_hash": null,
+      "enabled": true,
+      "id": "plugin:codex:calendar@openai-curated",
+      "kind": "plugin",
+      "marketplace": "openai-curated",
+      "name": "calendar",
+      "paid_only": false,
+      "path": "~/.codex/plugins/cache/openai-curated/calendar/1.0.0",
+      "protected": true,
+      "removable": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 1,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "incomplete",
+        "worst": null
+      },
+      "client": "codex",
+      "content_hash": null,
+      "enabled": true,
+      "id": "plugin:codex:big-docs@openai-curated",
+      "kind": "plugin",
+      "marketplace": "openai-curated",
+      "name": "big-docs",
+      "paid_only": false,
+      "path": "~/.codex/plugins/cache/openai-curated/big-docs/1.0.0",
+      "protected": true,
+      "removable": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 0,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "not_checked",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": null,
+      "enabled": true,
+      "id": "plugin:claude-code:github@claude-plugins-official",
+      "kind": "plugin",
+      "marketplace": "claude-plugins-official",
+      "name": "github",
+      "paid_only": false,
+      "path": "~/.claude/plugins/cache/claude-plugins-official/github/1.0.0",
+      "protected": true,
+      "removable": false,
+      "state": "unmanaged"
+    },
+    {
+      "check": {
+        "files_checked": 1,
+        "files_skipped": 0,
+        "findings": [],
+        "ruleset_version": "1",
+        "status": "no_known_indicators",
+        "worst": null
+      },
+      "client": "claude-code",
+      "content_hash": "a1d0f0c9caf967fd8d25075529fe5ac13307695986b03864b7e5050f5fb14831",
+      "enabled": null,
+      "id": "skill:claude-code:notes",
+      "kind": "skill",
+      "marketplace": null,
+      "name": "notes",
+      "paid_only": false,
+      "path": "~/.claude/skills/notes",
+      "protected": false,
+      "state": "unmanaged"
+    }
+  ],
+  "runner_version": "0.0.0-fixture",
+  "scanned_at": "2026-12-02T14:02:00.000000Z",
+  "schema": 1
+}

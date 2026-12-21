@@ -11,12 +11,12 @@ struct RestoreReportView: View {
     var body: some View {
         ScnCardScreen(maxWidth: 640) {
         VStack(alignment: .leading, spacing: 16) {
-            Text(title)
+            Text(shown: title)
                 .font(Theme.Font.title)
                 .kerning(Theme.Metric.pageTitleTracking)
                 .foregroundColor(Theme.text)
             PageBanners(model: model)
-            Text(RestoreReportBuilder.body(report))
+            Text(shown: RestoreReportBuilder.body(report))
                 .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -60,9 +60,9 @@ struct RestoreReportView: View {
                 let target = RestoreReportBuilder.revealTarget(
                     path, home: FileManager.default.homeDirectoryForCurrentUser)
                 HStack {
-                    Text(path).font(Theme.Font.mono).foregroundColor(Theme.text)
+                    Text(shown: path).font(Theme.Font.mono).foregroundColor(Theme.text)
                         .lineLimit(1).truncationMode(.middle)
-                        .help(path).textSelection(.enabled)
+                        .shownHelp(path).textSelection(.enabled)
                     Spacer(minLength: 12)
                     switch target {
                     case .url(let url), .nearestParent(let url):
@@ -85,9 +85,9 @@ struct RestoreReportView: View {
             ForEach(Array(notices.enumerated()), id: \.offset) { _, n in
                 VStack(alignment: .leading, spacing: 2) {
                     if !n.id.isEmpty {
-                        Text(ActionSummarizer.displayName(n.id)).font(Theme.Font.body).foregroundColor(Theme.text)
+                        Text(shown: ActionSummarizer.displayName(n.id)).font(Theme.Font.body).foregroundColor(Theme.text)
                     }
-                    Text(n.text).font(Theme.Font.mono).foregroundColor(color)
+                    Text(shown: n.text).font(Theme.Font.mono).foregroundColor(color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
