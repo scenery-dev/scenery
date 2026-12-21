@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use super::codex::merge_event;
 use super::config_parts::{
     config_key, shell_root, vars_in, ConfigOut, ConfigTranslation, CURSOR_HOOK_EVENTS,
 };
@@ -39,7 +40,9 @@ use super::translate::{
 };
 use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::valid_name;
-use crate::market::plugin::{HookOrigin, McpDef, PluginDescription};
+use crate::market::plugin::{
+    read_hooks, HookEvent, HookHandler, HookOrigin, HookShape, McpDef, PluginDescription,
+};
 
 pub const CURSOR_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -413,14 +416,24 @@ fn cursor_command(command: &str, root: &str) -> Result<String, (SkipReason, Stri
     Ok(out)
 }
 
-fn cursor_event(home: &Path, event: &str, defs: &[&Value], root: &str) -> ConfigTranslation {
+fn cursor_event(
+    home: &Path,
+    event: &str,
+    handlers: &[HookHandler],
+    root: &str,
+) -> ConfigTranslation {
     if !CURSOR_HOOK_EVENTS.contains(&event) {
         return skip(
             SkipReason::NoClientSupport,
             format!("Cursor has no {event} event"),
         );
     }
-    let all = Value::Array(defs.iter().map(|d| (*d).clone()).collect());
+    let all = Value::Array(
+        handlers
+            .iter()
+            .map(|h| Value::Object(h.def.clone()))
+            .collect(),
+    );
     let v = vars_in(&all);
     if !v.blocked.is_empty() {
         return skip(SkipReason::Variables, format!("uses {}", names(&v.blocked)));
@@ -428,11 +441,9 @@ fn cursor_event(home: &Path, event: &str, defs: &[&Value], root: &str) -> Config
     let mut outs = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
     let mut not_carried: Vec<String> = Vec::new();
-    for d in defs {
-        let Some(d) = d.as_object() else {
-            return skip(SkipReason::Unreadable, "a hook is not an object");
-        };
-        let kind = d.get("type").and_then(Value::as_str).unwrap_or("command");
+    for handler in handlers {
+        let d = &handler.def;
+        let kind = handler.kind.as_str();
         if kind != "command" {
             let word = format!("{kind} hooks (not carried)");
             if !dropped.contains(&word) {
@@ -440,7 +451,7 @@ fn cursor_event(home: &Path, event: &str, defs: &[&Value], root: &str) -> Config
             }
             continue;
         }
-        let Some(command) = d.get("command").and_then(Value::as_str) else {
+        let Some(command) = handler.command.as_deref() else {
             return skip(SkipReason::Unreadable, "a command hook has no command");
         };
         let command = match cursor_command(command, root) {
@@ -514,13 +525,6 @@ fn cursor_event(home: &Path, event: &str, defs: &[&Value], root: &str) -> Config
     }
 }
 
-fn commands_of(defs: &[&Value]) -> Vec<String> {
-    defs.iter()
-        .filter_map(|d| d.get("command").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect()
-}
-
 /// `(event, what it becomes, the commands as written)`. Hooks come only from a
 /// Cursor hook file the plugin ships; without one every hook is `no_hook_file`.
 pub fn cursor_hooks(
@@ -549,10 +553,10 @@ pub fn cursor_hooks(
             })
             .collect();
     }
-    let mut events: Vec<(String, Vec<&Value>)> = Vec::new();
+    let mut events: Vec<HookEvent> = Vec::new();
     let mut out = Vec::new();
     for s in sources {
-        let Some(map) = s.value.as_object() else {
+        if !s.value.is_object() {
             let name = s.file.clone().unwrap_or_else(|| "hooks".into());
             out.push((
                 name,
@@ -560,25 +564,24 @@ pub fn cursor_hooks(
                 Vec::new(),
             ));
             continue;
-        };
-        for (k, v) in map {
-            if k == "version" {
-                continue;
-            }
-            let defs: Vec<&Value> = match v {
-                Value::Array(a) => a.iter().collect(),
-                other => vec![other],
-            };
-            match events.iter_mut().find(|(e, _)| e == k) {
-                Some((_, g)) => g.extend(defs),
-                None => events.push((k.clone(), defs)),
-            }
+        }
+        // The reading the disclosure, the check and the hash use: an event
+        // it cannot read is `unreadable` and never written.
+        for ev in read_hooks(&s.value, HookShape::Flat) {
+            merge_event(&mut events, ev);
         }
     }
-    for (event, defs) in events {
-        let commands = commands_of(&defs);
-        let t = cursor_event(home, &event, &defs, root);
-        out.push((event, t, commands));
+    for ev in events {
+        let commands = ev.commands();
+        let t = match &ev {
+            HookEvent::Unreadable { note, .. } => skip(SkipReason::Unreadable, note.clone()),
+            HookEvent::Read { event, groups } => {
+                let handlers: Vec<HookHandler> =
+                    groups.iter().flat_map(|g| g.handlers.clone()).collect();
+                cursor_event(home, event, &handlers, root)
+            }
+        };
+        out.push((ev.event().to_string(), t, commands));
     }
     out
 }

@@ -123,6 +123,16 @@ pub enum HookOrigin {
     Cursor,
 }
 
+impl HookOrigin {
+    /// How this format nests its commands.
+    pub fn shape(self) -> HookShape {
+        match self {
+            HookOrigin::Cursor => HookShape::Flat,
+            HookOrigin::Claude | HookOrigin::Codex => HookShape::Grouped,
+        }
+    }
+}
+
 /// One place hooks are declared. `value` is the event map (a `hooks` wrapper
 /// is already taken off); `Value::Null` means the source is named but
 /// unreadable (a hook file that is not in the plugin tree or not JSON). `{}`
@@ -399,8 +409,6 @@ pub(super) fn describe_in(
         hook_values: &hook_values,
     })?;
 
-    let hook_sources = hook_sources_of(&dir, &folder, &files, defaults, &hook_tagged);
-
     let mut manifests = Vec::new();
     for (f, n) in [
         (".claude-plugin/plugin.json", "claude"),
@@ -421,8 +429,9 @@ pub(super) fn describe_in(
             .map(str::to_string)
     });
 
-    let hash =
-        hash_files(snapshot, &folder, &files, &entry).map_err(|e| unreadable(format!("{e:#}")))?;
+    let hook_sources = hook_sources_of(&dir, &folder, &files, defaults, &hook_tagged);
+    let hash = hash_files(snapshot, &folder, &files, &entry, &hook_sources)
+        .map_err(|e| unreadable(format!("{e:#}")))?;
     let version_of = |v: Option<&Value>| {
         v.and_then(|v| v.get("version"))
             .and_then(Value::as_str)
@@ -844,30 +853,18 @@ fn md_files(
     ))
 }
 
+/// Claude-format hooks for disclosure, one entry per event, read by
+/// [`read_hooks`] (an event it cannot read lists every command line found in
+/// it; `definition_gaps` names it).
 fn hooks_of(values: &[Value]) -> Vec<HookPart> {
     let mut by_event: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for v in values {
-        let map = v
-            .get("hooks")
-            .and_then(Value::as_object)
-            .or_else(|| v.as_object());
-        let Some(map) = map else { continue };
-        for (event, groups) in map {
-            let Some(groups) = groups.as_array() else {
-                continue;
-            };
-            for g in groups {
-                let inner = g.get("hooks").and_then(Value::as_array);
-                let cmds: Vec<&Value> = match inner {
-                    Some(a) => a.iter().collect(),
-                    None => vec![g],
-                };
-                for c in cmds {
-                    let text = hook_text(c);
-                    let list = by_event.entry(event.clone()).or_default();
-                    if !list.contains(&text) {
-                        list.push(text);
-                    }
+        let Some(map) = event_map(v) else { continue };
+        for ev in read_hooks(&map, HookShape::Grouped) {
+            let list = by_event.entry(ev.event().to_string()).or_default();
+            for text in ev.texts() {
+                if !list.contains(&text) {
+                    list.push(text);
                 }
             }
         }
@@ -878,11 +875,247 @@ fn hooks_of(values: &[Value]) -> Vec<HookPart> {
         .collect()
 }
 
+// ------------------------------------------------------------ hooks, read once
+
+/// How a hook format nests its commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookShape {
+    /// Claude Code and Codex: `{"<Event>": [{"matcher", "hooks": [{"type",
+    /// "command", ...}]}]}`.
+    Grouped,
+    /// Cursor: `{"<event>": [{"command", "type", "matcher", ...}]}`.
+    Flat,
+}
+
+/// One handler as written, and its command when it is a command hook.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookHandler {
+    pub def: Map<String, Value>,
+    /// `type`, `command` when absent.
+    pub kind: String,
+    /// The command line of a `command` hook (`None` for an exec-form one and
+    /// for every other kind, whose `command` text, if any, is not run as a
+    /// shell line).
+    pub command: Option<String>,
+}
+
+/// One group of handlers; `settings` is the group object without `hooks`
+/// (`matcher`, ...), empty for the flat shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookGroup {
+    pub settings: Map<String, Value>,
+    pub handlers: Vec<HookHandler>,
+}
+
+/// One event of a hook map, read the one way the disclosure, the check, the
+/// hash and every writer read it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HookEvent {
+    Read {
+        event: String,
+        groups: Vec<HookGroup>,
+    },
+    /// A shape Scenery does not read: nothing of it is written for a
+    /// translated client (`unreadable`), the check runs on every command line
+    /// found in it and counts as incomplete.
+    Unreadable {
+        event: String,
+        note: String,
+        commands: Vec<String>,
+    },
+}
+
+impl HookEvent {
+    pub fn event(&self) -> &str {
+        match self {
+            HookEvent::Read { event, .. } | HookEvent::Unreadable { event, .. } => event,
+        }
+    }
+
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, HookEvent::Unreadable { .. })
+    }
+
+    /// The command line of each command hook (or, unreadable, every command
+    /// line found).
+    pub fn commands(&self) -> Vec<String> {
+        match self {
+            HookEvent::Read { groups, .. } => groups
+                .iter()
+                .flat_map(|g| g.handlers.iter())
+                .filter_map(|h| h.command.clone())
+                .collect(),
+            HookEvent::Unreadable { commands, .. } => commands.clone(),
+        }
+    }
+
+    /// What each handler runs, for disclosure and the check: a command line,
+    /// or for another kind its type and where a url goes.
+    pub fn texts(&self) -> Vec<String> {
+        match self {
+            HookEvent::Read { groups, .. } => groups
+                .iter()
+                .flat_map(|g| g.handlers.iter())
+                .map(|h| hook_text(&Value::Object(h.def.clone())))
+                .collect(),
+            HookEvent::Unreadable { commands, .. } => commands.clone(),
+        }
+    }
+
+    /// A canonical value of what was read, for the plugin hash.
+    fn to_value(&self) -> Value {
+        match self {
+            HookEvent::Read { event, groups } => serde_json::json!({
+                "event": event,
+                "groups": groups.iter().map(|g| serde_json::json!({
+                    "settings": Value::Object(g.settings.clone()),
+                    "handlers": g.handlers.iter().map(|h| Value::Object(h.def.clone())).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            }),
+            HookEvent::Unreadable {
+                event,
+                note,
+                commands,
+            } => serde_json::json!({
+                "event": event,
+                "unreadable": note,
+                "commands": commands,
+            }),
+        }
+    }
+}
+
+/// Keys of a hook map that are not events.
+fn hook_meta_keys(shape: HookShape) -> &'static [&'static str] {
+    match shape {
+        HookShape::Grouped => &["description", "modules"],
+        HookShape::Flat => &["version"],
+    }
+}
+
+/// Read an event map (the `hooks` wrapper already taken off) in `shape`. Not
+/// an object: no events. Every shape this does not understand is an
+/// `Unreadable` event, never dropped.
+pub fn read_hooks(events: &Value, shape: HookShape) -> Vec<HookEvent> {
+    let Some(map) = events.as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter(|(k, _)| !hook_meta_keys(shape).contains(&k.as_str()))
+        .map(|(event, v)| match read_event(v, shape) {
+            Ok(groups) => HookEvent::Read {
+                event: event.clone(),
+                groups,
+            },
+            Err(note) => HookEvent::Unreadable {
+                event: event.clone(),
+                note: note.to_string(),
+                commands: loose_commands(v),
+            },
+        })
+        .collect()
+}
+
+fn read_event(v: &Value, shape: HookShape) -> Result<Vec<HookGroup>, &'static str> {
+    let list = v.as_array().ok_or("its hooks are not a list")?;
+    match shape {
+        HookShape::Grouped => list
+            .iter()
+            .map(|g| {
+                let g = g.as_object().ok_or("a hook group is not an object")?;
+                if g.contains_key("command") || g.contains_key("type") {
+                    return Err("a hook group names a command outside its hooks list");
+                }
+                if g.get("matcher").is_some_and(|m| !m.is_string()) {
+                    return Err("a hook matcher is not text");
+                }
+                let hs = g
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .ok_or("a hook group has no hooks list")?;
+                let handlers = hs.iter().map(read_handler).collect::<Result<_, _>>()?;
+                let mut settings = g.clone();
+                settings.remove("hooks");
+                Ok(HookGroup { settings, handlers })
+            })
+            .collect(),
+        HookShape::Flat => Ok(vec![HookGroup {
+            settings: Map::new(),
+            handlers: list.iter().map(read_handler).collect::<Result<_, _>>()?,
+        }]),
+    }
+}
+
+fn read_handler(h: &Value) -> Result<HookHandler, &'static str> {
+    let h = h.as_object().ok_or("a hook is not an object")?;
+    if h.contains_key("hooks") {
+        return Err("a hook holds further hooks");
+    }
+    let kind = match h.get("type") {
+        None => "command".to_string(),
+        Some(Value::String(t)) => t.clone(),
+        Some(_) => return Err("a hook type is not text"),
+    };
+    let command = match h.get("command") {
+        None => None,
+        Some(Value::String(c)) => Some(c.clone()),
+        Some(_) => return Err("a hook command is not text"),
+    };
+    // An exec-form hook (`args`, no `command`) is a command hook with no
+    // command line: the writers leave it out, the disclosure shows its args.
+    let exec_form = h
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().all(Value::is_string));
+    if kind == "command" && command.is_none() && !exec_form {
+        return Err("a command hook has no command");
+    }
+    if h.contains_key("args") && !exec_form {
+        return Err("a hook's args are not a list of text");
+    }
+    Ok(HookHandler {
+        def: h.clone(),
+        command: if kind == "command" { command } else { None },
+        kind,
+    })
+}
+
+/// Every command line in a hook value Scenery could not read: each text
+/// under a `command` key at any depth, and each bare text (the value itself
+/// or a list item).
+fn loose_commands(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, bare: bool, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) if bare => {
+                if !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, true, out)),
+            Value::Object(m) => {
+                for (k, x) in m {
+                    walk(x, k == "command", out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, true, &mut out);
+    out
+}
+
 /// What a hook runs, for disclosure: its command line, or for any other kind
 /// its type and, for a url, where it goes (`scheme://host/path` only).
 fn hook_text(h: &Value) -> String {
     if let Some(c) = h.get("command").and_then(Value::as_str) {
         return c.to_string();
+    }
+    if let Some(args) = h.get("args").and_then(Value::as_array) {
+        let words: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        if !words.is_empty() {
+            return words.join(" ");
+        }
     }
     let kind = h.get("type").and_then(Value::as_str).unwrap_or("unknown");
     match h.get("url").and_then(Value::as_str) {
@@ -1166,6 +1399,7 @@ fn hash_files(
     folder: &str,
     files: &[String],
     entry: &Map<String, Value>,
+    hooks: &[HookSource],
 ) -> anyhow::Result<String> {
     use anyhow::Context;
     let mut lines: Vec<(String, String)> = Vec::new();
@@ -1207,6 +1441,27 @@ fn hash_files(
         total.update(canonical_json(&Value::Object(entry.clone())).as_bytes());
         total.update(b"\n");
     }
+    // Every hook source as read: what the clients' hook entries are made of.
+    for s in hooks {
+        let origin = match s.origin {
+            HookOrigin::Claude => "claude",
+            HookOrigin::Codex => "codex",
+            HookOrigin::Cursor => "cursor",
+        };
+        let read: Vec<Value> = read_hooks(&s.value, s.origin.shape())
+            .iter()
+            .map(HookEvent::to_value)
+            .collect();
+        let v = serde_json::json!({
+            "origin": origin,
+            "file": s.file,
+            "readable": s.value.is_object(),
+            "events": read,
+        });
+        total.update(b"hooks\0");
+        total.update(canonical_json(&v).as_bytes());
+        total.update(b"\n");
+    }
     Ok(hex::encode(total.finalize()))
 }
 
@@ -1214,7 +1469,13 @@ fn hash_files(
 /// exactly the files `materialise` writes, then (when the marketplace entry
 /// has component fields) its fields in canonical form. Writes nothing.
 pub fn plugin_hash(snapshot: &Path, desc: &PluginDescription) -> anyhow::Result<String> {
-    hash_files(snapshot, &desc.folder, &desc.files, &desc.entry)
+    hash_files(
+        snapshot,
+        &desc.folder,
+        &desc.files,
+        &desc.entry,
+        &desc.hook_sources,
+    )
 }
 
 /// Copy the plugin's files into `dest` (created), keeping owner-exec.
@@ -1259,6 +1520,38 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
         .iter()
         .map(|f| (dest_of(&desc.folder, f), snapshot.join(f)))
         .collect();
+    let mut r = check_files(&files, &check_commands(desc));
+    if !definition_gaps(desc).is_empty() {
+        // Something Scenery could not read is not "no known indicators".
+        r.files_skipped += 1;
+        r.status = scenery_core::basic_check::CheckStatus::Incomplete;
+    }
+    r
+}
+
+/// What of the plugin's definition Scenery could not read, in words: a hook
+/// event in a shape it does not understand (in any client's hook source).
+/// Empty when everything was read.
+pub fn definition_gaps(desc: &PluginDescription) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |s: String| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for s in &desc.hook_sources {
+        for ev in read_hooks(&s.value, s.origin.shape()) {
+            if let HookEvent::Unreadable { event, .. } = ev {
+                add(format!("the {event} hooks"));
+            }
+        }
+    }
+    out
+}
+
+/// `(label, command line)` of everything the plugin makes a client run, the
+/// lines `plugin_check` looks at.
+pub fn check_commands(desc: &PluginDescription) -> Vec<(String, String)> {
     let mut commands: Vec<(String, String)> = desc
         .mcp_servers
         .iter()
@@ -1282,9 +1575,9 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
             HookOrigin::Codex => "codex",
             HookOrigin::Cursor => "cursor",
         };
-        for h in hooks_of(std::slice::from_ref(&s.value)) {
-            for c in h.commands {
-                commands.push((format!("hook {client} {}", h.event), c));
+        for ev in read_hooks(&s.value, s.origin.shape()) {
+            for c in ev.texts() {
+                commands.push((format!("hook {client} {}", ev.event()), c));
             }
         }
     }
@@ -1293,7 +1586,7 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
             commands.push((format!("{} {}", a.kind, a.detail), c.clone()));
         }
     }
-    check_files(&files, &commands)
+    commands
 }
 
 #[cfg(test)]
