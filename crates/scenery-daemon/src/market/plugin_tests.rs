@@ -269,7 +269,49 @@ fn plugin_check_includes_mcp_command_findings() {
 
 #[test]
 fn marketplace_name_is_lowercase_scn_owner_repo() {
-    assert_eq!(marketplace_name("Acme/Tools"), "scn-acme-tools");
+    let m = marketplace_name("Acme/Tools");
+    assert!(m.starts_with("scn-acme-tools-"), "{m}");
+    assert_eq!(m, marketplace_name("acme/tools"));
+    assert_eq!(m.len(), "scn-acme-tools-".len() + 12);
+}
+
+/// `acme/dev-tools` and `acme-dev/tools` used to share `scn-acme-dev-tools`.
+#[test]
+fn marketplace_name_tells_owner_and_repo_apart() {
+    let a = marketplace_name("acme/dev-tools");
+    let b = marketplace_name("acme-dev/tools");
+    assert_ne!(a, b);
+    for (o, r) in [
+        ("a", "b-c-d"),
+        ("a-b", "c-d"),
+        ("a-b-c", "d"),
+        ("a", "b--c"),
+        ("x", "y.z"),
+        ("x", "y_z"),
+        ("x", "y-z"),
+    ] {
+        let n = marketplace_name(&format!("{o}/{r}"));
+        assert!(n.starts_with("scn-"), "{n}");
+        assert!(
+            n.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+            "{n}"
+        );
+        assert!(!n.contains("--"), "{n}");
+        assert!(valid_plugin_name(&n[..n.len().min(64)]), "{n}");
+    }
+    let names: BTreeSet<String> = ["x/y.z", "x/y_z", "x/y-z", "x-y/z"]
+        .iter()
+        .map(|r| marketplace_name(r))
+        .collect();
+    assert_eq!(names.len(), 4);
+    // The longest repo GitHub allows still fits the 128-character limit.
+    let long = marketplace_name(&format!("{}/{}", "o".repeat(39), "r".repeat(100)));
+    assert!(long.len() <= 128, "{}", long.len());
+    assert_ne!(
+        long,
+        marketplace_name(&format!("{}/{}x", "o".repeat(39), "r".repeat(99)))
+    );
 }
 
 fn default_parts(root: &Path, base: &str) {

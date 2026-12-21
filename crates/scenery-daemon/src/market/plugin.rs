@@ -193,9 +193,37 @@ pub fn valid_plugin_name(name: &str) -> bool {
         && validate_single_component("plugin name", name).is_ok()
 }
 
-/// `scn-<owner>-<repo>`, lowercase.
+/// Hex digits of the repo hash at the end of a marketplace name.
+const MARKETPLACE_HASH_LEN: usize = 12;
+/// What Scenery's own name check (and every id built from it) allows.
+const MARKETPLACE_NAME_MAX: usize = 128;
+
+/// `scn-<owner>-<repo>-<hash>`, lowercase kebab-case: one marketplace name per
+/// repo. `<owner>-<repo>` alone is not unique (`acme/dev-tools` and
+/// `acme-dev/tools` read the same), so the name ends in the first 12 hex
+/// digits of SHA-256 of the lowercase `owner/repo`, which tells them apart.
+/// The readable part is only a label: every character outside `[a-z0-9]`
+/// becomes `-` (runs collapsed), and it is cut so the name stays within 128
+/// characters.
 pub fn marketplace_name(repo_id: &str) -> String {
-    format!("scn-{}", repo_id.replace('/', "-")).to_lowercase()
+    let id = repo_id.to_lowercase();
+    let hash = hex::encode(Sha256::digest(id.as_bytes()));
+    let mut label = String::new();
+    for c in id.chars() {
+        if c.is_ascii_alphanumeric() {
+            label.push(c);
+        } else if !label.ends_with('-') {
+            label.push('-');
+        }
+    }
+    let room = MARKETPLACE_NAME_MAX - "scn-".len() - 1 - MARKETPLACE_HASH_LEN;
+    label.truncate(room);
+    let label = label.trim_matches('-');
+    if label.is_empty() {
+        format!("scn-{}", &hash[..MARKETPLACE_HASH_LEN])
+    } else {
+        format!("scn-{label}-{}", &hash[..MARKETPLACE_HASH_LEN])
+    }
 }
 
 pub fn describe(

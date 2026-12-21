@@ -75,7 +75,7 @@
       "content_hash": "97e7001c5f176f83f79a522a5dffa6c24ec43792a02f7948ecac5701be9544d8",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:writing",
-      "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
       "message": "Updated writing.",
       "result": "updated"
     }
@@ -219,7 +219,7 @@
             "accepted_findings": false,
             "commit": "76543210fedcba9876543210fedcba9876543210",
             "content_hash": "97e7001c5f176f83f79a522a5dffa6c24ec43792a02f7948ecac5701be9544d8",
-            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
             "missing_clients": [
               "cursor"
             ],
@@ -311,7 +311,7 @@
             "accepted_findings": true,
             "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "c8a8eeddd66041dd50370ccc81f9d7e3f7b95921672715c464ad32cb8524ba52",
-            "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+            "inventory_id": "plugin:shared:risky@scn-scenery-fixtures-market-demo-ed267e170282",
             "state": "managed"
           },
           "kind": "plugin",

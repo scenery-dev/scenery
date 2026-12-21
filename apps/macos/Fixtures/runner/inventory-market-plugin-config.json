@@ -56,7 +56,7 @@
         {
           "client": "claude-code",
           "enabled": true,
-          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/hooky",
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/hooky",
           "result": "installed",
           "skipped": []
         },
@@ -192,9 +192,9 @@
       ],
       "content_hash": "ad2113f0f53f6ec7397e3768b999f769af7f27c658fc7d490bc152f85c3d63cd",
       "enabled": true,
-      "id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo",
+      "id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282",
       "kind": "plugin",
-      "marketplace": "scn-scenery-fixtures-market-demo",
+      "marketplace": "scn-scenery-fixtures-market-demo-ed267e170282",
       "name": "hooky",
       "paid_only": false,
       "parts": {
@@ -211,7 +211,7 @@
           "tidy"
         ]
       },
-      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/hooky",
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/hooky",
       "protected": false,
       "source": {
         "accepted_findings": false,

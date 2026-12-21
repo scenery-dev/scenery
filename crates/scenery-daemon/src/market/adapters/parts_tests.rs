@@ -357,7 +357,7 @@ fn apply_writes_and_records_every_path_with_hash() {
     assert_eq!(rec.delivered.len(), 3);
     assert!(rec.skipped.iter().any(|s| s.name == "skipme"));
     // ${CLAUDE_PLUGIN_ROOT} became the store path.
-    let store = plugin_store(e.data.path(), "scn-owner-repo", "w");
+    let store = plugin_store(e.data.path(), &marketplace_name("owner/repo"), "w");
     assert_eq!(
         read(&e, ".fake/cmds/edit.md"),
         format!("Run {}/a.sh ${{CLAUDE_PLUGIN_DATA}}\n", store.display())
@@ -1428,7 +1428,7 @@ fn a_rollback_that_cannot_put_a_file_back_keeps_the_parked_copy() {
         fs::read_to_string(kept[0].path()).unwrap(),
         "Run {ROOT}/a.sh ${CLAUDE_PLUGIN_DATA}\n".replace(
             "{ROOT}",
-            &plugin_store(e.data.path(), "scn-owner-repo", "w")
+            &plugin_store(e.data.path(), &marketplace_name("owner/repo"), "w")
                 .display()
                 .to_string()
         )

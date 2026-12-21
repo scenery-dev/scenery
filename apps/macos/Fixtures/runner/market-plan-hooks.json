@@ -616,7 +616,7 @@
             "accepted_findings": false,
             "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "5726f3003ec0927b7c22ae5893dcdf60a16eaba00d8bfa581f8e49b635cf8565",
-            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
             "missing_clients": [
               "cursor"
             ],

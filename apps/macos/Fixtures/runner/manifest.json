@@ -405,7 +405,7 @@
     "argv": [
       "local",
       "disable",
-      "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
       "--json"
     ],
     "exit": 0,
