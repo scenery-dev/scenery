@@ -699,6 +699,8 @@ mod engine {
         assert_eq!(p.starts_mcp.len(), 1);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn unusable_config_skips_only_config_parts() {
         let e = env();
@@ -936,6 +938,8 @@ mod engine {
         assert!(ledger.files.is_empty() && ledger.members.is_empty());
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     #[test]
     fn remove_sets_aside_edited_entry() {
         let e = env();
@@ -2035,6 +2039,7 @@ mod engine {
         assert!(has(&e, "mcp.json", "w-a"));
     }
 
+    #[cfg(unix)]
     /// An update whose own rollback cannot take out an entry it added: the
     /// failure is typed, and the record still names the entry (with the `next`
     /// of the replaced one), so a removal leaves nothing behind.

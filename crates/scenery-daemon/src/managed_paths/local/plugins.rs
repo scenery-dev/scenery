@@ -179,7 +179,7 @@ pub(super) fn set_enabled(
     set_enabled_inner(state, home, id, enabled, under_runner, &|_| {})
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn set_enabled_with(
     state: &AppState,
     home: &Path,

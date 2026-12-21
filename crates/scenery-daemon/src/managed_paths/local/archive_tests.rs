@@ -2,7 +2,9 @@
 //! and data dir (the `Env` of `tests.rs`); nothing touches the real home.
 #![allow(clippy::unwrap_used)]
 
-use super::super::tests::{only, skill, snapshot, Env};
+#[cfg(unix)]
+use super::super::tests::snapshot;
+use super::super::tests::{only, skill, Env};
 use super::super::*;
 use super::{archive_items, restore_one, ArchiveItem};
 
@@ -30,6 +32,7 @@ fn archive(env: &Env) -> Vec<ArchiveItem> {
     archive_items(&env.conn(), &env.root(), &env.home).unwrap()
 }
 
+#[cfg(unix)]
 /// A Claude-only skill, managed, edited in its shared copy, then removed.
 /// Returns the edited tree (without Scenery's sidecar).
 fn removed_skill(env: &Env, slug: &str) -> std::collections::BTreeMap<String, String> {
@@ -42,6 +45,7 @@ fn removed_skill(env: &Env, slug: &str) -> std::collections::BTreeMap<String, St
     tree
 }
 
+#[cfg(unix)]
 fn plain(p: &Path) -> std::collections::BTreeMap<String, String> {
     let mut t = snapshot(p);
     t.remove(SIDECAR);
@@ -52,6 +56,7 @@ fn rows(env: &Env) -> Vec<local_state::LocalItem> {
     local_state::list(&env.conn()).unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_removed_skill_is_listed_with_its_backup() {
     let env = Env::new();
@@ -75,6 +80,7 @@ fn managed_skills_are_not_listed() {
     assert!(archive(&env).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_row_whose_backup_was_deleted_is_not_listed_and_not_restored() {
     let env = Env::new();
@@ -88,6 +94,7 @@ fn a_row_whose_backup_was_deleted_is_not_listed_and_not_restored() {
     assert_eq!(r.result, LocalOutcome::NotFound, "{}", r.message);
 }
 
+#[cfg(unix)]
 #[test]
 fn add_back_manages_the_skill_again() {
     let env = Env::new();
@@ -122,6 +129,7 @@ fn add_back_manages_the_skill_again() {
         .any(|e| e.backup_path.as_deref() == Some(key.as_str())));
 }
 
+#[cfg(unix)]
 #[test]
 fn add_back_refuses_when_the_name_is_managed_again() {
     let env = Env::new();
@@ -141,6 +149,7 @@ fn add_back_refuses_when_the_name_is_managed_again() {
     assert_eq!(format!("{:?}", rows(&env)), before_rows);
 }
 
+#[cfg(unix)]
 #[test]
 fn add_back_refuses_when_a_folder_sits_at_the_path() {
     let env = Env::new();
@@ -158,6 +167,7 @@ fn add_back_refuses_when_a_folder_sits_at_the_path() {
     assert_eq!(archive(&env).len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn whole_restore_after_add_back_returns_the_original_once() {
     let env = Env::new();
@@ -179,6 +189,7 @@ fn whole_restore_after_add_back_returns_the_original_once() {
     assert!(rows(&env).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn add_back_finishes_a_run_cut_short_after_the_copy() {
     let env = Env::new();
@@ -194,6 +205,7 @@ fn add_back_finishes_a_run_cut_short_after_the_copy() {
     assert_eq!(plain(&env.agents("notes")), tree);
 }
 
+#[cfg(unix)]
 #[test]
 fn under_a_runner_the_tree_only_goes_back_to_its_path() {
     let env = Env::new();

@@ -1376,6 +1376,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Windows: AI-client config locations and files differ on Windows (Clients plan).
+    #[cfg(unix)]
     /// End to end through the daemon's backend: whatever the client, a
     /// governed skill without a native copy stays reachable as a tool.
     #[cfg(feature = "daemon")]

@@ -708,6 +708,7 @@ fn recover_one(root: &Path, wd: &Path, hooks: &UseHooks) -> Result<Option<String
     Ok(Some(note))
 }
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 #[path = "sync_use_tests.rs"]
 mod tests;

@@ -392,6 +392,7 @@ final class WindowShell: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSearch
     @objc private func goBack() { model?.closeDetail() }
     @objc private func refresh() {
         guard let model, model.canScanAgain else { return }
+        model.userRefreshedRunner()
         Task { @MainActor in await model.adoptAll() }
     }
     @objc private func refreshRepository() {

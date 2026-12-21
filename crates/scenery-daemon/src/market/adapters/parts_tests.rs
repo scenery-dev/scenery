@@ -220,6 +220,8 @@ fn read(e: &Env, rel: &str) -> String {
     fs::read_to_string(e.home.path().join(rel)).unwrap()
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn plan_lists_translated_parts_with_paths_and_losses() {
     let e = env();
@@ -290,6 +292,8 @@ fn plan_lists_translated_parts_with_paths_and_losses() {
     assert_eq!(edit.reason, Some(SkipReason::Unreadable));
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn existing_file_is_name_taken_and_untouched() {
     let e = env();
@@ -305,6 +309,7 @@ fn existing_file_is_name_taken_and_untouched() {
     assert!(!rec.files.iter().any(|w| w.path.ends_with("edit.md")));
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_target_folder_blocks_the_client() {
     let e = env();
@@ -331,6 +336,8 @@ fn symlinked_target_folder_blocks_the_client() {
     assert_eq!(plan_of(&e2, &desc(), None).summary, Summary::Blocked);
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn apply_writes_and_records_every_path_with_hash() {
     let e = env();
@@ -497,6 +504,8 @@ fn placing_a_file_never_replaces_one_that_is_there() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "ours");
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn remove_deletes_unchanged_and_sets_aside_edited() {
     let e = env();
@@ -522,6 +531,8 @@ fn remove_deletes_unchanged_and_sets_aside_edited() {
     .unwrap();
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn created_folders_are_removed_only_when_empty() {
     let e = env();
@@ -569,6 +580,8 @@ fn turn_off_parks_and_turn_on_restores_edits() {
     assert_eq!(aside.len(), 1);
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn turn_on_with_destination_taken_fails_and_keeps_parked() {
     let e = env();
@@ -724,6 +737,8 @@ fn update_swaps_changed_removes_dropped_adds_new() {
         .any(|s| s.name == "fresh" && s.reason == Some(SkipReason::NameTaken)));
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn update_with_edited_file_sets_it_aside() {
     let e = env();
@@ -839,6 +854,7 @@ fn store_is_written_and_removed() {
     assert!(data.path().exists());
 }
 
+#[cfg(unix)]
 fn only_commands(name: &str, cmds: &[&str]) -> PluginDescription {
     let mut d = desc();
     d.name = name.into();
@@ -887,6 +903,7 @@ fn toggle_with(
     .unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn turn_on_recreates_a_folder_another_plugin_swept() {
     let e = env();
@@ -959,6 +976,7 @@ fn turn_on_recreates_a_folder_another_plugin_swept() {
 }
 
 /// The home as it was before the install, plus the one kept copy of the edit.
+#[cfg(unix)]
 fn assert_clean_with_kept_edit(
     e: &Env,
     before: &BTreeMap<String, String>,
@@ -981,6 +999,8 @@ fn assert_clean_with_kept_edit(
     assert_eq!(&now, before, "{ctx}");
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn turn_off_and_on_survive_a_crash_after_each_move() {
     let h = |e: &Env| e.home.path().display().to_string();
@@ -1049,6 +1069,8 @@ fn turn_off_and_on_survive_a_crash_after_each_move() {
     }
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn update_survives_a_crash_after_each_step() {
     for crash_at in 0..=2usize {

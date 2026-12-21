@@ -116,7 +116,8 @@ struct SettingsFixRound1Tests {
 
     @Test func stoppedRunnerNoticeOpensRunnerPane() async throws {
         let folder = tempFolder(); defer { cleanUp(folder) }
-        let m = try model(runnerStatus(running: false), folder, scan: true)
+        // A Homebrew service is not started by the app: the notice shows at once.
+        let m = try model(runnerStatus(running: false, kind: .brew), folder, scan: true)
         await m.start()
         let n = try #require(m.runnerListNotice)
         #expect(n.pane == .runner && n.text == Copy.text(.runnerNoticeStopped))

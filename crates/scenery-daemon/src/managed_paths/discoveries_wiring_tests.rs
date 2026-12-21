@@ -92,6 +92,8 @@ fn the_report_carries_the_local_verdict_in_detail_and_convert_is_explicit() {
     assert_eq!(by("plain").local.as_ref().unwrap().tree_hash.len(), 64);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn edited_auto_managed_and_catalog_skills_are_not_reported_suspicious() {
     use crate::managed_paths::ManagedPathsPusher;
@@ -220,6 +222,8 @@ async fn an_old_backend_body_with_no_directives_parses_to_nothing_to_do() {
     assert!(resp.directives.is_none() && resp.policy.is_none());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 /// A whole tick: scan, report, directive back, upload, convert. One token read.
 #[tokio::test]
 async fn run_once_scans_reports_and_converts_from_the_directive() {
@@ -331,6 +335,8 @@ fn skip_all(server: &mut mockito::ServerGuard, src: &str, hits: usize) -> mockit
         .create()
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() {
     let env = Env::new();
@@ -351,6 +357,8 @@ async fn an_unchanged_batch_is_uploaded_once_and_a_restart_does_not_resend_it() 
     assert!(load_upload_memo(&env.state).is_some());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
     let env = Env::new();
@@ -372,6 +380,8 @@ async fn an_edit_or_a_new_skill_is_uploaded_on_the_next_tick() {
     m.assert();
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
     let env = Env::new();
@@ -405,6 +415,8 @@ async fn a_failed_upload_is_retried_every_tick_until_it_succeeds() {
     up.assert();
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
     let env = Env::new();
@@ -428,6 +440,8 @@ async fn an_unchanged_batch_is_re_sent_once_the_refresh_interval_passed() {
     m.assert();
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn work_left_for_auto_manage_keeps_the_batch_uploading() {
     let env = Env::new();
@@ -496,6 +510,8 @@ fn the_fingerprint_ignores_listing_order_but_not_content_or_identity() {
 
 // ── Free-mode skills are never discovered ─────────────────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn free_mode_rows_are_never_discovered() {
     use crate::managed_paths::local::{self, LocalOutcome};

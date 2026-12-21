@@ -38,7 +38,6 @@ time.workspace = true
 zip.workspace = true
 flate2.workspace = true
 tar.workspace = true
-libc.workspace = true
 
 # Async HTTP client for SSE streaming and installation status reporting.
 reqwest.workspace = true
@@ -76,10 +75,12 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["aws_lc
 base64.workspace = true
 unicode-normalization = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 dirs.workspace = true
-libc.workspace = true
 tempfile.workspace = true
 # Used by m1_multi_shim integration test to count audit_events rows directly.
 # Replaced a previous `sqlite3` CLI shellout that failed on Linux hosts

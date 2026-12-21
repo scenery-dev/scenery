@@ -539,6 +539,7 @@ pub(crate) fn run(id: &str, json: bool) -> Result<i32> {
     run_in(&env, id, json, &mut std::io::stdout())
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "sync_compare_tests.rs"]
 mod tests;

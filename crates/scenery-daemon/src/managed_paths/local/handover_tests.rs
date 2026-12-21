@@ -9,6 +9,7 @@ use super::super::super::auto_manage::get_attempt;
 use super::super::super::conversion::Conversion;
 use super::super::super::marker::{marker_provenance, ORIGIN_AUTO_MANAGED};
 use super::super::super::ENV_MUTEX;
+#[cfg(unix)]
 use super::super::tests::snapshot;
 use super::super::{
     disable_skill, enable_skill_under_runner, install_market_skill, manage_skill,
@@ -21,6 +22,7 @@ use scenery_core::{
     local_state, restore_journal::RestoreJournal, skill_tree::survey, state::AutoManagePolicy,
 };
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::{fs, io::Read};
@@ -103,6 +105,7 @@ impl Env {
         Connection::open(&self.state.db_path).unwrap()
     }
 
+    #[cfg(unix)]
     /// A skill the user wrote in `~/.claude/skills/<slug>`, managed by free
     /// mode, and old enough not to be deferred.
     fn free_mode(&self, slug: &str, extra: fn(&Path)) {
@@ -260,6 +263,7 @@ fn managed_body(slug: &str, idempotent: bool) -> String {
     .to_string()
 }
 
+#[cfg(unix)]
 /// Every entry under `dir` (not following links) three hours old.
 fn age(dir: &Path) {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
@@ -287,6 +291,7 @@ fn age(dir: &Path) {
     walk(dir, old);
 }
 
+#[cfg(unix)]
 /// `snapshot` of `dir` without the sidecar.
 fn content(dir: &Path) -> BTreeMap<String, String> {
     let mut s = snapshot(dir);
@@ -294,6 +299,7 @@ fn content(dir: &Path) -> BTreeMap<String, String> {
     s
 }
 
+#[cfg(unix)]
 /// The tree a user ends up with: dot-files, `.git`, `node_modules`, a secret
 /// file and an executable script.
 fn rich(dir: &Path) {
@@ -314,6 +320,7 @@ fn rich(dir: &Path) {
 
 fn plain(_: &Path) {}
 
+#[cfg(unix)]
 /// A fresh sign-in has no cached policy: the first discoveries POST brings it,
 /// and the hand-over of that same tick must see it.
 #[tokio::test]
@@ -358,6 +365,7 @@ async fn first_tick_hands_over_free_mode_skills() {
     }
 }
 
+#[cfg(unix)]
 /// Only free-mode skills (never discovered): the tick still POSTs an empty
 /// batch to learn the policy, then hands over.
 #[tokio::test]
@@ -401,6 +409,7 @@ async fn first_tick_hands_over_when_nothing_is_discoverable() {
     }
 }
 
+#[cfg(unix)]
 /// A policy cached by a previous sign-in ("off") is forgotten with the
 /// identity, so the next sign-in's first tick fetches the policy and hands over.
 #[tokio::test]
@@ -442,6 +451,8 @@ async fn a_stale_off_policy_from_a_previous_sign_in_does_not_block_first_tick_ha
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// No free-mode rows and nothing discoverable: no network call at all.
 #[tokio::test]
 async fn a_tick_with_nothing_to_do_makes_no_network_call() {
@@ -460,6 +471,7 @@ async fn a_tick_with_nothing_to_do_makes_no_network_call() {
     post.assert();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn hands_over_without_touching_files() {
     let mut env = Env::new().await;
@@ -515,6 +527,7 @@ async fn hands_over_without_touching_files() {
     assert_eq!(env.state.skill_local_name("ns~a"), "a");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn pack_drops_noise_but_disk_keeps_it() {
     let env = Env::new().await;
@@ -538,6 +551,7 @@ async fn pack_drops_noise_but_disk_keeps_it() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn second_tick_registers_nothing() {
     let mut env = Env::new().await;
@@ -578,6 +592,7 @@ async fn no_free_mode_data_is_a_no_op() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn handover_skips_market_installed_skill() {
     let mut env = Env::new().await;
@@ -631,6 +646,7 @@ async fn handover_skips_market_installed_skill() {
     assert_eq!(env.marker("mk").origin.as_deref(), Some("local_managed"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn offline_changes_nothing() {
     let env = Env::new().await;
@@ -652,6 +668,7 @@ async fn offline_changes_nothing() {
     assert_eq!(s.failed, 0, "{s:?}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn crash_after_registration_is_idempotent() {
     let mut env = Env::new().await;
@@ -681,6 +698,7 @@ async fn crash_after_registration_is_idempotent() {
     assert_eq!(env.marker("a").skill_id.as_deref(), Some("ns~a"));
 }
 
+#[cfg(unix)]
 /// A crash after each local write: the next tick converges, the user's tree
 /// is the same throughout, and nothing is registered once the rows say
 /// `synced`.
@@ -738,6 +756,7 @@ async fn crash_after_each_local_write_converges() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn crash_after_commit_finishes_the_sidecar() {
     let mut env = Env::new().await;
@@ -764,6 +783,7 @@ async fn crash_after_commit_finishes_the_sidecar() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn edit_during_registration_defers() {
     let mut env = Env::new().await;
@@ -789,6 +809,7 @@ async fn edit_during_registration_defers() {
     assert!(!is_handover_version(&env.state, "a", "1.0.0"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn disabled_skill_waits_until_enabled() {
     let mut env = Env::new().await;
@@ -815,6 +836,7 @@ async fn disabled_skill_waits_until_enabled() {
     assert_eq!(env.row("a").state, "synced");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn symlink_inside_is_held() {
     let mut env = Env::new().await;
@@ -840,6 +862,7 @@ async fn symlink_inside_is_held() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn org_auto_manage_off_does_nothing() {
     let mut env = Env::new().await;
@@ -853,6 +876,7 @@ async fn org_auto_manage_off_does_nothing() {
     assert_eq!(env.row("a").state, "managed");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn unauthorized_stops_the_tick() {
     let mut env = Env::new().await;
@@ -873,6 +897,7 @@ async fn unauthorized_stops_the_tick() {
     assert_eq!(env.row("b").state, "managed");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn removed_rows_and_off_plugins_untouched() {
     let mut env = Env::new().await;
@@ -904,6 +929,7 @@ async fn removed_rows_and_off_plugins_untouched() {
     assert_eq!(env.rows(), rows);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn install_of_the_handover_version_writes_nothing() {
     let mut env = Env::new().await;
@@ -944,6 +970,7 @@ async fn install_of_the_handover_version_writes_nothing() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn restore_after_handover_returns_current_content() {
     let mut env = Env::new().await;
@@ -986,6 +1013,7 @@ async fn restore_after_handover_returns_current_content() {
     assert!(!is_handover_version(&env.state, "a", "1.0.0"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn disable_and_remove_refuse_synced() {
     let mut env = Env::new().await;
@@ -1013,6 +1041,7 @@ async fn disable_and_remove_refuse_synced() {
     assert_eq!(env.rows(), rows);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn enable_under_runner_leaves_daemon_conversions_alone() {
     let env = Env::new().await;
@@ -1035,6 +1064,7 @@ async fn enable_under_runner_leaves_daemon_conversions_alone() {
     drop(c);
 }
 
+#[cfg(unix)]
 /// Daemon start-up recovery leaves a free-mode conversion (a `scenery local`
 /// manage cut short) to free mode; the hand-over pass, holding the command
 /// lock, undoes it the way the next free-mode command would.
@@ -1066,6 +1096,7 @@ async fn daemon_start_leaves_free_mode_conversions_to_free_mode() {
     );
 }
 
+#[cfg(unix)]
 /// The step-11 transaction is where every free-mode guard lets go: before it
 /// the skill is free mode's, after it an ordinary private skill.
 #[tokio::test]
@@ -1110,6 +1141,7 @@ async fn guards_let_go_exactly_at_the_commit() {
 
 // ── Fix round 1 ──────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 /// Hand `a` over (`rich` tree) and return the canonical path.
 async fn handed_over(env: &mut Env) -> PathBuf {
     env.login();
@@ -1132,6 +1164,7 @@ fn edit_outside_the_baseline(canonical: &Path) {
     fs::write(canonical.join("node_modules/x/z.js"), "new\n").unwrap();
 }
 
+#[cfg(unix)]
 /// C1: a revoke or `scenery skill uninstall` of a handed-over skill takes a
 /// full backup first; restore brings every byte back.
 #[tokio::test]
@@ -1170,6 +1203,7 @@ async fn teardown_after_handover_keeps_every_byte() {
     }
 }
 
+#[cfg(unix)]
 /// C1: when the backup cannot be taken, the tree is not removed.
 #[tokio::test]
 async fn teardown_without_a_backup_keeps_the_tree() {
@@ -1188,6 +1222,7 @@ async fn teardown_without_a_backup_keeps_the_tree() {
     fs::rename(&aside, &backups).unwrap();
 }
 
+#[cfg(unix)]
 /// I1: a hard-coded key in the tree holds the skill; nothing is uploaded.
 #[tokio::test]
 async fn secret_in_the_tree_is_held() {
@@ -1218,6 +1253,7 @@ async fn secret_in_the_tree_is_held() {
     );
 }
 
+#[cfg(unix)]
 /// I2 (a): after a revoke, reinstalling the handed-over version writes it.
 #[tokio::test]
 async fn reinstall_after_revoke_writes_the_skill() {
@@ -1241,6 +1277,7 @@ async fn reinstall_after_revoke_writes_the_skill() {
         .contains("COMPILED body"));
 }
 
+#[cfg(unix)]
 /// I2 (b) and the edit path: an edit uploads as private version 1.0.1, whose
 /// install writes nothing over the user's tree; a rollback to the handed-over
 /// 1.0.0 puts back the files the user had at hand-over (never the registry's
@@ -1358,6 +1395,7 @@ static LOCK_STATE: std::sync::Mutex<Option<AppState>> = std::sync::Mutex::new(No
 static REMOVED_WHILE_REGISTERING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(unix)]
 /// I3: the command lock is not held across the registration call: a skill
 /// removal (which takes it, blocking) completes while the backend is busy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1396,6 +1434,7 @@ async fn removal_completes_while_registering() {
     *LOCK_STATE.lock().unwrap() = None;
 }
 
+#[cfg(unix)]
 /// I4: the registry id maps to the folder as soon as the backend registered,
 /// so an Install for it never makes a second folder, even when the commit
 /// is deferred.
@@ -1446,6 +1485,7 @@ async fn name_is_recorded_before_a_deferred_commit() {
     assert_eq!(snapshot(&canonical), before);
 }
 
+#[cfg(unix)]
 /// M2/M3: with nothing left to hand over (everything synced, held and
 /// unchanged, or turned off) a tick takes no lock and does no recovery.
 #[tokio::test]
@@ -1469,6 +1509,7 @@ async fn nothing_to_hand_over_takes_no_lock() {
 
 // ── Fix round 2 ──────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 /// N1, the race: an Install of the handed-over version is projected while the
 /// row still says `managed` (nothing to project), then the hand-over commit
 /// lands, then the push runs. The pusher, deciding under the command lock,
@@ -1506,6 +1547,7 @@ async fn commit_between_projection_and_push_is_refused() {
     assert_eq!(snapshot(&canonical), before);
 }
 
+#[cfg(unix)]
 /// N1, fail-open: a check on a `synced` row that cannot be completed refuses
 /// (never "not synced"), and the install writes nothing over the tree.
 #[tokio::test]
@@ -1555,6 +1597,7 @@ async fn failed_checks_on_a_synced_row_refuse() {
     }
 }
 
+#[cfg(unix)]
 /// A handed-over skill whose folder the user deleted: nothing for the tick to
 /// do (no lock taken), and listed for `scenery doctor`.
 #[tokio::test]
@@ -1578,6 +1621,7 @@ async fn deleted_synced_folder_is_nothing_to_do() {
     );
 }
 
+#[cfg(unix)]
 /// M4: a registration task that panics records a failed attempt (backoff).
 #[tokio::test]
 async fn register_task_panic_records_a_failed_attempt() {
@@ -1601,6 +1645,7 @@ async fn register_task_panic_records_a_failed_attempt() {
 
 // ── Fix round 3 ──────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 /// Hand `a` over, edit it and let drift upload the edit as own 1.0.1, which
 /// is then installed (nothing written). Leaves a rollback to 1.0.0 to do.
 async fn handed_over_then_edited(env: &mut Env) -> (PathBuf, Vec<u8>) {
@@ -1657,6 +1702,7 @@ fn hold_lock(env: &Env) -> fs::File {
         .unwrap()
 }
 
+#[cfg(unix)]
 /// A slug free mode only has a `removed` record of installs while the
 /// command lock is held elsewhere (no lock is taken for it).
 #[tokio::test]
@@ -1675,6 +1721,7 @@ async fn removed_row_slug_installs_while_the_lock_is_held() {
         .contains("COMPILED body"));
 }
 
+#[cfg(unix)]
 /// A slug with a `synced` row waits for the lock; still busy, the install
 /// fails in the retried way (an error, not a refusal), and the next attempt,
 /// with the lock free, puts the user's source back.
@@ -1698,6 +1745,7 @@ async fn busy_lock_is_a_retryable_failure() {
 
 static GATE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(unix)]
 /// The lock the gate decides under is still held while the tree is written.
 #[tokio::test]
 async fn gate_holds_the_lock_across_the_write() {
@@ -1720,6 +1768,7 @@ async fn gate_holds_the_lock_across_the_write() {
     );
 }
 
+#[cfg(unix)]
 /// A read the gate cannot complete (the database is locked) refuses in the
 /// retried way and writes nothing.
 #[tokio::test]
@@ -1742,6 +1791,7 @@ async fn locked_database_is_a_retryable_failure() {
     assert_eq!(snapshot(&canonical), before);
 }
 
+#[cfg(unix)]
 /// The user deletes a handed-over skill: drift confirms it, the row becomes
 /// `removed` with every backup kept, a later push installs the skill, and
 /// restore gives the original back exactly once.
@@ -1807,6 +1857,7 @@ async fn deleted_handed_over_skill_becomes_removed() {
     assert_eq!(copies, 1, "{:?}", report);
 }
 
+#[cfg(unix)]
 /// Task 4 carry-over: drift confirms the deletion of a handed-over skill
 /// while another connection holds the write lock. The free-mode record
 /// cannot be saved, so the deletion is not confirmed: the marker row stays

@@ -1333,6 +1333,7 @@ fn keep_copy(home: &Path, rec: &Record, enabled: Option<&str>) -> Result<PathBuf
     Ok(dir)
 }
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 #[path = "claude_plugin_remove_tests.rs"]
 mod tests;

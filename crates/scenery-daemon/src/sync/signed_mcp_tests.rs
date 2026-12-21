@@ -196,6 +196,8 @@ async fn only_the_signed_definition_is_stored_never_the_unsigned_siblings() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn verified_stdio_install_registers_pushes_and_aggregates_immediately() {
     let home = Home::new();

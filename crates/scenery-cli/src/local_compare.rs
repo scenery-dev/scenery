@@ -199,6 +199,7 @@ pub(crate) fn run_in(
     Ok(c.exit)
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "local_compare_tests.rs"]
 mod tests;

@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use super::market_install::{install_with, market_installs, update_with};
-use super::tests::{only, row_origin, snapshot, Env};
+#[cfg(unix)]
+use super::tests::snapshot;
+use super::tests::{only, row_origin, Env};
 use super::*;
 use crate::market::{MarketOutcome, MarketResult};
 use scenery_core::skill_tree::survey_full;
@@ -65,6 +67,8 @@ pub(super) fn row(env: &Env, name: &str) -> Option<scenery_core::local_state::Lo
     scenery_core::local_state::get(&env.conn(), &format!("skill:shared:{name}")).unwrap()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn install_writes_managed_layout() {
     let env = Env::new();
@@ -99,6 +103,8 @@ fn install_writes_managed_layout() {
     assert!(super::tests::hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn installed_hash_matches_inventory() {
     let env = Env::new();
@@ -120,6 +126,7 @@ fn installed_hash_matches_inventory() {
     assert_eq!(item["state"], "managed");
 }
 
+#[cfg(unix)]
 #[test]
 fn existing_user_skill_is_left_alone() {
     let env = Env::new();
@@ -311,6 +318,8 @@ pub(super) fn update_to(env: &Env, tag: &str, name: &str, body: &str) -> MarketR
     )
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_replaces_tree_and_keeps_backup() {
     let env = Env::new();
@@ -345,6 +354,8 @@ fn update_same_hash_is_up_to_date() {
     assert_eq!(r.result, MarketOutcome::UpToDate, "{}", r.message);
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_of_disabled_skill_is_not_supported() {
     let env = Env::new();
@@ -383,6 +394,8 @@ fn update_of_edited_skill_names_the_backup() {
     assert!(!env.agents("notes").join("mine.md").exists());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_removes_and_keeps_backup() {
     let env = Env::new();
@@ -401,6 +414,8 @@ fn uninstall_removes_and_keeps_backup() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn reinstall_after_uninstall_stashes_removed_row() {
     let env = Env::new();
@@ -418,6 +433,8 @@ fn reinstall_after_uninstall_stashes_removed_row() {
     assert_eq!(row(&env, "notes").unwrap().state, "managed");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn disable_enable_and_local_remove_work_on_market_skill() {
     let env = Env::new();
@@ -491,6 +508,8 @@ fn crashing_update_of(env: &Env, name: &str, stage: Stage) {
     assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_crash_at_swap_leaves_the_old_tree_and_the_backup() {
     let env = Env::new();
@@ -547,6 +566,8 @@ fn update_crash_at_swap_recovers_to_fully_old_then_update_succeeds() {
     assert!(super::tests::hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn update_crash_after_commit_recorded_is_consistent_after_recovery() {
     let env = Env::new();
@@ -590,6 +611,8 @@ fn inventory_json(env: &Env) -> serde_json::Value {
     serde_json::to_value(&inv).unwrap()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn market_skill_has_source() {
     let env = Env::new();
@@ -623,6 +646,8 @@ fn market_skill_has_source() {
     assert_eq!(off["source"]["repo"], REPO);
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[test]
 fn other_items_have_no_source_key() {
     let env = Env::new();
@@ -699,6 +724,8 @@ fn an_edit_to_a_hidden_file_counts_as_an_edit_on_update() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn accepted_findings_show_in_the_inventory_source() {
     let env = Env::new();

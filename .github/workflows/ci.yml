@@ -23,6 +23,8 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'deny.toml'
+      - '.cargo/config.toml'
+      - 'crates/scenery-ipc/**'
       - '.github/workflows/ci.yml'
       - 'scripts/scan.sh'
       - 'scripts/test_scan_sh.sh'
@@ -39,6 +41,8 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'deny.toml'
+      - '.cargo/config.toml'
+      - 'crates/scenery-ipc/**'
       - '.github/workflows/ci.yml'
       - 'scripts/scan.sh'
       - 'scripts/test_scan_sh.sh'
@@ -98,6 +102,39 @@ jobs:
 
       - name: install.sh tests
         run: sh scripts/test_install_sh.sh
+
+  # Windows: the workspace compiles, lints and passes its library tests on
+  # x86_64-pc-windows-msvc. It does not run there yet, so no fmt (the Linux
+  # job covers it) and no sh script tests. The static C runtime comes from
+  # .cargo/config.toml; setting RUSTFLAGS here would replace it.
+  windows:
+    name: 'windows: clippy + test'
+    runs-on: windows-latest
+    env:
+      # aws-lc-sys uses its prebuilt NASM objects, so NASM is not installed.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      # Keep LF line endings: tests hash and compare file bytes.
+      - name: Keep LF line endings on checkout
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace --lib --locked -- --test-threads=1
+
+      - name: Unfinished Windows paths refuse
+        run: cargo test -p scenery-cli --locked --test windows_not_ready
 
   audit:
     name: cargo audit

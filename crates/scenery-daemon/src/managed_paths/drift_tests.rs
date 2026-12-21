@@ -382,6 +382,8 @@ impl Drop for HomeGuard {
     }
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn link_integrity_false_when_link_replaced_by_real_dir() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -482,6 +484,8 @@ fn link_integrity_true_when_healthy_managed_copy() {
     assert!(result.unwrap());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 /// Same real-directory-with-marker shape as the healthy-copy case, but
 /// `SKILL.md` itself has diverged from canonical — must NOT read as intact.
 #[test]
@@ -665,6 +669,8 @@ fn home_with_official_external_plugin(td: &TempDir) -> (PathBuf, PathBuf) {
     (home, ext)
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn drift_refuses_to_quarantine_or_remove_external_plugin_in_official_marketplace() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -729,6 +735,8 @@ fn state_with_skill_marker(
     (state, skill_dir)
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 /// `restore_canonical` used to `remove_dir_all` the drifted (user-edited)
 /// skill with no copy. It must back the tree up through the restore journal
 /// first, and the journal entry must be `managed` so uninstall never puts a
@@ -882,6 +890,8 @@ mod own_skill_guard {
         }
     }
 
+    // Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+    #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn an_edited_own_skill_is_reported_not_quarantined_in_every_strict_mode() {
@@ -916,6 +926,8 @@ mod own_skill_guard {
         marker_provenance(&conn, &dir.to_string_lossy()).is_auto_managed()
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+    #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn restore_canonical_is_refused_for_an_own_skill_but_not_a_catalog_one() {
@@ -933,6 +945,8 @@ mod own_skill_guard {
         assert!(!cat.exists());
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+    #[cfg(unix)]
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn an_upgrade_push_keeps_the_marker_origin_and_ids() {
@@ -1023,6 +1037,8 @@ fn drift_reports_carry_no_raw_hash_for_mcp_entries() {
     assert_eq!(out[1].current_hash, "raw-cur");
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 /// SEC1 follow-up: a marker file is not what makes a copy "ours". The
 /// DB-verified canonical hash is: a copy whose `SKILL.md` diverges is not
 /// intact even when it carries a (forged) marker.
@@ -1048,6 +1064,7 @@ fn link_integrity_false_when_diverged_copy_carries_a_forged_marker() {
 
 // ── Free-mode skills are left to free mode ────────────────────────────────────
 
+#[cfg(unix)]
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn drift_ignores_local_managed_skills() {
@@ -1087,6 +1104,7 @@ async fn drift_ignores_local_managed_skills() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn drift_resolutions_leave_local_managed_skills_alone() {
     use crate::managed_paths::unpaired_tests as fm;
@@ -1294,6 +1312,8 @@ fn mcp_marker(env: &crate::managed_paths::unpaired_tests::Env, file: &Path, slug
     .unwrap();
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_of_an_edited_mcp_entry_puts_the_approved_entry_back() {
     let env = crate::managed_paths::unpaired_tests::Env::new();
@@ -1404,6 +1424,8 @@ fn assert_one_approved_entry(env: &crate::managed_paths::unpaired_tests::Env, fi
     assert_eq!(n, 1, "one marker");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The runner reinstalls the approved entry itself AND the server's
 /// `install_mcp` arrives: the config ends with exactly one approved entry,
 /// whichever comes first.
@@ -1432,6 +1454,8 @@ fn restore_and_the_servers_install_in_either_order_leave_one_approved_entry() {
     assert_one_approved_entry(&env, &file);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// An MCP install that runs again (a snapshot diff after the first install, a
 /// changed statement) writes the same entry as before. It must never replace
 /// an entry the person edited in between: that would drop the edit and move

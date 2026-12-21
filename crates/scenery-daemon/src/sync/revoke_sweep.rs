@@ -546,7 +546,7 @@ fn stat_text(m: &std::fs::Metadata) -> String {
 }
 
 /// Test hook: has this entry been filed as applied under the current sweep?
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn is_applied(
     state: &AppState,
     key: &str,
@@ -563,7 +563,7 @@ pub(super) fn is_applied(
 }
 
 /// Test hook: take the walk slot, as a walk stuck on a dead mount would.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn hold_walk_for_test(state: &AppState) -> WalkSlot {
     try_begin_walk(state.db_path.as_std_path()).expect("walk slot is free")
 }

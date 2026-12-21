@@ -79,9 +79,13 @@ extension AppModel {
         isBusy = true
         runnerWork = .refreshing
         supportCopied = false
-        defer { runnerWork = nil; isBusy = false }
         await refreshStatus()
         if status?.signedIn == true { runnerSync = try? await runner.syncStatus() }
+        runnerWork = nil
+        isBusy = false
+        // An explicit action starts a new cycle of start attempts.
+        recovery.reset()
+        await checkRunner(reread: false)
     }
 
     /// `scenery doctor --json` for the runner's own server, then `sync status`.
@@ -118,6 +122,12 @@ extension AppModel {
 
     /// Judged by the exit code first: 0 restarted (answering or not), 1 and 2 failed.
     func restartRunner() async {
+        await performRestartRunner()
+        recovery.reset()
+        await checkRunner(reread: false)
+    }
+
+    private func performRestartRunner() async {
         presentations.dismiss(.restartRunnerConfirm)
         guard runnerSection?.restartVisible == true, beginRunnerWork(.restarting) else { return }
         defer { endRunnerWork() }

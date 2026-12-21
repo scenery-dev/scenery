@@ -1706,6 +1706,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// Row keyed on a non-canonical spelling of the same directory (e.g. a
     /// symlinked root) still matches after canonicalisation.
     #[test]
@@ -1833,6 +1834,7 @@ mod tests {
         assert!(ours.join(".scenery-managed.json").exists(), "sidecar kept");
     }
 
+    #[cfg(unix)]
     #[test]
     fn legacy_row_on_a_symlinked_skill_drops_the_row_but_keeps_the_sidecar() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2000,6 +2002,8 @@ mod tests {
 
     // ── 11. extra_roots includes Pi's own skill dir ─────────────────────────────
 
+    // Windows: paths come out with backslash separators (Files plan).
+    #[cfg(unix)]
     #[test]
     fn extra_roots_includes_pi_skill_dir() {
         // Pi (pi coding agent, github.com/earendil-works/pi) scans skills from
@@ -2037,7 +2041,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "discoveries_wiring_tests.rs"]
 mod wiring_tests;
 

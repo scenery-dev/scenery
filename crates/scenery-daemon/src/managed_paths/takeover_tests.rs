@@ -88,6 +88,8 @@ fn perform_if_pending_noop_when_nothing_pending() {
     assert!(result.is_ok(), "should succeed with nothing to do");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// A pending record exists, but the managed copy has not landed on disk yet
 /// (e.g. `outcome == "pending_review"`, still awaiting IT approval). The
 /// original source_path must be left untouched and the record must remain.
@@ -122,6 +124,8 @@ fn perform_if_pending_defers_when_managed_copy_absent() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The managed copy is confirmed present — the original directory
 /// source_path is removed and the pending record is cleared.
 #[test]
@@ -155,6 +159,8 @@ fn perform_if_pending_removes_source_dir_once_managed_copy_present() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// **Regression (adopt-discovery self-destruct).** Since the pivot,
 /// `~/.agents/skills` is both the discoveries scan root
 /// (`discoveries::extra_roots`) and `push_skill`'s destination
@@ -230,6 +236,7 @@ fn perform_if_pending_noops_when_source_is_the_canonical_destination() {
     );
 }
 
+#[cfg(unix)]
 /// A pre-Scenery installer left a *symlink* at the discovered
 /// `source_path` (e.g. pointing into a shared marketplace checkout). Takeover
 /// must unlink the symlink itself, never follow it and delete the target.
@@ -271,6 +278,8 @@ fn perform_if_pending_unlinks_symlink_source_without_deleting_target() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Idempotent: if the original source_path was already removed by a prior
 /// successful takeover, re-invoking (e.g. a redelivered SSE event, or a
 /// second install completing) must not error.
@@ -340,6 +349,8 @@ fn perform_if_pending_noop_under_killswitch() {
 
 // ── Data-loss guard: backup before delete ───────────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Adopting a skill directory must copy it byte-for-byte into the restore
 /// journal's backup area BEFORE deleting it, and record a journal entry with
 /// `source = adopted` pointing at that copy.
@@ -406,6 +417,8 @@ fn perform_if_pending_backs_up_directory_before_removing_it() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The single most important guarantee: if the backup step fails for any
 /// reason (here, an unwritable/unreachable backup destination), the adopt
 /// takeover must ABORT rather than delete the user's original. The pending
@@ -462,6 +475,7 @@ fn perform_if_pending_aborts_and_preserves_original_when_backup_fails() {
     assert!(journal.read_all().unwrap().is_empty());
 }
 
+#[cfg(unix)]
 /// Symlink sources: removing the symlink must not destroy the user's data.
 /// The takeover still backs up the symlink's target content (so the record
 /// of what once lived at `source_path` is preserved even though the target
@@ -515,6 +529,7 @@ fn perform_if_pending_backs_up_symlink_source_before_unlinking() {
     );
 }
 
+#[cfg(unix)]
 /// A dangling symlink (target already gone) has no data behind it — takeover
 /// must still succeed by unlinking it directly, without requiring (or being
 /// able to perform) a backup.
@@ -541,6 +556,8 @@ fn perform_if_pending_removes_dangling_symlink_without_backup() {
     assert!(!source_symlink.exists() && !source_symlink.is_symlink());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Single-file (non-directory) sources must also be backed up before
 /// deletion, exercising the `fs::copy` (not `copy_tree_recursive`) path.
 #[test]
@@ -574,6 +591,8 @@ fn perform_if_pending_backs_up_single_file_source_before_removing_it() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// When the canonical source directory is still unmanaged (the push that
 /// should have converted it did not happen or failed), takeover must NOT
 /// claim the adoption completed: the pending record stays so a later install

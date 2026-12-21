@@ -6,6 +6,7 @@ use super::*;
 use crate::managed_paths::ENV_MUTEX;
 use scenery_core::restore_journal::JournalSource;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use tempfile::TempDir;
 
@@ -82,6 +83,7 @@ pub(super) fn hash(dir: &Path) -> String {
     survey(dir).unwrap().tree_hash
 }
 
+#[cfg(unix)]
 /// Every entry under `root`: kind, mode, bytes or link target.
 pub(super) fn snapshot(root: &Path) -> BTreeMap<String, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
@@ -142,6 +144,7 @@ pub(super) fn hidden_leftovers(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 #[test]
 fn manage_shared_skill_in_place() {
     let env = Env::new();
@@ -183,6 +186,7 @@ fn manage_shared_skill_in_place() {
     assert!(hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn manage_claude_only_skill_moves_and_links() {
     let env = Env::new();
@@ -213,6 +217,7 @@ fn manage_claude_only_skill_moves_and_links() {
     assert_eq!(item.original_paths, vec![env.claude("b").to_string_lossy()]);
 }
 
+#[cfg(unix)]
 #[test]
 fn tree_is_lossless() {
     let env = Env::new();
@@ -280,6 +285,7 @@ fn identical_copies_collapse() {
     assert_eq!(item.original_paths.len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn differing_copies_conflict_until_keep_is_given() {
     let env = Env::new();
@@ -313,6 +319,7 @@ fn differing_copies_conflict_until_keep_is_given() {
     assert!(bodies.contains(&b"claude version".to_vec()));
 }
 
+#[cfg(unix)]
 #[test]
 fn name_clash_with_different_content_is_a_conflict() {
     let env = Env::new();
@@ -331,6 +338,7 @@ fn name_clash_with_different_content_is_a_conflict() {
     assert_eq!(adopted_entries(&env), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn changed_since_scan_is_refused() {
     let env = Env::new();
@@ -352,6 +360,7 @@ fn changed_since_scan_is_refused() {
     assert_eq!(r.result, LocalOutcome::Managed, "{}", r.message);
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_source_is_unsupported_and_untouched() {
     let env = Env::new();
@@ -372,6 +381,7 @@ fn symlinked_source_is_unsupported_and_untouched() {
 /// the fixture HOME).
 static SEEN_AT_SWAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
+#[cfg(unix)]
 #[test]
 fn backup_exists_before_original_changes() {
     let env = Env::new();
@@ -498,6 +508,7 @@ fn cross_device_move_falls_back_to_copy() {
     assert!(hidden_leftovers(&env.home.join(".claude/skills")).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn copy_link_mode_rolls_back() {
     let env = Env::new();
@@ -540,6 +551,7 @@ fn copy_link_mode_rolls_back() {
     assert!(hidden_leftovers(&env.home.join(".agents/skills")).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn copy_link_mode_rolls_back_an_in_place_replacement() {
     // Two differing copies, the claude one wins: the canonical path is
@@ -568,6 +580,7 @@ fn copy_link_mode_rolls_back_an_in_place_replacement() {
     assert!(row_origin(&env, &env.agents("o")).is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn already_managed_is_a_no_op() {
     let env = Env::new();
@@ -623,6 +636,7 @@ fn a_users_own_sidecar_is_replaced_and_backed_up() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_second_process_is_refused_while_the_lock_is_held() {
     let env = Env::new();
@@ -647,17 +661,20 @@ fn a_second_process_is_refused_while_the_lock_is_held() {
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
 fn mkdir_mode(p: &Path, mode: u32) {
     fs::create_dir_all(p).unwrap();
     fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+#[cfg(unix)]
 fn mode_of(p: &Path) -> u32 {
     fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
 }
 
 // F1: containment
 
+#[cfg(unix)]
 #[test]
 fn sources_outside_the_skills_folders_are_never_touched() {
     let env = Env::new();
@@ -694,6 +711,7 @@ fn sources_outside_the_skills_folders_are_never_touched() {
 
 // F2: a commit that cannot be recorded
 
+#[cfg(unix)]
 #[test]
 fn a_failed_commit_undoes_everything_and_recovery_deletes_nothing() {
     for claude_only in [false, true] {
@@ -729,6 +747,7 @@ fn a_failed_commit_undoes_everything_and_recovery_deletes_nothing() {
 
 // F3: the Claude link
 
+#[cfg(unix)]
 #[test]
 fn a_correct_preexisting_link_is_kept_and_never_removed() {
     let env = Env::new();
@@ -764,6 +783,7 @@ fn a_correct_preexisting_link_is_kept_and_never_removed() {
     assert_eq!(fs::read_link(env.claude("s")).unwrap(), env.agents("s"));
 }
 
+#[cfg(unix)]
 #[test]
 fn claude_skills_folder_that_is_a_link_to_agents_skills_just_works() {
     let env = Env::new();
@@ -857,6 +877,7 @@ pub(super) fn crash_hooks() -> Hooks {
     }
 }
 
+#[cfg(unix)]
 fn crash_scenario(replace: bool) {
     for (n, stage) in STAGES.iter().enumerate().take(UNDONE) {
         let env = Env::new();
@@ -919,16 +940,19 @@ fn crash_scenario(replace: bool) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_crash_at_any_step_is_undone_for_a_claude_only_skill() {
     crash_scenario(false);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_crash_at_any_step_is_undone_when_a_differing_copy_replaces_the_canonical() {
     crash_scenario(true);
 }
 
+#[cfg(unix)]
 #[test]
 fn manage_recovers_a_pending_attempt_before_doing_anything_else() {
     let env = Env::new();
@@ -1008,6 +1032,7 @@ fn a_rollback_is_not_reported_complete_unless_the_originals_match_their_backups(
 
 // F5: an incomplete cross-device move
 
+#[cfg(unix)]
 #[test]
 fn a_partial_cross_device_removal_is_undone_from_the_complete_copy() {
     let env = Env::new();
@@ -1049,6 +1074,7 @@ fn a_partial_cross_device_removal_is_undone_from_the_complete_copy() {
 
 // F6: Changed only for the changed source
 
+#[cfg(unix)]
 #[test]
 fn only_the_changed_copy_is_changed_the_others_are_refused() {
     let env = Env::new();
@@ -1075,6 +1101,7 @@ fn only_the_changed_copy_is_changed_the_others_are_refused() {
 
 // F7: modes and messages
 
+#[cfg(unix)]
 #[test]
 fn directory_modes_are_kept_in_the_copy_and_in_the_backup() {
     let env = Env::new();
@@ -1140,6 +1167,7 @@ fn crash_off() {
 
 // N1 / rule A: new content at an original path is never replaced
 
+#[cfg(unix)]
 #[test]
 fn recovery_keeps_new_content_at_an_original_path_and_restores_beside_it() {
     let env = Env::new();
@@ -1182,6 +1210,7 @@ fn recovery_keeps_new_content_at_an_original_path_and_restores_beside_it() {
 
 // N2 / rule D: nothing from a tampered row is acted on
 
+#[cfg(unix)]
 #[test]
 fn a_row_with_unvalidated_paths_is_refused_and_nothing_changes() {
     for case in 0..4 {
@@ -1234,6 +1263,7 @@ fn a_row_with_unvalidated_paths_is_refused_and_nothing_changes() {
 
 // N3 / rule B: edits made after a crash are kept
 
+#[cfg(unix)]
 #[test]
 fn edits_made_to_the_new_canonical_after_a_crash_are_kept_beside() {
     let env = Env::new();
@@ -1344,6 +1374,7 @@ fn a_leftover_aside_that_differs_from_its_backup_is_kept_and_mentioned() {
 
 // N5 / rule E: read-only directories
 
+#[cfg(unix)]
 #[test]
 fn a_read_only_subdirectory_is_preserved_and_never_strands_a_removal() {
     for in_place in [false, true] {
@@ -1378,6 +1409,7 @@ fn a_read_only_subdirectory_is_preserved_and_never_strands_a_removal() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_forced_failure_with_a_read_only_subdirectory_rolls_back_cleanly() {
     let env = Env::new();
@@ -1460,6 +1492,8 @@ fn a_winner_that_changes_after_its_backup_is_changed_and_untouched() {
     assert!(stray_hidden(&env.home).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_non_winner_that_changes_after_its_backup_is_moved_back_with_its_edit() {
     let env = Env::new();
@@ -1528,6 +1562,7 @@ fn an_aside_that_changed_since_its_backup_is_moved_back_never_deleted() {
 
 // P2: where set-aside content goes
 
+#[cfg(unix)]
 #[test]
 fn set_aside_copies_never_replace_each_other() {
     let env = Env::new();
@@ -1551,6 +1586,7 @@ fn set_aside_copies_never_replace_each_other() {
 
 // P3: validation and comparison details
 
+#[cfg(unix)]
 #[test]
 fn rows_whose_data_folders_are_symlinks_or_whose_asides_are_misshapen_are_refused() {
     for case in 0..3 {
@@ -1585,6 +1621,7 @@ fn rows_whose_data_folders_are_symlinks_or_whose_asides_are_misshapen_are_refuse
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn comparisons_stream_large_files_and_do_not_follow_links() {
     let env = Env::new();
@@ -1613,6 +1650,7 @@ fn edit_canonical_before_swap(canonical: &Path) {
     fs::write(canonical.join("notes.md"), "edited just before the swap").unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn an_in_place_winner_edited_just_before_the_swap_is_kept_and_changed() {
     let env = Env::new();
@@ -1655,6 +1693,8 @@ fn edit_during_copy(from: &Path) {
     fs::write(from.join("notes.md"), "edited during the copy").unwrap();
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_source_edited_during_a_cross_device_copy_is_kept_and_changed() {
     let env = Env::new();
@@ -1697,6 +1737,7 @@ fn a_source_edited_during_a_cross_device_copy_is_kept_and_changed() {
 
 // Q3: never copy into, merge into or remove an existing destination
 
+#[cfg(unix)]
 #[test]
 fn moves_never_merge_into_or_remove_an_existing_destination() {
     let env = Env::new();
@@ -1730,6 +1771,7 @@ fn moves_never_merge_into_or_remove_an_existing_destination() {
     assert_eq!(snapshot(&dest), dest_before);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_empty_folder_left_by_an_interrupted_move_is_completed_from_the_backup() {
     let env = Env::new();
@@ -1763,6 +1805,7 @@ fn an_empty_folder_left_by_an_interrupted_move_is_completed_from_the_backup() {
 
 // Q4: ~/Scenery-restored is never followed and keeps its mode
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_scenery_restored_is_never_followed() {
     let env = Env::new();
@@ -1778,6 +1821,7 @@ fn a_symlinked_scenery_restored_is_never_followed() {
     assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_existing_scenery_restored_keeps_its_mode() {
     let env = Env::new();

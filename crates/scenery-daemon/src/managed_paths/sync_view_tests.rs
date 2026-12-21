@@ -290,6 +290,7 @@ fn other_skill_marker_origins_are_not_synced_alone() {
     }
 }
 
+#[cfg(unix)]
 /// A catalog install (an active `installed_skills` row for the folder name)
 /// reads "Synced"; a deactivated one does not.
 #[test]
@@ -558,6 +559,7 @@ fn an_mcp_marker_is_found_by_its_config_colon_key_path() {
     assert_eq!(v.state, "synced");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_attempt_under_the_canonical_path_is_found_from_the_link() {
     let t = tempfile::tempdir().unwrap();

@@ -165,6 +165,7 @@ fn zip_regular_unpacks() {
     assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), "hi");
 }
 
+#[cfg(unix)]
 fn add_file_mode<W: Write>(b: &mut tar::Builder<W>, name: &str, body: &[u8], mode: u32) {
     let mut h = tar::Header::new_gnu();
     h.set_size(body.len() as u64);

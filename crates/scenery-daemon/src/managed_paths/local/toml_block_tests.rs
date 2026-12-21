@@ -144,6 +144,7 @@ fn toml_created_file_is_deleted_and_blank_file_restored() {
     assert!(!tidy(&g, true, Some(b"x")).unwrap());
 }
 
+#[cfg(unix)]
 #[test]
 fn toml_refuses_link_inline_mcp_servers_and_invalid_toml() {
     let d = tmp();

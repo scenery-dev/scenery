@@ -97,6 +97,8 @@ fn managed_body(slug: &str) -> String {
     .to_string()
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn registers_and_converts_the_new_folder_in_place() {
     let mut env = Env::new().await;
@@ -147,6 +149,8 @@ async fn registers_and_converts_the_new_folder_in_place() {
     assert!(found.iter().all(|i| i.slug != "notes"), "{found:?}");
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn nothing_changes_on_disk_unless_the_registry_accepts() {
     let mut env = Env::new().await;
@@ -190,6 +194,8 @@ async fn nothing_changes_on_disk_unless_the_registry_accepts() {
     assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), before);
 }
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn signed_out_or_unpaired_or_unreachable_is_offline_and_touches_nothing() {
     let env = Env::new().await;

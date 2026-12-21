@@ -229,6 +229,7 @@ fn bom_comments_and_invalid_json_are_refused() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_is_refused() {
     let d = tmp();
@@ -271,6 +272,7 @@ fn not_utf8_is_refused() {
     assert_eq!(fs::read(&p).unwrap(), [b'{', 0xff, b'}']);
 }
 
+#[cfg(unix)]
 #[test]
 fn absent_file_is_created_only_with_create() {
     use std::os::unix::fs::PermissionsExt;
@@ -322,6 +324,7 @@ fn absent_file_is_created_only_with_create() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn edit_file_edits_in_place_and_keeps_mode() {
     use std::os::unix::fs::PermissionsExt;
@@ -628,6 +631,7 @@ fn remove_element_takes_the_last_equal_one_and_ignores_unequal() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn append_refuses_a_non_array_and_a_link() {
     let v = json!(1);

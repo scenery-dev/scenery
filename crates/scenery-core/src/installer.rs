@@ -419,8 +419,7 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
             .or_else(|_| fs::remove_dir_all(&active_path))
             .ok();
     }
-    #[cfg(target_family = "unix")]
-    std::os::unix::fs::symlink(&version_dir, &active_path)?;
+    link_active(&version_dir, &active_path)?;
 
     // Reset `deactivated`/`deactivated_at` alongside `current_status` even
     // though `deactivated` is already 0 here (checked above) — this keeps the
@@ -439,6 +438,19 @@ pub fn reactivate_skill(state: &AppState, skill_id: &str) -> Result<bool> {
     let _ = (active_path, Utf8PathBuf::new);
 
     Ok(true)
+}
+
+/// Point `active` at `version_dir` (a symlink).
+#[cfg(unix)]
+fn link_active(version_dir: &std::path::Path, active_path: &std::path::Path) -> Result<()> {
+    std::os::unix::fs::symlink(version_dir, active_path)?;
+    Ok(())
+}
+
+/// Windows: the versioned layout's `active` link is not built yet.
+#[cfg(windows)]
+fn link_active(_version_dir: &std::path::Path, _active_path: &std::path::Path) -> Result<()> {
+    crate::platform::require_unix_for_now("installer: active link")
 }
 
 /// Where an installed skill lives: in the global user store, or local to a project.
@@ -696,6 +708,8 @@ mod tests {
         let _ = fs::remove_dir_all(&state.root_dir);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn test_reactivate_skill_restores_symlink_and_status() {
         let root = temp_root("reactivate");
@@ -851,6 +865,8 @@ mod tests {
         let _ = fs::remove_dir_all(&source_dir);
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
+    #[cfg(unix)]
     /// Architectural invariant: install_unpacked_skill must NOT write into
     /// `~/.claude/skills/`. That path is owned exclusively by the F2 pusher
     /// in scenery-daemon. Regression test for the v1.0.51 architectural

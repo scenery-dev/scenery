@@ -61,6 +61,8 @@ fn marker_rows(state: &AppState) -> i64 {
         .unwrap()
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_removes_native_dir_link_and_marker_row() {
     with_fake_home(|home, state| {
@@ -82,6 +84,8 @@ fn uninstall_removes_native_dir_link_and_marker_row() {
     });
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_preserves_unmarked_user_content_at_the_same_slug() {
     with_fake_home(|home, state| {
@@ -104,6 +108,8 @@ fn uninstall_preserves_unmarked_user_content_at_the_same_slug() {
     });
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// IT deleting a skill from the registry (`uninstall_skill`, not by a user)
 /// is an IT-driven removal: the kill switch wins over a failed edit backup,
 /// and IT is told.

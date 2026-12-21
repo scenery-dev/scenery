@@ -3898,6 +3898,19 @@ async fn check_version_local(state: &Arc<AppState>, skill_id: &str, version: &st
     Ok(version_dir.exists())
 }
 
+/// Point `active` at `version_dir` (a symlink).
+#[cfg(unix)]
+fn link_active_dir(version_dir: &camino::Utf8Path, active_dir: &camino::Utf8Path) -> Result<()> {
+    std::os::unix::fs::symlink(version_dir, active_dir)?;
+    Ok(())
+}
+
+/// Windows: the versioned layout's `active` link is not built yet.
+#[cfg(windows)]
+fn link_active_dir(_version_dir: &camino::Utf8Path, _active_dir: &camino::Utf8Path) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("reconciler: active link")
+}
+
 /// Flip the `active/` symlink to point at an already-installed version directory.
 async fn flip_active_symlink(
     state: Arc<AppState>,
@@ -3915,12 +3928,8 @@ async fn flip_active_symlink(
                 .ok();
         }
 
-        #[cfg(target_family = "unix")]
-        std::os::unix::fs::symlink(&version_dir, &active_dir)
+        link_active_dir(&version_dir, &active_dir)
             .with_context(|| format!("failed to create active symlink for {skill_id}@{version}"))?;
-
-        #[cfg(not(target_family = "unix"))]
-        anyhow::bail!("symlink not supported on this platform");
 
         // Update SQLite row.
         let conn = rusqlite::Connection::open(&state.db_path)
@@ -4085,7 +4094,7 @@ fn align_manifest_version(pkg: &mut scenery_manifest::SkillPackage, requested: &
 // ── Deactivate handler ────────────────────────────────────────────────────────
 
 /// Handle one `Deactivate` event.  Returns `true` if the tool list changed.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn handle_deactivate(
     installation_id: Uuid,
     skill_id: &str,
@@ -4963,7 +4972,7 @@ async fn plugin_snapshot_diff(
 }
 
 /// [`plugin_snapshot_diff`] for tests (blocking).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn plugin_snapshot_diff_blocking_for_test(
     state: &AppState,
     records: Vec<PluginInstallationRecord>,
@@ -5265,7 +5274,7 @@ pub(crate) fn build_derived_mcp_events_blocking_for_test(
     build_derived_mcp_events_blocking(records, state, backend_registry, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn build_derived_plugin_events_blocking_for_test(
     records: Vec<PluginInstallationRecord>,
 ) -> PluginDiff {
@@ -5403,7 +5412,8 @@ pub(crate) async fn handle_deactivate_mcp_for_test(
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "reconciler_tests.rs"]
 mod tests;
 
@@ -5411,31 +5421,38 @@ mod tests;
 #[path = "mcp_reconciler_tests.rs"]
 mod mcp_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "plugin_reconciler_tests.rs"]
 mod plugin_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_reconciler_tests.rs"]
 mod revoke_tests;
 
-#[cfg(test)]
+// Unix only: these tests build skill trees with symlinks and Unix modes.
+#[cfg(all(test, unix))]
 #[path = "own_off_revoke_tests.rs"]
 mod own_off_revoke_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revocation_scope_tests.rs"]
 mod revocation_scope_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_redelivery_tests.rs"]
 mod revoke_redelivery_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_sweep_tests.rs"]
 mod revoke_sweep_tests;
 

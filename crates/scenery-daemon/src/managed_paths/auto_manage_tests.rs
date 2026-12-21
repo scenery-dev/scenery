@@ -188,6 +188,8 @@ fn marker_file(dir: &Path) -> serde_json::Value {
 
 // ── happy paths ─────────────────────────────────────────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn converts_a_canonical_skill_in_place_with_provenance_backup_and_links() {
     let mut env = Env::new().await;
@@ -296,6 +298,8 @@ async fn converts_a_canonical_skill_in_place_with_provenance_backup_and_links() 
     assert_eq!(audits, 1);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Same name, different content in `~/.agents/skills` and `~/.claude/skills`,
 /// neither managed: the user must choose, so both are held and nothing moves.
 #[tokio::test]
@@ -380,6 +384,8 @@ fn held_rows(env: &Env) -> usize {
         .count()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unresolved_pair_stays_held_on_the_second_tick() {
     let mut env = Env::new().await;
@@ -391,6 +397,8 @@ async fn an_unresolved_pair_stays_held_on_the_second_tick() {
     assert_eq!(held_rows(&env), 2);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn deleting_the_stray_copy_releases_the_hold() {
     let mut env = Env::new().await;
@@ -407,6 +415,8 @@ async fn deleting_the_stray_copy_releases_the_hold() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// After the user sets one copy aside the kept copy is a plain convert: it is
 /// reported as `{"treatment":"convert"}` (not an absent detail, which the
 /// backend reads as "keep the stored hold"), and the backend's stale echo of
@@ -473,6 +483,7 @@ fn skill_held_events(env: &Env) -> i64 {
         .unwrap()
 }
 
+#[cfg(unix)]
 /// The stray at `~/.claude/skills/notes` was set aside and Scenery's link to
 /// the canonical copy of the same name sits there now: its `slug_collision`
 /// row goes (the link is deduped out of the scan, so the older rules never see
@@ -489,6 +500,7 @@ async fn a_stray_replaced_by_scenerys_link_is_released() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+#[cfg(unix)]
 /// Nothing else is released by that rule: a real folder, a link elsewhere, a
 /// link to another name's canonical copy, or another hold reason.
 #[tokio::test]
@@ -514,6 +526,7 @@ async fn only_a_link_to_the_same_names_canonical_copy_releases_a_collision() {
     assert_eq!(held_rows(&env), 4, "{:?}", attention_list(&env.state));
 }
 
+#[cfg(unix)]
 /// The canonical copy is itself a link (a dev skill linked into
 /// `~/.agents/skills`) and a differing stray copy exists: the canonical link is
 /// held for `slug_collision` at its own path. That row is not "a stray replaced
@@ -556,6 +569,7 @@ async fn a_held_canonical_link_is_not_released_and_does_not_flap() {
     );
 }
 
+#[cfg(unix)]
 /// A held row whose path is a link to a canonical folder that does not exist
 /// is not released by the relink rule.
 #[tokio::test]
@@ -569,6 +583,7 @@ async fn a_dangling_link_to_the_canonical_path_is_not_released() {
     assert_eq!(held_rows(&env), 1);
 }
 
+#[cfg(unix)]
 /// Regression (round 4): a skill held for an inner link is not re-tried every
 /// tick. Two ticks: one hold, one `skill_held` audit event, the row stays.
 #[tokio::test]
@@ -617,6 +632,7 @@ async fn a_free_mode_handover_hold_survives_ticks() {
     assert_eq!(att[0].reason.as_deref(), Some("secrets_detected"));
 }
 
+#[cfg(unix)]
 /// A `slug_collision` stray that cannot be read this tick keeps its row.
 #[tokio::test]
 async fn an_unreadable_stray_keeps_its_collision_row() {
@@ -636,6 +652,8 @@ async fn an_unreadable_stray_keeps_its_collision_row() {
     assert_eq!(rows.len(), 1, "the unreadable copy is still held");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The once-only log of a stale echo is forgotten when the item is next held
 /// locally or is gone, so the set stays bounded and a later echo logs again.
 #[tokio::test]
@@ -657,6 +675,8 @@ async fn the_stale_echo_log_set_forgets_items_held_again_or_gone() {
     assert!(super::first_stale_echo(&path, Some("slug_collision")));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// A hold the backend decided on (not one of the runner's own reasons) is
 /// still written as a held row although the local classifier converts.
 #[tokio::test]
@@ -686,6 +706,8 @@ async fn a_backend_originated_hold_is_still_recorded() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn deleting_the_canonical_copy_releases_the_hold() {
     let mut env = Env::new().await;
@@ -702,6 +724,8 @@ async fn deleting_the_canonical_copy_releases_the_hold() {
     assert_eq!(held_rows(&env), 0, "{:?}", attention_list(&env.state));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn making_the_copies_identical_releases_the_hold() {
     let mut env = Env::new().await;
@@ -723,6 +747,8 @@ async fn making_the_copies_identical_releases_the_hold() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Byte-identical copies are not a conflict: the canonical one is converted
 /// as before and the stray one is held.
 #[tokio::test]
@@ -741,6 +767,8 @@ async fn identical_copies_are_not_held() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// A canonical copy that is already managed is not an unresolved conflict; a
 /// stray differing copy is held alone, as before.
 #[tokio::test]
@@ -779,6 +807,8 @@ async fn managed_canonical_copy_is_not_held_by_a_stray_copy() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_noncanonical_root_is_taken_over_after_backup() {
     let mut env = Env::new().await;
@@ -902,6 +932,8 @@ async fn a_directive_for_a_path_outside_this_scan_is_ignored() {
 
 // ── local safety wins over the directive ────────────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_changed_tree_aborts_and_a_recent_edit_defers_with_no_upload() {
     let mut env = Env::new().await;
@@ -933,6 +965,8 @@ async fn a_changed_tree_aborts_and_a_recent_edit_defers_with_no_upload() {
     assert!(get_attempt(&env.state, "busy", &dir.to_string_lossy()).is_none());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_held_skill_is_never_uploaded_and_is_listed_for_the_user() {
     let mut env = Env::new().await;
@@ -1001,6 +1035,8 @@ async fn any_link_in_an_upload_holds_the_skill_instead_of_uploading() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn the_directive_cannot_convert_what_the_local_classifier_tracks() {
     let mut env = Env::new().await;
@@ -1064,6 +1100,8 @@ async fn the_directive_cannot_convert_what_the_local_classifier_tracks() {
 
 // ── ~/.claude/skills is a scan root (real dirs only) ────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_fresh_claude_skill_is_converted_once_and_tracked_or_managed_ones_survive_restarts() {
     let mut env = Env::new().await;
@@ -1139,6 +1177,8 @@ async fn a_fresh_claude_skill_is_converted_once_and_tracked_or_managed_ones_surv
 
 // ── failure and crash safety ────────────────────────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_upload_failure_leaves_the_disk_untouched_and_backs_off() {
     let mut env = Env::new().await;
@@ -1182,6 +1222,8 @@ async fn an_upload_failure_leaves_the_disk_untouched_and_backs_off() {
     m.assert();
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Disk-full shape: the backup cannot be written. The conversion refuses to
 /// replace an un-backed-up directory, rolls back, and the original survives
 /// byte-for-byte with no staging leftovers. Once the disk is fine again the
@@ -1248,6 +1290,8 @@ async fn a_failed_backup_mid_conversion_rolls_back_and_a_later_tick_converts() {
     assert_eq!(marker_file(&dir)["origin"], "auto_managed");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// A crash after the swap (process killed before the marker is written) is
 /// rolled back at the next daemon start: the user's original is whole again.
 #[tokio::test]
@@ -1280,6 +1324,8 @@ async fn a_crash_mid_conversion_is_recovered_at_startup_and_nothing_is_rediscove
     assert_eq!(dir_names(&env.agents()), vec!["crashy"]);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_scan_reject_blocks_and_is_not_retried_for_the_same_tree() {
     let mut env = Env::new().await;
@@ -1331,6 +1377,8 @@ async fn a_scan_reject_blocks_and_is_not_retried_for_the_same_tree() {
     ));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn protocol_refusals_are_handled_without_touching_disk() {
     let mut env = Env::new().await;
@@ -1379,6 +1427,8 @@ async fn protocol_refusals_are_handled_without_touching_disk() {
     assert!(!dir.join(".scenery-managed.json").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn at_most_five_conversions_per_tick() {
     let mut env = Env::new().await;
@@ -1476,6 +1526,8 @@ fn skip_stickiness_follows_the_contract() {
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn local_revocation_of_the_private_id_blocks_the_upload() {
     let mut env = Env::new().await;
@@ -1508,6 +1560,8 @@ async fn local_revocation_of_the_private_id_blocks_the_upload() {
 /// skill: it is never uploaded, and it is taken out of the client folders with
 /// a backup (`tracked::reappear`). It used to be converted to the user's
 /// private `adam~pdf`.
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unconverted_folder_named_like_a_revoked_catalog_skill_is_taken_out_with_a_backup() {
     let mut env = Env::new().await;
@@ -1563,6 +1617,8 @@ async fn a_revoked_catalog_skill_does_not_touch_the_users_converted_skill_of_tha
     assert!(dir.join("SKILL.md").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn local_holds_are_surfaced_without_any_directive_and_pruned_when_the_skill_is_gone() {
     let env = Env::new().await;
@@ -1584,6 +1640,8 @@ async fn local_holds_are_surfaced_without_any_directive_and_pruned_when_the_skil
 
 // ── The periodic sync must never treat a private skill as "unknown" ─────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Regression: `check_skill_updates` used to send the FOLDER name (`pdf`) to
 /// `/skills/status`; the registry only knows `adam~pdf`, answered "unknown", and
 /// the lifecycle phase uninstalled the skill every sync tick (destroying the
@@ -1726,6 +1784,8 @@ async fn a_mapped_non_private_skill_is_asked_about_by_registry_id_and_never_unin
     assert!(root.join("versions/1.0.0").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_backend_skip_or_hold_never_downgrades_a_local_hold_and_is_noted_once() {
     let env = Env::new().await;
@@ -1752,6 +1812,8 @@ async fn a_backend_skip_or_hold_never_downgrades_a_local_hold_and_is_noted_once(
     assert_eq!(n, 1, "one audit event per hold, not per tick");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn caps_count_attempts_so_a_failing_backend_gets_at_most_five_calls_per_tick() {
     let mut env = Env::new().await;
@@ -1774,6 +1836,8 @@ async fn caps_count_attempts_so_a_failing_backend_gets_at_most_five_calls_per_ti
     assert!(!s.settled());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn an_identical_skip_is_not_rewritten_every_tick() {
     let env = Env::new().await;
@@ -1809,6 +1873,8 @@ async fn an_identical_skip_is_not_rewritten_every_tick() {
     assert_eq!(reason, "scan_rejected");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_install_clears_the_pending_takeover() {
     let mut env = Env::new().await;
@@ -1886,6 +1952,8 @@ async fn convert_pdf(env: &mut Env) -> PathBuf {
     dir
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn unedited_uninstall_removes_everything_with_no_backup_and_no_restore() {
     let mut env = Env::new().await;
@@ -1930,6 +1998,8 @@ async fn unedited_uninstall_removes_everything_with_no_backup_and_no_restore() {
     assert_eq!(attempts, 0);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn edited_uninstall_removes_the_files_but_keeps_a_removed_own_backup() {
     let mut env = Env::new().await;
@@ -1951,6 +2021,8 @@ async fn edited_uninstall_removes_the_files_but_keeps_a_removed_own_backup() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn uninstall_with_an_unknown_baseline_backs_up_fail_safe() {
     let mut env = Env::new().await;
@@ -2016,6 +2088,8 @@ fn removed_own_backups(env: &Env) -> Vec<PathBuf> {
     .collect()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn registry_deleted_teardown_never_restores_and_takes_no_backup_when_unedited() {
     let mut env = Env::new().await;
@@ -2038,6 +2112,8 @@ async fn registry_deleted_teardown_never_restores_and_takes_no_backup_when_unedi
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn registry_deleted_teardown_of_an_edited_own_skill_backs_up_and_does_not_restore() {
     let mut env = Env::new().await;
@@ -2052,6 +2128,8 @@ async fn registry_deleted_teardown_of_an_edited_own_skill_backs_up_and_does_not_
     assert!(!removed_own_backups(&env).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn user_uninstall_through_the_core_hook_removes_and_reports_the_own_skill() {
     let mut env = Env::new().await;
@@ -2077,6 +2155,8 @@ async fn user_uninstall_of_a_catalog_skill_reports_no_own_skill() {
     assert!(done.own.is_none(), "nothing for the backend to archive");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn recreating_the_folder_after_uninstall_is_managed_again() {
     let mut env = Env::new().await;
@@ -2112,6 +2192,8 @@ async fn recreating_the_folder_after_uninstall_is_managed_again() {
     assert!(!dir.exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn release_only_touches_items_present_in_this_scan() {
     let mut env = Env::new().await;
@@ -2140,6 +2222,8 @@ async fn release_only_touches_items_present_in_this_scan() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// A member edits a skill installed from the catalog: a plain local edit, not
 /// suspicious. No hold, no `skill_held` audit event, nothing needing attention.
 #[tokio::test]

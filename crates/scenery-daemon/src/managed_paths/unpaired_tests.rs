@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use scenery_core::restore_journal::RestoreJournal;
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
@@ -157,6 +158,7 @@ fn plugin_and_mcp(env: &Env) {
     .unwrap();
 }
 
+#[cfg(unix)]
 /// Every entry under `root`: kind, mode, bytes or link target.
 pub(super) fn tree(root: &Path) -> BTreeMap<String, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
@@ -308,6 +310,7 @@ fn never_paired_false_with_legacy_marker_without_origin() {
 
 // ── The never-paired daemon's footprint ───────────────────────────────────────
 
+#[cfg(unix)]
 #[tokio::test]
 async fn unpaired_daemon_touches_nothing() {
     let env = Env::new();
@@ -364,6 +367,7 @@ async fn unpaired_daemon_touches_nothing() {
     }
 }
 
+#[cfg(unix)]
 /// The start-up heals that edit client configs or delete folders under
 /// `~/.claude/skills` by name do nothing on a never-paired daemon: a stale
 /// `scenery` entry in `~/.claude.json` is not rewritten and a user's skill
@@ -397,6 +401,8 @@ async fn unpaired_daemon_keeps_client_configs_and_named_skill_folders() {
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn signed_in_setup_runs_once() {
     let env = Env::new();
@@ -437,6 +443,7 @@ fn wire(env: &Env, policy: scenery_mcp::wire::WirePolicy) -> Vec<String> {
     crate::wire_tick(&env.home, &env.home, policy, &env.state, None)
 }
 
+#[cfg(unix)]
 #[test]
 fn wire_never_paired_brew_writes_no_client_config() {
     use scenery_mcp::wire::WirePolicy;

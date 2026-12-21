@@ -104,6 +104,8 @@ for line in sys.stdin:
 
     // ── dispatch ──────────────────────────────────────────────────────────────
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[tokio::test]
     async fn dispatch_routes_tool_call_to_stdio_backend() {
         let registry = BackendRegistry::new();
@@ -227,6 +229,8 @@ for line in sys.stdin:
 
     // ── process restart ───────────────────────────────────────────────────────
 
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    #[cfg(unix)]
     #[tokio::test]
     async fn dispatch_restarts_dead_process_and_succeeds() {
         // Server that exits after the first tools/call.

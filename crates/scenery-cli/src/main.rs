@@ -52,7 +52,7 @@ mod rotating_file;
 mod scan;
 
 /// Serializes every test in this crate that mutates the process-global `HOME`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod skill_edits;
 mod status;
@@ -852,6 +852,14 @@ fn with_save_context(res: Result<()>, context: &str) -> Result<()> {
 fn main() {
     apply_pkg_registry_url();
     let cli = Cli::parse();
+    // Before anything is created (the daemon's log folder below): a daemon
+    // cannot run on Windows yet, so refuse here and leave no trace.
+    if is_daemon_foreground(&cli.command) {
+        if let Err(e) = scenery_core::platform::require_unix_for_now("daemon run") {
+            eprintln!("scenery: error: {e:#}");
+            std::process::exit(1);
+        }
+    }
     // Before any thread exists: cap glibc's malloc arenas for the daemon (F6).
     if is_daemon_foreground(&cli.command) {
         scenery_daemon::malloc_tuning::limit_arenas();
@@ -5068,8 +5076,10 @@ async fn cmd_auth_pair(code: Option<&str>, registry_url: &str) -> Result<()> {
     let platform = "macos";
     #[cfg(target_os = "linux")]
     let platform = "linux";
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
     let platform = "windows";
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    compile_error!("no platform name for this target");
 
     #[cfg(target_arch = "aarch64")]
     let arch = "aarch64";
@@ -5493,6 +5503,7 @@ fn describe_claude_code_entry(
 }
 
 async fn cmd_mcp_setup(client: Option<&str>, dry_run: bool, rotate_local_key: bool) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("mcp setup")?;
     use scenery_mcp::setup::{
         build_mcp_entry, claude_code_supports_http_oauth, detect_ai_clients, detect_claude_code,
         pick_free_callback_port, uninstall_claude_skills, write_claude_code_entry, write_mcp_entry,
@@ -6042,6 +6053,7 @@ async fn cmd_daemon_run(
     ollama_model: Option<String>,
 ) -> Result<()> {
     use scenery_daemon::{run_daemon, DaemonOpts};
+    scenery_core::platform::require_unix_for_now("daemon run")?;
 
     // pkg installs: the system agent owns the daemon, so stand down any
     // per-user agents (ours and brew's) that would fight it for the lock.
@@ -6069,6 +6081,7 @@ async fn cmd_daemon_run(
 }
 
 async fn cmd_daemon_install() -> Result<()> {
+    scenery_core::platform::require_unix_for_now("daemon install")?;
     tokio::task::spawn_blocking(install::install)
         .await
         .context("install task panicked")?

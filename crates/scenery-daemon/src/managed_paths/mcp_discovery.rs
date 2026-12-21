@@ -1014,6 +1014,7 @@ fn hex_sha256_of(detail: &McpDiscoveryDetail) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::managed_paths::ENV_MUTEX;
     use camino::Utf8PathBuf;
     use scenery_mcp::setup::ConfigFormat;
@@ -2209,6 +2210,8 @@ mod tests {
 
     // ── Review round 2: source_path must be $HOME-masked ───────────────────────
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
+    #[cfg(unix)]
     #[test]
     fn source_path_masks_home_dir() {
         // `dirs::home_dir()` reads $HOME on macOS/Linux; point it at a temp
@@ -2302,6 +2305,8 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    // Windows: paths come out with backslash separators (Files plan).
+    #[cfg(unix)]
     #[test]
     fn mask_home_dir_replaces_home_prefix_only() {
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -2321,6 +2326,8 @@ mod tests {
         assert_eq!(masked, "~/.cursor/mcp.json");
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+    #[cfg(unix)]
     #[test]
     fn mask_home_dir_ignores_sibling_home_prefix() {
         let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());

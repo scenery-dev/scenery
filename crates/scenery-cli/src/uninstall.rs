@@ -167,6 +167,7 @@ pub(crate) fn refuse_uninstall(pkg_managed: bool, local_only: bool) -> bool {
 
 /// Entry point wired from `main.rs`.
 pub async fn run(opts: UninstallOpts) -> Result<()> {
+    scenery_core::platform::require_unix_for_now("uninstall")?;
     run_with_system_plist(opts, Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH)).await
 }
 
@@ -337,7 +338,7 @@ fn failure_result(report: &RestoreReport) -> Result<()> {
 
 /// Tests: steps 3 and 5 of [`run`] in order (the restore replay, then the
 /// managed-artifact sweep), without the daemon, sign-out or journal steps.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn replay_then_sweep(
     entries: &[JournalEntry],
     report: &mut RestoreReport,
@@ -354,7 +355,7 @@ pub(crate) fn replay_then_sweep(
 }
 
 /// Tests: would `run` clear the journal for this report?
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn journal_would_be_cleared(report: &RestoreReport) -> bool {
     journal_clearable(report)
 }
@@ -502,10 +503,12 @@ pub(crate) mod test_steps {
     }
 
     /// Take the steps logged so far (and clear the log).
+    #[cfg(unix)]
     pub(crate) fn take() -> Vec<&'static str> {
         std::mem::take(&mut *STEPS.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    #[cfg(unix)]
     pub(crate) fn set_stop_fails(on: bool) {
         *STOP_FAILS.lock().unwrap_or_else(|e| e.into_inner()) = on;
     }
@@ -980,7 +983,7 @@ fn load_journal_entries(report: &mut RestoreReport) -> Vec<JournalEntry> {
 ///
 /// A directory restore never destroys what is there now: see
 /// [`restore_one_entry`].
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn restore_from_journal(entries: &[JournalEntry], report: &mut RestoreReport) {
     restore_from_journal_in(entries, report, &report_folder(&UninstallOpts::default()));
 }
@@ -1311,6 +1314,7 @@ pub(crate) mod tests_after_save {
     thread_local! {
         static HOOK: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
     }
+    #[cfg(unix)]
     pub(crate) fn set(h: Option<fn(&Path)>) {
         HOOK.with(|c| c.set(h));
     }
@@ -2277,7 +2281,8 @@ fn dirs_home() -> Option<PathBuf> {
 // `scenery-daemon/src/managed_paths/pusher_tests.rs`. This keeps the
 // developer's real `$HOME` and `~/Library/Application Support/Scenery`
 // completely untouched — no test here ever mutates them.
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn refuses_user_uninstall_only_when_pkg_managed() {
@@ -4050,6 +4055,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "uninstall_clients_tests.rs"]
 mod clients_tests;

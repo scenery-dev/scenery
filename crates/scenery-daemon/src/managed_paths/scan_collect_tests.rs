@@ -102,6 +102,8 @@ fn kinds(items: &[DiscoveryItem], kind: &str) -> Vec<DiscoveryItem> {
     items.iter().filter(|i| i.kind == kind).cloned().collect()
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn collects_all_kinds() {
     let fx = Fixture::new();
@@ -126,6 +128,8 @@ fn collects_all_kinds() {
     assert!(items.iter().all(|i| i.local.is_none()));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn nested_plugin_carries_its_marketplace() {
     let fx = Fixture::new();
@@ -143,6 +147,8 @@ fn nested_plugin_carries_its_marketplace() {
     assert_eq!(d["name"], "p2");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn masks_paths() {
     let fx = Fixture::new();
@@ -205,6 +211,8 @@ fn snapshot(dir: &Path, out: &mut Snapshot) {
     }
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn writes_nothing() {
     let fx = Fixture::new();
@@ -286,6 +294,8 @@ fn caps_item_count_and_body_size() {
 
 // ── Free-mode skills ──────────────────────────────────────────────────────────
 
+// Windows: paths come out with backslash separators (Files plan).
+#[cfg(unix)]
 #[test]
 fn free_mode_skill_is_reported_plain_not_suspicious() {
     use crate::managed_paths::local::{self, LocalOutcome, SkillSource};

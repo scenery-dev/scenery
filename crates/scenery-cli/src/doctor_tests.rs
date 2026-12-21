@@ -620,6 +620,7 @@ fn a_locked_database_warns_and_never_says_signed_out() {
     assert_eq!(get(&r, "live_updates").status, CheckStatus::Ok);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_daemon_probe_says_the_same_whatever_the_path_length() {
     use std::os::unix::net::UnixListener;

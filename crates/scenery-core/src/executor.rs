@@ -557,12 +557,12 @@ fn check_model_requirements(reqs: &scenery_manifest::ModelRequirements, _client:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::{
         installer::{install_unpacked_skill, InstallMode},
         model::MockModelClient,
-        policy::MockPolicyClient,
-        state::AppState,
     };
+    use crate::{policy::MockPolicyClient, state::AppState};
     use camino::Utf8PathBuf;
     use std::{
         fs,
@@ -596,6 +596,8 @@ mod tests {
         fs::write(root.join("prompts/system.txt"), "Do the thing.").expect("write system.txt");
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn run_executes_steps_and_returns_results_for_installed_skill() {
         let state_root = temp_root("run-ok");
@@ -691,6 +693,8 @@ mod tests {
         let _ = fs::remove_dir_all(&state_root);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn run_errors_when_input_fails_schema_validation() {
         let state_root = temp_root("run-schema-fail");
@@ -720,6 +724,8 @@ mod tests {
         let _ = fs::remove_dir_all(&skill_root);
     }
 
+    // Windows: the versioned install layout's active link is not built yet (Files plan).
+    #[cfg(unix)]
     #[test]
     fn llm_step_with_mock_model_produces_output_and_token_counts() {
         let state_root = temp_root("mock-llm");

@@ -192,6 +192,8 @@ fn governed_version(slug: &str) -> Option<String> {
 
 // ── F6: plugin install gate for bundled skills ──────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn plugin_install_skips_a_revoked_bundled_skill_and_installs_the_rest() {
     let home = FakeHome::new();
@@ -248,6 +250,8 @@ async fn plugin_install_skips_a_bundled_skill_revoked_at_the_referenced_version(
     cleanup(&state);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn plugin_install_bundles_the_referenced_version_not_whatever_is_active() {
     // Reviewer bypass: the gate checked the referenced version but the
@@ -278,6 +282,8 @@ async fn plugin_install_bundles_the_referenced_version_not_whatever_is_active() 
 
 // ── F6: revoking a skill strips it from plugins installed earlier ───────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn revoking_a_skill_strips_it_from_a_plugin_installed_before_the_revoke() {
     let home = FakeHome::new();
@@ -317,6 +323,8 @@ async fn revoking_a_skill_strips_it_from_a_plugin_installed_before_the_revoke() 
     cleanup(&state);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_skill_revoke_only_strips_plugins_bundling_that_version() {
     let home = FakeHome::new();
@@ -348,6 +356,8 @@ async fn version_scoped_skill_revoke_only_strips_plugins_bundling_that_version()
     cleanup(&state);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn revoking_a_skill_never_touches_imported_or_user_plugins() {
     let home = FakeHome::new();
@@ -613,6 +623,8 @@ async fn version_scoped_mcp_revoke_tears_down_an_unpinned_server() {
 
 // ── F15: version-scoped skill revoke teardown ───────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn version_scoped_skill_revoke_keeps_a_different_active_version() {
     let _home = FakeHome::new();

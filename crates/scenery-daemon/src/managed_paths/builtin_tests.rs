@@ -87,6 +87,8 @@ fn the_embedded_skill_is_a_valid_standard_skill_that_names_the_tools() {
     }
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn writes_marks_builtin_links_and_is_idempotent() {
     let env = Env::new();
@@ -127,6 +129,8 @@ fn writes_marks_builtin_links_and_is_idempotent() {
     assert_eq!(before, after);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_modified_copy_is_rewritten_by_start_and_by_the_drift_pass() {
     let env = Env::new();
@@ -162,6 +166,8 @@ fn a_modified_copy_is_rewritten_by_start_and_by_the_drift_pass() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_missing_copy_is_not_fought_by_the_drift_pass_but_returns_at_next_start() {
     let env = Env::new();
@@ -179,6 +185,8 @@ fn a_missing_copy_is_not_fought_by_the_drift_pass_but_returns_at_next_start() {
     assert!(env.dir().join("SKILL.md").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_users_own_directory_with_the_reserved_name_is_never_touched() {
     let env = Env::new();
@@ -205,6 +213,8 @@ fn the_killswitch_writes_nothing() {
     assert!(!env.dir().exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn discovery_never_reports_it_even_when_modified() {
     let env = Env::new();
@@ -216,6 +226,8 @@ fn discovery_never_reports_it_even_when_modified() {
     assert!(collect_discoveries(&roots, &env.state).is_empty());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn auto_manage_never_uploads_it_whatever_the_directive() {
     let env = Env::new();
@@ -275,6 +287,8 @@ async fn auto_manage_never_uploads_it_whatever_the_directive() {
     assert_eq!(origin_of(&env).as_deref(), Some("builtin"));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn drift_never_reports_or_quarantines_it() {
     let env = Env::new();
@@ -324,6 +338,8 @@ fn displaced_backups(env: &Env) -> Vec<PathBuf> {
     out
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_users_own_managed_skill_with_the_reserved_slug_is_backed_up_before_the_builtin_lands() {
     let env = Env::new();
@@ -350,6 +366,8 @@ fn a_users_own_managed_skill_with_the_reserved_slug_is_backed_up_before_the_buil
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_planted_extra_file_does_not_survive_a_rewrite_or_a_start() {
     let env = Env::new();

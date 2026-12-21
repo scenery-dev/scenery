@@ -181,6 +181,7 @@ pub(crate) async fn run_to(
     Ok(0)
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "scan_tests.rs"]
 mod scan_tests;

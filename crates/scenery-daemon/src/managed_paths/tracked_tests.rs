@@ -154,6 +154,8 @@ fn real_directory_neutralize_renames_skill_md_with_an_identical_backup() {
     assert!(fs::read_link(h.claude().join("gitskill")).is_ok());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn an_existing_disabled_file_is_never_overwritten() {
     let h = Home::new();
@@ -172,6 +174,8 @@ fn an_existing_disabled_file_is_never_overwritten() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_scenery_managed_dir_with_the_same_name_is_left_alone() {
     let h = Home::new();
@@ -186,6 +190,8 @@ fn a_scenery_managed_dir_with_the_same_name_is_left_alone() {
     assert_eq!(fs::read(managed.join("SKILL.md")).unwrap(), b"catalog pdf");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn revocation_matches_by_registry_skill_id_never_by_bare_slug() {
     let h = Home::new();
@@ -208,6 +214,8 @@ fn revocation_matches_by_registry_skill_id_never_by_bare_slug() {
     assert!(dir.join("SKILL.md.scenery-disabled").exists());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn reconcile_follows_the_revocation_cache_and_unrevoke_restores() {
     let h = Home::new();
@@ -227,6 +235,8 @@ fn reconcile_follows_the_revocation_cache_and_unrevoke_restores() {
     assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), b"x");
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_recreated_revoked_skill_is_neutralized_again_with_an_audit_event() {
     let h = Home::new();
@@ -256,6 +266,8 @@ fn a_recreated_revoked_skill_is_neutralized_again_with_an_audit_event() {
     assert_eq!(n, 1);
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn user_and_device_revocation_neutralize_every_tracked_skill() {
     let h = Home::new();

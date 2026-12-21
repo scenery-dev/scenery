@@ -271,6 +271,8 @@ fn the_skill_merge_event_parses_and_unsafe_ids_are_dropped() {
 
 // ── merge flow against a mock registry ───────────────────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn merge_writes_conflicts_aside_continue_refuses_then_uploads_and_apply_swaps_with_a_backup()
 {
@@ -367,6 +369,8 @@ async fn merge_writes_conflicts_aside_continue_refuses_then_uploads_and_apply_sw
     assert!(!has_unsynced_branch_edits(&f.state, "cat"));
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn merge_refuses_a_skill_with_no_branch_and_reports_up_to_date() {
     let mut f = Fx::new().await;
@@ -445,6 +449,8 @@ async fn mock_clean_preview(f: &mut Fx) {
         .await;
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn continue_apply_refuses_when_the_branch_moved_since_the_merge_was_computed() {
     let mut f = Fx::new().await;
@@ -471,6 +477,8 @@ async fn continue_apply_refuses_when_the_branch_moved_since_the_merge_was_comput
     assert_eq!(ls.local_version_id.as_deref(), Some("vid-newer"));
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_merge_event_is_saved_only_when_the_branch_moved_or_the_event_has_no_base() {
     for base in [None, Some("vid-old")] {
@@ -491,6 +499,8 @@ async fn a_merge_event_is_saved_only_when_the_branch_moved_or_the_event_has_no_b
     }
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_rerun_keeps_an_edited_unfinished_merge_aside_and_replaces_an_untouched_one() {
     let mut f = Fx::new().await;
@@ -526,6 +536,8 @@ async fn a_rerun_keeps_an_edited_unfinished_merge_aside_and_replaces_an_untouche
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_merge_event_keeps_an_edited_unfinished_merge_aside() {
     let mut f = Fx::new().await;
@@ -571,6 +583,8 @@ async fn mock_source(f: &mut Fx) {
         .await;
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_merge_event_applies_the_merged_version_after_backing_up_the_live_tree() {
     let mut f = Fx::new().await;
@@ -592,6 +606,8 @@ async fn a_merge_event_applies_the_merged_version_after_backing_up_the_live_tree
     assert_eq!(ls.base_version.as_deref(), Some("1.1.0"));
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_merge_event_never_overwrites_edits_that_were_not_uploaded_yet() {
     let mut f = Fx::new().await;
@@ -609,6 +625,8 @@ async fn a_merge_event_never_overwrites_edits_that_were_not_uploaded_yet() {
     assert!(has_unsynced_branch_edits(&f.state, "cat"));
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn in_a_strict_mode_a_merge_event_is_saved_but_never_applied() {
     for mode in ["quarantine", "approve_required"] {
@@ -628,6 +646,8 @@ async fn in_a_strict_mode_a_merge_event_is_saved_but_never_applied() {
     }
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_merge_event_for_another_device_or_a_skill_without_a_branch_is_ignored() {
     let f = Fx::new().await;
@@ -653,6 +673,8 @@ async fn a_merge_event_for_another_device_or_a_skill_without_a_branch_is_ignored
 
 // ── share ────────────────────────────────────────────────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn share_uploads_unsynced_edits_then_submits_and_maps_needs_rebase() {
     let mut f = Fx::new().await;
@@ -713,6 +735,8 @@ async fn share_uploads_unsynced_edits_then_submits_and_maps_needs_rebase() {
     );
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn share_refuses_an_own_skill() {
     let f = Fx::new().await;
@@ -729,6 +753,8 @@ async fn share_refuses_an_own_skill() {
 
 // ── uninstall: unsynced branch edits ─────────────────────────────────────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn uninstall_copies_unsynced_branch_edits_and_skips_synced_ones() {
     let f = Fx::new().await;
@@ -763,6 +789,8 @@ async fn uninstall_copies_unsynced_branch_edits_and_skips_synced_ones() {
     assert!(save_unsynced_branch_edits(&f.state, &report2, None).is_empty());
 }
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn uninstall_keeps_a_first_edit_the_scan_has_not_seen_yet() {
     let f = Fx::new().await;
@@ -789,6 +817,8 @@ async fn uninstall_keeps_a_first_edit_the_scan_has_not_seen_yet() {
 
 // ── convergence: a cleared branch never installs over unsynced edits ─────────
 
+// Windows: Claude Code's skill links are symlinks, which Windows makes only with Developer Mode or elevation, so links become copies or fail (Files plan).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_cleared_branch_installs_the_catalog_version_only_when_no_edits_would_be_lost() {
     use crate::sync::sse_client::InstallationRecord;

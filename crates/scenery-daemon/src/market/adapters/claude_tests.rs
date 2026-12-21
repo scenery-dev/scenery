@@ -130,6 +130,8 @@ fn real() -> ApplyHooks {
     ApplyHooks::real()
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 /// The file shapes below are the ones Claude Code accepted in the proof, run on
 /// PROVEN_CLAUDE_CODE_VERSION (2.1.337).
 #[test]
@@ -817,6 +819,8 @@ fn a_record_cannot_point_edits_at_other_files() {
     );
 }
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn a_trailing_slash_home_gives_identical_records() {
     let a = {
@@ -865,6 +869,8 @@ fn no_empty_description_is_written_to_a_generated_plugin_json() {
 
 // ---- B3: only edits this attempt applied are rolled back
 
+// Windows: AI-client config locations and files differ on Windows (Clients plan).
+#[cfg(unix)]
 #[test]
 fn a_failed_install_keeps_an_enabled_plugins_key_it_did_not_write() {
     let e = env();

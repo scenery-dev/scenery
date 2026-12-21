@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var menuBar: MenuBarController?
     private var menuModel: MenuBarModel?
     private var rescan: TeamsRescan?
+    private var runnerWatcher: RunnerWatcher?
     private var frontObservers: [NSObjectProtocol] = []
     private let loginItem = SystemLoginItem()
     /// The system opened the app at login: no window, no Dock icon, and only in Teams mode.
@@ -116,6 +117,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return window.isVisible && !window.isMiniaturized && !NSApp.isHidden
         })
         self.rescan = rescan
+        let watcher = RunnerWatcher(model: model, windowVisible: { [weak window] in
+            guard let window else { return false }
+            return window.isVisible && !window.isMiniaturized && !NSApp.isHidden
+        })
+        self.runnerWatcher = watcher
+        model.onRunnerRefresh = { [weak watcher] in watcher?.check(reason: "refresh") }
         menuModel.onRunnerChange = { [weak rescan] in rescan?.runnerChanged() }
         // The last window closing in Teams mode leaves the app running in the menu bar, without a Dock icon,
         // unless another window of the app (About, a panel) is still showing.
@@ -140,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 MainActor.assumeIsolated {
                     if name == NSWindow.didBecomeKeyNotification, (note.object as? NSWindow) !== self?.shell?.window { return }
                     self?.menuModel?.windowCameToFront()
+                    self?.runnerWatcher?.check(reason: name == NSWindow.didBecomeKeyNotification ? "key" : "activate")
                 }
             })
         }
@@ -177,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             self.menuBar?.start()
             self.rescan?.launchStatusKnown()
+            self.runnerWatcher?.check(reason: "launch")
         }
     }
 

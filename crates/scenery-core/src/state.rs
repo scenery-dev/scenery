@@ -250,6 +250,7 @@ impl AppState {
 /// Where the daemon socket is for a data dir `root` (see
 /// [`AppState::socket_path`]). Pure: reads only `$XDG_RUNTIME_DIR` on Linux.
 /// Delegates to [`scenery_ipc::Endpoint::in_data_dir`], the one derivation.
+#[cfg(unix)]
 pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
     match scenery_ipc::Endpoint::in_data_dir(root.as_std_path()) {
         // `in_data_dir` only leaves a UTF-8 `root` for a UTF-8
@@ -260,6 +261,15 @@ pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
         // dir itself is still the right place to look.
         Err(_) => root.join("agent.sock"),
     }
+}
+
+/// Windows: there is no socket. The value is only ever handed back to
+/// `scenery_ipc`, whose Windows transport answers `Unsupported` to every
+/// connect, so every caller sees "no daemon", which is true: `daemon run`
+/// refuses on Windows until the named-pipe backend lands.
+#[cfg(windows)]
+pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
+    root.join("agent.sock")
 }
 
 // ── Sync state helpers (RUN2) ─────────────────────────────────────────────────
