@@ -87,20 +87,29 @@ impl Poster for GatedPoster {
 
 static SYSTEM_POSTER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Windows: the per-user change event, created once by
-/// [`install_system_poster`]. Empty when it could not be created.
+/// Windows: the per-user change event, created on the first real post (so
+/// after logging is up, and only in a process that posts). Empty when it
+/// could not be created; the failure is logged once.
 #[cfg(windows)]
 static CHANGE_EVENT: OnceLock<Option<scenery_ipc::change_event::ChangeEvent>> = OnceLock::new();
 
 /// The Windows poster: sets the per-user change event the tray icon waits
-/// on. A no-op when the event could not be created.
+/// on, creating it on the first post. A no-op when it could not be created.
 #[cfg(windows)]
 pub struct WindowsEventPoster;
 
 #[cfg(windows)]
 impl Poster for WindowsEventPoster {
     fn post(&self) {
-        if let Some(Some(event)) = CHANGE_EVENT.get() {
+        let event =
+            CHANGE_EVENT.get_or_init(|| match scenery_ipc::change_event::ChangeEvent::create() {
+                Ok(event) => Some(event),
+                Err(e) => {
+                    tracing::warn!("could not create the change event for the tray icon: {e}");
+                    None
+                }
+            });
+        if let Some(event) = event {
             if let Err(e) = event.set() {
                 tracing::debug!("could not set the change event: {e}");
             }
@@ -109,18 +118,10 @@ impl Poster for WindowsEventPoster {
 }
 
 /// Let the global notifier post for real: the Darwin notification on macOS,
-/// the per-user change event on Windows (created here, once; a failure is
-/// logged once and posting becomes a no-op). Called once from the shipped
-/// binary's `main()`; never from library or test code.
+/// the per-user change event on Windows (created on the first post; a
+/// failure is logged once and posting becomes a no-op). Called once from the
+/// shipped binary's `main()`; never from library or test code.
 pub fn install_system_poster() {
-    #[cfg(windows)]
-    CHANGE_EVENT.get_or_init(|| match scenery_ipc::change_event::ChangeEvent::create() {
-        Ok(event) => Some(event),
-        Err(e) => {
-            tracing::warn!("could not create the change event for the tray icon: {e}");
-            None
-        }
-    });
     SYSTEM_POSTER_ON.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
