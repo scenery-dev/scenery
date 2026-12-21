@@ -44,7 +44,7 @@ gh project view 1 --owner scenery-dev --web
 ```
 AI client  --stdio MCP JSON-RPC-->  scenery mcp serve  (shim, ~5 MB RSS)
                                               |
-                                              | Unix socket / named pipe
+                                              | local IPC (crates/scenery-ipc)
                                               v
                                         scenery  (daemon, ~40 MB RSS idle)
                                               |
@@ -65,6 +65,7 @@ crates/
 ├── scenery-core/       library — state, installer, registry, policy, executor
 ├── scenery-mcp/        library — MCP protocol, aggregator, Backend trait, client setup
 ├── scenery-daemon/     library — daemon entry point (scenery_daemon::run_daemon); reused by the CLI via `daemon run`
+├── scenery-ipc/        library — local IPC transport (Unix socket; Windows named pipe)
 ├── scenery-shim/       library — stdio↔socket relay entry point (scenery_shim::run_shim); reused by the CLI via `mcp serve`
 └── scenery-cli/        binary — scenery (the only shipped binary; embeds daemon + shim via `daemon run` / `mcp serve`)
 ```
@@ -304,7 +305,7 @@ Before writing code:
 
 ## What is NOT in M0 scope
 
-- Windows support (deferred to M2/M3).
+- Windows: compiles and unit-tests in CI; not runnable yet, see the Windows plans.
 - LaunchAgent/systemd unit packaging (deferred to M2).
 - OAuth callback listener (deferred to M3).
 - Audit upload, registry sync, update check (M1).
