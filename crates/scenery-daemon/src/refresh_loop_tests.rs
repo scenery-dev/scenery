@@ -575,12 +575,14 @@ fn refresh_one_tick_clears_session_on_user_revoked() {
 /// A keychain that, once `broken`, will not take a write: either the item
 /// belongs to a differently signed build (reads still work, writes and
 /// deletes are refused) or the login keychain is locked (nothing works).
+#[cfg(target_os = "macos")]
 struct FlakyKeychain {
     item: std::sync::Mutex<Option<String>>,
     broken: std::sync::atomic::AtomicBool,
     locked: bool,
 }
 
+#[cfg(target_os = "macos")]
 impl FlakyKeychain {
     fn broken(&self) -> bool {
         self.broken.load(std::sync::atomic::Ordering::SeqCst)
@@ -594,6 +596,7 @@ impl FlakyKeychain {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl scenery_core::auth::KeychainBackend for FlakyKeychain {
     fn read(&self, _: &str) -> scenery_core::auth::KeychainRead {
         use scenery_core::auth::KeychainRead;

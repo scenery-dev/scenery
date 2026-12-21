@@ -851,6 +851,7 @@ fn store_is_written_and_removed() {
     assert!(data.path().exists());
 }
 
+#[cfg(unix)]
 fn only_commands(name: &str, cmds: &[&str]) -> PluginDescription {
     let mut d = desc();
     d.name = name.into();
@@ -972,6 +973,7 @@ fn turn_on_recreates_a_folder_another_plugin_swept() {
 }
 
 /// The home as it was before the install, plus the one kept copy of the edit.
+#[cfg(unix)]
 fn assert_clean_with_kept_edit(
     e: &Env,
     before: &BTreeMap<String, String>,

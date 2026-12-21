@@ -140,7 +140,7 @@ pub(crate) use synced::{
 };
 
 // Names the tests reach through `use super::*`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use {
     super::{conversion::remove_tree, conversion::Conversion, marker::try_lock_skill_removal},
     compare::{is_subset, tree_equal},
@@ -544,7 +544,8 @@ impl Hooks {
     }
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod tests;
 
 #[cfg(test)]
@@ -557,26 +558,32 @@ mod toml_block_tests;
 #[cfg(all(test, unix))]
 mod ops_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod device_remove_plugin_tests;
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod device_remove_tests;
 // Unix only: these tests build skill trees with symlinks and Unix modes.
 #[cfg(all(test, unix))]
 mod own_toggle_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod plugins_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod restore_tests;
 
 // Unix only: these tests build skill trees with symlinks and Unix modes.
 #[cfg(all(test, unix))]
 mod choose_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod market_install_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod market_plugin_tests;

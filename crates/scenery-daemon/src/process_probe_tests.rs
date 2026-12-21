@@ -9,12 +9,14 @@
 //! unrelated process that happens to run under the same uid.
 
 use super::*;
+#[cfg(unix)]
 use std::process::{Child, Command};
 
 /// Spawn our own short-lived `sleep` child so tests can exercise the real
 /// inspector/killer against a real pid without ever touching a process we
 /// didn't start. Always reaped (`wait()`) before the test ends so it never
 /// leaks a zombie.
+#[cfg(unix)]
 fn spawn_dummy_child() -> Child {
     Command::new("sleep")
         .arg("30")
@@ -24,6 +26,7 @@ fn spawn_dummy_child() -> Child {
 
 /// What the platform actually reported when `argv` came back `None`, so a
 /// failure on a CI box we can't reproduce on explains itself.
+#[cfg(unix)]
 fn argv_diagnostics(pid: u32, child: &mut Child) -> String {
     let exited = format!("try_wait={:?}", child.try_wait());
     #[cfg(target_os = "linux")]

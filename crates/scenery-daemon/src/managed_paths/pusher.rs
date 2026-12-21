@@ -169,7 +169,7 @@ static BEFORE_WRITE_HOOK: std::sync::Mutex<Option<fn(&Path)>> = std::sync::Mutex
 #[cfg(test)]
 static REMOVE_CRASH: std::sync::Mutex<Option<fn(&str, &str) -> bool>> = std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
     *REMOVE_CRASH.lock().unwrap_or_else(|e| e.into_inner()) = hook;
 }
@@ -179,7 +179,7 @@ pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
 #[cfg(test)]
 static REMOVE_PAUSE: std::sync::Mutex<Option<fn(&str, &str)>> = std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_remove_pause_hook(hook: Option<fn(&str, &str)>) {
     *REMOVE_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = hook;
 }
@@ -208,7 +208,7 @@ fn crash_point(_slug: &str, _name: &str) -> Result<()> {
 
 /// Tests only: run `hook` with the state DB path right before a push writes
 /// into the tree.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_before_write_hook(hook: Option<fn(&Path)>) {
     *BEFORE_WRITE_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = hook;
 }
@@ -2198,7 +2198,8 @@ where
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "pusher_tests.rs"]
 mod tests;
 
@@ -2215,6 +2216,7 @@ fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std:
     Ok(dest)
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "pusher_revoke_tests.rs"]
 mod revoke_tests;

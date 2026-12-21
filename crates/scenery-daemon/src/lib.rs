@@ -3618,7 +3618,8 @@ pub(crate) mod test_support;
 #[path = "refresh_loop_tests.rs"]
 mod refresh_loop_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "sync_tick_tests.rs"]
 mod sync_tick_tests;
 
@@ -3631,7 +3632,8 @@ mod unmanaged_audit;
 #[path = "sync_controller_hook_tests.rs"]
 mod sync_controller_hook_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "signed_in_setup_tests.rs"]
 mod signed_in_setup_tests;
 

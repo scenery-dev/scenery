@@ -611,6 +611,7 @@ pub(crate) async fn run(action: Action<'_>, json: bool) -> Result<i32> {
     run_in(&env, action, json, &mut std::io::stdout()).await
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "sync_choose_tests.rs"]
 pub(crate) mod tests;

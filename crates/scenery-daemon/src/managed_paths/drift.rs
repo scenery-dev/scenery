@@ -1483,7 +1483,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     scenery_core::safe_copy::copy_tree(src, dst).map(|_| ())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn quarantine_and_record_for_tests(
     state: &AppState,
     outcome: &DriftOutcome,
@@ -1491,7 +1491,7 @@ pub(super) fn quarantine_and_record_for_tests(
     quarantine_and_record(state, outcome)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn classify_for_tests(
     state: &AppState,
     conn: &Connection,
@@ -1500,7 +1500,7 @@ pub(super) fn classify_for_tests(
     classify(state, conn, marker)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn list_markers_for_tests(conn: &Connection) -> Vec<ManagedPathMarker> {
     list_markers(conn).unwrap_or_default()
 }
@@ -1709,6 +1709,7 @@ pub(super) fn hex_sha256(bytes: &[u8]) -> String {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "drift_tests.rs"]
 mod drift_tests;

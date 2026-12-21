@@ -557,12 +557,12 @@ fn check_model_requirements(reqs: &scenery_manifest::ModelRequirements, _client:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::{
         installer::{install_unpacked_skill, InstallMode},
         model::MockModelClient,
-        policy::MockPolicyClient,
-        state::AppState,
     };
+    use crate::{policy::MockPolicyClient, state::AppState};
     use camino::Utf8PathBuf;
     use std::{
         fs,

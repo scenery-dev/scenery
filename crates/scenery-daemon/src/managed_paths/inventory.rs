@@ -777,6 +777,7 @@ pub fn skill_client(root: &Path, home: &Path) -> String {
         .unwrap_or_else(|| "other".to_string())
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "inventory_tests.rs"]
 mod inventory_tests;

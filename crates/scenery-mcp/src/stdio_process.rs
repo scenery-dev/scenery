@@ -485,11 +485,13 @@ pub(crate) fn extract_tools_from_response(body: &serde_json::Value) -> Vec<ToolD
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests spawn `python3`, which stock Windows does not ship (Daemon plan).
+#[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const ECHO_SCRIPT: &str = r#"
 import sys, json
 
@@ -529,6 +531,7 @@ for line in sys.stdin:
         sys.stdout.flush()
 "#;
 
+    #[cfg(unix)]
     fn spawn_echo() -> StdioProcess {
         let env = {
             let mut m = HashMap::new();

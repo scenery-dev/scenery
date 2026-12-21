@@ -44,7 +44,7 @@ const CELLAR: &str = "/Cellar/scenery/";
 /// Serializes tests that point `HOME` at a temp dir (the restore journal
 /// `write_mcp_entry` appends to resolves its data dir from `$HOME`). Shared
 /// with `wire_tests` so the two modules never race on the process env.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static HOME_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The name under which Scenery registers itself in AI client configs.
@@ -2044,7 +2044,8 @@ fn migrate_stale_vscode_settings_entry(home: &std::path::Path) -> bool {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};

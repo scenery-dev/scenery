@@ -4094,7 +4094,7 @@ fn align_manifest_version(pkg: &mut scenery_manifest::SkillPackage, requested: &
 // ── Deactivate handler ────────────────────────────────────────────────────────
 
 /// Handle one `Deactivate` event.  Returns `true` if the tool list changed.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn handle_deactivate(
     installation_id: Uuid,
     skill_id: &str,
@@ -4972,7 +4972,7 @@ async fn plugin_snapshot_diff(
 }
 
 /// [`plugin_snapshot_diff`] for tests (blocking).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn plugin_snapshot_diff_blocking_for_test(
     state: &AppState,
     records: Vec<PluginInstallationRecord>,
@@ -5274,7 +5274,7 @@ pub(crate) fn build_derived_mcp_events_blocking_for_test(
     build_derived_mcp_events_blocking(records, state, backend_registry, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn build_derived_plugin_events_blocking_for_test(
     records: Vec<PluginInstallationRecord>,
 ) -> PluginDiff {
@@ -5412,7 +5412,8 @@ pub(crate) async fn handle_deactivate_mcp_for_test(
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "reconciler_tests.rs"]
 mod tests;
 
@@ -5420,11 +5421,13 @@ mod tests;
 #[path = "mcp_reconciler_tests.rs"]
 mod mcp_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "plugin_reconciler_tests.rs"]
 mod plugin_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_reconciler_tests.rs"]
 mod revoke_tests;
 
@@ -5433,19 +5436,23 @@ mod revoke_tests;
 #[path = "own_off_revoke_tests.rs"]
 mod own_off_revoke_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revocation_scope_tests.rs"]
 mod revocation_scope_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_redelivery_tests.rs"]
 mod revoke_redelivery_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "signed_mcp_tests.rs"]
 mod signed_mcp_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "revoke_sweep_tests.rs"]
 mod revoke_sweep_tests;
 

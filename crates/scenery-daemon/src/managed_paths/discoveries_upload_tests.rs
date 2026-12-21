@@ -43,6 +43,8 @@ fn uploaded_discoveries_carry_no_local_user_name() {
 
 // ── Free-mode skills the hand-over never takes are reported as tracked ───────
 
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(unix)]
 mod tracked_free_mode {
     use super::*;
     use crate::managed_paths::local::{self, LocalOutcome, MarketInstallRequest};
@@ -433,6 +435,7 @@ mod installed_plugins {
         tmp
     }
 
+    #[cfg(unix)]
     fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
         fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
             let mut es: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();

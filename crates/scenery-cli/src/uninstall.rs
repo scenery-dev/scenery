@@ -2278,7 +2278,8 @@ fn dirs_home() -> Option<PathBuf> {
 // `scenery-daemon/src/managed_paths/pusher_tests.rs`. This keeps the
 // developer's real `$HOME` and `~/Library/Application Support/Scenery`
 // completely untouched — no test here ever mutates them.
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn refuses_user_uninstall_only_when_pkg_managed() {
@@ -4051,6 +4052,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "uninstall_clients_tests.rs"]
 mod clients_tests;

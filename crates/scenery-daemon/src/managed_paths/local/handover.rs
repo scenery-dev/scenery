@@ -1116,6 +1116,7 @@ impl Commit {
     }
 }
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "handover_tests.rs"]
 mod tests;

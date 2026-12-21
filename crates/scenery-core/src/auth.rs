@@ -2887,6 +2887,7 @@ mod tests {
                 writes: Default::default(),
             })
         }
+        #[cfg(target_os = "macos")]
         fn writes(&self) -> usize {
             self.writes.load(std::sync::atomic::Ordering::SeqCst)
         }

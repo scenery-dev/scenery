@@ -126,7 +126,7 @@ static SIGNED_IN_SETUP_DONE: std::sync::atomic::AtomicBool =
 pub(crate) static SIGNED_IN_SETUP_RUNS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn reset_signed_in_setup() {
     SIGNED_IN_SETUP_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
     SIGNED_IN_SETUP_RUNS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -211,7 +211,7 @@ pub(crate) fn setup_gate() -> &'static tokio::sync::RwLock<()> {
 }
 
 /// True while [`signed_in_setup`] is doing its file work.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn setup_in_progress() -> bool {
     setup_gate().try_read().is_err()
 }
@@ -550,22 +550,27 @@ fn own_marketplace_names(
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "mod_tests.rs"]
 mod mod_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "links_tests.rs"]
 mod links_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "uninstall_hook_tests.rs"]
 mod uninstall_hook_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "unpaired_tests.rs"]
 mod unpaired_tests;
 
-#[cfg(test)]
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
 #[path = "found_mcp_first_run_tests.rs"]
 mod found_mcp_first_run_tests;

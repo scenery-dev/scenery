@@ -865,6 +865,8 @@ mod tests {
         let _ = fs::remove_dir_all(&source_dir);
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
+    #[cfg(unix)]
     /// Architectural invariant: install_unpacked_skill must NOT write into
     /// `~/.claude/skills/`. That path is owned exclusively by the F2 pusher
     /// in scenery-daemon. Regression test for the v1.0.51 architectural
