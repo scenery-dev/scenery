@@ -1640,6 +1640,8 @@ mod tests {
 
     /// `pusher::push_mcp`'s per-server entry is Scenery's own with the marker
     /// row it writes; the same text with no row is reported.
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
+    #[cfg(unix)]
     #[test]
     fn pushed_per_server_entry_needs_its_marker_row() {
         let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());

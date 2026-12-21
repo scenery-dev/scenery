@@ -11,6 +11,7 @@ pub(crate) fn mkfifo(path: &Path) {
 }
 
 /// Run `f` on a thread and fail if it takes longer than 5 s.
+#[cfg(unix)]
 fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

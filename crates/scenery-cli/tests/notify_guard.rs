@@ -22,6 +22,8 @@ const CANNOT_POST: &[&str] = &[
     "signing_cli.rs",
     "status_footprint.rs",
     "sync_status_footprint.rs",
+    // Built and run on Windows only (`#![cfg(windows)]`): no Mac app there.
+    "windows_not_ready.rs",
 ];
 
 #[test]
