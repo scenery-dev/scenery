@@ -5,9 +5,11 @@
 //! copied for support, and what each event leads to. It has no platform
 //! code, so it builds and is tested everywhere.
 
+mod child;
 pub mod controller;
 pub mod copy;
 pub mod model;
+pub mod runner;
 pub mod support;
 
 pub use controller::{Controller, Effect, Event};
