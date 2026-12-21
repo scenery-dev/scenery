@@ -887,7 +887,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     };
 
     // `socket_path` was already resolved above (before `attempt_daemon_takeover`),
-    // from the same `opts.socket_path_override` / `state.socket_path()` logic.
+    // from the endpoint: `Endpoint::from_override(opts.socket_path_override)` or
+    // `state.ipc_endpoint()`.
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create socket parent dir: {parent}"))?;

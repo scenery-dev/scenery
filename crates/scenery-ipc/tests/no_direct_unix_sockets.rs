@@ -1,10 +1,20 @@
 //! Guard: outside `scenery-ipc`, production code reaches the daemon only
-//! through this crate. No `src` file of another crate names `UnixStream` or
-//! `UnixListener` (test-only files `*_tests.rs` and `tests.rs` are exempt).
+//! through this crate. No `src` file of another crate names a Unix socket
+//! type or module (see [`FORBIDDEN`]); test-only files `*_tests.rs` and
+//! `tests.rs` are exempt.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+
+/// Names that mean a direct Unix socket (std or tokio).
+const FORBIDDEN: &[&str] = &[
+    "UnixStream",
+    "UnixListener",
+    "UnixSocket",
+    "UnixDatagram",
+    "os::unix::net",
+];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -43,7 +53,7 @@ fn no_crate_but_scenery_ipc_names_unix_sockets() {
             }
             let text = std::fs::read_to_string(&file).unwrap();
             for (n, line) in text.lines().enumerate() {
-                if line.contains("UnixStream") || line.contains("UnixListener") {
+                if FORBIDDEN.iter().any(|name| line.contains(name)) {
                     offenders.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
                 }
             }
