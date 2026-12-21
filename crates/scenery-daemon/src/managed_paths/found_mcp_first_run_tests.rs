@@ -126,7 +126,7 @@ async fn a_hand_added_mcp_server_is_reported_on_first_run_and_never_hidden() {
     assert_eq!(mcp_marker_count(&again), 0);
     assert_eq!(fs::read(&config).unwrap(), before);
     let clients = scenery_mcp::setup::detect_ai_clients();
-    let items = mcp_discovery::collect_mcp_discoveries(&clients, &again, &server.url());
+    let items = mcp_discovery::collect_mcp_discoveries(&clients, &again);
     assert!(items.iter().any(|i| i.slug.ends_with("team-notes")));
 }
 
@@ -144,8 +144,7 @@ async fn a_stale_mcp_marker_does_not_hide_an_entry_scenery_never_installed() {
         .unwrap();
     }
     let clients = scenery_mcp::setup::detect_ai_clients();
-    let items =
-        mcp_discovery::collect_mcp_discoveries(&clients, &env.state, "https://app.scenery.dev");
+    let items = mcp_discovery::collect_mcp_discoveries(&clients, &env.state);
     assert!(items.iter().any(|i| i.slug.ends_with("team-notes")));
     assert_eq!(fs::read(&config).unwrap(), before);
 }

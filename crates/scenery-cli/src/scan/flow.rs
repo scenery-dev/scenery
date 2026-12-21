@@ -200,7 +200,7 @@ async fn upload_with(
         Ok(s) => s,
         Err(UploadError::RunnerPresent) => return runner_present(out),
         Err(e) => {
-            let items = collect(env, link.base, false)?;
+            let items = collect(env, false)?;
             let report = report::build(items, env.now)?;
             return save_and_fail(
                 dest(args, env, OutCopy::Pending),
@@ -214,7 +214,7 @@ async fn upload_with(
     if let Some(email) = &session.user_email {
         writeln!(out, "Signed in as {email}.")?;
     }
-    let mut items = collect(env, link.base, session.auto_submit_mcp)?;
+    let mut items = collect(env, session.auto_submit_mcp)?;
     let found = items.len();
     if found > session.max_items {
         let report = report::build(items, env.now)?;
@@ -275,10 +275,9 @@ fn save_out(
 
 fn collect(
     env: &ScanEnv,
-    base: &str,
     include_args: bool,
 ) -> Result<Vec<scenery_daemon::managed_paths::discoveries::DiscoveryItem>> {
-    scenery_daemon::managed_paths::scan_collect::collect_for_scan(&env.home, base, include_args)
+    scenery_daemon::managed_paths::scan_collect::collect_for_scan(&env.home, include_args)
 }
 
 pub(super) fn runner_present(out: &mut dyn std::io::Write) -> Result<i32> {

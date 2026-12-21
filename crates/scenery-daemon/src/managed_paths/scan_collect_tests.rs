@@ -12,7 +12,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-const REGISTRY: &str = "https://app.scenery.dev";
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// A temp `HOME` holding the brief's fixture. Holds `ENV_MUTEX` and restores
@@ -58,7 +57,7 @@ impl Fixture {
     }
 
     fn collect(&self, include_args: bool) -> Vec<DiscoveryItem> {
-        collect_for_scan(&self.home, REGISTRY, include_args).unwrap()
+        collect_for_scan(&self.home, include_args).unwrap()
     }
 }
 
@@ -183,7 +182,6 @@ fn matches_daemon_collector() {
         &extra_roots(),
         &scenery_mcp::setup::detect_ai_clients(),
         &state,
-        REGISTRY,
     );
     let daemon_mcp = kinds(&daemon, "mcp");
     let scan_mcp = kinds(&fx.collect(false), "mcp");

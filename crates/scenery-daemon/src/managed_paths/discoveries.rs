@@ -337,7 +337,6 @@ pub async fn run_once_with(
     // registry sync loop wraps `run_sync_tick`.
     let items = {
         let state_for_scan = Arc::clone(&state);
-        let registry_url_for_scan = registry_url.clone();
         tokio::task::spawn_blocking(move || {
             // Tracked skills: converge them with the revocation state first
             // (neutralize what is revoked, restore what no longer is, and
@@ -345,8 +344,7 @@ pub async fn run_once_with(
             super::tracked::reconcile(&state_for_scan);
             let roots = extra_roots();
             let clients = scenery_mcp::setup::detect_ai_clients();
-            let mut items =
-                collect_all_discoveries(&roots, &clients, &state_for_scan, &registry_url_for_scan);
+            let mut items = collect_all_discoveries(&roots, &clients, &state_for_scan);
             if let Some(home) = dirs::home_dir() {
                 items.extend(installed_plugin_items(&home));
             }
@@ -953,11 +951,10 @@ pub fn collect_all_discoveries(
     roots: &[PathBuf],
     clients: &[ClientConfig],
     state: &AppState,
-    registry_url: &str,
 ) -> Vec<DiscoveryItem> {
     let mut items = collect_discoveries(roots, state);
     items.extend(
-        mcp_discovery::collect_mcp_discoveries(clients, state, registry_url)
+        mcp_discovery::collect_mcp_discoveries(clients, state)
             .into_iter()
             .map(mcp_item_to_discovery_item),
     );
@@ -1886,8 +1883,7 @@ mod tests {
         };
 
         let (state, _guard) = temp_state();
-        let items =
-            collect_all_discoveries(&[skill_root], &[client], &state, "https://app.scenery.dev");
+        let items = collect_all_discoveries(&[skill_root], &[client], &state);
 
         assert_eq!(
             items.len(),
@@ -1966,7 +1962,7 @@ mod tests {
         };
 
         let (state, _guard) = temp_state();
-        let items = collect_all_discoveries(&[], &[client], &state, "https://app.scenery.dev");
+        let items = collect_all_discoveries(&[], &[client], &state);
         assert_eq!(items.len(), 2, "both leaky-mcp and remote-leaky reported");
 
         // Build the exact upload payload shape post_discoveries serializes.

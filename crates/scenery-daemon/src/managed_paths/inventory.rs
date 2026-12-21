@@ -700,7 +700,7 @@ fn collect_disabled(conn: &Connection, root: &Path, home: &Path) -> Vec<Inventor
 
 fn collect_mcp(conn: &Connection, home: &Path) -> Vec<InventoryItem> {
     let clients = scenery_mcp::setup::detect_ai_clients();
-    mcp_discovery::collect_mcp_inventory_in(conn, &clients, scenery_core::DEFAULT_REGISTRY_URL)
+    mcp_discovery::collect_mcp_inventory_in(conn, &clients)
         .into_iter()
         .map(|m| {
             let client = mcp_client_label(&m.detail.client_name);

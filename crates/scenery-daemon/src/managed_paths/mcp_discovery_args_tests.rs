@@ -62,7 +62,7 @@ fn args_are_withheld_until_the_backend_says_auto_submit_is_on() {
     let (st, _g) = state();
 
     // Never told: the first batch goes without args.
-    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     assert!(items.iter().all(|i| i.detail.args.is_none()));
     // But the non-secret shape fields are there.
     assert_eq!(
@@ -81,12 +81,12 @@ fn args_are_withheld_until_the_backend_says_auto_submit_is_on() {
 
     // Told "off": still none.
     policy(&st, false);
-    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     assert!(items.iter().all(|i| i.detail.args.is_none()));
 
     // Told "on": redacted args appear.
     policy(&st, true);
-    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     assert_eq!(
         by_key(&items, "everything").detail.args.as_deref(),
         Some(
@@ -116,8 +116,7 @@ fn no_secret_value_appears_anywhere_in_the_serialized_batch_policy_on_or_off() {
         if let Some(on) = submit {
             policy(&st, on);
         }
-        let items =
-            collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
         let wire = serde_json::to_string(&items).unwrap();
         for secret in ["SCN_E2E_9f3a", "ARGSECRET", "URLSECRET", "alice"] {
             assert!(
@@ -142,7 +141,7 @@ fn a_package_is_split_for_the_registry_fetch_and_a_command_string_is_handled() {
     );
     let (st, _g) = state();
     policy(&st, true);
-    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let items = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     let p = by_key(&items, "pinned").detail.package.clone().unwrap();
     assert_eq!(
         (p.ecosystem.as_str(), p.name.as_str(), p.version.as_deref()),
@@ -166,9 +165,9 @@ fn a_cached_policy_flip_changes_the_canonical_hash_only_by_adding_args() {
         serde_json::json!({"s": {"command": "npx", "args": ["-y", "pkg"]}}),
     );
     let (st, _g) = state();
-    let before = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let before = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     policy(&st, true);
-    let after = collect_mcp_discoveries(std::slice::from_ref(&c), &st, "https://app.scenery.dev");
+    let after = collect_mcp_discoveries(std::slice::from_ref(&c), &st);
     assert_eq!(
         before[0].source_path, after[0].source_path,
         "same item, not a new one"

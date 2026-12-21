@@ -32,18 +32,12 @@ pub const MAX_ITEMS_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
 /// treated as Scenery-managed and nothing is written anywhere. The one read of
 /// the real `state.db` (read-only, only when it exists) reports a free-mode
 /// skill as a plain skill instead of a suspicious one.
-pub fn collect_for_scan(
-    home: &Path,
-    registry_url: &str,
-    include_args: bool,
-) -> Result<Vec<DiscoveryItem>> {
+pub fn collect_for_scan(home: &Path, include_args: bool) -> Result<Vec<DiscoveryItem>> {
     let conn = scenery_core::state::ephemeral_schema_connection()?;
     let mut items = discoveries::collect_discoveries_in(&conn, &discoveries::extra_roots());
     unflag_free_mode_skills(&mut items);
     let clients = scenery_mcp::setup::detect_ai_clients();
-    for mcp in
-        mcp_discovery::collect_mcp_discoveries_in(&conn, &clients, registry_url, include_args)
-    {
+    for mcp in mcp_discovery::collect_mcp_discoveries_in(&conn, &clients, include_args) {
         items.push(discoveries::mcp_item_to_discovery_item(mcp));
     }
     if let Some(plugins_dir) = paths::plugins_dir() {

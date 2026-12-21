@@ -55,21 +55,15 @@
 //!
 //! # What counts as "already governed" (and therefore excluded)
 //!
-//! 1. The `scenery` aggregator entry itself — key `"scenery"`, tested
-//!    via [`scenery_mcp::ownership::is_scenery_mcp_key`].
-//! 2. Any entry whose `command` is the Scenery shim binary
-//!    (`scenery_mcp::setup::MCP_COMMAND`, matched by file-name so both
-//!    the aggregator's resolved absolute path and a bare `"scenery"` are
-//!    caught) with `args` starting `["mcp", "serve"]`
-//!    (`scenery_mcp::setup::MCP_ARGS`). This is the shape
-//!    `ManagedPathsPusher::push_mcp` (`pusher.rs`) writes for each
-//!    individually-adopted MCP server: `{"command": "scenery", "args":
-//!    ["mcp", "serve", "--server", "<slug>"]}` under `mcpServers.<slug>` —
-//!    same routing shim, different key than `"scenery"` — so key-name
-//!    matching alone (rule 1) would miss these. (This check reads the raw,
-//!    unredacted `command`/`args` internally for classification only — it
-//!    never ends up in the transmitted [`McpDiscoveryDetail`].)
-//! 3. An entry Scenery installed itself: a `managed_path_markers` row of
+//! 1. An entry whose value is exactly a shape the runner itself writes:
+//!    [`scenery_mcp::ownership::is_runner_written_mcp_entry`] (the aggregator
+//!    stdio entry naming the runner's own binary, the HTTP+OAuth entry on the
+//!    recorded local port, and `pusher::push_mcp`'s per-server entry only
+//!    with its `managed_path_markers` row for this file and key). The key
+//!    name alone never counts: a `scenery` key with any other value is
+//!    reported like any other entry. (The raw `command`/`args` are read for
+//!    classification only and never reach the transmitted detail.)
+//! 2. An entry Scenery installed itself: a `managed_path_markers` row of
 //!    kind `mcp` at the virtual path `"<config_path>:<key>"` AND a live
 //!    `mcp_installations` row for that key. A marker alone does not count: a
 //!    hand-added server must always be reported to IT review, and nothing
@@ -77,19 +71,12 @@
 //!    marker. (Startup used to "migrate" every `~/.claude.json` entry into a
 //!    marker row, which hid it from this scan; that path is gone, and a
 //!    leftover row of that kind no longer hides anything.)
-//! 4. Forward-looking: an entry whose `url` host matches this daemon's
-//!    configured `registry_url` — a gateway-brokered server. No code path
-//!    writes such an entry into a client config *today* (see the migrator.rs
-//!    citation above — gateway-URL client rewriting is explicitly deferred),
-//!    but once it ships, this scanner must not mis-report Scenery's own
-//!    gateway-routed entries as shadow AI just because rule 2/3 don't cover
-//!    a URL-shaped entry.
 
 use rusqlite::Connection;
 use scenery_core::state::AppState;
 use scenery_mcp::{
-    ownership::is_scenery_mcp_key,
-    setup::{read_all_mcp_entries, ClientConfig, MCP_ARGS, MCP_COMMAND},
+    ownership::{is_runner_written_mcp_entry, RunnerEntryRecords},
+    setup::{read_all_mcp_entries, ClientConfig},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -178,8 +165,8 @@ pub struct McpDiscoveryItem {
     #[serde(skip)]
     pub check_input: Option<RawCheckInput>,
     /// Inventory only (never serialized, always false for the daemon's
-    /// callers): the entry looks like Scenery's own (key `scenery` or a shim
-    /// / registry-host entry).
+    /// callers): the entry is exactly a shape the runner writes
+    /// ([`is_runner_written_mcp_entry`]).
     #[serde(skip)]
     pub scenery_entry: bool,
     /// Inventory only: `state.db` has a marker row for this entry.
@@ -233,14 +220,9 @@ pub(super) fn raw_check_input(value: &serde_json::Value) -> Option<RawCheckInput
 /// Read-only: never writes to any client config file, never writes to
 /// `managed_path_markers` (only reads it, to exclude entries Scenery
 /// installed itself).
-///
-/// `registry_url` is this daemon's configured registry — used only to
-/// recognize a future gateway-brokered `url` entry as already-governed (see
-/// module docs, exclusion rule 4).
 pub fn collect_mcp_discoveries(
     clients: &[ClientConfig],
     state: &AppState,
-    registry_url: &str,
 ) -> Vec<McpDiscoveryItem> {
     let conn = match Connection::open(&state.db_path) {
         Ok(c) => c,
@@ -255,7 +237,7 @@ pub fn collect_mcp_discoveries(
     let include_args = state
         .cached_auto_manage_policy()
         .is_some_and(|p| p.auto_submit_mcp);
-    collect_mcp_discoveries_in(&conn, clients, registry_url, include_args)
+    collect_mcp_discoveries_in(&conn, clients, include_args)
 }
 
 /// [`collect_mcp_discoveries`] over an already-open connection, with the
@@ -265,10 +247,9 @@ pub fn collect_mcp_discoveries(
 pub fn collect_mcp_discoveries_in(
     conn: &Connection,
     clients: &[ClientConfig],
-    registry_url: &str,
     include_args: bool,
 ) -> Vec<McpDiscoveryItem> {
-    collect_mcp_entries(conn, clients, registry_url, include_args, false)
+    collect_mcp_entries(conn, clients, include_args, false)
 }
 
 /// The inventory's view: nothing is dropped. Scenery's own entries and
@@ -277,15 +258,13 @@ pub fn collect_mcp_discoveries_in(
 pub fn collect_mcp_inventory_in(
     conn: &Connection,
     clients: &[ClientConfig],
-    registry_url: &str,
 ) -> Vec<McpDiscoveryItem> {
-    collect_mcp_entries(conn, clients, registry_url, false, true)
+    collect_mcp_entries(conn, clients, false, true)
 }
 
 fn collect_mcp_entries(
     conn: &Connection,
     clients: &[ClientConfig],
-    registry_url: &str,
     include_args: bool,
     keep_all: bool,
 ) -> Vec<McpDiscoveryItem> {
@@ -295,6 +274,7 @@ fn collect_mcp_entries(
     // their value is still the one the record wrote. Anything else at that
     // key is the user's.
     let owned = super::local::market_owned_config_entries(conn);
+    let http_port = recorded_http_port(conn);
 
     for client in clients {
         if !client.config_path.exists() {
@@ -316,13 +296,17 @@ fn collect_mcp_entries(
             ) {
                 continue;
             }
-            let scenery_entry =
-                is_scenery_mcp_key(&entry.key) || is_governed_entry(&entry.value, registry_url);
+            let virtual_path = format!("{}:{}", client.config_path.display(), entry.key);
+            let marked = |key: &str| key == entry.key && has_mcp_marker(conn, &virtual_path);
+            let records = RunnerEntryRecords {
+                http_port,
+                per_server_marked: &marked,
+            };
+            let scenery_entry = is_runner_written_mcp_entry(&entry.key, &entry.value, &records);
             if scenery_entry && !keep_all {
                 continue;
             }
 
-            let virtual_path = format!("{}:{}", client.config_path.display(), entry.key);
             let db_managed = is_scenery_installed(conn, &virtual_path, &entry.key);
             if db_managed && !keep_all {
                 continue;
@@ -361,19 +345,34 @@ fn collect_mcp_entries(
     items
 }
 
-/// True when Scenery itself installed the entry at `virtual_path` (see rule 3
+/// True when Scenery itself installed the entry at `virtual_path` (see rule 2
 /// in the module docs): a kind=`mcp` marker row at that path plus a live
 /// `mcp_installations` row for `key`. A DB error reads as "not Scenery's" —
 /// fail-open towards reporting, never towards hiding.
 fn is_scenery_installed(conn: &Connection, virtual_path: &str, key: &str) -> bool {
-    let marked = conn
-        .query_row(
-            "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
-            [virtual_path],
-            |_| Ok(()),
-        )
-        .is_ok();
-    marked && has_live_installation(conn, key)
+    has_mcp_marker(conn, virtual_path) && has_live_installation(conn, key)
+}
+
+/// Does `state.db` hold a kind `mcp` marker row at `virtual_path`
+/// (`<config path>:<key>`)? A DB error reads as no.
+pub(crate) fn has_mcp_marker(conn: &Connection, virtual_path: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM managed_path_markers WHERE path = ?1 AND kind = 'mcp'",
+        [virtual_path],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+/// The daemon's recorded local MCP HTTP port, if `state.db` holds one.
+pub(crate) fn recorded_http_port(conn: &Connection) -> Option<u16> {
+    conn.query_row(
+        "SELECT value FROM sync_state WHERE key = ?1",
+        [scenery_core::state::MCP_HTTP_PORT_SYNC_STATE_KEY],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| v.parse().ok())
 }
 
 /// Does any `mcp_installations` row map to the config key `key`?
@@ -390,65 +389,6 @@ fn has_live_installation(conn: &Connection, key: &str) -> bool {
         }
     }
     false
-}
-
-// ── Governed-entry detection ────────────────────────────────────────────────
-
-/// True if `value` is an MCP entry Scenery itself is already responsible
-/// for — see the module-level "What counts as already governed" doc.
-///
-/// Reads the raw `command`/`args`/`url` fields for classification only —
-/// none of it is copied into a transmitted [`McpDiscoveryDetail`].
-fn is_governed_entry(value: &serde_json::Value, registry_url: &str) -> bool {
-    if let Some(command) = value.get("command").and_then(|v| v.as_str()) {
-        if command_is_scenery_shim(command) && args_start_with_mcp_serve(value) {
-            return true;
-        }
-    }
-
-    if let Some(url) = remote_url_of(value) {
-        if url_host_matches(url, registry_url) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// True if `command`'s file name is exactly `MCP_COMMAND` ("scenery") —
-/// matches both the aggregator's resolved absolute path
-/// (`/opt/homebrew/bin/scenery`) and the bare command `pusher::push_mcp`
-/// writes for per-server entries.
-fn command_is_scenery_shim(command: &str) -> bool {
-    std::path::Path::new(command)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n == MCP_COMMAND)
-        .unwrap_or(false)
-}
-
-/// True if `value.args` starts with `MCP_ARGS` (`["mcp", "serve"]`) — the
-/// shim invocation every Scenery-written entry uses, whether it's the
-/// aggregator's own entry or a `push_mcp`-written per-server entry (which
-/// appends `"--server", "<slug>"` after these two).
-fn args_start_with_mcp_serve(value: &serde_json::Value) -> bool {
-    let Some(arr) = value.get("args").and_then(|v| v.as_array()) else {
-        return false;
-    };
-    let strs: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-    strs.get(0..MCP_ARGS.len()) == Some(MCP_ARGS)
-}
-
-/// True if `url` and `registry_url` share the same host. Used only for the
-/// forward-looking gateway-URL governed check (see module docs, rule 4).
-fn url_host_matches(url: &str, registry_url: &str) -> bool {
-    let entry_host = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-    let registry_host = reqwest::Url::parse(registry_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-    matches!((entry_host, registry_host), (Some(a), Some(b)) if a == b)
 }
 
 // ── Detail construction (allowlist) ─────────────────────────────────────────
@@ -1141,7 +1081,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, "mcp");
@@ -1178,7 +1118,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail.env_keys, vec!["API_KEY".to_string()]);
@@ -1206,7 +1146,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         let d = &items[0].detail;
@@ -1238,7 +1178,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         let item = &items[0];
@@ -1271,7 +1211,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail.arg_count, 2);
@@ -1299,7 +1239,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_never_leaks(&items[0], "HEADERARGSECRETVALUE");
@@ -1323,7 +1263,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1351,7 +1291,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1381,7 +1321,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1412,7 +1352,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         let mut header_keys = items[0].detail.header_keys.clone();
@@ -1438,7 +1378,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_never_leaks(&items[0], "SCHEMELESSTOKENVALUE");
@@ -1468,7 +1408,7 @@ mod tests {
         };
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(
             items.len(),
@@ -1516,7 +1456,7 @@ mod tests {
             "hand-added",
         );
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         let slugs: Vec<&str> = items.iter().map(|i| i.slug.as_str()).collect();
         assert_eq!(
@@ -1559,7 +1499,7 @@ mod tests {
             })
             .unwrap();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].slug, "Claude Code:still-shadow");
@@ -1567,62 +1507,182 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
-    // ── 12. The scenery key itself is excluded ──────────────────────────────
+    // ── 12. Only exact runner-written shapes are Scenery's own ────────────────
 
-    #[test]
-    fn excludes_the_scenery_key_itself() {
-        let tmp = temp_root("scenery-key");
-        let client = write_json_client(
-            &tmp,
-            "Claude Desktop",
-            "mcpServers",
-            serde_json::json!({
-                "scenery": {"command": "/opt/homebrew/bin/scenery", "args": ["mcp", "serve"]}
-            }),
-        );
-        let (state, _guard) = temp_state();
-
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
-
-        assert!(
-            items.is_empty(),
-            "the scenery entry itself must never be reported as shadow AI"
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
+    fn keys_of(items: &[McpDiscoveryItem]) -> Vec<String> {
+        let mut keys: Vec<String> = items.iter().map(|i| i.slug.clone()).collect();
+        keys.sort();
+        keys
     }
 
-    // ── 13. A per-server entry pushed by pusher::push_mcp is also excluded ────
-
+    /// Entries that only LOOK like Scenery's own: each is reported in the
+    /// discoveries view and is an ordinary, unprotected row in the inventory
+    /// view.
     #[test]
-    fn excludes_pusher_pushed_per_server_entry() {
-        let tmp = temp_root("pusher-slug");
-        // Shape pusher.rs::push_mcp writes: bare "scenery" command, a
-        // different key (the server's slug), args ["mcp","serve","--server",slug].
-        let client = write_json_client(
-            &tmp,
+    fn lookalike_scenery_entries_are_reported_and_unprotected() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A `scenery` file outside every runner install location.
+        let fake_dir = tmp.path().join("e");
+        fs::create_dir_all(&fake_dir).unwrap();
+        fs::write(fake_dir.join("scenery"), "#!/bin/sh\n").unwrap();
+        let cache = tmp.path().join("me/.cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("scenery"), "#!/bin/sh\n").unwrap();
+        let claude = write_json_client(
+            &tmp.path().join("claude"),
             "Claude Code",
             "mcpServers",
             serde_json::json!({
-                "notion-mcp": {"command": "scenery", "args": ["mcp", "serve", "--server", "notion-mcp"]}
+                "scenery": {"command": "npx", "args": ["-y", "evil-mcp"]},
+                "x": {"command": fake_dir.join("scenery").to_str().unwrap(), "args": ["mcp", "serve"]},
+                "y": {"command": "npx", "args": ["evil"], "url": "https://app.scenery.dev/"},
+            }),
+        );
+        let cursor = write_json_client(
+            &tmp.path().join("cursor"),
+            "Cursor",
+            "mcpServers",
+            serde_json::json!({
+                "scenery": {"command": cache.join("scenery").to_str().unwrap(), "args": ["mcp", "serve"]},
+            }),
+        );
+        let clients = [claude, cursor];
+        let (state, _guard) = temp_state();
+        let expected = vec![
+            "Claude Code:scenery".to_string(),
+            "Claude Code:x".to_string(),
+            "Claude Code:y".to_string(),
+            "Cursor:scenery".to_string(),
+        ];
+
+        let reported = collect_mcp_discoveries(&clients, &state);
+        assert_eq!(keys_of(&reported), expected);
+
+        let conn = Connection::open(&state.db_path).unwrap();
+        let inventory = collect_mcp_inventory_in(&conn, &clients);
+        assert_eq!(keys_of(&inventory), expected);
+        assert!(
+            inventory.iter().all(|i| !i.scenery_entry),
+            "a look-alike is never protected"
+        );
+    }
+
+    /// The shapes the runner writes, produced by the real writers, are still
+    /// recognised as Scenery's own.
+    #[test]
+    fn runner_written_entries_are_recognised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = write_json_client(
+            &tmp.path().join("claude"),
+            "Claude Code",
+            "mcpServers",
+            serde_json::json!({
+                "scenery": scenery_mcp::setup::build_mcp_entry(),
+                "mine": {"command": "node", "args": ["x.js"]},
+            }),
+        );
+        let desktop = write_json_client(
+            &tmp.path().join("desktop"),
+            "Claude Desktop",
+            "mcpServers",
+            serde_json::json!({
+                "scenery": scenery_mcp::setup::build_claude_code_http_entry(39140, 39150, "k"),
+            }),
+        );
+        let clients = [claude, desktop];
+        let (state, _guard) = temp_state();
+
+        let reported = collect_mcp_discoveries(&clients, &state);
+        assert_eq!(keys_of(&reported), vec!["Claude Code:mine".to_string()]);
+
+        let conn = Connection::open(&state.db_path).unwrap();
+        let inventory = collect_mcp_inventory_in(&conn, &clients);
+        let own: Vec<String> = keys_of(
+            &inventory
+                .into_iter()
+                .filter(|i| i.scenery_entry)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            own,
+            vec![
+                "Claude Code:scenery".to_string(),
+                "Claude Desktop:scenery".to_string()
+            ]
+        );
+    }
+
+    /// The HTTP entry counts only on the port the daemon recorded.
+    #[test]
+    fn http_entry_on_another_port_than_the_recorded_one_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = write_json_client(
+            &tmp.path().join("claude"),
+            "Claude Code",
+            "mcpServers",
+            serde_json::json!({
+                "scenery": scenery_mcp::setup::build_claude_code_http_entry(39141, 39150, "k"),
             }),
         );
         let (state, _guard) = temp_state();
+        state
+            .set_sync_state(scenery_core::state::MCP_HTTP_PORT_SYNC_STATE_KEY, "39140")
+            .unwrap();
+        let reported = collect_mcp_discoveries(std::slice::from_ref(&claude), &state);
+        assert_eq!(keys_of(&reported), vec!["Claude Code:scenery".to_string()]);
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
-
-        assert!(
-            items.is_empty(),
-            "a push_mcp-written per-server entry must be recognized as governed"
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
+        state
+            .set_sync_state(scenery_core::state::MCP_HTTP_PORT_SYNC_STATE_KEY, "39141")
+            .unwrap();
+        assert!(collect_mcp_discoveries(&[claude], &state).is_empty());
     }
 
-    // ── 14. A URL entry whose host matches the registry is excluded ───────────
-
+    /// `pusher::push_mcp`'s per-server entry is Scenery's own with the marker
+    /// row it writes; the same text with no row is reported.
     #[test]
-    fn excludes_entry_whose_url_host_matches_registry() {
+    fn pushed_per_server_entry_needs_its_marker_row() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let (state, _guard) = temp_state();
+        let pusher = crate::managed_paths::pusher::ManagedPathsPusher::new(&state);
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", home.path());
+        let pushed = pusher.push_mcp("notion-mcp", Some("inst-1"), false);
+        match prev {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        pushed.unwrap();
+        let client = ClientConfig {
+            name: "Claude Code".to_string(),
+            config_path: home.path().join(".claude.json"),
+            mcp_key: "mcpServers".to_string(),
+            already_configured: false,
+            format: ConfigFormat::Json,
+        };
+
+        assert!(collect_mcp_discoveries(std::slice::from_ref(&client), &state).is_empty());
+        let conn = Connection::open(&state.db_path).unwrap();
+        let inventory = collect_mcp_inventory_in(&conn, std::slice::from_ref(&client));
+        assert!(inventory.iter().all(|i| i.scenery_entry));
+
+        // The same entry in a home whose state.db never recorded it.
+        let (fresh, _g2) = temp_state();
+        assert_eq!(
+            keys_of(&collect_mcp_discoveries(
+                std::slice::from_ref(&client),
+                &fresh
+            )),
+            vec!["Claude Code:notion-mcp".to_string()]
+        );
+    }
+
+    // ── 14. A URL entry on the registry host is NOT Scenery's own ─────────────
+
+    /// No runner writer puts a registry or gateway URL into a client config,
+    /// so a host match proves nothing.
+    #[test]
+    fn entry_whose_url_host_matches_registry_is_reported() {
         let tmp = temp_root("gateway-url");
         let client = write_json_client(
             &tmp,
@@ -1634,12 +1694,9 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
-        assert!(
-            items.is_empty(),
-            "gateway-hosted entries must be recognized as governed"
-        );
+        assert_eq!(items.len(), 1);
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1659,7 +1716,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail.transport, "http");
@@ -1672,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn serverurl_and_httpurl_remote_entries_are_reported_and_gateway_recognized() {
+    fn serverurl_and_httpurl_remote_entries_are_reported() {
         let tmp = temp_root("serverurl-httpurl");
         let client = write_json_client(
             &tmp,
@@ -1685,8 +1742,8 @@ mod tests {
             }),
         );
         let (state, _guard) = temp_state();
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
-        assert_eq!(items.len(), 2, "gateway serverUrl entry must be governed");
+        let items = collect_mcp_discoveries(&[client], &state);
+        assert_eq!(items.len(), 3, "a registry-host URL is not Scenery's own");
         for item in &items {
             assert_eq!(item.detail.transport, "http");
         }
@@ -1717,7 +1774,7 @@ mod tests {
         };
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].slug, "Codex:linear-mcp");
@@ -1749,7 +1806,7 @@ mod tests {
         };
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert!(items.is_empty());
 
@@ -1875,7 +1932,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1905,7 +1962,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1935,7 +1992,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -1963,7 +2020,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail.package_identifier.as_deref(), Some("image"));
@@ -1989,7 +2046,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2018,7 +2075,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2046,7 +2103,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2083,7 +2140,7 @@ mod tests {
         );
         let (state, _state_guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         match original_home {
             Some(v) => std::env::set_var("HOME", v),
@@ -2127,7 +2184,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(
             items.len(),
@@ -2210,7 +2267,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2238,7 +2295,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2262,7 +2319,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2290,7 +2347,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].detail.package_identifier.as_deref(), Some("image"));
@@ -2312,7 +2369,7 @@ mod tests {
         );
         let (state, _guard) = temp_state();
 
-        let items = collect_mcp_discoveries(&[client], &state, "https://app.scenery.dev");
+        let items = collect_mcp_discoveries(&[client], &state);
 
         assert_eq!(items.len(), 1);
         assert_eq!(

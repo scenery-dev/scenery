@@ -460,7 +460,6 @@ fn one_round(w: &World, rt: &tokio::runtime::Runtime) -> Cost {
             &crate::managed_paths::discoveries::extra_roots(),
             &clients,
             &w.state,
-            &url,
         );
     });
     let (discoveries, b_disc) = measure_io(|| {

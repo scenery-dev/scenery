@@ -135,6 +135,216 @@ pub fn is_scenery_mcp_key(key: &str) -> bool {
     key == SCENERY_MCP_KEY
 }
 
+// ── Runner-written MCP entries ──────────────────────────────────────────────────
+
+/// What the caller knows from `state.db` when judging one MCP entry with
+/// [`is_runner_written_mcp_entry`].
+pub struct RunnerEntryRecords<'a> {
+    /// The daemon's recorded local MCP HTTP port (`sync_state.mcp_http_port`),
+    /// when `state.db` could be read and holds one.
+    pub http_port: Option<u16>,
+    /// True when `state.db` holds a kind `mcp` marker row for this entry in
+    /// this file (`<config path>:<key>`), the row `pusher::push_mcp` writes.
+    pub per_server_marked: &'a dyn Fn(&str) -> bool,
+}
+
+impl RunnerEntryRecords<'_> {
+    /// No `state.db` record at all: only shapes that need no record pass.
+    pub const NONE: RunnerEntryRecords<'static> = RunnerEntryRecords {
+        http_port: None,
+        per_server_marked: &|_| false,
+    };
+}
+
+/// True only when the entry `key` = `value` is exactly a shape the runner
+/// itself writes into an AI client's config. The key name alone never counts.
+///
+/// The shapes (every writer of a client MCP entry):
+/// 1. The aggregator stdio entry (`setup::build_mcp_entry`, written by
+///    `mcp setup`, the daemon's client wiring incl. the pkg/Enforce mode, and
+///    the stale-entry repair): key `scenery`, `{"command": <abs path>, "args":
+///    ["mcp", "serve"]}` plus `"type": "stdio"` for VS Code
+///    (`setup::mcp_entry_for`). The command must be an absolute path that
+///    resolves to the runner's own binary ([`is_runner_binary`]). No
+///    `state.db` record names this entry, so the exact shape is the test; the
+///    bare word (`setup` falls back to it only when `current_exe` cannot be
+///    read) is not accepted: the client resolves it on its own `PATH`.
+/// 2. The per-server stdio entry (`pusher::push_mcp`): key `<k>`,
+///    `{"command": "scenery", "args": ["mcp", "serve", "--server", <k>]}`
+///    exactly, AND a `managed_path_markers` row for this file and key
+///    (`records.per_server_marked`). The bare word is accepted only with
+///    that row.
+/// 3. The Claude Code HTTP+OAuth entry (`setup::build_claude_code_http_entry`):
+///    key `scenery`, no `command`, exactly `{"type": "http", "url":
+///    "http://127.0.0.1:<port>/mcp", "oauth": {"clientId":
+///    "scenery-claude-code", "callbackPort": <P>}, "headers":
+///    {"X-Scenery-Local-Key": <string>}}`, with `<port>` the recorded listener
+///    port (or, when none is recorded, a port of the listener's range) and
+///    `<P>` in the callback range.
+///
+/// No writer puts a registry or gateway URL into a client config, so no
+/// remote URL entry is ever the runner's own.
+pub fn is_runner_written_mcp_entry(key: &str, value: &Value, records: &RunnerEntryRecords) -> bool {
+    use crate::setup::{
+        CLAUDE_CODE_CALLBACK_PORT_RANGE, LOCAL_MCP_HTTP_PORT_RANGE, MCP_ARGS, MCP_COMMAND,
+        MCP_HTTP_CLIENT_ID,
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let str_args = |v: &Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|a| a.as_str().map(str::to_string))
+            .collect()
+    };
+
+    if let Some(command) = obj.get("command") {
+        let Some(command) = command.as_str() else {
+            return false;
+        };
+        let Some(args) = obj.get("args").and_then(str_args) else {
+            return false;
+        };
+        // Shape 1: the aggregator entry.
+        let type_ok = match obj.get("type") {
+            None => obj.len() == 2,
+            Some(t) => t.as_str() == Some("stdio") && obj.len() == 3,
+        };
+        if key == SCENERY_MCP_KEY
+            && type_ok
+            && args == MCP_ARGS
+            && Path::new(command).is_absolute()
+            && is_runner_binary(Path::new(command))
+        {
+            return true;
+        }
+        // Shape 2: the per-server entry, only with its marker row.
+        let mut per_server: Vec<&str> = MCP_ARGS.to_vec();
+        per_server.extend(["--server", key]);
+        return obj.len() == 2
+            && command == MCP_COMMAND
+            && args == per_server
+            && (records.per_server_marked)(key);
+    }
+
+    // Shape 3: the Claude Code HTTP+OAuth entry.
+    if key != SCENERY_MCP_KEY || obj.len() != 4 || obj.get("type") != Some(&Value::from("http")) {
+        return false;
+    }
+    let url_ok = obj.get("url").and_then(Value::as_str).is_some_and(|url| {
+        let port = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.strip_suffix("/mcp"))
+            .filter(|p| p.bytes().all(|b| b.is_ascii_digit()) && !p.starts_with('0'))
+            .and_then(|p| p.parse::<u16>().ok());
+        match (port, records.http_port) {
+            (Some(p), Some(recorded)) => p == recorded,
+            (Some(p), None) => LOCAL_MCP_HTTP_PORT_RANGE.contains(&p),
+            (None, _) => false,
+        }
+    });
+    let oauth_ok = obj
+        .get("oauth")
+        .and_then(Value::as_object)
+        .is_some_and(|o| {
+            o.len() == 2
+                && o.get("clientId").and_then(Value::as_str) == Some(MCP_HTTP_CLIENT_ID)
+                && o.get("callbackPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .is_some_and(|p| CLAUDE_CODE_CALLBACK_PORT_RANGE.contains(&p))
+        });
+    let headers_ok = obj
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|h| {
+            h.len() == 1
+                && h.get("X-Scenery-Local-Key")
+                    .is_some_and(|k| k.as_str().is_some_and(|k| !k.is_empty()))
+        });
+    url_ok && oauth_ok && headers_ok
+}
+
+/// True when `command` (an absolute path) resolves, symlinks followed, to the
+/// runner's own binary: the running executable (`scn` mapped to `scenery`),
+/// or the file one of the runner's install locations resolves to, when that
+/// file is where that install puts the runner (a Homebrew link must resolve
+/// into `<prefix>/Cellar/scenery/`; the pkg, curl and app-bundle locations
+/// must be the file itself, not a link elsewhere). A `scenery` file anywhere
+/// else is not the runner's.
+pub fn is_runner_binary(command: &Path) -> bool {
+    if !command.is_absolute() {
+        return false;
+    }
+    let Ok(target) = std::fs::canonicalize(command) else {
+        return false;
+    };
+    if let Ok(exe) = crate::setup::current_exe_unaliased() {
+        if std::fs::canonicalize(&exe).is_ok_and(|e| e == target) {
+            return true;
+        }
+    }
+    runner_install_locations()
+        .into_iter()
+        .any(|(location, brew_prefix)| {
+            install_location_resolves_to(&location, brew_prefix, &target)
+        })
+}
+
+/// The runner's install locations, each with its Homebrew prefix when it is
+/// a Homebrew link.
+fn runner_install_locations() -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut out: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for prefix in ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] {
+        let prefix = PathBuf::from(prefix);
+        out.push((prefix.join("bin/scenery"), Some(prefix.clone())));
+        out.push((prefix.join("opt/scenery/bin/scenery"), Some(prefix)));
+    }
+    // The curl installer's system location, the pkg and the app bundle.
+    out.push((PathBuf::from("/usr/local/bin/scenery"), None));
+    out.push((
+        PathBuf::from("/Library/Application Support/Scenery/bin/scenery"),
+        None,
+    ));
+    out.push((
+        PathBuf::from("/Applications/Scenery.app/Contents/MacOS/scenery"),
+        None,
+    ));
+    if let Some(home) = dirs::home_dir() {
+        out.push((home.join(".local/bin/scenery"), None));
+        out.push((
+            home.join("Applications/Scenery.app/Contents/MacOS/scenery"),
+            None,
+        ));
+    }
+    out
+}
+
+fn install_location_resolves_to(
+    location: &Path,
+    brew_prefix: Option<PathBuf>,
+    target: &Path,
+) -> bool {
+    let Ok(resolved) = std::fs::canonicalize(location) else {
+        return false;
+    };
+    if resolved != target {
+        return false;
+    }
+    match brew_prefix {
+        Some(prefix) => {
+            let cellar = std::fs::canonicalize(&prefix)
+                .unwrap_or(prefix)
+                .join("Cellar/scenery");
+            resolved.starts_with(&cellar)
+                && resolved.file_name() == Some(std::ffi::OsStr::new("scenery"))
+        }
+        // Not a link: the file itself (its folder may resolve, e.g. /private).
+        None => std::fs::symlink_metadata(location).is_ok_and(|m| m.file_type().is_file()),
+    }
+}
+
 // ── known_marketplaces.json parsing ─────────────────────────────────────────────
 
 /// Read `known_marketplaces.json` and return it as a JSON object, or `None` if

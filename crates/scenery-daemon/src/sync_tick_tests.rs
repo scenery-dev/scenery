@@ -535,7 +535,7 @@ fn gap06_unmanaged_server_buffered_as_audit_event() {
     let claude_json_path = fake_home.join(".claude.json");
     let config = serde_json::json!({
         "mcpServers": {
-            "scenery": {"command": "scenery", "args": ["mcp", "serve"]},
+            "scenery": scenery_mcp::setup::build_mcp_entry(),
             "shadow-tool": {"command": "npx", "args": ["-y", "shadow-mcp-server"]}
         }
     });
@@ -633,7 +633,7 @@ fn gap06_no_events_when_all_servers_managed() {
     let claude_json_path = fake_home.join(".claude.json");
     let config = serde_json::json!({
         "mcpServers": {
-            "scenery": {"command": "scenery", "args": ["mcp", "serve"]}
+            "scenery": scenery_mcp::setup::build_mcp_entry()
         }
     });
     std::fs::write(

@@ -938,6 +938,9 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     c.execute_batch(&format!(
         "INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at, origin, skill_id)
            VALUES ('{h}/.agents/skills/mine', 'skill', 'mine', 'x', 'now', 'auto_managed', 'sk-mine');
+         -- The marker row pusher::push_mcp writes with the `linear` entry.
+         INSERT INTO managed_path_markers (path, kind, slug, source_sha256, migrated_at)
+           VALUES ('{h}/.claude.json:linear', 'mcp', 'linear', 'x', 'now');
          INSERT INTO installed_skills (skill_id, active_version, install_root, channel, current_status)
            VALUES ('sk-mine', '1.0.0', '/nowhere', 'stable', 'active');
          INSERT INTO skill_local_names (registry_id, local_slug) VALUES ('sk-mine', 'mine');

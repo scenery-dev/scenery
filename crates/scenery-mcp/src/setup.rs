@@ -88,7 +88,7 @@ fn resolve_mcp_command() -> String {
 
 /// `current_exe()` with the `scn` alias mapped back to `scenery` (macOS does
 /// not resolve the symlink), so configs always name the canonical binary.
-fn current_exe_unaliased() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn current_exe_unaliased() -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     if exe.file_name() == Some(std::ffi::OsStr::new("scn")) {
         Ok(exe.with_file_name("scenery"))
@@ -155,6 +155,10 @@ pub const MCP_HTTP_CLIENT_ID: &str = "scenery-claude-code";
 /// range) — distinct from the daemon's own `mcp_http_port` range
 /// (39140–39149).
 pub const CLAUDE_CODE_CALLBACK_PORT_RANGE: std::ops::RangeInclusive<u16> = 39150..=39159;
+
+/// The ports the daemon's local MCP HTTP listener may bind (the `url` of the
+/// Claude Code HTTP+OAuth entry). Must match `scenery-daemon::mcp_http`.
+pub const LOCAL_MCP_HTTP_PORT_RANGE: std::ops::RangeInclusive<u16> = 39140..=39149;
 
 /// Minimum Claude Code version that supports the pre-registered
 /// `oauth.clientId`/`oauth.callbackPort` config shape with a `localhost`
@@ -1587,14 +1591,53 @@ pub struct UnmanagedServer {
 
 /// Scan all detected AI client config files and return MCP servers not managed by Scenery.
 ///
-/// A server is considered managed if its key is `MCP_SERVER_NAME` (`"scenery"`).
-/// Every other server key is reported as unmanaged so IT admins can audit shadow
-/// MCP installations via the `unmanaged_server_detected` audit event stream.
-pub fn detect_unmanaged_servers() -> Vec<UnmanagedServer> {
-    unmanaged_servers_in(&detect_ai_clients(), &[])
+/// A server is Scenery's own only when its value is exactly a shape the
+/// runner writes ([`crate::ownership::is_runner_written_mcp_entry`]); the key
+/// name alone never counts, so a `scenery` key holding anything else is
+/// reported. `http_port` is the daemon's recorded local MCP port and
+/// `marked(config_path, key)` says whether `state.db` holds the per-server
+/// marker row for that entry. Every other entry is reported as unmanaged so
+/// IT admins can audit shadow MCP installations via the
+/// `unmanaged_server_detected` audit event stream.
+#[cfg(feature = "daemon")]
+pub fn detect_unmanaged_servers(
+    http_port: Option<u16>,
+    marked: &dyn Fn(&std::path::Path, &str) -> bool,
+) -> Vec<UnmanagedServer> {
+    audit_unmanaged_servers_in(&detect_ai_clients(), http_port, marked)
 }
 
-/// Unmanaged servers across `clients`, skipping the keys in `exclude`.
+/// [`detect_unmanaged_servers`] over the given `clients`.
+#[cfg(feature = "daemon")]
+pub fn audit_unmanaged_servers_in(
+    clients: &[ClientConfig],
+    http_port: Option<u16>,
+    marked: &dyn Fn(&std::path::Path, &str) -> bool,
+) -> Vec<UnmanagedServer> {
+    let mut unmanaged = Vec::new();
+    for client in clients {
+        for entry in read_all_mcp_entries(client) {
+            let per_server_marked = |key: &str| marked(&client.config_path, key);
+            let records = crate::ownership::RunnerEntryRecords {
+                http_port,
+                per_server_marked: &per_server_marked,
+            };
+            if crate::ownership::is_runner_written_mcp_entry(&entry.key, &entry.value, &records) {
+                continue;
+            }
+            unmanaged.push(UnmanagedServer {
+                server_name: entry.key,
+                config_path: client.config_path.display().to_string(),
+                client_name: client.name.clone(),
+            });
+        }
+    }
+    unmanaged
+}
+
+/// Unmanaged servers across `clients`, skipping the keys in `exclude` and the
+/// `scenery` key (uninstall's KEPT list: uninstall removes the `scenery` key
+/// whatever it holds, so it is never "kept").
 ///
 /// Reads JSON, JSONC (VS Code) and TOML (Codex). A file that cannot be read
 /// or parsed contributes nothing.
@@ -4786,3 +4829,7 @@ mod tests {
 #[cfg(all(test, feature = "daemon"))]
 #[path = "setup_journal_tests.rs"]
 mod journal_tests;
+
+#[cfg(all(test, feature = "daemon"))]
+#[path = "setup_own_entry_tests.rs"]
+mod own_entry_tests;
