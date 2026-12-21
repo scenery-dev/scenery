@@ -80,7 +80,7 @@ public enum CopyKey: String, CaseIterable {
     case chooseCopyModified, chooseCopyKept, chooseCopyKeptNoPath, chooseCopyBodyMany, chooseCopyKeptMany
     case chooseCopyKeptManyCount, chooseCopyKeptManyNoPath, chooseCopyRunnerStopped, chooseCopySynced, chooseCopyUseSynced
     case chooseCopy, openInPortal, openPortal, portalLinkShare, portalLinkRequestMcp
-    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, opensInBrowser
+    case runnerSignInAgain, runnerSigningInAgain, runnerSignInAgainFailed, runnerSignInAgainNoServer, runnerSignOutNoServer, runnerCheckNoServer, opensInBrowser
     // Pair this Mac again (IT revoked the device)
     case runnerPairAgain, runnerPairing, runnerPairAgainNoServer, pairSheetTitle, pairSheetBody, pairSheetPortalLink
     case pairSheetField, pairSheetPlaceholder, pairSheetButton, pairSheetFailed, menuBarPairAgain, menuBarPairAction
@@ -538,6 +538,8 @@ public enum Copy {
         case .opensInBrowser: return "Opens in your browser"
         case .runnerSignInAgainNoServer:
             return "Scenery can't read which server this Mac signs in to, so it can't sign in again. Refresh to try again."
+        case .runnerCheckNoServer:
+            return "Scenery can't read which server this Mac uses, so it can't run a check. Refresh to try again."
         case .runnerSignOutNoServer:
             return "Scenery can't sign out because it doesn't recognize the server this Mac is signed in to. Refresh to try again."
         case .runnerSignInAgainFailed: return "Scenery could not sign in again. Nothing was changed. Try again."

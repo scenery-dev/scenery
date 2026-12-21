@@ -88,8 +88,17 @@ extension AppModel {
     public func runCheck() async {
         guard runnerSection?.checkVisible == true, beginRunnerWork(.checking) else { return }
         defer { endRunnerWork() }
+        // The runner's own server, only when it is one the app accepts; with none, the runner's default.
+        var registry: String?
+        if let raw = status?.registry {
+            guard let server = AppConfig.validRegistry(raw) else {
+                runnerMessage = Copy.text(.runnerCheckNoServer)
+                return
+            }
+            registry = server.absoluteString
+        }
         do {
-            runnerCheck = try await runner.doctor(registry: status?.registry)
+            runnerCheck = try await runner.doctor(registry: registry)
         } catch {
             runnerMessage = failureText(error)
             return

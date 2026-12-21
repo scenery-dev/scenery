@@ -82,7 +82,7 @@ struct SyncCompareDecodingTests {
     @Test func compare_argv_and_exit_codes() async throws {
         let exec = try FakeExecutor(fixture: "sync-compare.json")
         let r = try await client(exec).compareCopy(id: stray)
-        #expect(exec.calls.first?.arguments == ["sync", "compare", stray, "--json"])
+        #expect(exec.calls.first?.arguments == ["sync", "compare", "--json", "--", stray])
         #expect(r.exitCode == 0 && r.report.result == .compared)
         let refused = try await client(try FakeExecutor(fixture: "sync-compare-refused.json")).compareCopy(id: published)
         #expect(refused.exitCode == 2 && refused.report.result == .refused)
@@ -93,7 +93,7 @@ struct SyncCompareDecodingTests {
             let exec = try FakeExecutor(fixture: file)
             let id = try Fixtures.entry(file).argv[3]
             let r = try await client(exec).useCopy(id: id)
-            #expect(exec.calls.first?.arguments == ["sync", "choose", "--use", id, "--json"])
+            #expect(exec.calls.first?.arguments == ["sync", "choose", "--use=" + id, "--json"])
             #expect(r.exitCode == (try Fixtures.entry(file).exit), "\(file)")
         }
     }

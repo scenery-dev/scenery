@@ -31,11 +31,11 @@ struct MarketClientTests {
 
     @Test func install_argv_with_accept() async throws {
         let rec = Recorder(try fixtureOutput("market-install-accepted.json"))
-        _ = try await client(rec).marketInstall(["a", "b"], acceptFindings: true)
-        #expect(rec.args == [["market", "install", "--accept-findings", "--json", "--", "a", "b"]])
+        _ = try await client(rec).marketInstall(["market:o/r:skill:a", "market:o/r:skill:b"], acceptFindings: true)
+        #expect(rec.args == [["market", "install", "--accept-findings", "--json", "--", "market:o/r:skill:a", "market:o/r:skill:b"]])
         #expect(rec.timeouts == [300])
-        _ = try await client(rec).marketInstall(["a"], acceptFindings: false)
-        #expect(rec.args[1] == ["market", "install", "--json", "--", "a"])
+        _ = try await client(rec).marketInstall(["market:o/r:skill:a"], acceptFindings: false)
+        #expect(rec.args[1] == ["market", "install", "--json", "--", "market:o/r:skill:a"])
     }
 
     @Test func add_uses_fetch_timeout() async throws {
@@ -59,18 +59,18 @@ struct MarketClientTests {
         let c = client(rec)
         _ = try await c.marketList()
         _ = try await c.marketRemove("o/r")
-        _ = try await c.marketUpdate(["i"], acceptFindings: true)
-        _ = try await c.marketUninstall(["i", "j"])
+        _ = try await c.marketUpdate(["market:o/r:skill:i"], acceptFindings: true)
+        _ = try await c.marketUninstall(["market:o/r:skill:i", "market:o/r:skill:j"])
         #expect(rec.args == [["market", "list", "--json"], ["market", "remove", "--json", "--", "o/r"],
-                             ["market", "update", "--accept-findings", "--json", "--", "i"],
-                             ["market", "uninstall", "--json", "--", "i", "j"]])
+                             ["market", "update", "--accept-findings", "--json", "--", "market:o/r:skill:i"],
+                             ["market", "uninstall", "--json", "--", "market:o/r:skill:i", "market:o/r:skill:j"]])
         #expect(rec.timeouts == [300, 300, 300, 300])
     }
 
     @Test func exit_codes_0_to_3_carry_reports() async throws {
         for (file, exit) in [("market-install-findings.json", Int32(3)), ("market-add-not-found.json", 1),
                              ("market-refused.json", 2), ("market-install.json", 0)] {
-            let result = try await client(Recorder(try fixtureOutput(file))).marketInstall(["x"], acceptFindings: false)
+            let result = try await client(Recorder(try fixtureOutput(file))).marketInstall(["market:o/r:skill:x"], acceptFindings: false)
             #expect(result.exitCode == exit, "\(file)")
             #expect(result.report.schema == 1)
         }
