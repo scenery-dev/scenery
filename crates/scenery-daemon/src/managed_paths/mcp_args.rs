@@ -22,7 +22,8 @@
 //! - `-pSECRET` style attached values, `--flag=value` for any other flag;
 //! - any `KEY=VALUE` (`KEY=<redacted>`; the whole argument when `KEY` is not a
 //!   plain env-style name of at most 64 chars, or is secret- or high-entropy
-//!   shaped: `c2VjcmV0...==`, `/Users/a/x=1`, `=x`);
+//!   shaped: `c2VjcmV0...==`, `/Users/a/x=1`, `=x`; and when only `=`
+//!   characters or nothing follow the first `=`: `aGVsbG8=`, `TOKEN=`);
 //! - any URL (reduced to its origin, never userinfo, path or query);
 //! - anything credential-shaped ([`scenery_core::skill_tree::looks_like_secret_token`])
 //!   or high-entropy;
@@ -447,9 +448,11 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
 
         // `KEY=VALUE`: the name stays only when it is a plain env-style name
         // that is not secret-shaped; anything else before the `=` (a base64
-        // secret ending in `==`, a path, an empty name) goes whole.
-        if let Some((k, _)) = a.split_once('=') {
-            out.push(if env_key_ok(k) {
+        // secret ending in `==`, a path, an empty name) goes whole. Nothing
+        // but `=` after the first `=` is base64 padding or a bare trailing
+        // `=`, not an assignment: whole too (`aGVsbG8=`, `TOKEN=`).
+        if let Some((k, v)) = a.split_once('=') {
+            out.push(if env_key_ok(k) && !v.bytes().all(|b| b == b'=') {
                 format!("{k}={REDACTED}")
             } else {
                 REDACTED.to_string()
