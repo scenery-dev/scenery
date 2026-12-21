@@ -8,7 +8,9 @@
 //!
 //! 1. its teardown finished without an error under the current sweep
 //!    ([`applied`] is called per entry, after success; a failure leaves it due
-//!    on every snapshot until it succeeds), and
+//!    on every snapshot until it succeeds; a skill revoke also needs every
+//!    folder of the revoked skill gone from the client skills roots, see
+//!    `managed_paths::tracked::reappear`), and
 //! 2. nothing it could be hiding in has changed since that sweep began: the
 //!    stat fingerprint (path, mode, size, mtime ns, ctime ns, inode) of the
 //!    client skill roots (every level, links followed), the client configs, the
@@ -259,6 +261,27 @@ pub(super) fn applied(
     key: &str,
     version: Option<&str>,
 ) {
+    // A skill revoke is applied only once no folder of the revoked skill is
+    // left in any client skills root (a copy put back after the teardown
+    // keeps it due on every snapshot until it is gone). Stat and a few
+    // queries, only after a teardown ran.
+    if artifact_type == "skill" {
+        match crate::managed_paths::tracked::reappear::present(state, key) {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => {
+                tracing::warn!(
+                    skill_id = key,
+                    left = left.len(),
+                    "revocation sweep: the revoked skill is still in a client folder; not applied"
+                );
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(skill_id = key, error = %e, "revocation sweep: cannot check the client folders; not applied");
+                return;
+            }
+        }
+    }
     let Ok(mut map) = last_sweeps().lock() else {
         return;
     };

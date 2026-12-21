@@ -1503,17 +1503,21 @@ async fn local_revocation_of_the_private_id_blocks_the_upload() {
     assert!(!dir.join(".scenery-managed.json").exists());
 }
 
+/// A folder named like a revoked catalog skill that nothing on this device
+/// maps to another registry id cannot be told apart from a copy of the revoked
+/// skill: it is never uploaded, and it is taken out of the client folders with
+/// a backup (`tracked::reappear`). It used to be converted to the user's
+/// private `adam~pdf`.
 #[tokio::test]
-async fn a_revoked_catalog_skill_with_the_same_bare_slug_does_not_block_a_private_conversion() {
+async fn an_unconverted_folder_named_like_a_revoked_catalog_skill_is_taken_out_with_a_backup() {
     let mut env = Env::new().await;
     let dir = env.user_skill(&env.agents(), "pdf");
     env.state
         .set_sync_state(OWNER_NAMESPACE_KEY, "adam")
         .unwrap();
     env.seed_registry_version("pdf", "0.1.0");
-    // Catalog `pdf` is revoked org-wide; adam's `adam~pdf` is a different skill.
     scenery_core::revocation::upsert_revocation(&env.state, "skill", "pdf", None).unwrap();
-    let m = env.managed_response("adam~pdf", "0.1.0", "manage", 1);
+    let m = env.managed_response("adam~pdf", "0.1.0", "manage", 0);
     let items = env.scan();
     let s = process_response(
         &env.ctx(true),
@@ -1522,8 +1526,41 @@ async fn a_revoked_catalog_skill_with_the_same_bare_slug_does_not_block_a_privat
     )
     .await;
     m.assert();
-    assert_eq!(s.managed, 1, "{s:?}");
-    assert_eq!(marker_file(&dir)["skill_id"], "adam~pdf");
+    assert_eq!(s.skipped, 1, "{s:?}");
+    assert!(!dir.exists(), "out of the client folder");
+    let backups: Vec<_> = scenery_core::restore_journal::RestoreJournal::for_state(&env.state)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.detail["reason"] == "revoked_skill_reappeared")
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert!(
+        std::path::Path::new(backups[0].backup_path.as_deref().unwrap())
+            .join("SKILL.md")
+            .exists()
+    );
+}
+
+/// The user's own skill already converted as `adam~pdf` (mapped to `pdf`) is
+/// not the revoked catalog `pdf`, and stays.
+#[tokio::test]
+async fn a_revoked_catalog_skill_does_not_touch_the_users_converted_skill_of_that_name() {
+    let env = Env::new().await;
+    let dir = env.user_skill(&env.agents(), "pdf");
+    env.state
+        .set_sync_state(OWNER_NAMESPACE_KEY, "adam")
+        .unwrap();
+    env.state
+        .record_skill_local_name("adam~pdf", "pdf")
+        .unwrap();
+    scenery_core::revocation::upsert_revocation(&env.state, "skill", "pdf", None).unwrap();
+    assert_eq!(
+        crate::managed_paths::tracked::reappear::revoked_id_for_slug(&env.state, "pdf").unwrap(),
+        None
+    );
+    assert!(!crate::managed_paths::tracked::reappear::sweep(&env.state).changed());
+    assert!(dir.join("SKILL.md").exists());
 }
 
 #[tokio::test]

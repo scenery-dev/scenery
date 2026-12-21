@@ -820,18 +820,45 @@ async fn act_on(ctx: &TickCtx, item: &DiscoveryItem, d: &Directive, wants_track:
         return Acted::Skipped;
     }
 
-    // Revocation, local cache, fail closed: a skill whose private registry id is
-    // revoked is never uploaded again. Matched by `<owner_namespace>~<slug>`,
-    // never by bare slug.
-    if let Some(ns) = state.get_sync_state(OWNER_NAMESPACE_KEY).ok().flatten() {
-        let id = format!("{ns}~{slug}");
-        let revoked = scenery_core::revocation::is_revoked(state, "skill", &id, None)
-            .unwrap_or_else(|e| {
-                warn!(slug, error = %e, "auto-manage: revocation check failed; refusing");
-                true
-            });
-        if revoked {
-            warn!(slug, skill_id = %id, "auto-manage: skill is revoked — nothing uploaded");
+    // Revocation, local cache, fail closed: a folder that is a revoked skill
+    // (by the identity rules of `tracked::reappear`: its private id
+    // `<owner_namespace>~<slug>`, its recorded registry id, or the catalog id
+    // of that name when nothing else holds the folder) is never uploaded, and
+    // it is taken out of every client folder, with a backup.
+    let (st, sl) = (Arc::clone(state), slug.clone());
+    let revoked = tokio::task::spawn_blocking(move || {
+        tracked::reappear::revoked_id_for_slug(&st, &sl).map(|id| {
+            let moved = id
+                .as_deref()
+                .map(|id| tracked::reappear::sweep_one(&st, id));
+            (id, moved)
+        })
+    })
+    .await;
+    let revoked = match revoked {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            warn!(slug, error = %e, "auto-manage: revocation check failed; refusing");
+            record_attempt(
+                state,
+                &slug,
+                &source_path,
+                &cls.tree_hash,
+                AttemptStatus::Failed,
+                Some("revocation_unreadable"),
+            );
+            return Acted::Failed;
+        }
+        Err(e) => {
+            warn!(error = %e, "auto-manage: revocation task panicked");
+            return Acted::Failed;
+        }
+    };
+    if let (Some(id), moved) = revoked {
+        warn!(slug, skill_id = %id, "auto-manage: skill is revoked — nothing uploaded");
+        // A folder taken out carries its own `revoked_skill_reappeared` row;
+        // one still there (backup failed, lock busy) is recorded here.
+        if Path::new(&source_path).exists() {
             record_attempt(
                 state,
                 &slug,
@@ -840,15 +867,19 @@ async fn act_on(ctx: &TickCtx, item: &DiscoveryItem, d: &Directive, wants_track:
                 AttemptStatus::Revoked,
                 Some("revoked"),
             );
-            scenery_core::audit::write_audit_event_direct(
-                &state.db_path,
-                &scenery_core::audit::AuditEvent {
-                    event_type: "auto_manage_blocked".into(),
-                    payload: serde_json::json!({"slug": slug, "reason": "revoked"}),
-                },
-            );
-            return Acted::Skipped;
         }
+        scenery_core::audit::write_audit_event_direct(
+            &state.db_path,
+            &scenery_core::audit::AuditEvent {
+                event_type: "auto_manage_blocked".into(),
+                payload: serde_json::json!({
+                    "slug": slug,
+                    "reason": "revoked",
+                    "moved_out": moved.map(|m| m.moved.len()).unwrap_or(0),
+                }),
+            },
+        );
+        return Acted::Skipped;
     }
 
     // ── 2. Pack (a link anywhere, or a secret, holds the skill). ──
