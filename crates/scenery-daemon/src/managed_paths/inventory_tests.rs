@@ -1772,6 +1772,8 @@ mod teams_sync {
         drop(holder);
     }
 
+    // Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+    #[cfg(unix)]
     #[test]
     fn a_read_failing_after_the_precheck_makes_every_item_unavailable() {
         let fx = Fixture::new();

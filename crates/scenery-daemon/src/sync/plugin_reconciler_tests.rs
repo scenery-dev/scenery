@@ -163,6 +163,8 @@ fn list_governed_plugins_scopes_to_scenery_marketplace() {
 
 // ── Snapshot plugin reconciliation ──────────────────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn snapshot_plugin_not_installed_produces_one_install_event() {
     let home = FakeHome::new();

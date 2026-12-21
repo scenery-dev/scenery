@@ -124,6 +124,8 @@ fn perform_if_pending_defers_when_managed_copy_absent() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The managed copy is confirmed present — the original directory
 /// source_path is removed and the pending record is cleared.
 #[test]
@@ -276,6 +278,8 @@ fn perform_if_pending_unlinks_symlink_source_without_deleting_target() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Idempotent: if the original source_path was already removed by a prior
 /// successful takeover, re-invoking (e.g. a redelivered SSE event, or a
 /// second install completing) must not error.
@@ -345,6 +349,8 @@ fn perform_if_pending_noop_under_killswitch() {
 
 // ── Data-loss guard: backup before delete ───────────────────────────────────
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Adopting a skill directory must copy it byte-for-byte into the restore
 /// journal's backup area BEFORE deleting it, and record a journal entry with
 /// `source = adopted` pointing at that copy.
@@ -411,6 +417,8 @@ fn perform_if_pending_backs_up_directory_before_removing_it() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// The single most important guarantee: if the backup step fails for any
 /// reason (here, an unwritable/unreachable backup destination), the adopt
 /// takeover must ABORT rather than delete the user's original. The pending
@@ -548,6 +556,8 @@ fn perform_if_pending_removes_dangling_symlink_without_backup() {
     assert!(!source_symlink.exists() && !source_symlink.is_symlink());
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// Single-file (non-directory) sources must also be backed up before
 /// deletion, exercising the `fs::copy` (not `copy_tree_recursive`) path.
 #[test]

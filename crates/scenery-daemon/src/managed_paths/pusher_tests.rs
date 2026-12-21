@@ -762,6 +762,8 @@ fn push_skill_replaces_a_managed_symlink_in_the_shared_root() {
     assert_eq!(md.as_deref(), Some(b"fresh managed content".as_ref()));
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 /// **Regression (shared-root real-directory clobber).**
 ///
 /// The symlink case above (`push_skill_refuses_to_clobber_an_unmanaged_symlink_in_the_shared_root`)
@@ -1886,6 +1888,8 @@ fn insert_owned_row(pusher: &ManagedPathsPusher, dir: &Path, slug: &str, skill_m
 
 const FORGED: &[u8] = br#"{"marker_version":1,"installation_id":"x","source_sha256":"abc","migrated_at":"2026-01-01T00:00:00Z"}"#;
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn push_skill_refuses_a_real_dir_with_a_forged_marker_and_no_row() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1912,6 +1916,8 @@ fn push_skill_refuses_a_real_dir_with_a_forged_marker_and_no_row() {
     );
 }
 
+// Windows: the test fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it reaches the real profile (Files plan).
+#[cfg(unix)]
 #[test]
 fn push_skill_refuses_a_legacy_row_with_no_provenance() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
