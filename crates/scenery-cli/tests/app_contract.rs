@@ -1720,11 +1720,8 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     assert_eq!(one["clients"][1]["client"], "codex");
     assert!(one["content_hash"].as_str().is_some_and(|h| h.len() == 64));
     assert!(
-        v["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|i| i["id"] != "plugin:claude-code:writing@scn-scenery-fixtures-market-demo-ed267e170282"),
+        v["items"].as_array().unwrap().iter().all(|i| i["id"]
+            != "plugin:claude-code:writing@scn-scenery-fixtures-market-demo-ed267e170282"),
         "Claude Code's own listing of the plugin is folded in: {v}"
     );
     let v = rec.capture(
@@ -1800,7 +1797,10 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     );
     assert_eq!(result_of(&v, "skill:shared:proofread"), "removed", "{v}");
     assert_eq!(
-        result_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282"),
+        result_of(
+            &v,
+            "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282"
+        ),
         "removed",
         "{v}"
     );
@@ -1953,7 +1953,8 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         .create();
     let id = |name: &str| format!("market:{MARKET_REPO}:plugin:{name}");
     let (writing, hooky, risky) = (id("writing"), id("hooky"), id("risky"));
-    let row = |name: &str| format!("plugin:shared:{name}@scn-scenery-fixtures-market-demo-ed267e170282");
+    let row =
+        |name: &str| format!("plugin:shared:{name}@scn-scenery-fixtures-market-demo-ed267e170282");
     let catalog_item = |v: &Value, id: &str| -> Value {
         v["sources"][0]["items"]
             .as_array()
@@ -2304,7 +2305,10 @@ fn parts_scenario(rec: &mut Recorder, tmp_path: &Path, _server: &mut mockito::Se
         .map(|i| i["id"].as_str().unwrap())
         .collect();
     assert!(!ids.contains(&"skill:shared:writing-edit"), "{ids:?}");
-    let plugin = item_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282");
+    let plugin = item_of(
+        &v,
+        "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
+    );
     let codex = plugin["clients"]
         .as_array()
         .unwrap()
@@ -2457,7 +2461,10 @@ fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
         "{v}"
     );
     // The installed page names skipped parts as the card does.
-    let plugin = item_of(&v, "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282");
+    let plugin = item_of(
+        &v,
+        "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282",
+    );
     let skipped = |c: &str| -> Vec<Value> {
         plugin["clients"]
             .as_array()
@@ -2652,9 +2659,14 @@ fn app_fixtures_match_the_runner() {
     assert_eq!(pdf["path"], "~/.agents/skills/pdf-tools");
     // Where the files are now: the parked copy, `~`-masked (never absolute).
     let stored = pdf["stored_path"].as_str().expect("stored_path");
-    assert!(stored.starts_with("~/") && stored.ends_with("/disabled/pdf-tools"), "{stored}");
+    assert!(
+        stored.starts_with("~/") && stored.ends_with("/disabled/pdf-tools"),
+        "{stored}"
+    );
     // Plugins and MCP entries stay where they were; only a parked skill has one.
-    assert!(item(&v, "plugin:claude-code:acme-toolkit@acme").get("stored_path").is_none());
+    assert!(item(&v, "plugin:claude-code:acme-toolkit@acme")
+        .get("stored_path")
+        .is_none());
     // Turned off by Scenery: `disabled`. Turned off by the user: as it was.
     let acme = item(&v, "plugin:claude-code:acme-toolkit@acme");
     assert_eq!(acme["state"], "disabled");
