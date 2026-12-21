@@ -34,6 +34,10 @@ pub const CHECK_ALL_OK: &str = "Everything looks fine.";
 pub const CHECK_COPY_FOR_SUPPORT: &str = "Copy for support";
 pub const CHECK_CLOSE: &str = "Close";
 pub const CHECK_TRY_AGAIN: &str = "Try again";
+pub const CHECK_FAILED: &str = "Scenery could not run the check.";
+
+/// Shown when an action failed and the runner gave no error line.
+pub const ACTION_FAILED: &str = "Scenery could not finish that. Run a check to see why.";
 
 pub const SIGN_OUT_CONFIRM: &str =
     "Scenery will stop syncing tools on this PC until you sign in again.";

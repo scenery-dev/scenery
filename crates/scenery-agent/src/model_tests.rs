@@ -83,7 +83,7 @@ fn state_of_follows_the_rules() {
         ),
     ];
     for (input, daemon, expected) in cases {
-        let got = state_of(input.as_ref(), daemon.clone());
+        let got = state_of(input.as_ref(), daemon);
         assert_eq!(got, expected, "status {input:?}, daemon {daemon:?}");
     }
 }

@@ -18,7 +18,7 @@ pub struct Status {
 }
 
 /// What the supervisor itself knows about the daemon.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonSeen {
     /// The supervisor started it and it is running.
     Running,
