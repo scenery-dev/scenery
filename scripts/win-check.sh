@@ -51,7 +51,7 @@ if [ -z "$HOST" ]; then
     exit 2
   fi
   if [ "$STATE" != "running" ] || [ -z "$HOST" ] || [ "$HOST" = "None" ]; then
-    echo "scenery-wintest is $STATE: run \`./devbox.sh start\` in scenery-backend/" >&2
+    echo "scenery-wintest is $STATE: run \`./devbox.sh start win\` in scenery-backend/" >&2
     exit 2
   fi
 fi
@@ -65,7 +65,7 @@ echo ">> sync tree to $HOST:C:\\scenery-build ($(git -C "$ROOT" rev-parse --shor
 (
   cd "$ROOT"
   git ls-files -z -co --exclude-standard | while IFS= read -r -d '' f; do
-    [ -e "$f" ] && printf '%s\0' "$f"
+    if [ -e "$f" ]; then printf '%s\0' "$f"; fi
   done | COPYFILE_DISABLE=1 tar --null -T - -czf -
 ) | rsh '$d = "C:\scenery-build"; New-Item -ItemType Directory -Force -Path $d | Out-Null;
 Get-ChildItem -Force -Path $d | Where-Object Name -ne "target" | Remove-Item -Recurse -Force;
