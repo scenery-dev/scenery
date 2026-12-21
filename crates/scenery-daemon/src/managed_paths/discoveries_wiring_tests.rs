@@ -538,3 +538,62 @@ fn free_mode_rows_are_never_discovered() {
         "re-created skill missing: {slugs:?}"
     );
 }
+
+// ── ~/.claude/skills: only state.db hides a skill ─────────────────────────────
+
+/// In Claude Code's folder a marker file or a symlink hides nothing by
+/// itself: only a `state.db` row does. A link is skipped only when it
+/// resolves to a Scenery-managed copy, and never reported twice.
+#[test]
+fn claude_skills_root_hides_only_what_state_db_records() {
+    let env = Env::new();
+    let claude = env.home.join(".claude/skills");
+    fs::create_dir_all(&claude).unwrap();
+    // A marker file with no row.
+    let marked = env.skill(&claude, "marked");
+    fs::write(marked.join(".scenery-managed.json"), "").unwrap();
+    // A link to a folder outside every root.
+    let outside = env.skill(&env.home.join("dev"), "linked");
+    std::os::unix::fs::symlink(&outside, claude.join("linked")).unwrap();
+    // A link to an unmanaged copy in `~/.agents/skills` (scanned there).
+    let plain = env.skill(&env.agents(), "plain");
+    std::os::unix::fs::symlink(&plain, claude.join("plain")).unwrap();
+    // A genuine managed copy and its Claude Code link.
+    let pusher = crate::managed_paths::pusher::ManagedPathsPusher::new(&env.state);
+    pusher
+        .push_skill(
+            "managed-one",
+            Some("inst-1"),
+            b"---\nname: managed-one\n---\nbody\n",
+            &[],
+        )
+        .unwrap();
+    assert!(fs::symlink_metadata(claude.join("managed-one"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let roots = vec![env.agents(), claude.clone()];
+    let items = collect_discoveries(&roots, &env.state);
+    let mut found: Vec<(String, String)> = items
+        .iter()
+        .filter(|i| i.kind == "skill")
+        .map(|i| (i.slug.clone(), i.source_path.clone()))
+        .collect();
+    found.sort();
+    let at = |p: &Path| p.to_string_lossy().into_owned();
+    assert_eq!(
+        found,
+        vec![
+            ("linked".to_string(), at(&claude.join("linked"))),
+            ("marked".to_string(), at(&claude.join("marked"))),
+            ("plain".to_string(), at(&env.agents().join("plain"))),
+        ]
+    );
+    // The marker file without a row reads as suspicious (held), not hidden.
+    let m = items.iter().find(|i| i.slug == "marked").unwrap();
+    assert_eq!(
+        m.detail.as_ref().unwrap()["suspicious_reason"],
+        "unverified_managed_marker"
+    );
+}

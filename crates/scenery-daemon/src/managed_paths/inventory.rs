@@ -541,7 +541,7 @@ fn open_marker_db(state_db: Option<&Path>) -> Result<(Connection, bool)> {
 /// dangling links, link loops and directories without `SKILL.md` are skipped.
 /// Nothing is excluded on the strength of a marker file: ownership is decided
 /// by `state.db` alone.
-fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
+pub(super) fn skill_dirs(root: &Path) -> Vec<(PathBuf, PathBuf, String)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
