@@ -489,6 +489,7 @@ mod through_the_engine {
             entry: Default::default(),
             mcp_defs: Vec::new(),
             hook_sources: Vec::new(),
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }
@@ -902,6 +903,7 @@ mod config_parts_codex {
             entry: Default::default(),
             mcp_defs: servers,
             hook_sources: sources,
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }

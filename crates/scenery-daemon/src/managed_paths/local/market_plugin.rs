@@ -44,8 +44,9 @@ use super::paths::{mask, tilde};
 use super::record::{market_of, MarketProvenance};
 use super::{toggle, LocalOutcome, LocalResult, Locked};
 use crate::market::adapters::claude::{
-    apply_native, release_marketplace, remove_native, set_native_enabled, update_native, ApplyCtx,
-    ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
+    apply_native, definition_unreadable_message, release_marketplace, remove_native,
+    set_native_enabled, update_native, ApplyCtx, ApplyError, ApplyHooks, ClaudeApplied, StepHook,
+    UpdateCtx, UpdateFailed, KEEP_MARK,
 };
 use crate::market::adapters::config_parts::{
     apply_config, edited_element, remove_config, set_config_enabled, translate_config,
@@ -3308,6 +3309,17 @@ fn update_locked_plugin(
         r.content_hash = Some(hash.to_string());
         r
     };
+    // Claude Code would load a definition Scenery could not fully read.
+    if !desc.unreadable.is_empty() && rec.clients.iter().any(is_claude) {
+        return result_of(
+            desc,
+            MarketOutcome::Failed,
+            format!(
+                "{} Nothing was changed.",
+                definition_unreadable_message(desc)
+            ),
+        );
+    }
     if rec.provenance.content_hash == req.expected_hash {
         return with_ids(
             result_of(desc, MarketOutcome::UpToDate, "Already up to date."),

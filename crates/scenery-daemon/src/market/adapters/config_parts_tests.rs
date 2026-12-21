@@ -555,6 +555,7 @@ mod engine {
                 })
                 .collect(),
             hook_sources: Vec::new(),
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }

@@ -74,6 +74,13 @@ pub struct PluginDescription {
     pub hook_sources: Vec<HookSource>,
     /// Repo-relative files the materialised tree holds, sorted.
     pub files: Vec<String>,
+    /// What of the definition could not be read: an item of a `hooks`,
+    /// `mcpServers` or `lspServers` list that is neither a path nor an inline
+    /// definition, or such a field that is neither. The check is then
+    /// `incomplete` and Claude Code, which loads the definition whole, is
+    /// blocked (`definition_unreadable`). Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -347,6 +354,7 @@ pub(super) fn describe_in(
     let commands: Vec<String> = command_files.iter().map(|f| f.name.clone()).collect();
     let agents: Vec<String> = agent_files.iter().map(|f| f.name.clone()).collect();
 
+    let mut gaps: Vec<String> = Vec::new();
     let mut hook_tagged: Vec<(Value, Option<String>)> = Vec::new();
     if defaults {
         let mut one = Vec::new();
@@ -364,7 +372,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("hooks") {
-            resolve_tagged(&dir, v, &mut hook_tagged)?;
+            resolve_tagged(&dir, "hooks", v, &mut hook_tagged, &mut gaps)?;
         }
     }
     let hook_values: Vec<Value> = hook_tagged.iter().map(|(v, _)| v.clone()).collect();
@@ -382,7 +390,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("mcpServers") {
-            resolve_value(&dir, v, &mut mcp_values)?;
+            resolve_value(&dir, "mcpServers", v, &mut mcp_values, &mut gaps)?;
         }
     }
     let mcp_servers = mcp_of(&mcp_values);
@@ -400,7 +408,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("lspServers") {
-            resolve_value(&dir, v, &mut lsp_values)?;
+            resolve_value(&dir, "lspServers", v, &mut lsp_values, &mut gaps)?;
         }
     }
     let lsp_servers = lsp_of(&lsp_values);
@@ -473,6 +481,7 @@ pub(super) fn describe_in(
         mcp_defs,
         hook_sources,
         files,
+        unreadable: gaps,
     })
 }
 
@@ -715,34 +724,76 @@ fn path_values(v: &Value) -> Result<Vec<String>, DescribeError> {
 }
 
 /// A component field's JSON: an object as is, a path (or paths) read from the
-/// plugin folder (a missing or unparsable file adds nothing).
-fn resolve_value(dir: &Path, v: &Value, out: &mut Vec<Value>) -> Result<(), DescribeError> {
+/// plugin folder (a missing file adds nothing), and in a list each item the
+/// same way. Anything else is named in `gaps`.
+fn resolve_value(
+    dir: &Path,
+    field: &str,
+    v: &Value,
+    out: &mut Vec<Value>,
+    gaps: &mut Vec<String>,
+) -> Result<(), DescribeError> {
     let mut tagged = Vec::new();
-    resolve_tagged(dir, v, &mut tagged)?;
+    resolve_tagged(dir, field, v, &mut tagged, gaps)?;
     out.extend(tagged.into_iter().map(|(v, _)| v));
     Ok(())
 }
 
 /// `resolve_value` that also keeps the plugin-relative path each file value
-/// came from (`None` for an inline object).
+/// came from (`None` for an inline object). Claude Code reads an inline
+/// object inside a list as a definition too, so it is disclosed, checked and
+/// hashed like one given alone; an item that is neither a path nor an object
+/// is a gap (the definition could not be fully read).
 fn resolve_tagged(
     dir: &Path,
+    field: &str,
     v: &Value,
     out: &mut Vec<(Value, Option<String>)>,
+    gaps: &mut Vec<String>,
 ) -> Result<(), DescribeError> {
-    if v.is_object() {
-        out.push((v.clone(), None));
-        return Ok(());
-    }
-    for p in path_values(v)? {
+    let path = |s: &str, out: &mut Vec<(Value, Option<String>)>| {
+        let p = normalise_folder(s)
+            .ok_or_else(|| unreadable(format!("{s} points outside the plugin")))?;
         if is_bundle(&p) {
-            continue;
+            return Ok(());
         }
         let mut one = Vec::new();
         push_json_file(&dir.join(&p), &mut one)?;
         out.extend(one.into_iter().map(|x| (x, Some(p.clone()))));
+        Ok::<(), DescribeError>(())
+    };
+    match v {
+        Value::Object(_) => out.push((v.clone(), None)),
+        Value::String(s) => path(s, out)?,
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::String(s) => path(s, out)?,
+                    Value::Object(_) => out.push((item.clone(), None)),
+                    other => gaps.push(format!(
+                        "an item of {field} is {}, not a path or a definition",
+                        json_kind(other)
+                    )),
+                }
+            }
+        }
+        other => gaps.push(format!(
+            "{field} is {}, not a path, a list or a definition",
+            json_kind(other)
+        )),
     }
     Ok(())
+}
+
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// A packaged MCP server (`.mcpb` or the older `.dxt`), not a JSON file.
@@ -1683,6 +1734,9 @@ pub fn definition_gaps(desc: &PluginDescription) -> Vec<String> {
             out.push(s);
         }
     };
+    for g in &desc.unreadable {
+        add(g.clone());
+    }
     for s in &desc.hook_sources {
         for ev in read_hooks(&s.value, s.origin.shape()) {
             if let HookEvent::Unreadable { event, .. } = ev {

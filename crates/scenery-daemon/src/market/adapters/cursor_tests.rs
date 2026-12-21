@@ -532,6 +532,7 @@ mod config_parts_cursor {
             entry: Default::default(),
             mcp_defs: servers,
             hook_sources: sources,
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }

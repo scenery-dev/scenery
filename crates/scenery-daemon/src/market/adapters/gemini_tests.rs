@@ -850,6 +850,7 @@ mod config_parts_gemini {
             entry: Default::default(),
             mcp_defs: servers,
             hook_sources: sources,
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }

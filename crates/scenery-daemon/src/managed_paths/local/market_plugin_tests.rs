@@ -5204,3 +5204,24 @@ fn a_row_another_repo_made_is_refused_and_left_alone() {
     }
     still("plan");
 }
+
+/// An update whose definition Scenery could not fully read is refused when
+/// Claude Code (which would load it whole) has the plugin, and nothing
+/// changes.
+#[test]
+fn update_with_an_unreadable_definition_is_refused_for_claude_code() {
+    let f = Fx::new(&[".claude", ".codex", ".cursor"]);
+    let (d, h) = f.desc("scn-proof");
+    let r = install_market_plugin(&f.env.state, &f.env.home, &req(&f, &d, &h));
+    assert_eq!(r.result, MarketOutcome::Installed, "{}", r.message);
+    let rows = market_values(&f);
+    let home = snapshot(&f.env.home);
+    let mut bad = d.clone();
+    bad.unreadable = vec!["an item of mcpServers is a number, not a path or a definition".into()];
+    let r = update_market_plugin(&f.env.state, &f.env.home, &req(&f, &bad, "newer"));
+    assert_eq!(r.result, MarketOutcome::Failed, "{}", r.message);
+    assert!(r.message.contains("could not fully read"), "{}", r.message);
+    assert!(r.message.contains("Nothing was changed"), "{}", r.message);
+    assert_eq!(market_values(&f), rows);
+    assert_eq!(snapshot(&f.env.home), home);
+}

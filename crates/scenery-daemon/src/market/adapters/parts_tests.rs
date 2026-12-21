@@ -144,6 +144,7 @@ fn desc() -> PluginDescription {
         entry: Default::default(),
         mcp_defs: Vec::new(),
         hook_sources: Vec::new(),
+        unreadable: Vec::new(),
         files: Vec::new(),
     }
 }
