@@ -893,6 +893,7 @@ mod config_parts_codex {
                 .map(|d| McpPart {
                     name: d.name.clone(),
                     command: "cmd".into(),
+                    env_vars: Vec::new(),
                 })
                 .collect(),
             lsp_servers: Vec::new(),
@@ -1415,7 +1416,7 @@ mod config_parts_codex {
     }
 
     #[test]
-    fn unknown_or_odd_type_says_so_and_command_wins_over_url() {
+    fn unknown_or_odd_type_says_so_and_command_with_url_is_refused() {
         let h = home();
         for cfg in [
             json!({"type": "grpc", "url": "https://x"}),
@@ -1425,13 +1426,10 @@ mod config_parts_codex {
             assert_eq!(r, SkipReason::NoClientSupport);
             assert!(note.contains("not one Codex supports"), "{note}");
         }
-        let (outs, _, losses) = written(mcp(&h, "s", json!({"command": "x", "url": "https://x"})));
-        let ConfigOut::Table { value, .. } = &outs[0] else {
-            panic!()
-        };
-        assert_eq!(value["command"].as_str(), Some("x"));
-        assert!(value.get("url").is_none());
-        assert_eq!(losses[0].detail.as_deref(), Some("url"));
+        // Which of the two would run is a guess: never written.
+        let (r, note) = skipped(mcp(&h, "s", json!({"command": "x", "url": "https://x"})));
+        assert_eq!(r, SkipReason::Unreadable);
+        assert!(note.contains("both"), "{note}");
     }
 
     #[test]

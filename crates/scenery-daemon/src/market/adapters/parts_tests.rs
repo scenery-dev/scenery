@@ -132,10 +132,12 @@ fn desc() -> PluginDescription {
         mcp_servers: vec![McpPart {
             name: "srv".into(),
             command: "npx".into(),
+            env_vars: Vec::new(),
         }],
         lsp_servers: vec![McpPart {
             name: "ls".into(),
             command: "gopls".into(),
+            env_vars: Vec::new(),
         }],
         also_runs: Vec::new(),
         manifests: vec!["claude".into()],

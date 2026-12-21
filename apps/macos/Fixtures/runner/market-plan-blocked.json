@@ -162,6 +162,9 @@
         "starts_mcp": [
           {
             "command": "npx -y tidy-mcp",
+            "env_vars": [
+              "TIDY_TOKEN"
+            ],
             "name": "hooky-tidy"
           }
         ],

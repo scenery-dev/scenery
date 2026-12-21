@@ -539,6 +539,7 @@ mod engine {
                 .map(|(n, _)| McpPart {
                     name: (*n).into(),
                     command: "npx -y lint-mcp".into(),
+                    env_vars: Vec::new(),
                 })
                 .collect(),
             lsp_servers: Vec::new(),
@@ -651,7 +652,8 @@ mod engine {
             p.starts_mcp,
             vec![McpPart {
                 name: "w-lint".into(),
-                command: "npx -y lint-mcp".into()
+                command: "npx -y lint-mcp".into(),
+                env_vars: Vec::new(),
             }]
         );
         assert_eq!(

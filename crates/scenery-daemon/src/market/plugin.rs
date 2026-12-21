@@ -104,8 +104,15 @@ pub struct HookPart {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpPart {
     pub name: String,
-    /// `cmd arg1 arg2`, or the url. The environment is never included.
+    /// `cmd arg1 arg2`, or the url (`scheme://host/path`). The environment
+    /// is never included. A server that names both a command and a url shows
+    /// both (`server_text`).
     pub command: String,
+    /// Names of the environment variables the server reads (`${NAME}` or
+    /// `$NAME` anywhere in its config: command, args, env, url, headers),
+    /// never their values. Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<String>,
 }
 
 /// One MCP server with its full config (env and headers included).
@@ -1149,7 +1156,7 @@ fn lsp_of(values: &[Value]) -> Vec<McpPart> {
 }
 
 fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut out: BTreeMap<String, McpPart> = BTreeMap::new();
     for v in values {
         let map = v
             .get(wrapper)
@@ -1157,28 +1164,166 @@ fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
             .or_else(|| v.as_object());
         let Some(map) = map else { continue };
         for (name, srv) in map {
-            let command = if let Some(c) = srv.get("command").and_then(Value::as_str) {
-                let mut text = c.to_string();
-                if let Some(args) = srv.get("args").and_then(Value::as_array) {
-                    for a in args.iter().filter_map(Value::as_str) {
-                        text.push(' ');
-                        text.push_str(a);
-                    }
-                }
-                text
-            } else if let Some(u) = srv.get("url").and_then(Value::as_str) {
-                safe_url(u)
-            } else {
+            let Some(obj) = srv.as_object() else { continue };
+            let Some(command) = server_text(obj) else {
                 continue;
             };
             // The last declaration of a name wins (Claude Code's rule), the same
             // one `server_defs` writes.
-            out.insert(name.clone(), command);
+            out.insert(
+                name.clone(),
+                McpPart {
+                    name: name.clone(),
+                    command,
+                    env_vars: env_var_names(obj),
+                },
+            );
         }
     }
-    out.into_iter()
-        .map(|(name, command)| McpPart { name, command })
-        .collect()
+    out.into_values().collect()
+}
+
+// ------------------------------------------------------------ servers, read once
+
+/// How an MCP (or language) server runs, the one reading the disclosure, the
+/// check and every writer use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerKind {
+    /// A `command` and no `url`, with no `type` or `type: "stdio"`.
+    Stdio,
+    /// A `url` and no `command`, with no `type` or a remote one.
+    Remote,
+    /// Both a `command` and a `url`, a `command` with a remote `type`, or a
+    /// `url` with `type: "stdio"`: which one runs is a guess, so no
+    /// translated client gets it.
+    Conflicting,
+    /// Neither a `command` nor a `url`.
+    Neither,
+}
+
+/// The note of a skipped `Conflicting` server.
+pub const SERVER_BOTH_NOTE: &str =
+    "it names both a command to run and a remote server, so Scenery cannot tell which one would run";
+
+pub fn server_kind(cfg: &Map<String, Value>) -> ServerKind {
+    let has_command = cfg.contains_key("command");
+    let has_url = cfg.contains_key("url");
+    let ty = cfg.get("type");
+    let says_stdio = ty.and_then(Value::as_str) == Some("stdio");
+    match (has_command, has_url) {
+        (true, true) => ServerKind::Conflicting,
+        (true, false) if ty.is_none() || says_stdio => ServerKind::Stdio,
+        (true, false) => ServerKind::Conflicting,
+        (false, true) if says_stdio => ServerKind::Conflicting,
+        (false, true) => ServerKind::Remote,
+        (false, false) => ServerKind::Neither,
+    }
+}
+
+fn command_line(cfg: &Map<String, Value>) -> Option<String> {
+    let mut text = cfg.get("command")?.as_str()?.to_string();
+    if let Some(args) = cfg.get("args").and_then(Value::as_array) {
+        for a in args.iter().filter_map(Value::as_str) {
+            text.push(' ');
+            text.push_str(a);
+        }
+    }
+    Some(text)
+}
+
+/// What a server runs, for disclosure: its command line or its url
+/// (`scheme://host/path`), and both when it names both. `None` when it
+/// names neither as text.
+pub fn server_text(cfg: &Map<String, Value>) -> Option<String> {
+    let command = command_line(cfg);
+    let url = cfg.get("url").and_then(Value::as_str).map(safe_url);
+    let ty = cfg.get("type").map(|t| match t {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    match server_kind(cfg) {
+        ServerKind::Stdio => command,
+        ServerKind::Remote => url,
+        ServerKind::Neither => None,
+        ServerKind::Conflicting => match (command, url) {
+            (Some(c), Some(u)) => Some(format!("{c} (and url {u})")),
+            (Some(c), None) => Some(format!("{c} (but its type is {})", ty.unwrap_or_default())),
+            (None, Some(u)) => Some(format!("{u} (but its type is stdio)")),
+            (None, None) => None,
+        },
+    }
+}
+
+/// What the check reads of a server: its command line and its whole url
+/// (query included), each that it names as text.
+pub fn server_check_texts(cfg: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(command_line(cfg));
+    out.extend(cfg.get("url").and_then(Value::as_str).map(str::to_string));
+    out
+}
+
+/// Variable names in `s`: `${NAME}` (an `env:` prefix and a `:-default` or
+/// `:` tail taken off) and `$NAME`.
+fn vars_in_text(s: &str, out: &mut BTreeSet<String>) {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) == Some(&b'{') {
+            if let Some(end) = s[i + 2..].find('}') {
+                let inner = &s[i + 2..i + 2 + end];
+                let inner = inner.strip_prefix("env:").unwrap_or(inner);
+                let name = inner.split(':').next().unwrap_or("");
+                if !name.is_empty() {
+                    out.insert(name.to_string());
+                }
+                i += 3 + end;
+                continue;
+            }
+        }
+        let start = i + 1;
+        let mut j = start;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+            j += 1;
+        }
+        if j > start && !b[start].is_ascii_digit() {
+            out.insert(s[start..j].to_string());
+        }
+        i = j.max(i + 1);
+    }
+}
+
+/// The names of the environment variables a server reads, sorted, never
+/// their values; the plugin-root variables Scenery fills in are left out.
+pub fn env_var_names(cfg: &Map<String, Value>) -> Vec<String> {
+    fn walk(v: &Value, out: &mut BTreeSet<String>) {
+        match v {
+            Value::String(s) => vars_in_text(s, out),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(&Value::Object(cfg.clone()), &mut out);
+    out.remove("CLAUDE_PLUGIN_ROOT");
+    out.remove("CURSOR_PLUGIN_ROOT");
+    out.into_iter().collect()
+}
+
+/// The variables a remote server puts into its url (path or query): such a
+/// server is skipped `variables` for every translated client, so no
+/// environment value is ever sent to a host the repo chose.
+pub fn url_variables(cfg: &Map<String, Value>) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    if let Some(u) = cfg.get("url").and_then(Value::as_str) {
+        vars_in_text(u, &mut out);
+    }
+    out.into_iter().collect()
 }
 
 /// The full config of each MCP server, in name order; the last valid
@@ -1194,9 +1339,8 @@ fn server_defs(values: &[Value], wrapper: &str) -> Vec<McpDef> {
         let Some(map) = map else { continue };
         for (name, srv) in map {
             let Some(obj) = srv.as_object() else { continue };
-            let runs = obj.get("command").is_some_and(Value::is_string)
-                || obj.get("url").is_some_and(Value::is_string);
-            if runs {
+            // The same filter as `servers_of`.
+            if server_text(obj).is_some() {
                 out.insert(name.clone(), obj.clone());
             }
         }
@@ -1552,10 +1696,16 @@ pub fn definition_gaps(desc: &PluginDescription) -> Vec<String> {
 /// `(label, command line)` of everything the plugin makes a client run, the
 /// lines `plugin_check` looks at.
 pub fn check_commands(desc: &PluginDescription) -> Vec<(String, String)> {
+    // Each MCP server's command line and whole url (query included), read
+    // from its full config: a server naming both is checked both ways.
     let mut commands: Vec<(String, String)> = desc
-        .mcp_servers
+        .mcp_defs
         .iter()
-        .map(|m| (m.name.clone(), m.command.clone()))
+        .flat_map(|d| {
+            server_check_texts(&d.config)
+                .into_iter()
+                .map(|t| (d.name.clone(), t))
+        })
         .collect();
     commands.extend(
         desc.lsp_servers

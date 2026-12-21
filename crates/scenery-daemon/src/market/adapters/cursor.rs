@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use super::codex::merge_event;
+use super::codex::{merge_event, url_variables_note};
 use super::config_parts::{
     config_key, shell_root, vars_in, ConfigOut, ConfigTranslation, CURSOR_HOOK_EVENTS,
 };
@@ -41,7 +41,8 @@ use super::translate::{
 use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::valid_name;
 use crate::market::plugin::{
-    read_hooks, HookEvent, HookHandler, HookOrigin, HookShape, McpDef, PluginDescription,
+    read_hooks, server_kind, HookEvent, HookHandler, HookOrigin, HookShape, McpDef,
+    PluginDescription, ServerKind, SERVER_BOTH_NOTE,
 };
 
 pub const CURSOR_DOCS_CHECKED: &str = "2026-12-07";
@@ -198,10 +199,16 @@ pub fn cursor_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> Config
         };
     };
     let cfg = &def.config;
-    let remote = match cfg.get("type").and_then(Value::as_str) {
-        Some("stdio") | None if cfg.contains_key("command") => false,
-        Some("http") | Some("sse") => true,
-        None if cfg.contains_key("url") => true,
+    // A variable in a remote server's url is never sent anywhere.
+    if server_kind(cfg) == ServerKind::Remote {
+        if let Some(why) = url_variables_note(cfg) {
+            return skip(SkipReason::Variables, why);
+        }
+    }
+    let remote = match (server_kind(cfg), cfg.get("type").and_then(Value::as_str)) {
+        (ServerKind::Conflicting, _) => return skip(SkipReason::Unreadable, SERVER_BOTH_NOTE),
+        (ServerKind::Stdio, _) => false,
+        (ServerKind::Remote, None | Some("http") | Some("sse")) => true,
         _ => {
             return skip(
                 SkipReason::Unreadable,

@@ -41,7 +41,8 @@ use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::toml_block::{self, TomlState};
 use crate::managed_paths::local::valid_name;
 use crate::market::plugin::{
-    read_hooks, HookEvent, HookGroup, HookOrigin, HookShape, McpDef, PluginDescription,
+    read_hooks, server_kind, url_variables, HookEvent, HookGroup, HookOrigin, HookShape, McpDef,
+    PluginDescription, ServerKind, SERVER_BOTH_NOTE,
 };
 
 pub const CODEX_DOCS_CHECKED: &str = "2026-12-07";
@@ -169,23 +170,29 @@ pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigT
             "the server type is not one Codex supports",
         );
     }
-    let remote = match kind {
-        Some("stdio") | None if cfg.contains_key("command") => false,
-        Some("http") => true,
-        None if cfg.contains_key("url") => true,
-        Some("sse") | Some("ws") | Some("websocket") => {
+    // A variable in a remote server's url is never sent anywhere.
+    if server_kind(cfg) == ServerKind::Remote {
+        if let Some(why) = url_variables_note(cfg) {
+            return skip(SkipReason::Variables, why);
+        }
+    }
+    let remote = match (server_kind(cfg), kind) {
+        (ServerKind::Conflicting, _) => return skip(SkipReason::Unreadable, SERVER_BOTH_NOTE),
+        (ServerKind::Stdio, _) => false,
+        (ServerKind::Remote, None | Some("http")) => true,
+        (ServerKind::Remote, Some("sse") | Some("ws") | Some("websocket")) => {
             return skip(
                 SkipReason::NoClientSupport,
                 "Codex documents streamable HTTP only",
             )
         }
-        Some(other) if other != "stdio" => {
+        (ServerKind::Remote, Some(other)) => {
             return skip(
                 SkipReason::NoClientSupport,
                 format!("the server type {other} is not one Codex supports"),
             )
         }
-        _ => {
+        (ServerKind::Neither, _) => {
             return skip(
                 SkipReason::Unreadable,
                 "the server has no command and no url Codex can use",
@@ -362,6 +369,21 @@ fn missing_tools(matcher: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Why a remote server is skipped for the variables in its url, if it is
+/// (shared by every client).
+pub(crate) fn url_variables_note(cfg: &Map<String, Value>) -> Option<String> {
+    let vars = url_variables(cfg);
+    (!vars.is_empty()).then(|| {
+        format!(
+            "its url uses {}, so its value would be sent to that server",
+            vars.iter()
+                .map(|v| format!("${v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 fn unreadable(note: &str) -> ConfigTranslation {

@@ -523,6 +523,7 @@ mod config_parts_cursor {
                 .map(|d| McpPart {
                     name: d.name.clone(),
                     command: "cmd".into(),
+                    env_vars: Vec::new(),
                 })
                 .collect(),
             lsp_servers: Vec::new(),

@@ -31,10 +31,12 @@ fn desc() -> PluginDescription {
         mcp_servers: vec![McpPart {
             name: "srv".into(),
             command: "npx -y pkg".into(),
+            env_vars: Vec::new(),
         }],
         lsp_servers: vec![McpPart {
             name: "ls".into(),
             command: "gopls serve".into(),
+            env_vars: Vec::new(),
         }],
         also_runs: vec![AlsoRuns {
             kind: "bin".into(),
