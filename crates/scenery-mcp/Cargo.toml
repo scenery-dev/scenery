@@ -55,6 +55,7 @@ toml_edit = { version = "0.25", optional = true }
 
 # Always-available dependencies used by protocol, aggregator, backend, server,
 # stdio_process, and setup — all paths that the shim also exercises.
+scenery-ipc = { path = "../scenery-ipc" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

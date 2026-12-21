@@ -14,12 +14,12 @@
 //!
 //! # Socket
 //!
-//! Platform-appropriate path from `AppState::socket_path()`:
+//! The endpoint comes from `scenery-ipc` (`AppState::ipc_endpoint()`):
 //! - macOS: `~/Library/Application Support/Scenery/agent.sock`
 //! - Linux: `$XDG_RUNTIME_DIR/scenery/agent.sock` (falls back to data dir)
 //!
-//! Permissions are set to 0600 (owner-only). A stale socket file from a
-//! previous daemon run is removed on startup.
+//! `IpcListener::bind` makes the socket owner-only (0600). A stale socket
+//! file from a previous daemon run is removed on startup.
 //!
 //! # spawn_blocking discipline (M1.6 audit)
 //!
@@ -102,15 +102,15 @@ use scenery_core::{
     registry::{HttpPolicyClient, RegistryClient},
     state::AppState,
 };
+use scenery_ipc::{Endpoint, IpcListener, IpcStream};
 use scenery_mcp::sampling::HybridModelClient;
 use scenery_mcp::{
     aggregator::{BackendEntry, BackendRegistry, BackendTransport, ToolVisibility},
     backend::{Backend, RealBackend},
     tools::UpdateCheckCache,
 };
-use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use std::sync::Arc;
 use tokio::{
-    net::UnixListener,
     signal::unix::{signal, SignalKind},
     sync::{broadcast, mpsc, Notify},
 };
@@ -200,7 +200,8 @@ pub struct DaemonOpts {
     /// (`SCENERY_REGISTRY_URL`) or registry-driven defaults.
     pub registry_url: Option<String>,
 
-    /// Override the socket path. If `None`, uses `AppState::socket_path()`.
+    /// Override the socket path. If `None`, uses `AppState::ipc_endpoint()`.
+    /// Turned into an endpoint with `scenery_ipc::Endpoint::from_override`.
     pub socket_path_override: Option<camino::Utf8PathBuf>,
 
     /// Override the Ollama base URL. If `None`, falls back to env
@@ -248,12 +249,20 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     info!(root = %state.root_dir, "application state bootstrapped");
 
     // Resolved early (it's a pure path computation — see
-    // `AppState::socket_path`) so both the takeover attempt below and the
-    // real `acquire_socket` call further down use the exact same path.
-    let socket_path = opts
-        .socket_path_override
-        .clone()
-        .unwrap_or_else(|| state.socket_path());
+    // `AppState::ipc_endpoint`) so both the takeover attempt below and the
+    // real `acquire_socket` call further down use the exact same endpoint.
+    let endpoint = match &opts.socket_path_override {
+        Some(path) => {
+            Endpoint::from_override(path.as_str()).context("invalid daemon socket path override")?
+        }
+        None => state
+            .ipc_endpoint()
+            .context("failed to resolve the daemon endpoint")?,
+    };
+    // The socket file itself (stale-file reclaim, identity watch, removal at
+    // shutdown) is a Unix concern the daemon still handles by path.
+    let socket_path = camino::Utf8PathBuf::from_path_buf(endpoint.as_path().to_path_buf())
+        .map_err(|p| anyhow::anyhow!("daemon socket path is not UTF-8: {}", p.display()))?;
 
     // ── Automatic takeover of a verified stale daemon ────────────────────
     //
@@ -266,7 +275,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // this enforces. Best-effort: if nothing is blocking us, or the holder
     // can't be verified as stale, this changes nothing and the normal
     // acquire calls below run exactly as they did before this existed.
-    attempt_daemon_takeover(&state.root_dir, &socket_path);
+    attempt_daemon_takeover(&state.root_dir, &endpoint);
 
     // Single-instance guard on `state.db` — independent of, and in addition
     // to, the socket singleton guard (`acquire_socket`) further down. See
@@ -620,7 +629,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // (bounded, up to `SSE_CONNECT_CONFIRM_TIMEOUT` — 8s) for the SSE
     // connection to actually come up, so it can no longer be assumed to
     // return promptly — it used to be a sub-millisecond spawn-and-return.
-    // Awaiting it here, before `UnixListener::bind` further down, would delay
+    // Awaiting it here, before `IpcListener::bind` further down, would delay
     // the socket bind itself by up to that timeout whenever a token exists
     // but the connect is slow (registry hiccup, wifi/VPN reconnect). That
     // window is exactly when it matters most: the shim's socket-connect
@@ -884,11 +893,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             .with_context(|| format!("failed to create socket parent dir: {parent}"))?;
     }
 
+    // `IpcListener::bind` (inside `acquire_socket`) makes it owner-only.
     let mut listener = acquire_socket(&socket_path).await?;
-
-    let perms = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(&socket_path, perms)
-        .with_context(|| format!("failed to set socket permissions: {socket_path}"))?;
 
     info!(path = %socket_path, "listening on Unix socket");
 
@@ -960,9 +966,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // Stat'ing our own freshly-bound socket should never fail; if it
     // somehow does, the watch is simply skipped for this run rather than
     // failing daemon startup over a non-critical safeguard.
-    let (relisten_tx, mut relisten_rx) = mpsc::channel::<UnixListener>(1);
+    let (relisten_tx, mut relisten_rx) = mpsc::channel::<IpcListener>(1);
     if let Some(mut recorded) = socket_watch::stat_identity(&socket_path) {
         let watch_path = socket_path.clone();
+        let watch_endpoint = endpoint.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(
                 socket_watch::SOCKET_WATCH_INTERVAL_SECS,
@@ -989,7 +996,9 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                      — probing for a thief"
                 );
 
-                let Some(new_listener) = attempt_socket_rebind_takeover(&watch_path).await else {
+                let Some(new_listener) =
+                    attempt_socket_rebind_takeover(&watch_path, &watch_endpoint).await
+                else {
                     // Logged inside attempt_socket_rebind_takeover; nothing
                     // more to do this tick — try again on the next one.
                     continue;
@@ -1114,7 +1123,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
-                    Ok((stream, _addr)) => {
+                    Ok(stream) => {
                         let ctx = DaemonContext {
                             backend: Arc::clone(&backend),
                             oauth_state: Arc::clone(&oauth_state),
@@ -1299,14 +1308,16 @@ async fn spawn_crash_upload(
 /// function exists to prevent, so every ambiguous outcome fails safe.
 ///
 /// The probe is a local Unix-domain connect, so it stays cheap and bounded
-/// (a short timeout) — this runs before `UnixListener::bind` and must not
+/// (a short timeout) — this runs before `IpcListener::bind` and must not
 /// meaningfully delay it; see the boot-time sync ordering note above.
-async fn acquire_socket(path: &camino::Utf8Path) -> Result<UnixListener> {
+#[cfg(unix)]
+async fn acquire_socket(path: &camino::Utf8Path) -> Result<IpcListener> {
     const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
+    let endpoint = Endpoint::from_override(path.as_str())
+        .with_context(|| format!("invalid socket path: {path}"))?;
     if path.exists() {
-        let probe =
-            tokio::time::timeout(PROBE_TIMEOUT, tokio::net::UnixStream::connect(path)).await;
+        let probe = tokio::time::timeout(PROBE_TIMEOUT, IpcStream::connect(&endpoint)).await;
         match probe {
             Ok(Ok(_stream)) => {
                 anyhow::bail!(
@@ -1351,10 +1362,10 @@ async fn acquire_socket(path: &camino::Utf8Path) -> Result<UnixListener> {
         }
     }
 
-    UnixListener::bind(path).with_context(|| format!("failed to bind socket at {path}"))
+    IpcListener::bind(&endpoint).with_context(|| format!("failed to bind socket at {path}"))
 }
 
-/// Classify a `UnixStream::connect` failure as a *definitive* "nobody is
+/// Classify a socket connect failure as a *definitive* "nobody is
 /// listening" signal (safe to reclaim the socket file) versus something
 /// ambiguous that must not be reclaimed — see [`acquire_socket`]'s doc
 /// comment for the governing rule.
@@ -1368,6 +1379,7 @@ async fn acquire_socket(path: &camino::Utf8Path) -> Result<UnixListener> {
 /// commonly `ConnectionRefused` (`ECONNREFUSED`, a stale socket nothing is
 /// bound to) or `NotFound` (`ENOENT`) — is treated as definitively stale,
 /// matching the original behaviour for all non-permission errors.
+#[cfg(unix)]
 fn connect_error_is_definitively_stale(e: &std::io::Error) -> bool {
     !matches!(e.kind(), std::io::ErrorKind::PermissionDenied)
 }
@@ -1378,7 +1390,7 @@ fn connect_error_is_definitively_stale(e: &std::io::Error) -> bool {
 /// docs for the rules this enforces. Never panics, never blocks longer than
 /// the bounded timeouts below, and changes nothing when nothing is
 /// blocking us or the holder can't be verified as stale.
-fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, socket_path: &camino::Utf8Path) {
+fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, endpoint: &Endpoint) {
     use process_probe::ProcessInspector;
 
     let our_pid = std::process::id();
@@ -1389,8 +1401,7 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, socket_path: &camino::Ut
     };
 
     let probe_timeout = std::time::Duration::from_millis(500);
-    let (socket_peer, socket_version) =
-        peer_handshake::connect_and_probe(socket_path, probe_timeout);
+    let (socket_peer, socket_version) = peer_handshake::connect_and_probe(endpoint, probe_timeout);
 
     // Independent of the socket — see `instance_lock`'s module docs for
     // why a pre-`instance_lock` daemon can hold the socket without this,
@@ -1469,17 +1480,20 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, socket_path: &camino::Ut
 /// connect+probe, signal, bounded sleep) run inside `spawn_blocking`,
 /// matching this crate's documented spawn_blocking discipline; only the
 /// final rebind (`acquire_socket`, tokio-native) runs on the executor.
-async fn attempt_socket_rebind_takeover(socket_path: &camino::Utf8Path) -> Option<UnixListener> {
+async fn attempt_socket_rebind_takeover(
+    socket_path: &camino::Utf8Path,
+    endpoint: &Endpoint,
+) -> Option<IpcListener> {
     let our_pid = std::process::id();
     let Ok(our_version) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
         return None;
     };
 
-    let probe_path = socket_path.to_owned();
+    let probe_endpoint = endpoint.clone();
     let (verdict, result) = tokio::task::spawn_blocking(move || {
         let probe_timeout = std::time::Duration::from_millis(500);
         let (socket_peer, socket_version) =
-            peer_handshake::connect_and_probe(&probe_path, probe_timeout);
+            peer_handshake::connect_and_probe(&probe_endpoint, probe_timeout);
 
         let Some(pid) = socket_peer.pid else {
             return (
@@ -1547,19 +1561,8 @@ async fn attempt_socket_rebind_takeover(socket_path: &camino::Utf8Path) -> Optio
                 "socket watch: took over the process holding our socket — rebinding"
             );
             match acquire_socket(socket_path).await {
-                Ok(new_listener) => {
-                    if let Err(e) = std::fs::set_permissions(
-                        socket_path.as_std_path(),
-                        std::fs::Permissions::from_mode(0o600),
-                    ) {
-                        warn!(
-                            error = %e,
-                            path = %socket_path,
-                            "socket watch: failed to set permissions on the rebound socket"
-                        );
-                    }
-                    Some(new_listener)
-                }
+                // `IpcListener::bind` already made the rebound socket owner-only.
+                Ok(new_listener) => Some(new_listener),
                 Err(e) => {
                     warn!(
                         error = %e,
@@ -3540,7 +3543,7 @@ mod sync_controller_hook_tests;
 #[path = "signed_in_setup_tests.rs"]
 mod signed_in_setup_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "acquire_socket_tests.rs"]
 mod acquire_socket_tests;
 

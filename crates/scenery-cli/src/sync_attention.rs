@@ -482,14 +482,14 @@ const NOT_RUNNING: &str = "The Scenery runner is not running.";
 
 /// One length-prefixed JSON-RPC call on the daemon socket, as `auth/reload`
 /// does it. `None` when nothing answers (no daemon, a dead socket, no reply).
-#[cfg(unix)]
 async fn daemon_call(socket: &Path, method: &str) -> Option<serde_json::Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::{timeout, Duration};
 
+    let endpoint = scenery_ipc::Endpoint::from_override(socket.to_str()?).ok()?;
     let stream = timeout(
         Duration::from_secs(2),
-        tokio::net::UnixStream::connect(socket),
+        scenery_ipc::IpcStream::connect(&endpoint),
     )
     .await
     .ok()?
@@ -522,11 +522,6 @@ async fn daemon_call(socket: &Path, method: &str) -> Option<serde_json::Value> {
     .ok()?
     .ok()?;
     frame.get("result").cloned()
-}
-
-#[cfg(not(unix))]
-async fn daemon_call(_socket: &Path, _method: &str) -> Option<serde_json::Value> {
-    None
 }
 
 pub(crate) async fn now_report(socket: &Path) -> NowReport {

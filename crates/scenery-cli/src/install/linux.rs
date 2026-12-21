@@ -507,16 +507,15 @@ fn reap_stray_daemons() {
     // verified stale via its on-disk executable (`exe_replaced_or_deleted`).
     let xdg = xdg_runtime_dir();
     let xdg_sock = format!("{xdg}/scenery/agent.sock");
-    let (socket_peer, socket_version) =
-        camino::Utf8PathBuf::from_path_buf(std::path::PathBuf::from(&xdg_sock))
-            .ok()
-            .map(|path| {
-                scenery_daemon::peer_handshake::connect_and_probe(
-                    &path,
-                    std::time::Duration::from_millis(500),
-                )
-            })
-            .unwrap_or_default();
+    let (socket_peer, socket_version) = scenery_ipc::Endpoint::from_override(&xdg_sock)
+        .ok()
+        .map(|endpoint| {
+            scenery_daemon::peer_handshake::connect_and_probe(
+                &endpoint,
+                std::time::Duration::from_millis(500),
+            )
+        })
+        .unwrap_or_default();
 
     for entry in proc_entries.flatten() {
         let pid_str = entry.file_name().to_string_lossy().into_owned();
@@ -689,10 +688,10 @@ fn unit_file_state_from_show_output(output: &str) -> UnitFileState {
 fn socket_peer_other_unit_name() -> Option<String> {
     let xdg = xdg_runtime_dir();
     let xdg_sock = format!("{xdg}/scenery/agent.sock");
-    let path = camino::Utf8PathBuf::from_path_buf(std::path::PathBuf::from(&xdg_sock)).ok()?;
+    let endpoint = scenery_ipc::Endpoint::from_override(&xdg_sock).ok()?;
 
     let (peer, _version) = scenery_daemon::peer_handshake::connect_and_probe(
-        &path,
+        &endpoint,
         std::time::Duration::from_millis(500),
     );
     let pid = peer.pid?;

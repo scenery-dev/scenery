@@ -18,6 +18,7 @@ scenery-core = { path = "../scenery-core" }
 scenery-mcp = { path = "../scenery-mcp" }
 scenery-shim = { path = "../scenery-shim" }
 scenery-daemon = { path = "../scenery-daemon" }
+scenery-ipc = { path = "../scenery-ipc" }
 
 tokio.workspace = true
 serde.workspace = true

@@ -37,20 +37,20 @@
 //! `EmbeddedBackend` still exists in `scenery-mcp::backend` for tests
 //! and unit-test scaffolding, but no shim production code constructs it.
 //!
-//! # Socket path
+//! # Daemon endpoint
 //!
 //! The shim deliberately does NOT depend on `scenery-core` to avoid pulling
-//! in `rusqlite` (bundled SQLite, ~1.5 MB of link weight). The socket path
-//! function is duplicated here from `scenery-core::state`. The canonical
-//! implementation lives there; any change must be mirrored here.
+//! in `rusqlite` (bundled SQLite, ~1.5 MB of link weight). It takes the
+//! daemon's endpoint from `scenery-ipc` (`Endpoint::for_current_user`), the
+//! same single derivation the daemon and CLI use.
 
 use anyhow::Result;
+use scenery_ipc::{Endpoint, IpcStream};
 use scenery_mcp::{
     backend::SocketBackend,
     protocol::{JsonRpcRequest, JsonRpcResponse, PARSE_ERROR},
 };
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, BufReader as TokioBufReader};
 use tracing::{debug, error, info, warn};
@@ -63,29 +63,6 @@ use tracing::{debug, error, info, warn};
 /// errors. We use -32001 for "Scenery daemon unreachable".
 const DAEMON_UNREACHABLE: i64 = -32001;
 
-// ── Socket path ───────────────────────────────────────────────────────────────
-
-/// Return the platform-appropriate path for the daemon Unix socket.
-///
-/// Mirrors `scenery_core::state::AppState::socket_path` exactly.
-/// See that function for rationale. Do not diverge.
-///
-/// - macOS: `~/Library/Application Support/Scenery/agent.sock`
-/// - Linux: `$XDG_RUNTIME_DIR/scenery/agent.sock`
-///   (fallback: `~/.local/share/Scenery/agent.sock`)
-pub fn daemon_socket_path() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-            let candidate = PathBuf::from(runtime).join("scenery").join("agent.sock");
-            return Some(candidate);
-        }
-    }
-    // macOS and Linux fallback: data dir
-    let base = dirs::data_dir()?;
-    Some(base.join("Scenery").join("agent.sock"))
-}
-
 // ── Session mode ──────────────────────────────────────────────────────────────
 
 /// The shim's current dispatch mode for the session.
@@ -94,8 +71,7 @@ pub fn daemon_socket_path() -> Option<PathBuf> {
 /// stays there for the lifetime of the session. Reconnect is the AI client's
 /// responsibility (re-spawn the shim).
 enum SessionMode {
-    /// Forwarding frames to the daemon over a Unix socket.
-    #[cfg(unix)]
+    /// Forwarding frames to the daemon over the local transport.
     Relaying(SocketBackend),
     /// Daemon unreachable. Every request gets a structured JSON-RPC error.
     DaemonRequired { reason: String },
@@ -118,35 +94,28 @@ enum SessionMode {
 /// enters `DaemonRequired` mode and serves the same JSON-RPC error to every
 /// subsequent request — never an in-process degradation in production.
 pub async fn run_shim(server: Option<String>) -> Result<()> {
-    let socket_path = daemon_socket_path();
+    let endpoint = Endpoint::for_current_user();
 
-    #[cfg(unix)]
-    let mut mode = {
-        if let Some(ref path) = socket_path {
-            let probe = SocketBackend::new(path);
+    let mut mode = match &endpoint {
+        Ok(endpoint) => {
+            let probe = SocketBackend::new(endpoint.clone());
             match probe.connect().await {
                 Ok(()) => {
-                    info!(socket = %path.display(), "connected to daemon socket");
+                    info!(socket = %endpoint, "connected to daemon socket");
                     SessionMode::Relaying(probe)
                 }
                 Err(e) => {
-                    let reason = format!("daemon socket {} unreachable: {e}", path.display());
+                    let reason = format!("daemon socket {endpoint} unreachable: {e}");
                     warn!(%reason, "shim entering daemon-required mode");
                     SessionMode::DaemonRequired { reason }
                 }
             }
-        } else {
-            let reason = "daemon socket path is unavailable on this platform".to_string();
+        }
+        Err(e) => {
+            let reason = format!("daemon socket path is unavailable: {e}");
             warn!(%reason, "shim entering daemon-required mode");
             SessionMode::DaemonRequired { reason }
         }
-    };
-
-    #[cfg(not(unix))]
-    let mut mode = {
-        let reason = "daemon socket relay not supported on this platform".to_string();
-        warn!(%reason, "shim entering daemon-required mode");
-        SessionMode::DaemonRequired { reason }
     };
 
     let mut reader = TokioBufReader::new(tokio::io::stdin());
@@ -164,11 +133,10 @@ pub async fn run_shim(server: Option<String>) -> Result<()> {
     // notification frames (no id) to stdout. The original relay socket
     // keeps doing request/response on the same connection.
     if let SessionMode::Relaying(_) = &mode {
-        if let Some(ref path) = socket_path {
-            let path = path.clone();
+        if let Ok(endpoint) = endpoint {
             let stdout_lock = Arc::clone(&stdout_lock);
             tokio::spawn(async move {
-                if let Err(e) = run_notification_pump(path, stdout_lock).await {
+                if let Err(e) = run_notification_pump(endpoint, stdout_lock).await {
                     warn!(error = %e, "notification pump exited");
                 }
             });
@@ -232,15 +200,13 @@ pub async fn run_shim(server: Option<String>) -> Result<()> {
 /// receive notifications without contending with the primary relay loop's
 /// read of the same socket. Frames with an `id` (responses) on this connection
 /// are ignored — they belong to no in-flight request from this pump.
-#[cfg(unix)]
-async fn run_notification_pump(socket_path: PathBuf, stdout_lock: Arc<StdMutex<()>>) -> Result<()> {
+async fn run_notification_pump(endpoint: Endpoint, stdout_lock: Arc<StdMutex<()>>) -> Result<()> {
     use scenery_mcp::backend::read_framed;
-    use tokio::net::UnixStream;
 
-    let stream = UnixStream::connect(&socket_path)
+    let stream = IpcStream::connect(&endpoint)
         .await
         .map_err(|e| anyhow::anyhow!("notification pump connect failed: {e}"))?;
-    debug!(socket = %socket_path.display(), "notification pump connected");
+    debug!(socket = %endpoint, "notification pump connected");
     let (mut reader, _writer) = stream.into_split();
 
     loop {
@@ -323,7 +289,6 @@ async fn dispatch_request(
 ) -> JsonRpcResponse {
     let id = request.id.clone();
 
-    #[cfg(unix)]
     if let SessionMode::Relaying(ref backend) = *mode {
         match relay_via_socket(backend, &request, server_slug).await {
             Ok(response) => return response,
@@ -337,7 +302,6 @@ async fn dispatch_request(
 
     match mode {
         SessionMode::DaemonRequired { reason } => daemon_required_error(id, reason),
-        #[cfg(unix)]
         SessionMode::Relaying(_) => {
             // Unreachable: the relay branch above either returned a response
             // or transitioned to DaemonRequired.
@@ -360,7 +324,6 @@ async fn dispatch_request(
 /// When `server_slug` is `Some(slug)`:
 /// - `tools/list`: filters to tools named `<slug>__*`, strips the prefix.
 /// - `tools/call`: re-adds `<slug>__` prefix before forwarding to daemon.
-#[cfg(unix)]
 async fn relay_via_socket(
     backend: &SocketBackend,
     request: &JsonRpcRequest,
@@ -430,7 +393,6 @@ async fn relay_via_socket(
 /// Tools whose names do not start with `<slug>__` are dropped entirely.
 /// This gives the AI client a clean, prefix-free tool list as if it were
 /// talking to the backend directly.
-#[cfg(unix)]
 fn filter_tools_for_server(
     mut result: scenery_mcp::protocol::ToolsListResult,
     slug: &str,
@@ -453,7 +415,6 @@ fn filter_tools_for_server(
 /// The slugs to hide from an aggregator `tools/list`: the per-server entries
 /// in `~/.claude.json`, but only when the client is Claude Code. Any other
 /// client never sees those entries, so hiding the tools would strand them.
-#[cfg(unix)]
 fn aggregator_exclusions(
     client: Option<&str>,
     claude_native_keys: std::collections::HashSet<String>,
@@ -475,7 +436,6 @@ fn aggregator_exclusions(
 /// that slug) and once nested under the `scenery` aggregator namespace.
 ///
 /// Unprefixed tools (`scenery_*` management tools, etc.) are always kept.
-#[cfg(unix)]
 fn filter_tools_for_aggregator(
     mut result: scenery_mcp::protocol::ToolsListResult,
     excluded_slugs: &std::collections::HashSet<String>,

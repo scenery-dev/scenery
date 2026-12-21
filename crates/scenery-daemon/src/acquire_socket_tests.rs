@@ -69,7 +69,7 @@ async fn replaces_a_stale_socket_file() {
     }
     assert!(path.exists(), "precondition: stale socket file exists");
 
-    let listener = acquire_socket(&path)
+    let mut listener = acquire_socket(&path)
         .await
         .expect("must bind over a genuinely stale socket file");
 

@@ -28,9 +28,10 @@
 //!
 //! # Which path to watch
 //!
-//! The daemon's own resolved socket path (`AppState::socket_path()` /
-//! `opts.socket_path_override`) — the literal path a thief would have to
-//! unlink and rebind to intercept new connections.
+//! The socket path of the daemon's own resolved endpoint
+//! (`AppState::ipc_endpoint()` / `opts.socket_path_override`) — the literal
+//! path a thief would have to unlink and rebind to intercept new
+//! connections. Unix only: a named pipe has no file to unlink.
 
 use camino::Utf8Path;
 use std::os::unix::fs::MetadataExt;

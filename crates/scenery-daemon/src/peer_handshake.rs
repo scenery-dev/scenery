@@ -1,4 +1,4 @@
-//! Learn who is on the other end of the daemon's Unix socket, and what
+//! Learn who is serving the daemon's endpoint (`scenery-ipc`), and what
 //! version they're running.
 //!
 //! # Peer credentials
@@ -28,7 +28,7 @@
 //! site and keeps this module usable, unmodified, from both.
 
 use crate::protocol_frame;
-use scenery_ipc::blocking::Stream;
+use scenery_ipc::{blocking::Stream, Endpoint};
 use std::time::Duration;
 
 /// JSON-RPC id of the version probe [`query_version`] sends. The daemon
@@ -73,19 +73,16 @@ pub fn query_version(stream: &mut Stream, timeout: Duration) -> Option<semver::V
     semver::Version::parse(version_str).ok()
 }
 
-/// Connect to `socket_path`, read peer credentials, and query its version
+/// Connect to `endpoint`, read peer credentials, and query its version
 /// — the one-shot combined probe `daemon_takeover`'s callers actually use.
 /// Every field of the result may independently be unknown; a connect
 /// failure (nothing listening) yields all-`None`, which callers correctly
 /// treat as "nothing to take over" rather than "ambiguous."
 pub fn connect_and_probe(
-    socket_path: &camino::Utf8Path,
+    endpoint: &Endpoint,
     timeout: Duration,
 ) -> (PeerCreds, Option<semver::Version>) {
-    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path.as_str()) else {
-        return (PeerCreds::default(), None);
-    };
-    let Ok(mut stream) = Stream::connect(&endpoint, timeout) else {
+    let Ok(mut stream) = Stream::connect(endpoint, timeout) else {
         return (PeerCreds::default(), None);
     };
     let creds = PeerCreds {
@@ -96,6 +93,6 @@ pub fn connect_and_probe(
     (creds, version)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "peer_handshake_tests.rs"]
 mod tests;

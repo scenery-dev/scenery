@@ -1,6 +1,6 @@
 //! Per-connection dispatch loop for incoming shim sessions.
 //!
-//! Each accepted `UnixStream` is handed to `serve_connection`, which reads
+//! Each accepted `IpcStream` is handed to `serve_connection`, which reads
 //! length-prefixed JSON-RPC frames, dispatches via `RealBackend`, and writes
 //! framed responses back.  The loop runs until the peer closes the connection
 //! or a fatal I/O error occurs.
@@ -43,6 +43,7 @@
 //! the receiver and writes the notification frame whenever the channel fires.
 
 use anyhow::Result;
+use scenery_ipc::IpcStream;
 use scenery_mcp::{
     backend::{read_framed, write_framed, Backend, RealBackend},
     protocol::{
@@ -51,10 +52,7 @@ use scenery_mcp::{
     },
 };
 use std::sync::Arc;
-use tokio::{
-    net::UnixStream,
-    sync::{broadcast, Notify},
-};
+use tokio::sync::{broadcast, Notify};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -188,11 +186,10 @@ const ALERT_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 ///
 /// Spawned as a Tokio task per connection.  Errors inside the loop are logged
 /// and cause the connection to close; they do not propagate to the caller.
-pub async fn serve_connection(stream: UnixStream, ctx: DaemonContext) {
-    let peer = stream
-        .peer_addr()
-        .map(|a| format!("{a:?}"))
-        .unwrap_or_else(|_| "unknown".to_string());
+pub async fn serve_connection(stream: IpcStream, ctx: DaemonContext) {
+    // A local-transport client has no useful address (an unnamed Unix socket
+    // peer, or a pipe client), so the log carries a fixed label.
+    let peer = "local";
     info!(peer = %peer, "shim connected");
 
     // Subscribe to the list_changed broadcast before entering the loop so we
@@ -207,7 +204,7 @@ pub async fn serve_connection(stream: UnixStream, ctx: DaemonContext) {
 }
 
 async fn run_loop(
-    stream: UnixStream,
+    stream: IpcStream,
     ctx: DaemonContext,
     mut list_changed_rx: broadcast::Receiver<()>,
 ) -> Result<()> {

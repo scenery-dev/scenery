@@ -30,12 +30,17 @@ impl Endpoint {
 
     /// Same rule as [`Endpoint::for_current_user`], for a given Scenery
     /// data dir (`root` is the `.../Scenery` folder itself).
+    ///
+    /// A `XDG_RUNTIME_DIR` that is not valid UTF-8 is ignored and the data
+    /// dir is used, as the daemon always has on Linux.
     pub fn in_data_dir(root: &Path) -> io::Result<Endpoint> {
         #[cfg(target_os = "linux")]
         {
             if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-                let path = PathBuf::from(runtime).join("scenery").join(SOCKET_FILE);
-                return Ok(Endpoint { path });
+                if runtime.to_str().is_some() {
+                    let path = PathBuf::from(runtime).join("scenery").join(SOCKET_FILE);
+                    return Ok(Endpoint { path });
+                }
             }
         }
         Ok(Endpoint {

@@ -70,6 +70,27 @@ fn linux_prefers_xdg_runtime_dir() {
     });
 }
 
+/// A `XDG_RUNTIME_DIR` that is not UTF-8 is ignored: the socket stays in
+/// the data dir, as the daemon has always placed it on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_ignores_a_non_utf8_xdg_runtime_dir() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("XDG_RUNTIME_DIR");
+    std::env::set_var("XDG_RUNTIME_DIR", OsStr::from_bytes(b"/run/user/\xff"));
+    let ep = Endpoint::in_data_dir(Path::new("/tmp/x/Scenery"));
+    match previous {
+        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+        None => std::env::remove_var("XDG_RUNTIME_DIR"),
+    }
+    assert_eq!(
+        ep.unwrap().as_path(),
+        Path::new("/tmp/x/Scenery/agent.sock")
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_for_current_user_is_in_the_data_dir() {

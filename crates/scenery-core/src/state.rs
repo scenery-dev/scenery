@@ -239,23 +239,27 @@ impl AppState {
     pub fn socket_path(&self) -> Utf8PathBuf {
         socket_path_in(&self.root_dir)
     }
+
+    /// The daemon's endpoint for this data dir (`scenery_ipc`'s single
+    /// derivation; see [`scenery_ipc::Endpoint::in_data_dir`]).
+    pub fn ipc_endpoint(&self) -> std::io::Result<scenery_ipc::Endpoint> {
+        scenery_ipc::Endpoint::in_data_dir(self.root_dir.as_std_path())
+    }
 }
 
 /// Where the daemon socket is for a data dir `root` (see
 /// [`AppState::socket_path`]). Pure: reads only `$XDG_RUNTIME_DIR` on Linux.
+/// Delegates to [`scenery_ipc::Endpoint::in_data_dir`], the one derivation.
 pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-            let base =
-                Utf8PathBuf::from_path_buf(std::path::PathBuf::from(runtime).join("scenery"));
-            if let Ok(base) = base {
-                return base.join("agent.sock");
-            }
-        }
+    match scenery_ipc::Endpoint::in_data_dir(root.as_std_path()) {
+        // `in_data_dir` only leaves a UTF-8 `root` for a UTF-8
+        // `XDG_RUNTIME_DIR`, so the lossy branch is never taken in practice.
+        Ok(endpoint) => Utf8PathBuf::from_path_buf(endpoint.as_path().to_path_buf())
+            .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned())),
+        // Unreachable on Unix (`in_data_dir` cannot fail there); the data
+        // dir itself is still the right place to look.
+        Err(_) => root.join("agent.sock"),
     }
-    // macOS and fallback: socket lives in the data dir alongside state.db
-    root.join("agent.sock")
 }
 
 // ── Sync state helpers (RUN2) ─────────────────────────────────────────────────

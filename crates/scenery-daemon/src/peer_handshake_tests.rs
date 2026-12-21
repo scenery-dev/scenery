@@ -69,7 +69,8 @@ fn query_version_parses_a_crafted_initialize_response() {
 fn query_version_returns_none_when_nothing_is_listening() {
     let path = temp_socket_path("nobody-home");
     // Nothing bound here — the connect itself must fail cleanly.
-    let (creds, version) = connect_and_probe(&path, Duration::from_millis(200));
+    let endpoint = scenery_ipc::Endpoint::from_override(path.as_str()).unwrap();
+    let (creds, version) = connect_and_probe(&endpoint, Duration::from_millis(200));
     assert_eq!(creds, PeerCreds::default());
     assert_eq!(version, None);
 }

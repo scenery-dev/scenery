@@ -2061,6 +2061,7 @@ dependencies = [
  "rusqlite",
  "scenery-core",
  "scenery-daemon",
+ "scenery-ipc",
  "scenery-manifest",
  "scenery-mcp",
  "scenery-shim",
@@ -2101,6 +2102,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "scenery-ipc",
  "scenery-manifest",
  "security-framework 3.7.0",
  "semver",
@@ -2207,6 +2209,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "scenery-core",
+ "scenery-ipc",
  "scenery-manifest",
  "semver",
  "serde",
@@ -2227,7 +2230,7 @@ name = "scenery-shim"
 version = "2.9.1"
 dependencies = [
  "anyhow",
- "dirs",
+ "scenery-ipc",
  "scenery-mcp",
  "serde",
  "serde_json",

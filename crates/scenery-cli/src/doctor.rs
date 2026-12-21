@@ -163,11 +163,9 @@ pub(crate) fn dir_size_bytes(dir: &std::path::Path) -> u64 {
     total
 }
 
-/// Attempt a Unix socket connection with a 500 ms deadline.
+/// Attempt a daemon socket connection with a 500 ms deadline.
 /// Returns a human-readable status string.
-#[cfg(unix)]
 async fn probe_daemon_socket(path: &str) -> String {
-    use tokio::net::UnixStream;
     use tokio::time::{timeout, Duration};
 
     // No socket file means no daemon, whatever the path looks like (a path
@@ -176,7 +174,15 @@ async fn probe_daemon_socket(path: &str) -> String {
     if !Path::new(path).exists() {
         return "not running".to_string();
     }
-    match timeout(Duration::from_millis(500), UnixStream::connect(path)).await {
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(path) else {
+        return "not running".to_string();
+    };
+    match timeout(
+        Duration::from_millis(500),
+        scenery_ipc::IpcStream::connect(&endpoint),
+    )
+    .await
+    {
         Ok(Ok(_)) => "running".to_string(),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             "not running".to_string()
@@ -186,25 +192,25 @@ async fn probe_daemon_socket(path: &str) -> String {
     }
 }
 
-#[cfg(not(unix))]
-async fn probe_daemon_socket(_path: &str) -> String {
-    "not known".to_string()
-}
-
 /// Query the running daemon for its OAuth callback listener port.
 ///
-/// Issues `auth/get_oauth_listener_port` over the Unix socket (500 ms timeout).
+/// Issues `auth/get_oauth_listener_port` over the daemon socket (500 ms timeout).
 /// Returns a human-readable status string:
 /// - "running on port 39127"          — success (any port)
 /// - "not running"                    — daemon unreachable or listener not bound
-#[cfg(unix)]
 async fn probe_oauth_listener_port(socket_path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixStream;
     use tokio::time::{timeout, Duration};
 
-    let path = socket_path.to_string();
-    let connected = match timeout(Duration::from_millis(500), UnixStream::connect(&path)).await {
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
+        return "not running".to_string();
+    };
+    let connected = match timeout(
+        Duration::from_millis(500),
+        scenery_ipc::IpcStream::connect(&endpoint),
+    )
+    .await
+    {
         Ok(Ok(s)) => s,
         _ => return "not running".to_string(),
     };
@@ -283,11 +289,6 @@ async fn probe_oauth_listener_port(socket_path: &str) -> String {
     };
 
     format!("running on port {port}")
-}
-
-#[cfg(not(unix))]
-async fn probe_oauth_listener_port(_socket_path: &str) -> String {
-    "not running".to_string()
 }
 
 // ── M8 / H3: doctor checks for Claude Code's HTTP+OAuth entry ────────────────

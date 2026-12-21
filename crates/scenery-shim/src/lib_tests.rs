@@ -6,33 +6,32 @@
 
 use crate::{daemon_required_error, dispatch_line, SessionMode};
 
-/// `daemon_socket_path` returns a path ending in `agent.sock`.
+/// The shim's daemon endpoint (from `scenery-ipc`) ends in `agent.sock`.
 ///
 /// The exact path depends on HOME/XDG env, but the filename must always be
 /// `agent.sock` — that's the contract agreed by daemon and shim.
+#[cfg(unix)]
 #[test]
-fn daemon_socket_path_ends_with_agent_sock() {
-    let path = crate::daemon_socket_path();
-    let path = path.expect("daemon_socket_path must return Some on macOS/Linux");
+fn daemon_endpoint_ends_with_agent_sock() {
+    let endpoint = scenery_ipc::Endpoint::for_current_user()
+        .expect("the current user's endpoint must resolve on macOS/Linux");
     assert_eq!(
-        path.file_name().and_then(|n| n.to_str()),
+        endpoint.as_path().file_name().and_then(|n| n.to_str()),
         Some("agent.sock"),
-        "socket path must end with agent.sock; got: {}",
-        path.display()
+        "socket path must end with agent.sock; got: {endpoint}"
     );
 }
 
-/// `daemon_socket_path` contains `Scenery` on macOS.
+/// The shim's daemon endpoint is under the Scenery data dir on macOS.
 ///
 /// Guards against accidental renames drifting from the daemon's path.
 #[test]
 #[cfg(target_os = "macos")]
-fn daemon_socket_path_contains_scenery_on_macos() {
-    let path = crate::daemon_socket_path().unwrap();
+fn daemon_endpoint_contains_scenery_on_macos() {
+    let endpoint = scenery_ipc::Endpoint::for_current_user().unwrap();
     assert!(
-        path.to_string_lossy().contains("Scenery"),
-        "macOS socket path must be under Scenery data dir; got: {}",
-        path.display()
+        endpoint.to_string().contains("Scenery"),
+        "macOS socket path must be under Scenery data dir; got: {endpoint}"
     );
 }
 

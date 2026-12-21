@@ -405,8 +405,8 @@ pub(crate) fn resolve_daemon_bin_path() -> Result<std::path::PathBuf> {
 /// Probe, **instantaneously**, whether the daemon Unix socket at
 /// `socket_path` is currently accepting connections.
 ///
-/// This is a *single-shot* `UnixStream::connect` — it does not wait or
-/// retry. `timeout_ms` is **not** a wait budget: it only sets a read timeout
+/// This is a *single-shot* blocking connect (`scenery_ipc::blocking`) — it
+/// does not wait or retry. `timeout_ms` is **not** a wait budget: it only sets a read timeout
 /// on the stream *after* a successful connect (so a later read on that
 /// stream doesn't block forever). On the failure path — nothing listening
 /// yet, which is the common case right after a service start — `timeout_ms`
@@ -416,20 +416,14 @@ pub(crate) fn resolve_daemon_bin_path() -> Result<std::path::PathBuf> {
 /// starting the daemon) must poll this in a loop — see [`wait_for_socket`].
 /// This raw probe is what `status()` on both platforms wants: an honest
 /// instantaneous read of "is anything there right now."
-#[cfg(unix)]
 pub(crate) fn socket_is_reachable(socket_path: &str, timeout_ms: u64) -> bool {
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
-    match UnixStream::connect(socket_path) {
-        Ok(stream) => {
-            // We connected — try setting a brief read timeout to confirm the
-            // socket is live (not just accepting and immediately closing).
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
-            true
-        }
-        Err(_) => false,
-    }
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
+        return false;
+    };
+    // The timeout becomes the stream's read/write timeout after a successful
+    // connect; it is not applied to the connect itself.
+    scenery_ipc::blocking::Stream::connect(&endpoint, std::time::Duration::from_millis(timeout_ms))
+        .is_ok()
 }
 
 /// Poll [`socket_is_reachable`] on a short interval until `socket_path`
@@ -444,7 +438,6 @@ pub(crate) fn socket_is_reachable(socket_path: &str, timeout_ms: u64) -> bool {
 // module below (macOS: waiting for Homebrew's job to come up after a
 // bootstrap/kickstart recovery — see `macos::install`'s competing-manager
 // guard).
-#[cfg(unix)]
 pub(crate) fn wait_for_socket(socket_path: &str, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -922,29 +915,14 @@ pub(crate) fn unit_is_healthy(
     state == Some(SystemdState::Active) && socket_up && !exe_stale
 }
 
-/// Resolve the platform socket path without bootstrapping AppState (avoids
-/// creating state dirs just for a status check).
-#[cfg(unix)]
+/// The current user's daemon socket (`scenery_ipc::Endpoint::for_current_user`)
+/// without bootstrapping AppState (avoids creating state dirs just for a
+/// status check). Empty when there is no data folder; an empty path never
+/// connects, so every probe then reads "not running".
 pub(crate) fn daemon_socket_path() -> String {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-            let base = std::path::PathBuf::from(runtime).join("scenery");
-            if let Some(s) = base.join("agent.sock").to_str() {
-                return s.to_string();
-            }
-        }
-    }
-
-    // macOS and Linux fallback: socket lives alongside state.db
-    if let Some(data_dir) = dirs::data_dir() {
-        if let Some(s) = data_dir.join("Scenery").join("agent.sock").to_str() {
-            return s.to_string();
-        }
-    }
-
-    // Last resort (will not work, but is a valid path string).
-    "~/.local/share/Scenery/agent.sock".to_string()
+    scenery_ipc::Endpoint::for_current_user()
+        .map(|endpoint| endpoint.to_string())
+        .unwrap_or_default()
 }
 
 /// Execute a [`scenery_daemon::daemon_takeover::Verdict::TakeOver`]
@@ -986,8 +964,7 @@ pub(crate) fn take_over_verified_pid(
 /// call site are unaffected either way).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn reap_stray_daemon_via_socket(socket_path: &str) -> bool {
-    let Some(path) = camino::Utf8PathBuf::from_path_buf(std::path::PathBuf::from(socket_path)).ok()
-    else {
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
         return false;
     };
     let our_pid = std::process::id();
@@ -996,7 +973,7 @@ pub(crate) fn reap_stray_daemon_via_socket(socket_path: &str) -> bool {
     };
 
     let (peer, version) = scenery_daemon::peer_handshake::connect_and_probe(
-        &path,
+        &endpoint,
         std::time::Duration::from_millis(500),
     );
     let Some(pid) = peer.pid else {

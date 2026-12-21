@@ -10,6 +10,7 @@ description = "Scenery runner — core app logic (state, registry, policy, execu
 
 [dependencies]
 scenery-manifest = { path = "../scenery-manifest" }
+scenery-ipc = { path = "../scenery-ipc" }
 
 tokio.workspace = true
 serde.workspace = true

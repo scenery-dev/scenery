@@ -10,6 +10,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 
 /// The daemon's listening socket.
+#[derive(Debug)]
 pub struct IpcListener {
     inner: UnixListener,
 }
@@ -48,6 +49,7 @@ impl IpcListener {
 }
 
 /// A connected stream, either end. Implements `AsyncRead + AsyncWrite`.
+#[derive(Debug)]
 pub struct IpcStream {
     inner: UnixStream,
 }
@@ -95,6 +97,7 @@ impl AsyncWrite for IpcStream {
 }
 
 /// The read half of an [`IpcStream`].
+#[derive(Debug)]
 pub struct IpcReadHalf {
     inner: OwnedReadHalf,
 }
@@ -111,6 +114,7 @@ impl AsyncRead for IpcReadHalf {
 
 /// The write half of an [`IpcStream`]. Dropping it shuts down the write
 /// direction, as with tokio's own owned halves.
+#[derive(Debug)]
 pub struct IpcWriteHalf {
     inner: OwnedWriteHalf,
 }

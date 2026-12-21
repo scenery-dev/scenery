@@ -1251,15 +1251,16 @@ enum DaemonReload {
 ///
 /// Best-effort with a short deadline — the caller has already persisted tokens,
 /// so a down daemon is not an error here; it will sync on its next start.
-#[cfg(unix)]
 async fn daemon_auth_reload(socket_path: &str) -> DaemonReload {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixStream;
     use tokio::time::{timeout, Duration};
 
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
+        return DaemonReload::DaemonDown;
+    };
     let connected = match timeout(
         Duration::from_secs(2),
-        UnixStream::connect(socket_path.to_string()),
+        scenery_ipc::IpcStream::connect(&endpoint),
     )
     .await
     {
@@ -1339,11 +1340,6 @@ async fn daemon_auth_reload(socket_path: &str) -> DaemonReload {
         Some(true) => DaemonReload::SyncActive,
         _ => DaemonReload::SyncInactive,
     }
-}
-
-#[cfg(not(unix))]
-async fn daemon_auth_reload(_socket_path: &str) -> DaemonReload {
-    DaemonReload::DaemonDown
 }
 
 /// Persist tokens, then nudge a running daemon to start syncing immediately and
@@ -4346,15 +4342,16 @@ async fn cmd_auth_login(registry_url: &str) -> Result<()> {
         state::AppState,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixStream;
 
     let state = AppState::bootstrap().context("failed to bootstrap state")?;
-    let socket_path = state.socket_path();
+    let endpoint = state
+        .ipc_endpoint()
+        .context("failed to resolve the daemon endpoint")?;
 
     // Connect to the daemon socket with a 2-second timeout.
     let stream = match tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        UnixStream::connect(socket_path.as_std_path()),
+        scenery_ipc::IpcStream::connect(&endpoint),
     )
     .await
     {
@@ -5821,7 +5818,6 @@ async fn cmd_mcp_setup(client: Option<&str>, dry_run: bool, rotate_local_key: bo
 /// Poll the daemon socket up to `timeout_ms` milliseconds, checking every
 /// 250 ms. Prints a warning if the socket does not appear in time and returns
 /// without error — the AI client config write proceeds regardless.
-#[cfg(unix)]
 async fn wait_for_daemon_socket(timeout_ms: u64) {
     use tokio::time::{sleep, Duration, Instant};
 
@@ -5841,11 +5837,6 @@ async fn wait_for_daemon_socket(timeout_ms: u64) {
          The config entry has been written; the daemon will be available after \
          your next login or once `scenery daemon install` completes."
     );
-}
-
-#[cfg(not(unix))]
-async fn wait_for_daemon_socket(_timeout_ms: u64) {
-    // No-op on platforms without Unix sockets.
 }
 
 // ── plugin export / import ────────────────────────────────────────────────────

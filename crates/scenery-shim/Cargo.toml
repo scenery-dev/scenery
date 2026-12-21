@@ -19,6 +19,8 @@ path = "src/lib.rs"
 # aggregator (for EmbeddedBackend's BackendRegistry), and stdio_process.
 # All of these are available without the `daemon` feature.
 scenery-mcp = { path = "../scenery-mcp", default-features = false }
+# Local transport and the one endpoint derivation (no scenery-core).
+scenery-ipc = { path = "../scenery-ipc" }
 
 tokio = { workspace = true, features = ["rt", "macros", "io-util", "io-std", "net", "fs", "time", "sync", "signal"] }
 serde.workspace = true
@@ -27,4 +29,3 @@ anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true }
-dirs.workspace = true

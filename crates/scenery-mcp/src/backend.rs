@@ -42,12 +42,11 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use scenery_ipc::{Endpoint, IpcStream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(unix)]
-use tokio::net::UnixStream;
 
 // ── Strict daemon response type ───────────────────────────────────────────────
 
@@ -370,22 +369,20 @@ pub(crate) async fn relay_skip_notifications<R: AsyncReadExt + Unpin>(
 ///
 /// Scaffolded — the struct and framing helpers exist; the actual relay loop
 /// (`scenery-shim`) is completed in Stream 3.
-#[cfg(unix)]
 pub struct SocketBackend {
-    socket_path: std::path::PathBuf,
+    endpoint: Endpoint,
     /// Live connection to the daemon, established during `on_start`.
-    stream: Arc<tokio::sync::Mutex<Option<UnixStream>>>,
+    stream: Arc<tokio::sync::Mutex<Option<IpcStream>>>,
     /// `clientInfo.name` from this session's `initialize`. Forwarded on
     /// `tools/list`, which carries no clientInfo of its own, so the daemon
     /// can tailor the list to the client.
     client: std::sync::Mutex<Option<String>>,
 }
 
-#[cfg(unix)]
 impl SocketBackend {
-    pub fn new(socket_path: impl Into<std::path::PathBuf>) -> Self {
+    pub fn new(endpoint: Endpoint) -> Self {
         Self {
-            socket_path: socket_path.into(),
+            endpoint,
             stream: Arc::new(tokio::sync::Mutex::new(None)),
             client: std::sync::Mutex::new(None),
         }
@@ -399,7 +396,7 @@ impl SocketBackend {
     /// Connect to the daemon socket with a 2 s timeout.
     pub async fn connect(&self) -> Result<()> {
         let timeout = std::time::Duration::from_secs(2);
-        let stream = tokio::time::timeout(timeout, UnixStream::connect(&self.socket_path))
+        let stream = tokio::time::timeout(timeout, IpcStream::connect(&self.endpoint))
             .await
             .context("daemon socket connect timed out (>2 s)")?
             .context("failed to connect to daemon socket")?;
@@ -432,17 +429,16 @@ impl SocketBackend {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("socket not connected — call on_start() first"))?;
 
-        let (mut reader, mut writer) = stream.split();
-
-        write_framed(&mut writer, &body)
+        // One connection, used strictly request-then-response, so the stream
+        // itself is both the writer and the reader (no split needed).
+        write_framed(stream, &body)
             .await
             .context("failed to write framed request")?;
 
-        relay_skip_notifications(&mut reader).await
+        relay_skip_notifications(stream).await
     }
 }
 
-#[cfg(unix)]
 #[async_trait]
 impl Backend for SocketBackend {
     async fn on_start(&self) -> Result<()> {
@@ -1333,18 +1329,19 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn socket_backend_forwards_the_connected_client_on_tools_list() {
+        use scenery_ipc::IpcListener;
         use std::sync::{Arc, Mutex};
-        use tokio::net::UnixListener;
 
         let dir = std::env::temp_dir().join(format!("vh-socket-client-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let sock = dir.join("d.sock");
         let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let endpoint = Endpoint::from_override(sock.to_str().unwrap()).unwrap();
+        let mut listener = IpcListener::bind(&endpoint).unwrap();
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let seen_by_daemon = seen.clone();
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut stream = listener.accept().await.unwrap();
             while let Ok(Some(frame)) = read_framed(&mut stream).await {
                 let req: Value = serde_json::from_slice(&frame).unwrap();
                 let result = match req["method"].as_str() {
@@ -1363,7 +1360,7 @@ mod tests {
             }
         });
 
-        let backend = SocketBackend::new(&sock);
+        let backend = SocketBackend::new(endpoint);
         backend.connect().await.unwrap();
         backend
             .initialize(serde_json::json!({"clientInfo": {"name": "claude-code", "version": "2"}}))

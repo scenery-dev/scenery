@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// A connected blocking stream. Implements `std::io::Read + Write`.
+#[derive(Debug)]
 pub struct Stream {
     inner: UnixStream,
 }
@@ -15,9 +16,11 @@ pub struct Stream {
 impl Stream {
     /// Connect to `endpoint`.
     ///
-    /// On Unix the connect itself never waits for a listener: with nothing
-    /// bound it fails at once. `timeout` becomes the stream's initial read
-    /// and write timeout, so a caller that never calls
+    /// On Unix `timeout` is not applied to the connect itself: a local
+    /// socket connect with nothing bound fails at once, and one to a bound
+    /// listener completes as soon as the kernel queues it (on Linux it can
+    /// block while that listener's backlog is full). `timeout` becomes the
+    /// stream's initial read and write timeout, so a caller that never calls
     /// [`Stream::set_timeouts`] still cannot hang on a silent server.
     pub fn connect(endpoint: &Endpoint, timeout: Duration) -> io::Result<Stream> {
         let inner = UnixStream::connect(endpoint.as_path())?;

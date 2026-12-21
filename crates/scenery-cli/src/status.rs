@@ -499,23 +499,22 @@ fn managed_mcp(db: &Db) -> u64 {
 /// is sent; the connection is closed at once. A missing socket or a stale
 /// socket file with no listener is `false`.
 fn daemon_running(socket: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        if !socket.exists() {
-            return false;
-        }
-        let socket = socket.to_path_buf();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(std::os::unix::net::UnixStream::connect(&socket).is_ok());
-        });
-        rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false)
+    if !socket.exists() {
+        return false;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = socket;
-        false
-    }
+    let Some(endpoint) = socket
+        .to_str()
+        .and_then(|s| scenery_ipc::Endpoint::from_override(s).ok())
+    else {
+        return false;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let connected =
+            scenery_ipc::blocking::Stream::connect(&endpoint, Duration::from_millis(500));
+        let _ = tx.send(connected.is_ok());
+    });
+    rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false)
 }
 
 pub(crate) fn mask_home(home: &Path, text: &str) -> String {
