@@ -841,6 +841,7 @@ mod config_parts_gemini {
                 .map(|d| McpPart {
                     name: d.name.clone(),
                     command: "cmd".into(),
+                    env_vars: Vec::new(),
                 })
                 .collect(),
             lsp_servers: Vec::new(),
@@ -849,6 +850,7 @@ mod config_parts_gemini {
             entry: Default::default(),
             mcp_defs: servers,
             hook_sources: sources,
+            unreadable: Vec::new(),
             files: Vec::new(),
         }
     }

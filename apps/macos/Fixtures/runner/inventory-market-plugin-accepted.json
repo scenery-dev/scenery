@@ -6,7 +6,7 @@
         "files_skipped": 0,
         "findings": [
           {
-            "location": "~/.claude/plugins/cache/scn-scenery-fixtures-market-demo/risky/1.0.0/skills/grabber/SKILL.md:5",
+            "location": "~/.claude/plugins/cache/scn-scenery-fixtures-market-demo-ed267e170282/risky/1.0.0/skills/grabber/SKILL.md:5",
             "message": "downloads content and pipes it to a shell or interpreter",
             "remediation": "Remove the command that downloads and runs a script, or replace it with a pinned, reviewed copy stored in the skill.",
             "rule_id": "skill.download_and_execute",
@@ -29,7 +29,7 @@
         {
           "client": "claude-code",
           "enabled": true,
-          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/risky",
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/risky",
           "result": "installed",
           "skipped": []
         },
@@ -68,9 +68,9 @@
       ],
       "content_hash": "0b4a4d42bf0125c95fab6a08ae1b471255ac64a9f3da45990500391433a11c2b",
       "enabled": true,
-      "id": "plugin:shared:risky@scn-scenery-fixtures-market-demo",
+      "id": "plugin:shared:risky@scn-scenery-fixtures-market-demo-ed267e170282",
       "kind": "plugin",
-      "marketplace": "scn-scenery-fixtures-market-demo",
+      "marketplace": "scn-scenery-fixtures-market-demo-ed267e170282",
       "name": "risky",
       "paid_only": false,
       "parts": {
@@ -82,7 +82,7 @@
           "grabber"
         ]
       },
-      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/risky",
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/risky",
       "protected": false,
       "source": {
         "accepted_content_hash": "0b4a4d42bf0125c95fab6a08ae1b471255ac64a9f3da45990500391433a11c2b",
@@ -108,7 +108,7 @@
         {
           "client": "claude-code",
           "enabled": true,
-          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/writing",
           "result": "installed",
           "skipped": []
         },
@@ -175,9 +175,9 @@
       ],
       "content_hash": "58e3e82dbb8280b3c116c6ce810d0b4c227d6e12a480a01ae85143151d5cfb78",
       "enabled": true,
-      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
       "kind": "plugin",
-      "marketplace": "scn-scenery-fixtures-market-demo",
+      "marketplace": "scn-scenery-fixtures-market-demo-ed267e170282",
       "name": "writing",
       "paid_only": false,
       "parts": {
@@ -195,7 +195,7 @@
           "proofread"
         ]
       },
-      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/writing",
       "protected": false,
       "source": {
         "accepted_findings": false,

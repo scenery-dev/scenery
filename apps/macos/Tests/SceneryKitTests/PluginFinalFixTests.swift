@@ -5,7 +5,7 @@ import Testing
 private let repo = "scenery-fixtures/market-demo"
 private let writing = "market:\(repo):plugin:writing"
 private let hooky = "market:\(repo):plugin:hooky"
-private let writingRow = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
+private let writingRow = "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282"
 
 /// The last review's app fixes: a plan the card shows is always the one for the catalog on screen, what the
 /// Update card promises, the new disclosures, and the small consistency fixes.

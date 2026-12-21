@@ -86,6 +86,9 @@
         "starts_mcp": [
           {
             "command": "npx -y tidy-mcp",
+            "env_vars": [
+              "TIDY_TOKEN"
+            ],
             "name": "tidy"
           }
         ],
@@ -150,6 +153,9 @@
         "starts_mcp": [
           {
             "command": "npx -y tidy-mcp",
+            "env_vars": [
+              "TIDY_TOKEN"
+            ],
             "name": "hooky-tidy"
           }
         ],
@@ -206,6 +212,9 @@
         "starts_mcp": [
           {
             "command": "npx -y tidy-mcp",
+            "env_vars": [
+              "TIDY_TOKEN"
+            ],
             "name": "hooky-tidy"
           }
         ],
@@ -458,7 +467,7 @@
       }
     ],
     "commit": "fedcba9876543210fedcba9876543210fedcba98",
-    "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+    "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
     "item_id": "market:scenery-fixtures/market-demo:plugin:hooky",
     "name": "hooky",
     "repo": "scenery-fixtures/market-demo",
@@ -467,7 +476,7 @@
   "presence": "free_mode",
   "results": [
     {
-      "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+      "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:hooky",
       "inventory_id": null,
@@ -607,7 +616,7 @@
             "accepted_findings": false,
             "commit": "fedcba9876543210fedcba9876543210fedcba98",
             "content_hash": "5726f3003ec0927b7c22ae5893dcdf60a16eaba00d8bfa581f8e49b635cf8565",
-            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
             "missing_clients": [
               "cursor"
             ],
@@ -636,7 +645,7 @@
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+          "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
           "contents": {
             "agents": 0,
             "commands": 0,

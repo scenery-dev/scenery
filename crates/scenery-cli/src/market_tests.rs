@@ -815,7 +815,7 @@ fn install_plugin_json_has_client_results() {
     let r = &v["results"][0];
     assert_eq!(r["id"], PLUGIN_ID);
     assert_eq!(r["result"], "installed", "{v}");
-    assert_eq!(r["inventory_id"], "plugin:shared:w@scn-o-r");
+    assert_eq!(r["inventory_id"], "plugin:shared:w@scn-o-r-964584196b5c");
     assert!(r["content_hash"].as_str().is_some_and(|h| h.len() == 64));
     let clients = r["clients"].as_array().unwrap();
     assert_eq!(clients.len(), 8);
@@ -935,7 +935,10 @@ fn list_marks_installed_plugin_and_missing_clients_and_creates_nothing() {
     let (_, v) = run(list_args(), &e, &f);
     let item = plugin_item(&v);
     assert_eq!(item["state"], "installed", "{item}");
-    assert_eq!(item["installed"]["inventory_id"], "plugin:shared:w@scn-o-r");
+    assert_eq!(
+        item["installed"]["inventory_id"],
+        "plugin:shared:w@scn-o-r-964584196b5c"
+    );
     assert_eq!(item["installed"]["state"], "managed");
     assert!(item["installed"].get("missing_clients").is_none(), "{item}");
     // A client that appears later is listed as missing.
@@ -970,7 +973,7 @@ fn a_disabled_plugin_is_listed_installed_with_state_disabled() {
     let r = scenery_daemon::managed_paths::local::set_market_plugin_enabled(
         &state,
         &e.home,
-        "plugin:shared:w@scn-o-r",
+        "plugin:shared:w@scn-o-r-964584196b5c",
         false,
     );
     assert_eq!(format!("{:?}", r.result), "Off", "{}", r.message);
@@ -1092,7 +1095,12 @@ fn a_failed_restore_keeps_the_parked_copy_of_a_turned_off_plugin() {
     let (code, v) = run(item_cmd("install", &[PLUGIN_ID], false), &e, &f);
     assert_eq!(code, 0, "{v}");
     let state = AppState::bootstrap_in(e.root.clone()).unwrap();
-    let off = set_market_plugin_enabled(&state, &e.home, "plugin:shared:w@scn-o-r", false);
+    let off = set_market_plugin_enabled(
+        &state,
+        &e.home,
+        "plugin:shared:w@scn-o-r-964584196b5c",
+        false,
+    );
     assert_eq!(format!("{:?}", off.result), "Off", "{}", off.message);
     // The user edits the parked copy of the command's skill.
     let conn = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();

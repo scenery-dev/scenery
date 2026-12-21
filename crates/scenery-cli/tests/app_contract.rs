@@ -1650,7 +1650,7 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     // A whole plugin, into every client on this Mac. Its skill `proofread` is
     // installed alone already, so the shared-folder clients only get a note.
     let plugin = format!("market:{MARKET_REPO}:plugin:writing");
-    let plugin_row = "plugin:shared:writing@scn-scenery-fixtures-market-demo";
+    let plugin_row = "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282";
     let v = rec.capture(
         &home,
         "market-plan.json",
@@ -1721,7 +1721,7 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
             .as_array()
             .unwrap()
             .iter()
-            .all(|i| i["id"] != "plugin:claude-code:writing@scn-scenery-fixtures-market-demo"),
+            .all(|i| i["id"] != "plugin:claude-code:writing@scn-scenery-fixtures-market-demo-ed267e170282"),
         "Claude Code's own listing of the plugin is folded in: {v}"
     );
     let v = rec.capture(
@@ -1797,7 +1797,7 @@ fn market_scenario(rec: &mut Recorder, tmp_path: &Path) {
     );
     assert_eq!(result_of(&v, "skill:shared:proofread"), "removed", "{v}");
     assert_eq!(
-        result_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo"),
+        result_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282"),
         "removed",
         "{v}"
     );
@@ -1950,7 +1950,7 @@ fn plugin_scenario(rec: &mut Recorder, tmp_path: &Path) {
         .create();
     let id = |name: &str| format!("market:{MARKET_REPO}:plugin:{name}");
     let (writing, hooky, risky) = (id("writing"), id("hooky"), id("risky"));
-    let row = |name: &str| format!("plugin:shared:{name}@scn-scenery-fixtures-market-demo");
+    let row = |name: &str| format!("plugin:shared:{name}@scn-scenery-fixtures-market-demo-ed267e170282");
     let catalog_item = |v: &Value, id: &str| -> Value {
         v["sources"][0]["items"]
             .as_array()
@@ -2301,7 +2301,7 @@ fn parts_scenario(rec: &mut Recorder, tmp_path: &Path, _server: &mut mockito::Se
         .map(|i| i["id"].as_str().unwrap())
         .collect();
     assert!(!ids.contains(&"skill:shared:writing-edit"), "{ids:?}");
-    let plugin = item_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo");
+    let plugin = item_of(&v, "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282");
     let codex = plugin["clients"]
         .as_array()
         .unwrap()
@@ -2454,7 +2454,7 @@ fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
         "{v}"
     );
     // The installed page names skipped parts as the card does.
-    let plugin = item_of(&v, "plugin:shared:hooky@scn-scenery-fixtures-market-demo");
+    let plugin = item_of(&v, "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282");
     let skipped = |c: &str| -> Vec<Value> {
         plugin["clients"]
             .as_array()
@@ -2503,7 +2503,7 @@ fn config_scenario(rec: &mut Recorder, tmp_path: &Path) {
 }
 
 fn row_plugin_key(name: &str) -> String {
-    format!("{name}@scn-scenery-fixtures-market-demo")
+    format!("{name}@scn-scenery-fixtures-market-demo-ed267e170282")
 }
 
 fn item_of<'a>(inv: &'a Value, id: &str) -> &'a Value {

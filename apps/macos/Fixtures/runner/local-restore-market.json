@@ -5,7 +5,7 @@
   "results": [
     {
       "candidates": [],
-      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
       "message": "Installed from scenery-fixtures/market-demo; removed from every client.",
       "result": "removed"
     },

@@ -593,7 +593,7 @@ mod market_plugins {
     use scenery_core::state::AppState;
 
     const M: &str = fx::MARKETPLACE;
-    const ID: &str = "plugin:shared:scn-proof@scn-scenery-proof-proof-repo";
+    const ID: &str = "plugin:shared:scn-proof@scn-scenery-proof-proof-repo-25d097a313b3";
 
     struct World {
         fx: Fixture,

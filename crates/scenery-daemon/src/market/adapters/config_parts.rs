@@ -622,7 +622,7 @@ pub(super) fn plan_config(
         if write {
             out.starts_mcp.push(McpPart {
                 name: p.key.clone().unwrap_or_else(|| srv.name.clone()),
-                command: srv.command.clone(),
+                ..srv.clone()
             });
         }
         out.parts.push(p);

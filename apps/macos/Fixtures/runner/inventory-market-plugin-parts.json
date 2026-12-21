@@ -14,7 +14,7 @@
         {
           "client": "claude-code",
           "enabled": true,
-          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+          "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/writing",
           "result": "installed",
           "skipped": []
         },
@@ -182,9 +182,9 @@
       ],
       "content_hash": "d6936fe05ef6f8f6bba9b74c626eec5a99108fa9b8eae66c979c2a15880584c2",
       "enabled": true,
-      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+      "id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
       "kind": "plugin",
-      "marketplace": "scn-scenery-fixtures-market-demo",
+      "marketplace": "scn-scenery-fixtures-market-demo-ed267e170282",
       "name": "writing",
       "paid_only": false,
       "parts": {
@@ -202,7 +202,7 @@
           "proofread"
         ]
       },
-      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo/plugins/writing",
+      "path": "~/.claude/plugins/marketplaces/scn-scenery-fixtures-market-demo-ed267e170282/plugins/writing",
       "protected": false,
       "source": {
         "accepted_findings": false,

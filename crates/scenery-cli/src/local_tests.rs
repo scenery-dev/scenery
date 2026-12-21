@@ -803,12 +803,14 @@ fn install_plugin_fixture(env: &LocalEnv) -> String {
         "{}",
         r.message
     );
-    "plugin:shared:w@scn-o-r".to_string()
+    "plugin:shared:w@scn-o-r-964584196b5c".to_string()
 }
 
 fn settings_value(env: &LocalEnv) -> serde_json::Value {
     let text = std::fs::read_to_string(env.home.join(".claude/settings.json")).unwrap();
-    serde_json::from_str::<serde_json::Value>(&text).unwrap()["enabledPlugins"]["w@scn-o-r"].clone()
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["enabledPlugins"]
+        ["w@scn-o-r-964584196b5c"]
+        .clone()
 }
 
 #[test]
@@ -842,7 +844,7 @@ fn claude_code_alias_id_routes_too() {
     let tmp = tempfile::tempdir().unwrap();
     let env = env_with(RunnerPresence::FreeMode, tmp.path());
     install_plugin_fixture(&env);
-    let alias = "plugin:claude-code:w@scn-o-r".to_string();
+    let alias = "plugin:claude-code:w@scn-o-r-964584196b5c".to_string();
     let d = toggle(std::slice::from_ref(&alias), false, &env);
     assert_eq!(
         d.results[0].result,

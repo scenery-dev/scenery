@@ -12,8 +12,8 @@ use crate::market::store::StoredSource;
 
 pub const OWNER: &str = "scenery-proof";
 pub const REPO: &str = "proof-repo";
-/// `marketplace_name("scenery-proof/proof-repo")`.
-pub const MARKETPLACE: &str = "scn-scenery-proof-proof-repo";
+/// `marketplace_name("scenery-proof/proof-repo")` (a test pins it).
+pub const MARKETPLACE: &str = "scn-scenery-proof-proof-repo-25d097a313b3";
 
 fn put(root: &Path, rel: &str, body: &str) {
     let p = root.join(rel);

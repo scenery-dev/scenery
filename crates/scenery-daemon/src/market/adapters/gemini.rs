@@ -31,13 +31,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::codex::url_variables_note;
 use super::config_parts::{config_key, vars_in, ConfigOut, ConfigTranslation};
 use super::parts::PartsClient;
 use super::translate::{self, front_str, has_file_ref, names_a_model, Output, Source, Translation};
 use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::json_edit::read_member;
 use crate::managed_paths::local::valid_name;
-use crate::market::plugin::{McpDef, PluginDescription};
+use crate::market::plugin::{server_kind, McpDef, PluginDescription, ServerKind, SERVER_BOTH_NOTE};
 
 pub const GEMINI_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -209,11 +210,17 @@ pub fn gemini_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> Config
     };
     let cfg = &def.config;
     // (Gemini field the url goes to, when remote.)
-    let (remote_field, remote) = match cfg.get("type").and_then(Value::as_str) {
-        Some("stdio") | None if cfg.contains_key("command") => ("", false),
-        Some("http") => ("httpUrl", true),
-        None if cfg.contains_key("url") => ("httpUrl", true),
-        Some("sse") => ("url", true),
+    // A variable in a remote server's url is never sent anywhere.
+    if server_kind(cfg) == ServerKind::Remote {
+        if let Some(why) = url_variables_note(cfg) {
+            return skip(SkipReason::Variables, why);
+        }
+    }
+    let (remote_field, remote) = match (server_kind(cfg), cfg.get("type").and_then(Value::as_str)) {
+        (ServerKind::Conflicting, _) => return skip(SkipReason::Unreadable, SERVER_BOTH_NOTE),
+        (ServerKind::Stdio, _) => ("", false),
+        (ServerKind::Remote, None | Some("http")) => ("httpUrl", true),
+        (ServerKind::Remote, Some("sse")) => ("url", true),
         _ => {
             return skip(
                 SkipReason::Unreadable,

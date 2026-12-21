@@ -46,7 +46,23 @@ fn blocked(reason: &str, message: &str) -> Option<Blocked> {
     })
 }
 
+/// The message of a Claude Code install refused because part of the
+/// plugin's definition could not be read.
+pub fn definition_unreadable_message(desc: &PluginDescription) -> String {
+    format!(
+        "Scenery could not fully read this plugin's definition ({}). Claude Code loads the whole definition, so Scenery did not install it there.",
+        desc.unreadable.join("; ")
+    )
+}
+
 fn why_blocked(desc: &PluginDescription, ctx: &PlanCtx) -> Option<Blocked> {
+    // 0. What Claude Code would load was not all disclosed and checked.
+    if !desc.unreadable.is_empty() {
+        return blocked(
+            "definition_unreadable",
+            &definition_unreadable_message(desc),
+        );
+    }
     let home = ctx.home;
     let claude = ClientId::ClaudeCode.config_dir(home);
     let ours = marketplace_name(&desc.repo);

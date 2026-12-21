@@ -138,7 +138,7 @@
             "accepted_findings": false,
             "commit": "0123456789abcdef0123456789abcdef01234567",
             "content_hash": "57cc5d4594f164e57bd863b177c5e42c91d8b32bd94c4d41ee9874028b549eca",
-            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo",
+            "inventory_id": "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282",
             "state": "managed"
           },
           "kind": "plugin",

@@ -1041,17 +1041,17 @@ enum SnapshotRenderer {
             },
             Scenario(name: "detail-installed-market-plugin", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-install-plugin.json")
-                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282")
                 return root(m)
             },
             Scenario(name: "detail-installed-market-plugin-parts", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin-parts.json", marketFile: "market-install-plugin-parts.json")
-                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282")
                 return root(m)
             },
             Scenario(name: "detail-installed-market-plugin-config", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin-config.json", marketFile: "market-install-plugin-config.json")
-                m.showDetail("plugin:shared:hooky@scn-scenery-fixtures-market-demo")
+                m.showDetail("plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282")
                 return root(m)
             },
             Scenario(name: "detail-installed-market-plugin-off-update", tall: true) {
@@ -1065,7 +1065,7 @@ enum SnapshotRenderer {
                     }
                 }
                 let m = try await c.model(inventory: off, marketFile: "market-list-plugin-update.json")
-                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282")
                 return root(m)
             },
             Scenario(name: "market-detail-plugin-off-update", tall: true) {
@@ -1088,7 +1088,7 @@ enum SnapshotRenderer {
             },
             Scenario(name: "detail-installed-market-plugin-update", tall: true) {
                 let m = try await c.model(inventory: "inventory-market-plugin.json", marketFile: "market-list-plugin-update.json")
-                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo")
+                m.showDetail("plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282")
                 return root(m)
             },
             Scenario(name: "results-market-plugin-row", tall: true) {

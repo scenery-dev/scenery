@@ -182,10 +182,10 @@
           "skipped": []
         }
       ],
-      "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+      "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:hooky",
-      "inventory_id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo",
+      "inventory_id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282",
       "message": "Installed hooky in Claude Code, Codex, Cursor, Gemini CLI.",
       "result": "installed"
     }
@@ -342,7 +342,7 @@
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+          "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
           "contents": {
             "agents": 0,
             "commands": 0,
@@ -359,8 +359,8 @@
           "installed": {
             "accepted_findings": false,
             "commit": "76543210fedcba9876543210fedcba9876543210",
-            "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
-            "inventory_id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo",
+            "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
+            "inventory_id": "plugin:shared:hooky@scn-scenery-fixtures-market-demo-ed267e170282",
             "state": "managed"
           },
           "kind": "plugin",

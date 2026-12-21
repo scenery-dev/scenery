@@ -40,7 +40,10 @@ use super::translate::{
 use super::{ClientId, Loss, PartKind, SkipReason};
 use crate::managed_paths::local::toml_block::{self, TomlState};
 use crate::managed_paths::local::valid_name;
-use crate::market::plugin::{HookOrigin, McpDef, PluginDescription};
+use crate::market::plugin::{
+    read_hooks, server_kind, url_variables, HookEvent, HookGroup, HookOrigin, HookShape, McpDef,
+    PluginDescription, ServerKind, SERVER_BOTH_NOTE,
+};
 
 pub const CODEX_DOCS_CHECKED: &str = "2026-12-07";
 
@@ -167,23 +170,29 @@ pub fn codex_mcp(home: &Path, plugin: &str, def: &McpDef, root: &str) -> ConfigT
             "the server type is not one Codex supports",
         );
     }
-    let remote = match kind {
-        Some("stdio") | None if cfg.contains_key("command") => false,
-        Some("http") => true,
-        None if cfg.contains_key("url") => true,
-        Some("sse") | Some("ws") | Some("websocket") => {
+    // A variable in a remote server's url is never sent anywhere.
+    if server_kind(cfg) == ServerKind::Remote {
+        if let Some(why) = url_variables_note(cfg) {
+            return skip(SkipReason::Variables, why);
+        }
+    }
+    let remote = match (server_kind(cfg), kind) {
+        (ServerKind::Conflicting, _) => return skip(SkipReason::Unreadable, SERVER_BOTH_NOTE),
+        (ServerKind::Stdio, _) => false,
+        (ServerKind::Remote, None | Some("http")) => true,
+        (ServerKind::Remote, Some("sse") | Some("ws") | Some("websocket")) => {
             return skip(
                 SkipReason::NoClientSupport,
                 "Codex documents streamable HTTP only",
             )
         }
-        Some(other) if other != "stdio" => {
+        (ServerKind::Remote, Some(other)) => {
             return skip(
                 SkipReason::NoClientSupport,
                 format!("the server type {other} is not one Codex supports"),
             )
         }
-        _ => {
+        (ServerKind::Neither, _) => {
             return skip(
                 SkipReason::Unreadable,
                 "the server has no command and no url Codex can use",
@@ -362,6 +371,21 @@ fn missing_tools(matcher: &str) -> Vec<String> {
     out
 }
 
+/// Why a remote server is skipped for the variables in its url, if it is
+/// (shared by every client).
+pub(crate) fn url_variables_note(cfg: &Map<String, Value>) -> Option<String> {
+    let vars = url_variables(cfg);
+    (!vars.is_empty()).then(|| {
+        format!(
+            "its url uses {}, so its value would be sent to that server",
+            vars.iter()
+                .map(|v| format!("${v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
 fn unreadable(note: &str) -> ConfigTranslation {
     skip(SkipReason::Unreadable, note)
 }
@@ -370,7 +394,7 @@ fn unreadable(note: &str) -> ConfigTranslation {
 fn codex_event(
     home: &Path,
     event: &str,
-    groups: &[&Value],
+    groups: &[HookGroup],
     origin: HookOrigin,
     root: &str,
     modules: bool,
@@ -386,19 +410,12 @@ fn codex_event(
     let mut not_carried: BTreeSet<String> = BTreeSet::new();
     let mut matcher_tools: Vec<String> = Vec::new();
     for g in groups {
-        let Some(g) = g.as_object() else {
-            return unreadable("a hook group is not an object");
-        };
-        let Some(handlers) = g.get("hooks").and_then(Value::as_array) else {
-            return unreadable("a hook group has no hooks list");
-        };
-        let matcher = g.get("matcher").and_then(Value::as_str);
+        // `read_hooks` made sure a matcher is text.
+        let matcher = g.settings.get("matcher").and_then(Value::as_str);
         let mut written = Vec::new();
-        for h in handlers {
-            let Some(h) = h.as_object() else {
-                return unreadable("a hook is not an object");
-            };
-            let kind = h.get("type").and_then(Value::as_str).unwrap_or("command");
+        for handler in &g.handlers {
+            let h = &handler.def;
+            let kind = handler.kind.as_str();
             if kind != "command" {
                 dropped.insert(format!("{kind} hooks"));
                 continue;
@@ -407,7 +424,7 @@ fn codex_event(
                 dropped.insert("exec-form (args) hooks".into());
                 continue;
             }
-            let Some(command) = h.get("command").and_then(Value::as_str) else {
+            let Some(command) = handler.command.as_deref() else {
                 return unreadable("a command hook has no command");
             };
             // Only a handler that is kept can skip the event for a variable.
@@ -518,19 +535,11 @@ fn codex_event(
     }
 }
 
-fn commands_of(groups: &[&Value]) -> Vec<String> {
-    groups
-        .iter()
-        .filter_map(|g| g.get("hooks").and_then(Value::as_array))
-        .flatten()
-        .filter_map(|h| h.get("command").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect()
-}
-
 /// `(event, what it becomes, the commands as written)` for the plugin's hooks.
 /// The source is the plugin's Codex hook file or inline value when it ships
-/// one (an empty one means no hooks for Codex), else its Claude hooks.
+/// one (an empty one means no hooks for Codex), else its Claude hooks. Every
+/// source is read by `read_hooks`, the reading the disclosure, the check and
+/// the hash use: an event it cannot read is `unreadable` and never written.
 pub fn codex_hooks(
     home: &Path,
     desc: &PluginDescription,
@@ -545,11 +554,11 @@ pub fn codex_hooks(
     } else {
         HookOrigin::Claude
     };
-    let mut events: Vec<(String, Vec<&Value>)> = Vec::new();
+    let mut events: Vec<HookEvent> = Vec::new();
     let mut modules = false;
     let mut out = Vec::new();
     for s in desc.hook_sources.iter().filter(|s| s.origin == origin) {
-        let Some(map) = s.value.as_object() else {
+        if !s.value.is_object() {
             let name = s.file.clone().unwrap_or_else(|| "hooks".into());
             out.push((
                 name,
@@ -557,22 +566,10 @@ pub fn codex_hooks(
                 Vec::new(),
             ));
             continue;
-        };
-        for (k, v) in map {
-            match k.as_str() {
-                "description" => {}
-                "modules" => modules = true,
-                _ => {
-                    let groups: Vec<&Value> = match v {
-                        Value::Array(a) => a.iter().collect(),
-                        other => vec![other],
-                    };
-                    match events.iter_mut().find(|(e, _)| e == k) {
-                        Some((_, g)) => g.extend(groups),
-                        None => events.push((k.clone(), groups)),
-                    }
-                }
-            }
+        }
+        modules |= s.value.get("modules").is_some();
+        for ev in read_hooks(&s.value, HookShape::Grouped) {
+            merge_event(&mut events, ev);
         }
     }
     if own && events.is_empty() && out.is_empty() {
@@ -582,29 +579,30 @@ pub fn codex_hooks(
             .iter()
             .filter(|s| s.origin == HookOrigin::Claude)
         {
-            for (k, v) in s.value.as_object().into_iter().flatten() {
-                let groups: Vec<&Value> =
-                    v.as_array().map(|a| a.iter().collect()).unwrap_or_default();
+            for ev in read_hooks(&s.value, HookShape::Grouped) {
                 out.push((
-                    k.clone(),
+                    ev.event().to_string(),
                     skip(
                         SkipReason::NotForThisClient,
                         "the plugin's Codex hook file declares no hooks",
                     ),
-                    commands_of(&groups),
+                    ev.commands(),
                 ));
             }
         }
         return out;
     }
     let off = hooks_off(home);
-    for (event, groups) in events {
-        let commands = commands_of(&groups);
-        let t = match &off {
-            Some(why) => skip(SkipReason::ClientSettings, format!("hooks are off: {why}")),
-            None => codex_event(home, &event, &groups, origin, root, modules),
+    for ev in events {
+        let commands = ev.commands();
+        let t = match (&off, &ev) {
+            (Some(why), _) => skip(SkipReason::ClientSettings, format!("hooks are off: {why}")),
+            (None, HookEvent::Unreadable { note, .. }) => unreadable(note),
+            (None, HookEvent::Read { event, groups }) => {
+                codex_event(home, event, groups, origin, root, modules)
+            }
         };
-        out.push((event, t, commands));
+        out.push((ev.event().to_string(), t, commands));
     }
     if let Some(why) = &off {
         for (_, t, _) in out.iter_mut() {
@@ -612,6 +610,41 @@ pub fn codex_hooks(
         }
     }
     out
+}
+
+/// Add `ev` to `events`, joining an event two sources both declare. Joined
+/// with an unreadable part, the whole event is unreadable.
+pub(crate) fn merge_event(events: &mut Vec<HookEvent>, ev: HookEvent) {
+    let Some(i) = events.iter().position(|e| e.event() == ev.event()) else {
+        events.push(ev);
+        return;
+    };
+    let old = events.remove(i);
+    let joined = match (old, ev) {
+        (HookEvent::Read { event, mut groups }, HookEvent::Read { groups: more, .. }) => {
+            groups.extend(more);
+            HookEvent::Read { event, groups }
+        }
+        (a, b) => {
+            let mut commands = a.commands();
+            for c in b.commands() {
+                if !commands.contains(&c) {
+                    commands.push(c);
+                }
+            }
+            let note = match (&a, &b) {
+                (HookEvent::Unreadable { note, .. }, _)
+                | (_, HookEvent::Unreadable { note, .. }) => note.clone(),
+                _ => String::new(),
+            };
+            HookEvent::Unreadable {
+                event: a.event().to_string(),
+                note,
+                commands,
+            }
+        }
+    };
+    events.insert(i, joined);
 }
 
 // -- commands as skills ----------------------------------------------------------

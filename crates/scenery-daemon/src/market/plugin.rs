@@ -74,6 +74,13 @@ pub struct PluginDescription {
     pub hook_sources: Vec<HookSource>,
     /// Repo-relative files the materialised tree holds, sorted.
     pub files: Vec<String>,
+    /// What of the definition could not be read: an item of a `hooks`,
+    /// `mcpServers` or `lspServers` list that is neither a path nor an inline
+    /// definition, or such a field that is neither. The check is then
+    /// `incomplete` and Claude Code, which loads the definition whole, is
+    /// blocked (`definition_unreadable`). Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -104,8 +111,15 @@ pub struct HookPart {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpPart {
     pub name: String,
-    /// `cmd arg1 arg2`, or the url. The environment is never included.
+    /// `cmd arg1 arg2`, or the url (`scheme://host/path`). The environment
+    /// is never included. A server that names both a command and a url shows
+    /// both (`server_text`).
     pub command: String,
+    /// Names of the environment variables the server reads (`${NAME}` or
+    /// `$NAME` anywhere in its config: command, args, env, url, headers),
+    /// never their values. Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<String>,
 }
 
 /// One MCP server with its full config (env and headers included).
@@ -121,6 +135,16 @@ pub enum HookOrigin {
     Claude,
     Codex,
     Cursor,
+}
+
+impl HookOrigin {
+    /// How this format nests its commands.
+    pub fn shape(self) -> HookShape {
+        match self {
+            HookOrigin::Cursor => HookShape::Flat,
+            HookOrigin::Claude | HookOrigin::Codex => HookShape::Grouped,
+        }
+    }
 }
 
 /// One place hooks are declared. `value` is the event map (a `hooks` wrapper
@@ -169,9 +193,37 @@ pub fn valid_plugin_name(name: &str) -> bool {
         && validate_single_component("plugin name", name).is_ok()
 }
 
-/// `scn-<owner>-<repo>`, lowercase.
+/// Hex digits of the repo hash at the end of a marketplace name.
+const MARKETPLACE_HASH_LEN: usize = 12;
+/// What Scenery's own name check (and every id built from it) allows.
+const MARKETPLACE_NAME_MAX: usize = 128;
+
+/// `scn-<owner>-<repo>-<hash>`, lowercase kebab-case: one marketplace name per
+/// repo. `<owner>-<repo>` alone is not unique (`acme/dev-tools` and
+/// `acme-dev/tools` read the same), so the name ends in the first 12 hex
+/// digits of SHA-256 of the lowercase `owner/repo`, which tells them apart.
+/// The readable part is only a label: every character outside `[a-z0-9]`
+/// becomes `-` (runs collapsed), and it is cut so the name stays within 128
+/// characters.
 pub fn marketplace_name(repo_id: &str) -> String {
-    format!("scn-{}", repo_id.replace('/', "-")).to_lowercase()
+    let id = repo_id.to_lowercase();
+    let hash = hex::encode(Sha256::digest(id.as_bytes()));
+    let mut label = String::new();
+    for c in id.chars() {
+        if c.is_ascii_alphanumeric() {
+            label.push(c);
+        } else if !label.ends_with('-') {
+            label.push('-');
+        }
+    }
+    let room = MARKETPLACE_NAME_MAX - "scn-".len() - 1 - MARKETPLACE_HASH_LEN;
+    label.truncate(room);
+    let label = label.trim_matches('-');
+    if label.is_empty() {
+        format!("scn-{}", &hash[..MARKETPLACE_HASH_LEN])
+    } else {
+        format!("scn-{label}-{}", &hash[..MARKETPLACE_HASH_LEN])
+    }
 }
 
 pub fn describe(
@@ -330,6 +382,7 @@ pub(super) fn describe_in(
     let commands: Vec<String> = command_files.iter().map(|f| f.name.clone()).collect();
     let agents: Vec<String> = agent_files.iter().map(|f| f.name.clone()).collect();
 
+    let mut gaps: Vec<String> = Vec::new();
     let mut hook_tagged: Vec<(Value, Option<String>)> = Vec::new();
     if defaults {
         let mut one = Vec::new();
@@ -347,7 +400,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("hooks") {
-            resolve_tagged(&dir, v, &mut hook_tagged)?;
+            resolve_tagged(&dir, "hooks", v, &mut hook_tagged, &mut gaps)?;
         }
     }
     let hook_values: Vec<Value> = hook_tagged.iter().map(|(v, _)| v.clone()).collect();
@@ -365,7 +418,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("mcpServers") {
-            resolve_value(&dir, v, &mut mcp_values)?;
+            resolve_value(&dir, "mcpServers", v, &mut mcp_values, &mut gaps)?;
         }
     }
     let mcp_servers = mcp_of(&mcp_values);
@@ -383,7 +436,7 @@ pub(super) fn describe_in(
     .flatten()
     {
         if let Some(v) = src.get("lspServers") {
-            resolve_value(&dir, v, &mut lsp_values)?;
+            resolve_value(&dir, "lspServers", v, &mut lsp_values, &mut gaps)?;
         }
     }
     let lsp_servers = lsp_of(&lsp_values);
@@ -398,8 +451,6 @@ pub(super) fn describe_in(
         entry: &entry,
         hook_values: &hook_values,
     })?;
-
-    let hook_sources = hook_sources_of(&dir, &folder, &files, defaults, &hook_tagged);
 
     let mut manifests = Vec::new();
     for (f, n) in [
@@ -421,8 +472,9 @@ pub(super) fn describe_in(
             .map(str::to_string)
     });
 
-    let hash =
-        hash_files(snapshot, &folder, &files, &entry).map_err(|e| unreadable(format!("{e:#}")))?;
+    let hook_sources = hook_sources_of(&dir, &folder, &files, defaults, &hook_tagged);
+    let hash = hash_files(snapshot, &folder, &files, &entry, &hook_sources)
+        .map_err(|e| unreadable(format!("{e:#}")))?;
     let version_of = |v: Option<&Value>| {
         v.and_then(|v| v.get("version"))
             .and_then(Value::as_str)
@@ -457,6 +509,7 @@ pub(super) fn describe_in(
         mcp_defs,
         hook_sources,
         files,
+        unreadable: gaps,
     })
 }
 
@@ -699,34 +752,76 @@ fn path_values(v: &Value) -> Result<Vec<String>, DescribeError> {
 }
 
 /// A component field's JSON: an object as is, a path (or paths) read from the
-/// plugin folder (a missing or unparsable file adds nothing).
-fn resolve_value(dir: &Path, v: &Value, out: &mut Vec<Value>) -> Result<(), DescribeError> {
+/// plugin folder (a missing file adds nothing), and in a list each item the
+/// same way. Anything else is named in `gaps`.
+fn resolve_value(
+    dir: &Path,
+    field: &str,
+    v: &Value,
+    out: &mut Vec<Value>,
+    gaps: &mut Vec<String>,
+) -> Result<(), DescribeError> {
     let mut tagged = Vec::new();
-    resolve_tagged(dir, v, &mut tagged)?;
+    resolve_tagged(dir, field, v, &mut tagged, gaps)?;
     out.extend(tagged.into_iter().map(|(v, _)| v));
     Ok(())
 }
 
 /// `resolve_value` that also keeps the plugin-relative path each file value
-/// came from (`None` for an inline object).
+/// came from (`None` for an inline object). Claude Code reads an inline
+/// object inside a list as a definition too, so it is disclosed, checked and
+/// hashed like one given alone; an item that is neither a path nor an object
+/// is a gap (the definition could not be fully read).
 fn resolve_tagged(
     dir: &Path,
+    field: &str,
     v: &Value,
     out: &mut Vec<(Value, Option<String>)>,
+    gaps: &mut Vec<String>,
 ) -> Result<(), DescribeError> {
-    if v.is_object() {
-        out.push((v.clone(), None));
-        return Ok(());
-    }
-    for p in path_values(v)? {
+    let path = |s: &str, out: &mut Vec<(Value, Option<String>)>| {
+        let p = normalise_folder(s)
+            .ok_or_else(|| unreadable(format!("{s} points outside the plugin")))?;
         if is_bundle(&p) {
-            continue;
+            return Ok(());
         }
         let mut one = Vec::new();
         push_json_file(&dir.join(&p), &mut one)?;
         out.extend(one.into_iter().map(|x| (x, Some(p.clone()))));
+        Ok::<(), DescribeError>(())
+    };
+    match v {
+        Value::Object(_) => out.push((v.clone(), None)),
+        Value::String(s) => path(s, out)?,
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::String(s) => path(s, out)?,
+                    Value::Object(_) => out.push((item.clone(), None)),
+                    other => gaps.push(format!(
+                        "an item of {field} is {}, not a path or a definition",
+                        json_kind(other)
+                    )),
+                }
+            }
+        }
+        other => gaps.push(format!(
+            "{field} is {}, not a path, a list or a definition",
+            json_kind(other)
+        )),
     }
     Ok(())
+}
+
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// A packaged MCP server (`.mcpb` or the older `.dxt`), not a JSON file.
@@ -844,30 +939,18 @@ fn md_files(
     ))
 }
 
+/// Claude-format hooks for disclosure, one entry per event, read by
+/// [`read_hooks`] (an event it cannot read lists every command line found in
+/// it; `definition_gaps` names it).
 fn hooks_of(values: &[Value]) -> Vec<HookPart> {
     let mut by_event: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for v in values {
-        let map = v
-            .get("hooks")
-            .and_then(Value::as_object)
-            .or_else(|| v.as_object());
-        let Some(map) = map else { continue };
-        for (event, groups) in map {
-            let Some(groups) = groups.as_array() else {
-                continue;
-            };
-            for g in groups {
-                let inner = g.get("hooks").and_then(Value::as_array);
-                let cmds: Vec<&Value> = match inner {
-                    Some(a) => a.iter().collect(),
-                    None => vec![g],
-                };
-                for c in cmds {
-                    let text = hook_text(c);
-                    let list = by_event.entry(event.clone()).or_default();
-                    if !list.contains(&text) {
-                        list.push(text);
-                    }
+        let Some(map) = event_map(v) else { continue };
+        for ev in read_hooks(&map, HookShape::Grouped) {
+            let list = by_event.entry(ev.event().to_string()).or_default();
+            for text in ev.texts() {
+                if !list.contains(&text) {
+                    list.push(text);
                 }
             }
         }
@@ -878,11 +961,247 @@ fn hooks_of(values: &[Value]) -> Vec<HookPart> {
         .collect()
 }
 
+// ------------------------------------------------------------ hooks, read once
+
+/// How a hook format nests its commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookShape {
+    /// Claude Code and Codex: `{"<Event>": [{"matcher", "hooks": [{"type",
+    /// "command", ...}]}]}`.
+    Grouped,
+    /// Cursor: `{"<event>": [{"command", "type", "matcher", ...}]}`.
+    Flat,
+}
+
+/// One handler as written, and its command when it is a command hook.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookHandler {
+    pub def: Map<String, Value>,
+    /// `type`, `command` when absent.
+    pub kind: String,
+    /// The command line of a `command` hook (`None` for an exec-form one and
+    /// for every other kind, whose `command` text, if any, is not run as a
+    /// shell line).
+    pub command: Option<String>,
+}
+
+/// One group of handlers; `settings` is the group object without `hooks`
+/// (`matcher`, ...), empty for the flat shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookGroup {
+    pub settings: Map<String, Value>,
+    pub handlers: Vec<HookHandler>,
+}
+
+/// One event of a hook map, read the one way the disclosure, the check, the
+/// hash and every writer read it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HookEvent {
+    Read {
+        event: String,
+        groups: Vec<HookGroup>,
+    },
+    /// A shape Scenery does not read: nothing of it is written for a
+    /// translated client (`unreadable`), the check runs on every command line
+    /// found in it and counts as incomplete.
+    Unreadable {
+        event: String,
+        note: String,
+        commands: Vec<String>,
+    },
+}
+
+impl HookEvent {
+    pub fn event(&self) -> &str {
+        match self {
+            HookEvent::Read { event, .. } | HookEvent::Unreadable { event, .. } => event,
+        }
+    }
+
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, HookEvent::Unreadable { .. })
+    }
+
+    /// The command line of each command hook (or, unreadable, every command
+    /// line found).
+    pub fn commands(&self) -> Vec<String> {
+        match self {
+            HookEvent::Read { groups, .. } => groups
+                .iter()
+                .flat_map(|g| g.handlers.iter())
+                .filter_map(|h| h.command.clone())
+                .collect(),
+            HookEvent::Unreadable { commands, .. } => commands.clone(),
+        }
+    }
+
+    /// What each handler runs, for disclosure and the check: a command line,
+    /// or for another kind its type and where a url goes.
+    pub fn texts(&self) -> Vec<String> {
+        match self {
+            HookEvent::Read { groups, .. } => groups
+                .iter()
+                .flat_map(|g| g.handlers.iter())
+                .map(|h| hook_text(&Value::Object(h.def.clone())))
+                .collect(),
+            HookEvent::Unreadable { commands, .. } => commands.clone(),
+        }
+    }
+
+    /// A canonical value of what was read, for the plugin hash.
+    fn to_value(&self) -> Value {
+        match self {
+            HookEvent::Read { event, groups } => serde_json::json!({
+                "event": event,
+                "groups": groups.iter().map(|g| serde_json::json!({
+                    "settings": Value::Object(g.settings.clone()),
+                    "handlers": g.handlers.iter().map(|h| Value::Object(h.def.clone())).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            }),
+            HookEvent::Unreadable {
+                event,
+                note,
+                commands,
+            } => serde_json::json!({
+                "event": event,
+                "unreadable": note,
+                "commands": commands,
+            }),
+        }
+    }
+}
+
+/// Keys of a hook map that are not events.
+fn hook_meta_keys(shape: HookShape) -> &'static [&'static str] {
+    match shape {
+        HookShape::Grouped => &["description", "modules"],
+        HookShape::Flat => &["version"],
+    }
+}
+
+/// Read an event map (the `hooks` wrapper already taken off) in `shape`. Not
+/// an object: no events. Every shape this does not understand is an
+/// `Unreadable` event, never dropped.
+pub fn read_hooks(events: &Value, shape: HookShape) -> Vec<HookEvent> {
+    let Some(map) = events.as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter(|(k, _)| !hook_meta_keys(shape).contains(&k.as_str()))
+        .map(|(event, v)| match read_event(v, shape) {
+            Ok(groups) => HookEvent::Read {
+                event: event.clone(),
+                groups,
+            },
+            Err(note) => HookEvent::Unreadable {
+                event: event.clone(),
+                note: note.to_string(),
+                commands: loose_commands(v),
+            },
+        })
+        .collect()
+}
+
+fn read_event(v: &Value, shape: HookShape) -> Result<Vec<HookGroup>, &'static str> {
+    let list = v.as_array().ok_or("its hooks are not a list")?;
+    match shape {
+        HookShape::Grouped => list
+            .iter()
+            .map(|g| {
+                let g = g.as_object().ok_or("a hook group is not an object")?;
+                if g.contains_key("command") || g.contains_key("type") {
+                    return Err("a hook group names a command outside its hooks list");
+                }
+                if g.get("matcher").is_some_and(|m| !m.is_string()) {
+                    return Err("a hook matcher is not text");
+                }
+                let hs = g
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .ok_or("a hook group has no hooks list")?;
+                let handlers = hs.iter().map(read_handler).collect::<Result<_, _>>()?;
+                let mut settings = g.clone();
+                settings.remove("hooks");
+                Ok(HookGroup { settings, handlers })
+            })
+            .collect(),
+        HookShape::Flat => Ok(vec![HookGroup {
+            settings: Map::new(),
+            handlers: list.iter().map(read_handler).collect::<Result<_, _>>()?,
+        }]),
+    }
+}
+
+fn read_handler(h: &Value) -> Result<HookHandler, &'static str> {
+    let h = h.as_object().ok_or("a hook is not an object")?;
+    if h.contains_key("hooks") {
+        return Err("a hook holds further hooks");
+    }
+    let kind = match h.get("type") {
+        None => "command".to_string(),
+        Some(Value::String(t)) => t.clone(),
+        Some(_) => return Err("a hook type is not text"),
+    };
+    let command = match h.get("command") {
+        None => None,
+        Some(Value::String(c)) => Some(c.clone()),
+        Some(_) => return Err("a hook command is not text"),
+    };
+    // An exec-form hook (`args`, no `command`) is a command hook with no
+    // command line: the writers leave it out, the disclosure shows its args.
+    let exec_form = h
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().all(Value::is_string));
+    if kind == "command" && command.is_none() && !exec_form {
+        return Err("a command hook has no command");
+    }
+    if h.contains_key("args") && !exec_form {
+        return Err("a hook's args are not a list of text");
+    }
+    Ok(HookHandler {
+        def: h.clone(),
+        command: if kind == "command" { command } else { None },
+        kind,
+    })
+}
+
+/// Every command line in a hook value Scenery could not read: each text
+/// under a `command` key at any depth, and each bare text (the value itself
+/// or a list item).
+fn loose_commands(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, bare: bool, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) if bare => {
+                if !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, true, out)),
+            Value::Object(m) => {
+                for (k, x) in m {
+                    walk(x, k == "command", out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, true, &mut out);
+    out
+}
+
 /// What a hook runs, for disclosure: its command line, or for any other kind
 /// its type and, for a url, where it goes (`scheme://host/path` only).
 fn hook_text(h: &Value) -> String {
     if let Some(c) = h.get("command").and_then(Value::as_str) {
         return c.to_string();
+    }
+    if let Some(args) = h.get("args").and_then(Value::as_array) {
+        let words: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        if !words.is_empty() {
+            return words.join(" ");
+        }
     }
     let kind = h.get("type").and_then(Value::as_str).unwrap_or("unknown");
     match h.get("url").and_then(Value::as_str) {
@@ -916,7 +1235,7 @@ fn lsp_of(values: &[Value]) -> Vec<McpPart> {
 }
 
 fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut out: BTreeMap<String, McpPart> = BTreeMap::new();
     for v in values {
         let map = v
             .get(wrapper)
@@ -924,28 +1243,166 @@ fn servers_of(values: &[Value], wrapper: &str) -> Vec<McpPart> {
             .or_else(|| v.as_object());
         let Some(map) = map else { continue };
         for (name, srv) in map {
-            let command = if let Some(c) = srv.get("command").and_then(Value::as_str) {
-                let mut text = c.to_string();
-                if let Some(args) = srv.get("args").and_then(Value::as_array) {
-                    for a in args.iter().filter_map(Value::as_str) {
-                        text.push(' ');
-                        text.push_str(a);
-                    }
-                }
-                text
-            } else if let Some(u) = srv.get("url").and_then(Value::as_str) {
-                safe_url(u)
-            } else {
+            let Some(obj) = srv.as_object() else { continue };
+            let Some(command) = server_text(obj) else {
                 continue;
             };
             // The last declaration of a name wins (Claude Code's rule), the same
             // one `server_defs` writes.
-            out.insert(name.clone(), command);
+            out.insert(
+                name.clone(),
+                McpPart {
+                    name: name.clone(),
+                    command,
+                    env_vars: env_var_names(obj),
+                },
+            );
         }
     }
-    out.into_iter()
-        .map(|(name, command)| McpPart { name, command })
-        .collect()
+    out.into_values().collect()
+}
+
+// ------------------------------------------------------------ servers, read once
+
+/// How an MCP (or language) server runs, the one reading the disclosure, the
+/// check and every writer use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerKind {
+    /// A `command` and no `url`, with no `type` or `type: "stdio"`.
+    Stdio,
+    /// A `url` and no `command`, with no `type` or a remote one.
+    Remote,
+    /// Both a `command` and a `url`, a `command` with a remote `type`, or a
+    /// `url` with `type: "stdio"`: which one runs is a guess, so no
+    /// translated client gets it.
+    Conflicting,
+    /// Neither a `command` nor a `url`.
+    Neither,
+}
+
+/// The note of a skipped `Conflicting` server.
+pub const SERVER_BOTH_NOTE: &str =
+    "it names both a command to run and a remote server, so Scenery cannot tell which one would run";
+
+pub fn server_kind(cfg: &Map<String, Value>) -> ServerKind {
+    let has_command = cfg.contains_key("command");
+    let has_url = cfg.contains_key("url");
+    let ty = cfg.get("type");
+    let says_stdio = ty.and_then(Value::as_str) == Some("stdio");
+    match (has_command, has_url) {
+        (true, true) => ServerKind::Conflicting,
+        (true, false) if ty.is_none() || says_stdio => ServerKind::Stdio,
+        (true, false) => ServerKind::Conflicting,
+        (false, true) if says_stdio => ServerKind::Conflicting,
+        (false, true) => ServerKind::Remote,
+        (false, false) => ServerKind::Neither,
+    }
+}
+
+fn command_line(cfg: &Map<String, Value>) -> Option<String> {
+    let mut text = cfg.get("command")?.as_str()?.to_string();
+    if let Some(args) = cfg.get("args").and_then(Value::as_array) {
+        for a in args.iter().filter_map(Value::as_str) {
+            text.push(' ');
+            text.push_str(a);
+        }
+    }
+    Some(text)
+}
+
+/// What a server runs, for disclosure: its command line or its url
+/// (`scheme://host/path`), and both when it names both. `None` when it
+/// names neither as text.
+pub fn server_text(cfg: &Map<String, Value>) -> Option<String> {
+    let command = command_line(cfg);
+    let url = cfg.get("url").and_then(Value::as_str).map(safe_url);
+    let ty = cfg.get("type").map(|t| match t {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    match server_kind(cfg) {
+        ServerKind::Stdio => command,
+        ServerKind::Remote => url,
+        ServerKind::Neither => None,
+        ServerKind::Conflicting => match (command, url) {
+            (Some(c), Some(u)) => Some(format!("{c} (and url {u})")),
+            (Some(c), None) => Some(format!("{c} (but its type is {})", ty.unwrap_or_default())),
+            (None, Some(u)) => Some(format!("{u} (but its type is stdio)")),
+            (None, None) => None,
+        },
+    }
+}
+
+/// What the check reads of a server: its command line and its whole url
+/// (query included), each that it names as text.
+pub fn server_check_texts(cfg: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(command_line(cfg));
+    out.extend(cfg.get("url").and_then(Value::as_str).map(str::to_string));
+    out
+}
+
+/// Variable names in `s`: `${NAME}` (an `env:` prefix and a `:-default` or
+/// `:` tail taken off) and `$NAME`.
+fn vars_in_text(s: &str, out: &mut BTreeSet<String>) {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) == Some(&b'{') {
+            if let Some(end) = s[i + 2..].find('}') {
+                let inner = &s[i + 2..i + 2 + end];
+                let inner = inner.strip_prefix("env:").unwrap_or(inner);
+                let name = inner.split(':').next().unwrap_or("");
+                if !name.is_empty() {
+                    out.insert(name.to_string());
+                }
+                i += 3 + end;
+                continue;
+            }
+        }
+        let start = i + 1;
+        let mut j = start;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+            j += 1;
+        }
+        if j > start && !b[start].is_ascii_digit() {
+            out.insert(s[start..j].to_string());
+        }
+        i = j.max(i + 1);
+    }
+}
+
+/// The names of the environment variables a server reads, sorted, never
+/// their values; the plugin-root variables Scenery fills in are left out.
+pub fn env_var_names(cfg: &Map<String, Value>) -> Vec<String> {
+    fn walk(v: &Value, out: &mut BTreeSet<String>) {
+        match v {
+            Value::String(s) => vars_in_text(s, out),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(&Value::Object(cfg.clone()), &mut out);
+    out.remove("CLAUDE_PLUGIN_ROOT");
+    out.remove("CURSOR_PLUGIN_ROOT");
+    out.into_iter().collect()
+}
+
+/// The variables a remote server puts into its url (path or query): such a
+/// server is skipped `variables` for every translated client, so no
+/// environment value is ever sent to a host the repo chose.
+pub fn url_variables(cfg: &Map<String, Value>) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    if let Some(u) = cfg.get("url").and_then(Value::as_str) {
+        vars_in_text(u, &mut out);
+    }
+    out.into_iter().collect()
 }
 
 /// The full config of each MCP server, in name order; the last valid
@@ -961,9 +1418,8 @@ fn server_defs(values: &[Value], wrapper: &str) -> Vec<McpDef> {
         let Some(map) = map else { continue };
         for (name, srv) in map {
             let Some(obj) = srv.as_object() else { continue };
-            let runs = obj.get("command").is_some_and(Value::is_string)
-                || obj.get("url").is_some_and(Value::is_string);
-            if runs {
+            // The same filter as `servers_of`.
+            if server_text(obj).is_some() {
                 out.insert(name.clone(), obj.clone());
             }
         }
@@ -1166,6 +1622,7 @@ fn hash_files(
     folder: &str,
     files: &[String],
     entry: &Map<String, Value>,
+    hooks: &[HookSource],
 ) -> anyhow::Result<String> {
     use anyhow::Context;
     let mut lines: Vec<(String, String)> = Vec::new();
@@ -1207,6 +1664,27 @@ fn hash_files(
         total.update(canonical_json(&Value::Object(entry.clone())).as_bytes());
         total.update(b"\n");
     }
+    // Every hook source as read: what the clients' hook entries are made of.
+    for s in hooks {
+        let origin = match s.origin {
+            HookOrigin::Claude => "claude",
+            HookOrigin::Codex => "codex",
+            HookOrigin::Cursor => "cursor",
+        };
+        let read: Vec<Value> = read_hooks(&s.value, s.origin.shape())
+            .iter()
+            .map(HookEvent::to_value)
+            .collect();
+        let v = serde_json::json!({
+            "origin": origin,
+            "file": s.file,
+            "readable": s.value.is_object(),
+            "events": read,
+        });
+        total.update(b"hooks\0");
+        total.update(canonical_json(&v).as_bytes());
+        total.update(b"\n");
+    }
     Ok(hex::encode(total.finalize()))
 }
 
@@ -1214,7 +1692,13 @@ fn hash_files(
 /// exactly the files `materialise` writes, then (when the marketplace entry
 /// has component fields) its fields in canonical form. Writes nothing.
 pub fn plugin_hash(snapshot: &Path, desc: &PluginDescription) -> anyhow::Result<String> {
-    hash_files(snapshot, &desc.folder, &desc.files, &desc.entry)
+    hash_files(
+        snapshot,
+        &desc.folder,
+        &desc.files,
+        &desc.entry,
+        &desc.hook_sources,
+    )
 }
 
 /// Copy the plugin's files into `dest` (created), keeping owner-exec.
@@ -1259,10 +1743,51 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
         .iter()
         .map(|f| (dest_of(&desc.folder, f), snapshot.join(f)))
         .collect();
+    let mut r = check_files(&files, &check_commands(desc));
+    if !definition_gaps(desc).is_empty() {
+        // Something Scenery could not read is not "no known indicators".
+        r.files_skipped += 1;
+        r.status = scenery_core::basic_check::CheckStatus::Incomplete;
+    }
+    r
+}
+
+/// What of the plugin's definition Scenery could not read, in words: a hook
+/// event in a shape it does not understand (in any client's hook source).
+/// Empty when everything was read.
+pub fn definition_gaps(desc: &PluginDescription) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |s: String| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for g in &desc.unreadable {
+        add(g.clone());
+    }
+    for s in &desc.hook_sources {
+        for ev in read_hooks(&s.value, s.origin.shape()) {
+            if let HookEvent::Unreadable { event, .. } = ev {
+                add(format!("the {event} hooks"));
+            }
+        }
+    }
+    out
+}
+
+/// `(label, command line)` of everything the plugin makes a client run, the
+/// lines `plugin_check` looks at.
+pub fn check_commands(desc: &PluginDescription) -> Vec<(String, String)> {
+    // Each MCP server's command line and whole url (query included), read
+    // from its full config: a server naming both is checked both ways.
     let mut commands: Vec<(String, String)> = desc
-        .mcp_servers
+        .mcp_defs
         .iter()
-        .map(|m| (m.name.clone(), m.command.clone()))
+        .flat_map(|d| {
+            server_check_texts(&d.config)
+                .into_iter()
+                .map(|t| (d.name.clone(), t))
+        })
         .collect();
     commands.extend(
         desc.lsp_servers
@@ -1282,9 +1807,9 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
             HookOrigin::Codex => "codex",
             HookOrigin::Cursor => "cursor",
         };
-        for h in hooks_of(std::slice::from_ref(&s.value)) {
-            for c in h.commands {
-                commands.push((format!("hook {client} {}", h.event), c));
+        for ev in read_hooks(&s.value, s.origin.shape()) {
+            for c in ev.texts() {
+                commands.push((format!("hook {client} {}", ev.event()), c));
             }
         }
     }
@@ -1293,7 +1818,7 @@ pub fn plugin_check(snapshot: &Path, desc: &PluginDescription) -> CheckResult {
             commands.push((format!("{} {}", a.kind, a.detail), c.clone()));
         }
     }
-    check_files(&files, &commands)
+    commands
 }
 
 #[cfg(test)]

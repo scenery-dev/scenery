@@ -44,8 +44,9 @@ use super::paths::{mask, tilde};
 use super::record::{market_of, MarketProvenance};
 use super::{toggle, LocalOutcome, LocalResult, Locked};
 use crate::market::adapters::claude::{
-    apply_native, release_marketplace, remove_native, set_native_enabled, update_native, ApplyCtx,
-    ApplyError, ApplyHooks, ClaudeApplied, StepHook, UpdateCtx, UpdateFailed, KEEP_MARK,
+    apply_native, definition_unreadable_message, release_marketplace, remove_native,
+    set_native_enabled, update_native, ApplyCtx, ApplyError, ApplyHooks, ClaudeApplied, StepHook,
+    UpdateCtx, UpdateFailed, KEEP_MARK,
 };
 use crate::market::adapters::config_parts::{
     apply_config, edited_element, remove_config, set_config_enabled, translate_config,
@@ -57,9 +58,9 @@ use crate::market::adapters::parts::{
     PartsCtx, PartsHooks, UpdateUndo, UPDATE_TURNED_OFF,
 };
 use crate::market::adapters::{
-    parts_client, plan_plugin, Adding, ClientId, ClientPlan, ClientRecord, CreatedLedger, Delivery,
-    EditOp, MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind, PartPlan, PlanCtx,
-    PluginParts, PluginPlan, WrittenPath,
+    names_held_message, parts_client, plan_plugin, Adding, ClientId, ClientPlan, ClientRecord,
+    CreatedLedger, Delivery, EditOp, MarketPluginRecord, MarketplaceRecord, PartDelivery, PartKind,
+    PartPlan, PlanCtx, PluginParts, PluginPlan, WrittenPath,
 };
 use crate::market::plugin::{
     marketplace_name, materialise, plugin_check, plugin_hash, PluginDescription, SkillPart,
@@ -690,12 +691,56 @@ pub struct PlanInputs {
 /// Skill names installed alone (a folder in `~/.agents/skills`, a link
 /// counts, or a live skill row that is not one of this plugin's parts), the
 /// marketplaces Scenery made, and this plugin's record when it is installed.
+///
+/// When the names this plugin would use are held by a record another repo
+/// (or another catalog item) made, `installed` is that record: the plan then
+/// blocks every client, and nothing of that record counts as this plugin's.
 pub fn plan_inputs(home: &Path, conn: Option<&Connection>, desc: &PluginDescription) -> PlanInputs {
-    inputs_for(home, conn, &desc.name, &desc.repo)
+    inputs_for(home, conn, &desc.name, &desc.repo, Some(&desc.item_id))
 }
 
-fn inputs_for(home: &Path, conn: Option<&Connection>, name: &str, repo: &str) -> PlanInputs {
+/// The record that holds the names `desc` would use when another repo or
+/// catalog item made it: a plugin row of the same row id, or the marketplace
+/// record (and so any plugin row of that marketplace). Read-only.
+fn foreign_holder(
+    conn: &Connection,
+    name: &str,
+    repo: &str,
+    item_id: Option<&str>,
+) -> Option<MarketPluginRecord> {
+    let marketplace = marketplace_name(repo);
+    let row_id = plugin_row_id(name, &marketplace);
+    let rows = plugin_rows(conn);
+    let other = |r: &MarketPluginRecord| {
+        r.provenance.repo != repo || item_id.is_some_and(|i| r.provenance.item_id != i)
+    };
+    if let Some(p) = rows.iter().find(|p| p.item.id == row_id) {
+        return other(&p.rec).then(|| p.rec.clone());
+    }
+    let foreign_mk = marketplace_rows(conn)
+        .into_iter()
+        .any(|m| m.name == marketplace && m.repo != repo);
+    rows.into_iter()
+        .find(|p| p.rec.marketplace == marketplace && (foreign_mk || p.rec.provenance.repo != repo))
+        .map(|p| p.rec)
+}
+
+fn inputs_for(
+    home: &Path,
+    conn: Option<&Connection>,
+    name: &str,
+    repo: &str,
+    item_id: Option<&str>,
+) -> PlanInputs {
     let row_id = plugin_row_id(name, &marketplace_name(repo));
+    if let Some(r) = conn.and_then(|c| foreign_holder(c, name, repo, item_id)) {
+        return PlanInputs {
+            shared_taken: BTreeSet::new(),
+            owned_marketplaces: BTreeSet::new(),
+            installed: Some(r),
+            other_config: Vec::new(),
+        };
+    }
     let installed = conn
         .and_then(|c| find_plugin(c, &row_id))
         .filter(|p| p.item.state == "managed" || p.item.state == "disabled")
@@ -783,7 +828,13 @@ pub fn missing_clients_with(
         return Vec::new();
     }
     let plan_cell: std::cell::OnceCell<Option<PluginPlan>> = std::cell::OnceCell::new();
-    let inputs = inputs_for(home, Some(conn), &p.record.name, &p.record.provenance.repo);
+    let inputs = inputs_for(
+        home,
+        Some(conn),
+        &p.record.name,
+        &p.record.provenance.repo,
+        Some(&p.record.provenance.item_id),
+    );
     let skills = p.record.parts.as_ref().map(|x| x.skills.clone());
     // Commands or agents a parts client could be given.
     let has_translatable = p
@@ -1797,6 +1848,13 @@ fn install_locked_plugin(
     let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
     let desc = req.desc;
     let m = |s: &str| mask(home, s);
+    if let Some(other) = foreign_holder(conn, &desc.name, &desc.repo, Some(&desc.item_id)) {
+        return result_of(
+            desc,
+            MarketOutcome::NameTaken,
+            names_held_message(desc, &other.provenance.repo),
+        );
+    }
     let existing = find_plugin(conn, row_id);
     if let Some(e) = &existing {
         if e.item.state == "disabled" {
@@ -3217,6 +3275,13 @@ fn update_locked_plugin(
     let (state, home, conn) = (ctx.state, ctx.home, ctx.conn);
     let desc = req.desc;
     let m = |s: &str| mask(home, s);
+    if let Some(other) = foreign_holder(conn, &desc.name, &desc.repo, Some(&desc.item_id)) {
+        return result_of(
+            desc,
+            MarketOutcome::NameTaken,
+            names_held_message(desc, &other.provenance.repo),
+        );
+    }
     let Some(row) = find_plugin(conn, row_id).filter(|r| r.item.state != "pending") else {
         return result_of(
             desc,
@@ -3244,6 +3309,17 @@ fn update_locked_plugin(
         r.content_hash = Some(hash.to_string());
         r
     };
+    // Claude Code would load a definition Scenery could not fully read.
+    if !desc.unreadable.is_empty() && rec.clients.iter().any(is_claude) {
+        return result_of(
+            desc,
+            MarketOutcome::Failed,
+            format!(
+                "{} Nothing was changed.",
+                definition_unreadable_message(desc)
+            ),
+        );
+    }
     if rec.provenance.content_hash == req.expected_hash {
         return with_ids(
             result_of(desc, MarketOutcome::UpToDate, "Already up to date."),
@@ -3316,7 +3392,11 @@ fn update_locked_plugin(
     let mut claude_problem: Option<String> = None;
 
     // New provenance, written once everything worked.
+    // Never carried over from another source: the repo and item are the
+    // ones being installed (`foreign_holder` refused any other).
     let mut new_prov = MarketProvenance {
+        repo: desc.repo.clone(),
+        item_id: desc.item_id.clone(),
         commit: desc.commit.clone(),
         content_hash: hash.clone(),
         accepted_findings: !findings.is_empty(),

@@ -305,6 +305,39 @@ pub fn plan_plugin(
     check: CheckResult,
     ctx: &PlanCtx,
 ) -> PluginPlan {
+    // A record under this plugin's names that another repo (or another
+    // catalog item) made is never this plugin's: every client is blocked.
+    let foreign = ctx.installed.filter(|r| !same_source(r, desc));
+    let clients = match foreign {
+        Some(r) => planners()
+            .iter()
+            .map(|p| {
+                let mut c = p.plan(
+                    desc,
+                    &PlanCtx {
+                        installed: None,
+                        ..*ctx
+                    },
+                );
+                if c.present {
+                    c.delivery = Delivery::None;
+                    c.summary = Summary::Blocked;
+                    c.parts = all_parts(desc, PartDelivery::Skipped, Some(SkipReason::Blocked));
+                    c.runs_hooks = Vec::new();
+                    c.starts_mcp = Vec::new();
+                    c.starts_lsp = Vec::new();
+                    c.also_runs = Vec::new();
+                    c.installed = false;
+                    c.blocked = Some(Blocked {
+                        reason: "name_in_use".into(),
+                        message: names_held_message(desc, &r.provenance.repo),
+                    });
+                }
+                c
+            })
+            .collect(),
+        None => planners().iter().map(|p| p.plan(desc, ctx)).collect(),
+    };
     PluginPlan {
         item_id: desc.item_id.clone(),
         name: desc.name.clone(),
@@ -313,8 +346,21 @@ pub fn plan_plugin(
         commit: desc.commit.clone(),
         content_hash: content_hash.to_string(),
         check,
-        clients: planners().iter().map(|p| p.plan(desc, ctx)).collect(),
+        clients,
     }
+}
+
+/// Whether `rec` was installed from `desc`'s repo and catalog item.
+pub fn same_source(rec: &MarketPluginRecord, desc: &PluginDescription) -> bool {
+    rec.provenance.repo == desc.repo && rec.provenance.item_id == desc.item_id
+}
+
+/// What a command says when another repo's record holds this plugin's names.
+pub fn names_held_message(desc: &PluginDescription, other_repo: &str) -> String {
+    format!(
+        "Scenery already installed a plugin under the name {} from {other_repo}, a different repository. Nothing was changed.",
+        desc.name
+    )
 }
 
 pub(crate) fn has_record(ctx: &PlanCtx, client: ClientId) -> bool {

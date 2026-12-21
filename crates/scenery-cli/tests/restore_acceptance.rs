@@ -16,7 +16,7 @@ const SHA_1: &str = "0123456789abcdef0123456789abcdef01234567";
 const SHA_2: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const A: &str = "scenery-fixtures/demo-a";
 const B: &str = "scenery-fixtures/demo-b";
-const MA: &str = "scn-scenery-fixtures-demo-a";
+const MA: &str = "scn-scenery-fixtures-demo-a-0dd5935428f7";
 
 fn skill_md(name: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {name} skill.\n---\n{body}\n")

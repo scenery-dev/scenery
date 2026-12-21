@@ -162,6 +162,9 @@
         "starts_mcp": [
           {
             "command": "npx -y tidy-mcp",
+            "env_vars": [
+              "TIDY_TOKEN"
+            ],
             "name": "hooky-tidy"
           }
         ],
@@ -414,7 +417,7 @@
       }
     ],
     "commit": "76543210fedcba9876543210fedcba9876543210",
-    "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+    "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
     "item_id": "market:scenery-fixtures/market-demo:plugin:hooky",
     "name": "hooky",
     "repo": "scenery-fixtures/market-demo",
@@ -423,7 +426,7 @@
   "presence": "none",
   "results": [
     {
-      "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+      "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
       "findings": [],
       "id": "market:scenery-fixtures/market-demo:plugin:hooky",
       "inventory_id": null,
@@ -576,7 +579,7 @@
             "status": "no_known_indicators",
             "worst": null
           },
-          "content_hash": "4384d3ffeb06a1f48c7dce31120bd6a81a708e3ccb6cad35900738e53383e089",
+          "content_hash": "24ea29381979969075f75886ca740f602c888913f0799e2d23c8efdc4f3b6101",
           "contents": {
             "agents": 0,
             "commands": 0,
