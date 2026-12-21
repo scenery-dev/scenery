@@ -12,6 +12,7 @@ use super::inventory::InventoryItem;
 use scenery_core::basic_check::{check_tree, not_checked, CheckResult};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
 
@@ -174,16 +175,27 @@ pub fn claude_code_installed(home: &Path) -> Result<Vec<InstalledClaudePlugin>, 
         .and_then(|p| p.as_object())
         .ok_or("installed_plugins.json: `plugins` is not an object")?;
 
-    let enabled = match read_optional(&claude.join("settings.json"))? {
-        None => None,
-        Some(t) => {
-            let v: serde_json::Value =
-                serde_json::from_str(&t).map_err(|e| format!("settings.json: {e}"))?;
-            match v.get("enabledPlugins") {
+    // A settings file that cannot be read or parsed never hides the plugins:
+    // they are listed with their enabled state unknown.
+    let enabled = match read_optional(&claude.join("settings.json")) {
+        Ok(None) => None,
+        Ok(Some(t)) => match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(v) => match v.get("enabledPlugins") {
                 None => None,
                 Some(serde_json::Value::Object(m)) => Some(m.clone()),
-                Some(_) => return Err("settings.json: `enabledPlugins` is not an object".into()),
+                Some(_) => {
+                    warn!("settings.json: `enabledPlugins` is not an object; plugin enabled state unknown");
+                    None
+                }
+            },
+            Err(e) => {
+                warn!(error = %e, "settings.json does not parse; plugin enabled state unknown");
+                None
             }
+        },
+        Err(e) => {
+            warn!(error = %e, "settings.json cannot be read; plugin enabled state unknown");
+            None
         }
     };
 

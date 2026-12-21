@@ -241,24 +241,24 @@ fn truncated_installed_plugins_skips_only_claude() {
     );
 }
 
+/// A `settings.json` that does not parse, or whose `enabledPlugins` is not
+/// an object, never hides the installed plugins: they are listed with their
+/// enabled state unknown.
 #[test]
-fn enabled_plugins_not_an_object_skips_only_claude() {
-    let (_t, home) = home();
-    claude_fixture(&home);
-    write(
-        &home.join(".claude/settings.json"),
-        r#"{"enabledPlugins": "x"}"#,
-    );
-    write(&home.join(".codex/plugins/cache/acme/tool/README.md"), "hi");
-    other_clients_fixture(&home);
-    assert_eq!(
-        ids_of(&home),
-        vec![
-            "plugin:codex:tool@acme",
-            "plugin:cursor:c1",
-            "plugin:gemini-cli:g1"
-        ]
-    );
+fn unreadable_settings_keep_the_plugins_with_enabled_unknown() {
+    for settings in [r#"{"enabledPlugins": "x"}"#, "{not json"] {
+        let (_t, home) = home();
+        claude_fixture(&home);
+        write(&home.join(".claude/settings.json"), settings);
+        let items = collect(&home);
+        for n in ["a", "b", "c"] {
+            let p = find(&items, &format!("plugin:claude-code:{n}@mk"));
+            assert_eq!(p.enabled, None, "{settings}");
+        }
+        let plugins = claude_code_installed(&home).unwrap();
+        assert_eq!(plugins.len(), 3, "{settings}");
+        assert!(plugins.iter().all(|p| p.enabled.is_none()));
+    }
 }
 
 #[test]

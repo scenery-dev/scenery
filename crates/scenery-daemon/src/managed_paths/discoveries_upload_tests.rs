@@ -441,8 +441,9 @@ mod installed_plugins {
         let tmp = home_with(&["alpha@acme", "beta@scn-linked"]);
         let before = snapshot(tmp.path());
 
+        let recorded: std::collections::HashSet<String> = ["scn-linked".to_string()].into();
         for _ in 0..2 {
-            let items = installed_plugin_items(tmp.path());
+            let items = installed_plugin_items(tmp.path(), Some(&recorded));
             assert_eq!(items.len(), 2, "{items:?}");
             assert!(items.iter().all(|i| i.kind == "plugin"));
             assert!(items.iter().all(|i| i.local.is_none()));
@@ -470,20 +471,42 @@ mod installed_plugins {
         assert_eq!(snapshot(tmp.path()), before, "nothing on disk may change");
     }
 
+    /// A `scn-*` marketplace is a linked repo only when `state.db` records
+    /// it: with no record (or no readable `state.db`) it is an ordinary
+    /// marketplace and the item makes no linked-repo claim.
+    #[test]
+    fn scn_marketplace_is_a_linked_repo_only_with_its_record() {
+        let tmp = home_with(&["beta@scn-linked"]);
+        let reason = |recorded: Option<&std::collections::HashSet<String>>| {
+            let items = installed_plugin_items(tmp.path(), recorded);
+            assert_eq!(items.len(), 1, "the plugin is always reported");
+            items[0]
+                .detail
+                .as_ref()
+                .unwrap()
+                .get("tracked_reason")
+                .cloned()
+        };
+        let recorded: std::collections::HashSet<String> = ["scn-linked".to_string()].into();
+        assert_eq!(reason(Some(&recorded)), Some("linked_repo".into()));
+        assert_eq!(reason(Some(&Default::default())), None);
+        assert_eq!(reason(None), None);
+    }
+
     #[test]
     fn anthropic_official_plugins_are_not_reported() {
         let tmp = home_with(&["x@claude-plugins-official", "y@claude-plugins-official"]);
-        assert!(installed_plugin_items(tmp.path()).is_empty());
+        assert!(installed_plugin_items(tmp.path(), None).is_empty());
     }
 
     #[test]
     fn missing_or_malformed_plugin_list_reports_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(installed_plugin_items(tmp.path()).is_empty());
+        assert!(installed_plugin_items(tmp.path(), None).is_empty());
         write(
             &tmp.path().join(".claude/plugins/installed_plugins.json"),
             "{nope",
         );
-        assert!(installed_plugin_items(tmp.path()).is_empty());
+        assert!(installed_plugin_items(tmp.path(), None).is_empty());
     }
 }

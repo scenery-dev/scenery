@@ -346,7 +346,8 @@ pub async fn run_once_with(
             let clients = scenery_mcp::setup::detect_ai_clients();
             let mut items = collect_all_discoveries(&roots, &clients, &state_for_scan);
             if let Some(home) = dirs::home_dir() {
-                items.extend(installed_plugin_items(&home));
+                let recorded = super::recorded_marketplaces(&state_for_scan.db_path);
+                items.extend(installed_plugin_items(&home, recorded.as_ref()));
             }
             items
         })
@@ -994,11 +995,15 @@ pub fn collect_all_discoveries(
 /// version folder), none for Anthropic's own marketplace. Read only and
 /// cheap: no plugin tree is walked. The backend stores `kind="plugin"` rows
 /// and returns no directive for them; the runner acts on none (directives
-/// are matched against skill items only). A plugin from Scenery's own
-/// linked-repository marketplace (`scn-*`) carries
-/// `tracked_reason = "linked_repo"`. `source_path` is a stable, `~`-maskable
+/// are matched against skill items only). A plugin from a marketplace that
+/// `recorded` (the `market_marketplace` rows, `None` when `state.db` cannot
+/// be read) names carries `tracked_reason = "linked_repo"`; the `scn-` name
+/// alone claims nothing. `source_path` is a stable, `~`-maskable
 /// key (it does not change when the plugin updates its version folder).
-pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
+pub(crate) fn installed_plugin_items(
+    home: &Path,
+    recorded: Option<&std::collections::HashSet<String>>,
+) -> Vec<DiscoveryItem> {
     let plugins = match super::inventory_plugins::claude_code_installed(home) {
         Ok(p) => p,
         Err(e) => {
@@ -1029,7 +1034,7 @@ pub(crate) fn installed_plugin_items(home: &Path) -> Vec<DiscoveryItem> {
             });
             if let Some(m) = &p.marketplace {
                 detail["marketplace"] = m.clone().into();
-                if m.starts_with("scn-") {
+                if recorded.is_some_and(|r| r.contains(m)) {
                     detail["tracked_reason"] = "linked_repo".into();
                 }
             }
