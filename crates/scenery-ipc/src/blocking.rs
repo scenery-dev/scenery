@@ -5,7 +5,7 @@ use crate::endpoint::Endpoint;
 #[cfg(unix)]
 use crate::unix::peer_creds;
 #[cfg(windows)]
-use crate::windows::BlockingStream;
+use crate::windows_blocking::BlockingStream;
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -29,11 +29,15 @@ impl Stream {
     /// block while that listener's backlog is full). `timeout` becomes the
     /// stream's initial read and write timeout, so a caller that never calls
     /// [`Stream::set_timeouts`] still cannot hang on a silent server.
+    ///
+    /// On Windows `timeout` also bounds the wait for a busy pipe, and the
+    /// connect fails with `PermissionDenied` (nothing sent) when the pipe is
+    /// not owned by the current user.
     pub fn connect(endpoint: &Endpoint, timeout: Duration) -> io::Result<Stream> {
         #[cfg(unix)]
         let inner = UnixStream::connect(endpoint.as_path())?;
         #[cfg(windows)]
-        let inner = BlockingStream::connect(endpoint)?;
+        let inner = BlockingStream::connect(endpoint, timeout)?;
         inner.set_read_timeout(Some(timeout))?;
         inner.set_write_timeout(Some(timeout))?;
         Ok(Stream { inner })

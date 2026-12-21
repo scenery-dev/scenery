@@ -1,170 +1,303 @@
-//! Windows backend placeholder: the named-pipe transport is not built yet.
+//! Windows backend: a local named pipe, owner-only.
 //!
-//! Every constructor fails with `io::ErrorKind::Unsupported`, so no value of
-//! these types can exist on Windows and every method on them is unreachable
-//! by construction (each holds an uninhabited field). Nothing here quietly
-//! does less: a caller that needs the daemon gets an error it must handle.
+//! - The daemon creates the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`
+//!   and `PIPE_REJECT_REMOTE_CLIENTS`, under a security descriptor whose owner
+//!   is the current user and whose DACL holds only that user (full control).
+//!   A name that already exists fails the bind with `AddrInUse`.
+//! - After each connection the listener creates the next instance (same
+//!   descriptor, no first-instance flag) before handing the client out, so a
+//!   client always has an instance to open while the daemon runs.
+//! - Every client opens at identification level (the server cannot act as
+//!   the client), waits out `ERROR_PIPE_BUSY`, then checks the pipe's owner
+//!   is the current user before it writes a byte: the first-instance flag
+//!   does not stop another local account from creating the name first.
+//!
+//! No background thread or timer: a busy async connect waits in
+//! `WaitNamedPipeW` on tokio's blocking pool for that wait only. The
+//! blocking client is in `windows_blocking.rs`.
 
 use crate::endpoint::Endpoint;
-use std::convert::Infallible;
+use crate::windows_security::{self, OwnedSecurityAttributes};
+use std::ffi::OsStr;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT,
+};
+use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::Threading::INFINITE;
 
-/// Why every call here fails.
-const NOT_BUILT: &str =
-    "the Windows daemon transport is not available yet in this build of Scenery";
+/// How long an async connect waits for a busy pipe to free an instance.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) fn unsupported() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, NOT_BUILT)
+fn no_runtime(what: &str) -> io::Error {
+    io::Error::other(format!("{what} needs a running Tokio runtime"))
 }
 
-/// The daemon's listening endpoint. Cannot be created on Windows yet.
+pub(crate) fn wide_nul(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn is_os_error(e: &io::Error, code: u32) -> bool {
+    e.raw_os_error() == Some(code as i32)
+}
+
+/// Milliseconds left until `deadline`, at least 1 (0 would mean the pipe's
+/// default wait to `WaitNamedPipeW`), or `None` once it has passed.
+pub(crate) fn millis_left(deadline: Instant) -> Option<u32> {
+    let left = deadline.checked_duration_since(Instant::now())?;
+    if left.is_zero() {
+        return None;
+    }
+    Some(left.as_millis().clamp(1, u128::from(INFINITE - 1)) as u32)
+}
+
+pub(crate) fn busy_timeout(name: &OsStr) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "the Scenery daemon pipe {} stayed busy; try again",
+            name.to_string_lossy()
+        ),
+    )
+}
+
+/// `WaitNamedPipeW` for up to `ms`. `Ok(())` when an instance may be free
+/// (or the wait timed out: the caller re-checks its deadline); an error when
+/// the pipe is gone.
+pub(crate) fn wait_named_pipe(wide: &[u16], ms: u32) -> io::Result<()> {
+    // SAFETY: `wide` is a NUL-terminated wide string alive for the call.
+    if unsafe { WaitNamedPipeW(wide.as_ptr(), ms) } != 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if is_os_error(&err, ERROR_SEM_TIMEOUT) {
+        return Ok(());
+    }
+    Err(err)
+}
+
+// ── Listener ──────────────────────────────────────────────────────────────────
+
+/// The daemon's listening pipe: always one unconnected instance ready.
 #[derive(Debug)]
 pub struct IpcListener {
-    never: Infallible,
+    name: std::ffi::OsString,
+    attrs: OwnedSecurityAttributes,
+    next: NamedPipeServer,
+}
+
+fn create_instance(
+    name: &OsStr,
+    attrs: &mut OwnedSecurityAttributes,
+    first: bool,
+) -> io::Result<NamedPipeServer> {
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first).reject_remote_clients(true);
+    // SAFETY: `attrs.as_mut_ptr()` points at a valid SECURITY_ATTRIBUTES
+    // whose descriptor lives as long as `attrs`, which outlives this call;
+    // CreateNamedPipeW copies the descriptor into the new pipe.
+    unsafe { opts.create_with_security_attributes_raw(name, attrs.as_mut_ptr()) }
 }
 
 impl IpcListener {
-    /// Always fails with `Unsupported` on Windows for now.
-    pub fn bind(_endpoint: &Endpoint) -> io::Result<IpcListener> {
-        Err(unsupported())
+    /// Create the first pipe instance, owner-only. If the name already
+    /// exists (another daemon, or anything else holding it) this returns
+    /// `AddrInUse` and touches nothing. Must be called from within a Tokio
+    /// runtime with I/O enabled; outside one it returns an error.
+    pub fn bind(endpoint: &Endpoint) -> io::Result<IpcListener> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(no_runtime("IpcListener::bind"));
+        }
+        let name = endpoint.pipe_name().to_owned();
+        let mut attrs = windows_security::owner_only_security_attributes()?;
+        let next = create_instance(&name, &mut attrs, true).map_err(|e| {
+            // With the first-instance flag, an existing name is ACCESS_DENIED
+            // (or PIPE_BUSY when every instance it allows is taken).
+            if is_os_error(&e, ERROR_ACCESS_DENIED) || is_os_error(&e, ERROR_PIPE_BUSY) {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "the pipe {} already exists (another Scenery daemon is running, \
+                         or another program holds the name)",
+                        name.to_string_lossy()
+                    ),
+                )
+            } else {
+                e
+            }
+        })?;
+        Ok(IpcListener { name, attrs, next })
     }
 
-    /// Unreachable: no listener can exist.
+    /// Wait for the next client. Once one connects, the next instance is
+    /// created before the connection is returned. Cancel-safe: dropping the
+    /// future leaves the waiting instance in place. If creating the next
+    /// instance fails, the error is returned and the connected client stays
+    /// in place, handed out by the next `accept` that succeeds.
     pub async fn accept(&mut self) -> io::Result<IpcStream> {
-        match self.never {}
+        loop {
+            match self.next.connect().await {
+                Ok(()) => break,
+                // The client connected and closed before we got to it: reset
+                // the instance and wait again.
+                Err(e) if is_os_error(&e, ERROR_NO_DATA) => self.next.disconnect()?,
+                Err(e) => return Err(e),
+            }
+        }
+        let fresh = create_instance(&self.name, &mut self.attrs, false)?;
+        let connected = std::mem::replace(&mut self.next, fresh);
+        Ok(IpcStream {
+            inner: Pipe::Server(connected),
+        })
     }
 }
 
-/// A connected stream. Cannot be created on Windows yet.
+// ── Async stream ──────────────────────────────────────────────────────────────
+
+#[derive(Debug)]
+enum Pipe {
+    Client(NamedPipeClient),
+    Server(NamedPipeServer),
+}
+
+/// A connected stream, either end. Implements `AsyncRead + AsyncWrite`.
 #[derive(Debug)]
 pub struct IpcStream {
-    never: Infallible,
+    inner: Pipe,
+}
+
+fn open_client(name: &OsStr) -> io::Result<NamedPipeClient> {
+    ClientOptions::new()
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(name)
 }
 
 impl IpcStream {
-    /// Always fails with `Unsupported` on Windows for now.
-    pub async fn connect(_endpoint: &Endpoint) -> io::Result<IpcStream> {
-        Err(unsupported())
+    /// Connect to the daemon at `endpoint`. Waits up to 2 s for a busy pipe;
+    /// `PermissionDenied` (nothing sent) when the pipe is not owned by the
+    /// current user. Must run inside a Tokio runtime.
+    pub async fn connect(endpoint: &Endpoint) -> io::Result<IpcStream> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(no_runtime("IpcStream::connect"));
+        }
+        let name = endpoint.pipe_name();
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        let client = loop {
+            match open_client(name) {
+                Ok(client) => break client,
+                Err(e) if is_os_error(&e, ERROR_PIPE_BUSY) => {
+                    let Some(ms) = millis_left(deadline) else {
+                        return Err(busy_timeout(name));
+                    };
+                    let wide = wide_nul(name);
+                    tokio::task::spawn_blocking(move || wait_named_pipe(&wide, ms))
+                        .await
+                        .map_err(io::Error::other)??;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        windows_security::check_pipe_owner(client.as_raw_handle())?;
+        Ok(IpcStream {
+            inner: Pipe::Client(client),
+        })
     }
 
-    /// Unreachable: no stream can exist.
+    /// Split into halves that can be moved to different tasks. A pipe has
+    /// no half-close: dropping the write half does not signal end-of-stream
+    /// to the peer (the Unix halves do); dropping both halves closes it.
     pub fn into_split(self) -> (IpcReadHalf, IpcWriteHalf) {
-        match self.never {}
+        let (read, write) = tokio::io::split(self);
+        (IpcReadHalf { inner: read }, IpcWriteHalf { inner: write })
     }
 }
 
 impl AsyncRead for IpcStream {
     fn poll_read(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        _buf: &mut ReadBuf<'_>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        match self.never {}
+        match &mut self.get_mut().inner {
+            Pipe::Client(p) => Pin::new(p).poll_read(cx, buf),
+            Pipe::Server(p) => Pin::new(p).poll_read(cx, buf),
+        }
     }
 }
 
 impl AsyncWrite for IpcStream {
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        _buf: &[u8],
+        cx: &mut Context<'_>,
+        buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.never {}
+        match &mut self.get_mut().inner {
+            Pipe::Client(p) => Pin::new(p).poll_write(cx, buf),
+            Pipe::Server(p) => Pin::new(p).poll_write(cx, buf),
+        }
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.never {}
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut self.get_mut().inner {
+            Pipe::Client(p) => Pin::new(p).poll_flush(cx),
+            Pipe::Server(p) => Pin::new(p).poll_flush(cx),
+        }
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.never {}
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut self.get_mut().inner {
+            Pipe::Client(p) => Pin::new(p).poll_shutdown(cx),
+            Pipe::Server(p) => Pin::new(p).poll_shutdown(cx),
+        }
     }
 }
 
-/// The read half of an [`IpcStream`]. Cannot exist on Windows yet.
+/// The read half of an [`IpcStream`].
 #[derive(Debug)]
 pub struct IpcReadHalf {
-    never: Infallible,
+    inner: tokio::io::ReadHalf<IpcStream>,
 }
 
 impl AsyncRead for IpcReadHalf {
     fn poll_read(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        _buf: &mut ReadBuf<'_>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        match self.never {}
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
     }
 }
 
-/// The write half of an [`IpcStream`]. Cannot exist on Windows yet.
+/// The write half of an [`IpcStream`].
 #[derive(Debug)]
 pub struct IpcWriteHalf {
-    never: Infallible,
+    inner: tokio::io::WriteHalf<IpcStream>,
 }
 
 impl AsyncWrite for IpcWriteHalf {
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        _buf: &[u8],
+        cx: &mut Context<'_>,
+        buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.never {}
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.never {}
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.never {}
-    }
-}
-
-/// The blocking client stream. Cannot be created on Windows yet.
-#[derive(Debug)]
-pub(crate) struct BlockingStream {
-    never: Infallible,
-}
-
-impl BlockingStream {
-    pub(crate) fn connect(_endpoint: &Endpoint) -> io::Result<BlockingStream> {
-        Err(unsupported())
-    }
-
-    pub(crate) fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
-        match self.never {}
-    }
-
-    pub(crate) fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
-        match self.never {}
-    }
-
-    pub(crate) fn server_pid(&self) -> Option<u32> {
-        match self.never {}
-    }
-
-    pub(crate) fn server_uid(&self) -> Option<u32> {
-        match self.never {}
-    }
-}
-
-impl io::Read for BlockingStream {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        match self.never {}
-    }
-}
-
-impl io::Write for BlockingStream {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        match self.never {}
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self.never {}
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }

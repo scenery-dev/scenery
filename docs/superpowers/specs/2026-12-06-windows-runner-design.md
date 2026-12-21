@@ -367,3 +367,10 @@ From documentation, not tested: Anthropic's "User identity and local data" page 
 ### 8. Logoff notice (section 2): not tested, needs the Windows 11 VM
 
 It needs an interactive logon of a standard user (to own a window that receives `WM_QUERYENDSESSION`/`WM_ENDSESSION`, and a session to log off). SSH runs in session 0, and the box has no auto-logon. To check there: a GUI-subsystem exe with a hidden top-level window logs both messages to a file with timestamps and holds a console child in a kill-on-close job; log off; record whether both messages arrived, how long the handler could block, and whether the child was still alive when the handler ran.
+
+### 9. The daemon pipe from a second account (section 2; Plan 1, Task 6)
+
+- **Question:** can another local account open a user's daemon pipe as `scenery-ipc` creates it (owner the user's SID, protected DACL with only that SID)?
+- **How:** on the box (2026-12-21), a scratch program as Administrator bound `\\.\pipe\scenery-agent-<Administrator's SID>` through `scenery_ipc::IpcListener::bind` and accepted clients; a ten-line scratch probe called `CreateFileW(GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)` on that name and wrote the result and `GetLastError` to a file. The probe ran once as Administrator and once as a temporary local standard user (not in Administrators, random password generated on the box and never written out), from a scheduled task, which needed a temporary "log on as a batch job" right.
+- **Result:** as Administrator: opened, error 0, and the server logged the connection. As the second user: not opened, error 5 (`ERROR_ACCESS_DENIED`); the task itself exited 0.
+- **Meaning:** spec holds: the owner-only DACL keeps other accounts out of the pipe. Afterwards the task, the user, its profile (the profile hive stayed loaded after the task ended, so it was removed after a reboot), the batch-logon right (back to its original three groups) and the scratch folders were removed.

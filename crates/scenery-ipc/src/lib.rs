@@ -1,7 +1,8 @@
 //! The local transport between the Scenery daemon and its clients (shim,
 //! CLI, installer), and the one place the daemon's endpoint is derived.
 //!
-//! - [`Endpoint`]: where the daemon listens (a socket path on Unix).
+//! - [`Endpoint`]: where the daemon listens (a socket path on Unix, a
+//!   named pipe `\\.\pipe\scenery-agent-<SID>` on Windows).
 //! - [`IpcListener`] / [`IpcStream`]: async listener and stream for tokio.
 //! - [`blocking::Stream`]: a blocking client for the CLI and installer,
 //!   which can ask the kernel who is serving the endpoint.
@@ -18,6 +19,11 @@ mod endpoint;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_blocking;
+/// Windows only: the current user's SID and owner-only security descriptors.
+#[cfg(windows)]
+pub mod windows_security;
 
 pub use endpoint::Endpoint;
 #[cfg(unix)]
@@ -28,3 +34,7 @@ pub use windows::{IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf};
 #[cfg(all(test, unix))]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "windows_tests.rs"]
+mod windows_tests;
