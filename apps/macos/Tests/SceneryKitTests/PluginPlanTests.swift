@@ -43,7 +43,7 @@ struct PluginPlanTests {
         let plugins = inv.items.filter { $0.kind == .plugin }
         #expect(plugins.count == 1)
         let p = try #require(plugins.first)
-        #expect(p.client == "shared" && p.id == "plugin:shared:writing@scn-scenery-fixtures-market-demo")
+        #expect(p.client == "shared" && p.id == "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282")
         #expect(p.clients?.map(\.client) == [.claudeCode, .codex] && p.clients?[0].enabled == true)
         #expect(p.clients?[1].path == "~/.codex" && p.clients?[1].delivered.count == 2)
         #expect(p.parts == PluginParts(skills: ["proofread"], commands: ["edit"], agents: [], hooks: 0, mcpServers: ["lint"]))

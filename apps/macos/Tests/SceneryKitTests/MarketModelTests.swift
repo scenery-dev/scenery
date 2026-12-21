@@ -497,9 +497,9 @@ struct MarketModelTests {
 
 // MARK: Plugins
 
-private let writingRow = "plugin:shared:writing@scn-scenery-fixtures-market-demo"
+private let writingRow = "plugin:shared:writing@scn-scenery-fixtures-market-demo-ed267e170282"
 private let riskyItem = "market:\(repo):plugin:risky"
-private let riskyRow = "plugin:shared:risky@scn-scenery-fixtures-market-demo"
+private let riskyRow = "plugin:shared:risky@scn-scenery-fixtures-market-demo-ed267e170282"
 private let hookyItem = "market:\(repo):plugin:hooky"
 private let elsewhereItem = "market:\(repo):plugin:elsewhere"
 
