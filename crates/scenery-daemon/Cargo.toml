@@ -16,6 +16,7 @@ path = "src/lib.rs"
 scenery-manifest = { path = "../scenery-manifest" }
 scenery-core = { path = "../scenery-core" }
 scenery-mcp = { path = "../scenery-mcp" }
+scenery-ipc = { path = "../scenery-ipc" }
 camino.workspace = true
 rusqlite.workspace = true
 semver.workspace = true

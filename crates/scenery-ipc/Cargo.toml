@@ -1,0 +1,29 @@
+[package]
+name = "scenery-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Scenery runner — local daemon transport (Unix socket, Windows named pipe)"
+
+[lib]
+name = "scenery_ipc"
+path = "src/lib.rs"
+
+# Kept deliberately small: the shim links this crate and must not grow.
+# No scenery-core, no camino. Tokio features are listed here rather than
+# inherited from the workspace, which enables far more than this needs
+# (`rt` is only for `Handle::try_current`, so bind fails instead of
+# panicking outside a runtime).
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "rt"] }
+dirs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "rt", "macros"] }
+tempfile.workspace = true

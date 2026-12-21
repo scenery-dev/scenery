@@ -1,0 +1,60 @@
+//! A blocking client for callers with no Tokio runtime: the CLI, the
+//! installer, and the daemon's own takeover probe before its runtime is up.
+
+use crate::endpoint::Endpoint;
+use crate::unix::peer_creds;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+/// A connected blocking stream. Implements `std::io::Read + Write`.
+pub struct Stream {
+    inner: UnixStream,
+}
+
+impl Stream {
+    /// Connect to `endpoint`.
+    ///
+    /// On Unix the connect itself never waits for a listener: with nothing
+    /// bound it fails at once. `timeout` becomes the stream's initial read
+    /// and write timeout, so a caller that never calls
+    /// [`Stream::set_timeouts`] still cannot hang on a silent server.
+    pub fn connect(endpoint: &Endpoint, timeout: Duration) -> io::Result<Stream> {
+        let inner = UnixStream::connect(endpoint.as_path())?;
+        inner.set_read_timeout(Some(timeout))?;
+        inner.set_write_timeout(Some(timeout))?;
+        Ok(Stream { inner })
+    }
+
+    /// Set the read and write timeouts (`None` blocks without limit).
+    pub fn set_timeouts(&self, read: Option<Duration>, write: Option<Duration>) -> io::Result<()> {
+        self.inner.set_read_timeout(read)?;
+        self.inner.set_write_timeout(write)
+    }
+
+    /// Kernel-reported pid of the process serving this endpoint.
+    pub fn server_pid(&self) -> Option<u32> {
+        peer_creds(&self.inner).pid
+    }
+
+    /// Kernel-reported uid of the peer. Always `None` on Windows.
+    pub fn server_uid(&self) -> Option<u32> {
+        peer_creds(&self.inner).uid
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}

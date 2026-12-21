@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/scenery-manifest",
     "crates/scenery-core",
+    "crates/scenery-ipc",
     "crates/scenery-mcp",
     "crates/scenery-daemon",
     "crates/scenery-shim",

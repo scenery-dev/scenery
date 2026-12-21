@@ -1,0 +1,71 @@
+//! Where the daemon listens, derived in exactly one place.
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// File name of the daemon socket.
+const SOCKET_FILE: &str = "agent.sock";
+
+/// Where the daemon listens. Unix: a socket path. Windows: a pipe name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    path: PathBuf,
+}
+
+impl Endpoint {
+    /// The current user's daemon endpoint.
+    ///
+    /// Linux: `$XDG_RUNTIME_DIR/scenery/agent.sock`, else
+    /// `<data_dir>/Scenery/agent.sock`. macOS: `<data_dir>/Scenery/agent.sock`.
+    pub fn for_current_user() -> io::Result<Endpoint> {
+        let data_dir = dirs::data_dir().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "could not find this user's data folder (is HOME set?)",
+            )
+        })?;
+        Endpoint::in_data_dir(&data_dir.join("Scenery"))
+    }
+
+    /// Same rule as [`Endpoint::for_current_user`], for a given Scenery
+    /// data dir (`root` is the `.../Scenery` folder itself).
+    pub fn in_data_dir(root: &Path) -> io::Result<Endpoint> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+                let path = PathBuf::from(runtime).join("scenery").join(SOCKET_FILE);
+                return Ok(Endpoint { path });
+            }
+        }
+        Ok(Endpoint {
+            path: root.join(SOCKET_FILE),
+        })
+    }
+
+    /// An explicit endpoint: a socket path on Unix, a full pipe name on
+    /// Windows. An empty value is rejected.
+    pub fn from_override(value: &str) -> io::Result<Endpoint> {
+        if value.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the daemon endpoint override is empty",
+            ));
+        }
+        Ok(Endpoint {
+            path: PathBuf::from(value),
+        })
+    }
+
+    /// The socket path.
+    #[cfg(unix)]
+    pub fn as_path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.path.display())
+    }
+}

@@ -6,6 +6,13 @@
 use super::*;
 use std::os::unix::net::UnixListener;
 
+/// A blocking client to the loopback socket at `path`. (The peer-credential
+/// test moved to `scenery-ipc` with the code it covers.)
+fn connect_client(path: &camino::Utf8Path) -> Stream {
+    let endpoint = scenery_ipc::Endpoint::from_override(path.as_str()).unwrap();
+    Stream::connect(&endpoint, Duration::from_secs(2)).unwrap()
+}
+
 fn temp_socket_path(name: &str) -> camino::Utf8PathBuf {
     // AF_UNIX socket paths are limited to `sizeof(sockaddr_un.sun_path)`
     // (104 bytes on macOS, 108 on Linux) — `std::env::temp_dir()` on macOS
@@ -24,32 +31,6 @@ fn temp_socket_path(name: &str) -> camino::Utf8PathBuf {
                 .as_nanos() as u32)
     );
     camino::Utf8PathBuf::from_path_buf(std::path::PathBuf::from("/tmp").join(unique)).unwrap()
-}
-
-#[test]
-fn peer_creds_reports_our_own_pid_and_uid_on_a_loopback_socket() {
-    let path = temp_socket_path("creds");
-    let listener = UnixListener::bind(path.as_std_path()).unwrap();
-
-    let accept_thread = std::thread::spawn(move || {
-        let (_server_stream, _) = listener.accept().unwrap();
-        // Keep the connection open briefly so the client side can read
-        // peer creds before it's torn down.
-        std::thread::sleep(Duration::from_millis(100));
-    });
-
-    let client = UnixStream::connect(path.as_std_path()).unwrap();
-    let creds = peer_creds(&client);
-
-    // SAFETY: getuid takes no arguments and cannot fail.
-    let our_uid = unsafe { libc::getuid() };
-
-    assert_eq!(creds.pid, Some(std::process::id()));
-    assert_eq!(creds.uid, Some(our_uid));
-
-    drop(client);
-    accept_thread.join().unwrap();
-    let _ = std::fs::remove_file(path.as_std_path());
 }
 
 #[test]
@@ -75,7 +56,7 @@ fn query_version_parses_a_crafted_initialize_response() {
         protocol_frame::write_framed_blocking(&mut server_stream, &body).unwrap();
     });
 
-    let mut client = UnixStream::connect(path.as_std_path()).unwrap();
+    let mut client = connect_client(&path);
     let version = query_version(&mut client, Duration::from_secs(2));
 
     assert_eq!(version, Some(semver::Version::parse("1.0.42").unwrap()));
@@ -107,7 +88,7 @@ fn query_version_returns_none_on_malformed_response() {
         protocol_frame::write_framed_blocking(&mut server_stream, b"not json").unwrap();
     });
 
-    let mut client = UnixStream::connect(path.as_std_path()).unwrap();
+    let mut client = connect_client(&path);
     let version = query_version(&mut client, Duration::from_secs(2));
     assert_eq!(version, None);
 

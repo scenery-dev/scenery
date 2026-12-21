@@ -2143,6 +2143,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "scenery-core",
+ "scenery-ipc",
  "scenery-manifest",
  "scenery-mcp",
  "semver",
@@ -2161,6 +2162,16 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "scenery-ipc"
+version = "2.9.1"
+dependencies = [
+ "dirs",
+ "libc",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

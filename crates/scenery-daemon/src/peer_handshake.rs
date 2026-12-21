@@ -7,7 +7,8 @@
 //! kernel-verified facts about the process on the other end of an
 //! already-connected `AF_UNIX` socket — not something the peer can lie
 //! about by crafting its argv or environment. This is the most trustworthy
-//! signal `daemon_takeover` ever has access to.
+//! signal `daemon_takeover` ever has access to. The platform calls live in
+//! `scenery-ipc` (`blocking::Stream::server_pid` / `server_uid`).
 //!
 //! # Version
 //!
@@ -27,8 +28,7 @@
 //! site and keeps this module usable, unmodified, from both.
 
 use crate::protocol_frame;
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
+use scenery_ipc::blocking::Stream;
 use std::time::Duration;
 
 /// JSON-RPC id of the version probe [`query_version`] sends. The daemon
@@ -46,75 +46,13 @@ pub struct PeerCreds {
     pub uid: Option<u32>,
 }
 
-#[cfg(target_os = "linux")]
-pub fn peer_creds(stream: &UnixStream) -> PeerCreds {
-    let fd = stream.as_raw_fd();
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `fd` is a valid, connected AF_UNIX socket for the duration
-    // of this call; `cred`/`len` are sized exactly for `SO_PEERCRED`.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut _ as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    if rc == 0 {
-        PeerCreds {
-            pid: Some(cred.pid as u32),
-            uid: Some(cred.uid),
-        }
-    } else {
-        PeerCreds::default()
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn peer_creds(stream: &UnixStream) -> PeerCreds {
-    let fd = stream.as_raw_fd();
-
-    let mut pid: libc::pid_t = 0;
-    let mut pid_len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `fd` is a valid, connected AF_UNIX socket; `pid`/`pid_len`
-    // are sized exactly for `LOCAL_PEERPID`.
-    let pid_rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            &mut pid as *mut _ as *mut libc::c_void,
-            &mut pid_len,
-        )
-    };
-
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    // SAFETY: `fd` is a valid, connected AF_UNIX socket; `uid`/`gid` are
-    // plain out-parameters `getpeereid` writes through.
-    let uid_rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
-
-    PeerCreds {
-        pid: (pid_rc == 0).then_some(pid as u32),
-        uid: (uid_rc == 0).then_some(uid),
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn peer_creds(_stream: &UnixStream) -> PeerCreds {
-    PeerCreds::default()
-}
-
 /// Send a minimal `initialize` request over an already-connected stream
 /// and parse the peer's reported version from `serverInfo.version`.
 /// Returns `None` on any I/O error, timeout, malformed response, or
 /// unparseable version string — callers must treat `None` as "unknown,"
 /// never as a signal either way about staleness.
-pub fn query_version(stream: &mut UnixStream, timeout: Duration) -> Option<semver::Version> {
-    stream.set_write_timeout(Some(timeout)).ok()?;
-    stream.set_read_timeout(Some(timeout)).ok()?;
+pub fn query_version(stream: &mut Stream, timeout: Duration) -> Option<semver::Version> {
+    stream.set_timeouts(Some(timeout), Some(timeout)).ok()?;
 
     let request = serde_json::json!({
         "jsonrpc": "2.0",
@@ -144,10 +82,16 @@ pub fn connect_and_probe(
     socket_path: &camino::Utf8Path,
     timeout: Duration,
 ) -> (PeerCreds, Option<semver::Version>) {
-    let Ok(mut stream) = UnixStream::connect(socket_path.as_std_path()) else {
+    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path.as_str()) else {
         return (PeerCreds::default(), None);
     };
-    let creds = peer_creds(&stream);
+    let Ok(mut stream) = Stream::connect(&endpoint, timeout) else {
+        return (PeerCreds::default(), None);
+    };
+    let creds = PeerCreds {
+        pid: stream.server_pid(),
+        uid: stream.server_uid(),
+    };
     let version = query_version(&mut stream, timeout);
     (creds, version)
 }
