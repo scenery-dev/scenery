@@ -320,6 +320,10 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var runnerSync: SyncStatusReport?
     /// The runner command running now; every runner button waits for it.
     @Published public internal(set) var runnerWork: RunnerWork?
+    /// Whether to start a runner that is down, and whether the "not running" banner may show.
+    @Published public internal(set) var recovery = RunnerRecovery()
+    /// Set by the app: runs a runner check now (after an explicit Refresh).
+    public var onRunnerRefresh: (@MainActor () -> Void)?
     /// What the last runner action did, in plain words.
     @Published public internal(set) var runnerMessage: String?
     /// "Copy for support" was clicked and no runner action has run since.
@@ -662,7 +666,11 @@ public final class AppModel: ObservableObject {
 
     /// The notice for a sign-in the runner cannot read or reach (Teams mode); nil when there is nothing to say.
     public var signInNotice: SignInNotice? {
-        isTeamsMode ? SignInNotice.make(status?.signIn) : nil
+        guard isTeamsMode else { return nil }
+        // With the daemon down the runner often cannot read its sign-in (unreadable, missing): that is a symptom
+        // of the stopped runner (once the app is dealing with it), which has its own notice.
+        if recovery.phase != .running, let s = status, s.detailsKnown, !s.daemonRunning, s.signIn == .unreadable || s.signIn == .missing { return nil }
+        return SignInNotice.make(status?.signIn)
     }
 
     /// The notice's button is shown unless the Settings window is already open.
@@ -680,7 +688,7 @@ public final class AppModel: ObservableObject {
         if s.signIn == SignInState.none, s.installKind == .pkg || s.installKind == .brew {
             return RunnerListNotice(text: Copy.text(.runnerNoticeNotSignedIn), pane: .account)
         }
-        if !s.daemonRunning { return RunnerListNotice(text: Copy.text(.runnerNoticeStopped), pane: .runner) }
+        if !s.daemonRunning, recovery.bannerVisible(running: s.daemonRunning, eligible: runnerStartEligible) { return RunnerListNotice(text: Copy.text(.runnerNoticeStopped), pane: .runner) }
         return nil
     }
 
