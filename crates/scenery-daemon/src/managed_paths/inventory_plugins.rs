@@ -21,6 +21,9 @@ const CLAUDE_OFFICIAL_MARKETPLACE: &str = "claude-plugins-official";
 pub fn is_official_claude_marketplace(marketplace: &str) -> bool {
     marketplace == CLAUDE_OFFICIAL_MARKETPLACE
 }
+/// Codex marketplaces with this prefix are listed `protected` (nothing offers
+/// Remove), but Codex is not known to reserve the prefix, so their plugins
+/// are still hashed and checked like any other.
 const CODEX_PROTECTED_PREFIX: &str = "openai-";
 
 /// Every plugin on this machine for the four supported clients.
@@ -48,6 +51,9 @@ struct Plugin<'a> {
     dir: Option<&'a Path>,
     enabled: Option<bool>,
     protected: bool,
+    /// Skip the hash and the basic check: only Anthropic's official Claude
+    /// Code marketplace (exact name).
+    unchecked: bool,
 }
 
 /// The inventory id of a plugin: `plugin:<client>:<name>[@<marketplace>]`.
@@ -67,7 +73,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
         .filter(|d| d.is_absolute())
         .map(|d| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
     let (check, content_hash): (CheckResult, Option<String>) = match real {
-        Some(real) if !p.protected && real.is_dir() => (
+        Some(real) if !p.unchecked && real.is_dir() => (
             check_tree(&real),
             scenery_core::skill_tree::survey(&real)
                 .ok()
@@ -84,7 +90,7 @@ fn item(home: &Path, p: Plugin<'_>) -> InventoryItem {
             .dir
             .map(|d| scenery_core::path_mask::mask_user_paths_in(&d.to_string_lossy(), Some(home)))
             .unwrap_or_default(),
-        content_hash: if p.protected { None } else { content_hash },
+        content_hash,
         state: "unmanaged".to_string(),
         enabled: p.enabled,
         marketplace: p.marketplace.map(str::to_string),
@@ -224,6 +230,7 @@ fn claude_code(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     enabled: p.enabled,
                     // Protected by marketplace name only, never by install path.
                     protected: p.is_official(),
+                    unchecked: p.is_official(),
                 },
             );
             // The same read-only checks `scenery local remove` makes first.
@@ -269,6 +276,7 @@ fn codex(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(&plugin_dir),
                     enabled,
                     protected: marketplace.starts_with(CODEX_PROTECTED_PREFIX),
+                    unchecked: false,
                 },
             ));
         }
@@ -289,6 +297,7 @@ fn cursor(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(dir),
                     enabled: None,
                     protected: false,
+                    unchecked: false,
                 },
             )
         })
@@ -309,6 +318,7 @@ fn gemini(home: &Path) -> Result<Vec<InventoryItem>, String> {
                     dir: Some(dir),
                     enabled: None,
                     protected: false,
+                    unchecked: false,
                 },
             )
         })
