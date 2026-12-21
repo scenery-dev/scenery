@@ -7,11 +7,14 @@
 //! shell feeds it (start, menu opening, change signal, daemon seen, action
 //! done), never on a timer.
 
+use std::fmt;
+
 use crate::copy;
 use crate::model::{menu_for, state_of, Action, Busy, DaemonSeen, Status, TrayState};
 use crate::support::{check_dialog_text, support_text, Doctor};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` is written by hand so `PairCodeEntered` never prints its code.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     Started,
     MenuOpening,
@@ -35,7 +38,8 @@ pub enum Event {
 
 /// What the shell must do. `RunPair` carries the pairing code: the shell
 /// passes it to the child's environment only and never logs an effect.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` is written by hand so `RunPair` never prints its code.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Effect {
     ReadStatus,
     Redraw,
@@ -50,6 +54,70 @@ pub enum Effect {
     ShowError { text: String, retry: Option<Action> },
     ShowCheck { text: String, support: String },
     RememberFirstRunShown,
+}
+
+const REDACTED: &str = "<redacted>";
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Started => f.write_str("Started"),
+            Event::MenuOpening => f.write_str("MenuOpening"),
+            Event::ChangeSignal => f.write_str("ChangeSignal"),
+            Event::DaemonSeen(d) => f.debug_tuple("DaemonSeen").field(d).finish(),
+            Event::Clicked(a) => f.debug_tuple("Clicked").field(a).finish(),
+            Event::DefaultClicked => f.write_str("DefaultClicked"),
+            Event::NotificationClicked => f.write_str("NotificationClicked"),
+            Event::StatusRead(s) => f.debug_tuple("StatusRead").field(s).finish(),
+            Event::ActionDone {
+                action,
+                ok,
+                message,
+            } => f
+                .debug_struct("ActionDone")
+                .field("action", action)
+                .field("ok", ok)
+                .field("message", message)
+                .finish(),
+            Event::DoctorRead(d) => f.debug_tuple("DoctorRead").field(d).finish(),
+            Event::PairCodeEntered(code) => {
+                let shown = code.as_ref().map(|_| REDACTED);
+                f.debug_tuple("PairCodeEntered").field(&shown).finish()
+            }
+            Event::SignOutConfirmed(yes) => f.debug_tuple("SignOutConfirmed").field(yes).finish(),
+        }
+    }
+}
+
+impl fmt::Debug for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Effect::ReadStatus => f.write_str("ReadStatus"),
+            Effect::Redraw => f.write_str("Redraw"),
+            Effect::ShowMenu => f.write_str("ShowMenu"),
+            Effect::Run(a) => f.debug_tuple("Run").field(a).finish(),
+            Effect::RunPair { .. } => f
+                .debug_struct("RunPair")
+                .field("code", &format_args!("{REDACTED}"))
+                .finish(),
+            Effect::RunDoctor => f.write_str("RunDoctor"),
+            Effect::AskPairCode => f.write_str("AskPairCode"),
+            Effect::ConfirmSignOut => f.write_str("ConfirmSignOut"),
+            Effect::OpenUrl(url) => f.debug_tuple("OpenUrl").field(url).finish(),
+            Effect::Notify { text } => f.debug_struct("Notify").field("text", text).finish(),
+            Effect::ShowError { text, retry } => f
+                .debug_struct("ShowError")
+                .field("text", text)
+                .field("retry", retry)
+                .finish(),
+            Effect::ShowCheck { text, support } => f
+                .debug_struct("ShowCheck")
+                .field("text", text)
+                .field("support", support)
+                .finish(),
+            Effect::RememberFirstRunShown => f.write_str("RememberFirstRunShown"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

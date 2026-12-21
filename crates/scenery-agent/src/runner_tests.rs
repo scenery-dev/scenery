@@ -110,6 +110,8 @@ fn json_message_needs_an_object_with_a_non_empty_string() {
 fn with_env_ignores_the_pair_code() {
     let runner = Runner::at(PathBuf::from("scenery"))
         .with_env(PAIR_CODE_ENV, "SECRET")
+        .with_env("scn_pair_code", "SECRET")
+        .with_env("Scn_Pair_Code", "SECRET")
         .with_env("FAKE_SCENERY_DIR", "d");
     assert_eq!(
         runner.env,

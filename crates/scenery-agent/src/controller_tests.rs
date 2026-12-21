@@ -561,3 +561,18 @@ fn pair_code_pasted_with_quotes_is_trimmed() {
         );
     }
 }
+
+#[test]
+fn debug_never_prints_the_pair_code() {
+    let event = Event::PairCodeEntered(Some("SECRET-CODE".to_string()));
+    let effect = Effect::RunPair {
+        code: "SECRET-CODE".to_string(),
+    };
+    let shown = format!("{event:?} {effect:?} {:#?} {:#?}", event, effect);
+    assert!(!shown.contains("SECRET"), "{shown}");
+    assert!(shown.contains("<redacted>"));
+    assert_eq!(
+        format!("{:?}", Event::PairCodeEntered(None)),
+        "PairCodeEntered(None)"
+    );
+}

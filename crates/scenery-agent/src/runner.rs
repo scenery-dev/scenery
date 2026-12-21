@@ -156,9 +156,10 @@ impl Runner {
 
     /// Adds a variable to every call's environment (used to point the fake
     /// runner at its folder). Not for secrets: `SCN_PAIR_CODE` is ignored
-    /// here, so a pair code only ever reaches the `pair` call it is for.
+    /// here, in any letter case (Windows variable names ignore case), so a
+    /// pair code only ever reaches the `pair` call it is for.
     pub fn with_env(mut self, key: &str, value: &str) -> Runner {
-        if key != PAIR_CODE_ENV {
+        if !key.eq_ignore_ascii_case(PAIR_CODE_ENV) {
             self.env.push((key.to_string(), value.to_string()));
         }
         self

@@ -12,8 +12,11 @@
 //! 3. prints `<dir>/<first-arg>.stderr` to stderr if that file exists;
 //! 4. if `FAKE_SCENERY_SPAWN` is set, starts a copy of itself that sleeps
 //!    that many milliseconds while holding this process's stdout and
-//!    stderr open, and does not wait for it;
-//! 5. sleeps `FAKE_SCENERY_SLEEP_MS` milliseconds if set;
+//!    stderr open, and does not wait for it (with `FAKE_SCENERY_DIR` set,
+//!    it appends `spawned\t<its process id>` to `calls.log`);
+//! 5. sleeps `FAKE_SCENERY_SLEEP_MS` milliseconds if set (only when the
+//!    first argument is `FAKE_SCENERY_SLEEP_FOR`, if that is set too: so
+//!    `auth` calls can be slow while `status` still answers at once);
 //! 6. exits with `FAKE_SCENERY_EXIT` (default 0).
 //!
 //! Without `FAKE_SCENERY_DIR` it skips steps 1 to 3.
@@ -34,9 +37,15 @@ fn main() -> ExitCode {
         copy_file_to(&dir.join(format!("{first}.stderr")), &mut std::io::stderr());
     }
     if let Some(ms) = env_number("FAKE_SCENERY_SPAWN") {
-        spawn_holder(ms);
+        if let (Some(pid), Some(dir)) = (spawn_holder(ms), std::env::var_os("FAKE_SCENERY_DIR")) {
+            append(&PathBuf::from(dir), &format!("spawned\t{pid}\n"));
+        }
     }
-    if let Some(ms) = env_number("FAKE_SCENERY_SLEEP_MS") {
+    let sleep_here = match std::env::var("FAKE_SCENERY_SLEEP_FOR") {
+        Ok(only) => args.first().map(String::as_str) == Some(only.as_str()),
+        Err(_) => true,
+    };
+    if let (true, Some(ms)) = (sleep_here, env_number("FAKE_SCENERY_SLEEP_MS")) {
         std::thread::sleep(Duration::from_millis(ms));
     }
     let code = env_number("FAKE_SCENERY_EXIT").unwrap_or(0);
@@ -58,12 +67,16 @@ fn log_call(dir: &std::path::Path, args: &[String]) {
         "\nenv\tSCN_PAIR_CODE={code}\npid\t{}\n",
         std::process::id()
     ));
+    append(dir, &line);
+}
+
+fn append(dir: &std::path::Path, text: &str) {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("calls.log"));
     if let Ok(mut file) = file {
-        let _ = file.write_all(line.as_bytes());
+        let _ = file.write_all(text.as_bytes());
     }
 }
 
@@ -76,14 +89,15 @@ fn copy_file_to<W: Write>(path: &std::path::Path, out: &mut W) {
 
 /// Starts a copy of this program that keeps the inherited stdout and
 /// stderr open for `ms` milliseconds, like a daemon that did not detach.
-fn spawn_holder(ms: u64) {
-    let Ok(me) = std::env::current_exe() else {
-        return;
-    };
-    let _ = Command::new(me)
+fn spawn_holder(ms: u64) -> Option<u32> {
+    let me = std::env::current_exe().ok()?;
+    let child = Command::new(me)
         .env_remove("FAKE_SCENERY_DIR")
         .env_remove("FAKE_SCENERY_SPAWN")
         .env_remove("FAKE_SCENERY_EXIT")
+        .env_remove("FAKE_SCENERY_SLEEP_FOR")
         .env("FAKE_SCENERY_SLEEP_MS", ms.to_string())
-        .spawn();
+        .spawn()
+        .ok()?;
+    Some(child.id())
 }

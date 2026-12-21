@@ -5,6 +5,9 @@
 
 use crate::model::TrayState;
 
+/// The title of every dialog and notification.
+pub const APP_NAME: &str = "Scenery";
+
 pub const STATUS_WORKING: &str = "Scenery is on.";
 pub const STATUS_NOT_SIGNED_IN: &str = "Sign in to finish setting up Scenery";
 pub const STATUS_SIGNED_OUT: &str = "Scenery was signed out on this PC";
@@ -41,8 +44,11 @@ pub const ACTION_FAILED: &str = "Scenery could not finish that. Run a check to s
 
 pub const SIGN_OUT_CONFIRM: &str =
     "Scenery will stop syncing tools on this PC until you sign in again.";
+pub const SIGN_OUT_TITLE: &str = "Sign out of Scenery?";
+pub const SIGN_OUT_BUTTON: &str = "Sign out";
 
 pub const PAIR_TITLE: &str = "Pair this PC again";
+pub const PAIR_HINT: &str = "Enter the pairing code from the Scenery portal.";
 pub const PAIR_LABEL: &str = "Pairing code";
 pub const PAIR_BUTTON: &str = "Pair";
 pub const PAIR_CANCEL: &str = "Cancel";

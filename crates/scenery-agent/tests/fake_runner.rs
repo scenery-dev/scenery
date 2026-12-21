@@ -373,3 +373,109 @@ fn registry_is_passed_only_when_known() {
         ]
     );
 }
+
+#[test]
+fn run_keeps_at_most_one_mib_of_each_stream() {
+    let dir = TempDir::new();
+    let big = "y".repeat(3 * 1024 * 1024);
+    std::fs::write(dir.path().join("huge.json"), &big).unwrap();
+    let dir_s = dir.path().to_string_lossy().into_owned();
+    let out = run(
+        &fake_exe(),
+        &["huge"],
+        &[("FAKE_SCENERY_DIR", &dir_s)],
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    assert_eq!(
+        out.code,
+        Some(0),
+        "the child is never blocked on a full pipe"
+    );
+    assert_eq!(out.stdout.len(), 1024 * 1024);
+}
+
+/// On Windows the job object ends the child's children too on a timeout.
+#[cfg(windows)]
+#[test]
+fn run_timeout_kills_the_whole_tree() {
+    let dir = TempDir::new();
+    let dir_s = dir.path().to_string_lossy().into_owned();
+    let out = run(
+        &fake_exe(),
+        &["tree"],
+        &[
+            ("FAKE_SCENERY_DIR", &dir_s),
+            ("FAKE_SCENERY_SPAWN", "20000"),
+            ("FAKE_SCENERY_SLEEP_MS", "20000"),
+        ],
+        Duration::from_millis(1500),
+    )
+    .unwrap();
+    assert!(out.timed_out);
+    let log = dir.calls();
+    let grandchild: u32 = log
+        .lines()
+        .find_map(|l| l.strip_prefix("spawned\t"))
+        .expect("grandchild logged")
+        .parse()
+        .unwrap();
+    assert!(
+        !is_alive(grandchild),
+        "grandchild {grandchild} still running"
+    );
+}
+
+/// On Windows, a child that exits by itself does not take what it started
+/// down with it (a browser, a daemon).
+#[cfg(windows)]
+#[test]
+fn run_normal_exit_leaves_the_grandchild_running() {
+    let dir = TempDir::new();
+    let dir_s = dir.path().to_string_lossy().into_owned();
+    let out = run(
+        &fake_exe(),
+        &["tree"],
+        &[("FAKE_SCENERY_DIR", &dir_s), ("FAKE_SCENERY_SPAWN", "4000")],
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(out.code, Some(0));
+    let log = dir.calls();
+    let grandchild: u32 = log
+        .lines()
+        .find_map(|l| l.strip_prefix("spawned\t"))
+        .expect("grandchild logged")
+        .parse()
+        .unwrap();
+    assert!(is_alive(grandchild), "grandchild {grandchild} was killed");
+}
+
+#[test]
+fn sleep_for_limits_the_sleep_to_one_command() {
+    let dir = TempDir::new();
+    let dir_s = dir.path().to_string_lossy().into_owned();
+    let env = [
+        ("FAKE_SCENERY_DIR", dir_s.as_str()),
+        ("FAKE_SCENERY_SLEEP_MS", "5000"),
+        ("FAKE_SCENERY_SLEEP_FOR", "auth"),
+    ];
+    let start = Instant::now();
+    let out = run(
+        &fake_exe(),
+        &["status", "--json"],
+        &env,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let out = run(
+        &fake_exe(),
+        &["auth", "login"],
+        &env,
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    assert!(out.timed_out);
+}

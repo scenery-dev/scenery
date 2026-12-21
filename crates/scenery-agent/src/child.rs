@@ -1,5 +1,12 @@
 //! Starts one child process with a timeout and collects its output. Used
 //! only by [`crate::runner`]; blocks, so never call it on the UI thread.
+//!
+//! On Windows the child starts suspended, is put in a job object of its
+//! own and only then resumed, so everything it starts is in the job too: a
+//! timeout ends the whole tree (`TerminateJobObject`), and if the tray
+//! itself dies the job's kill-on-close ends it. When the child exits by
+//! itself the job lets go first, so whatever it started on purpose (a
+//! browser, a detached daemon) keeps running.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -15,6 +22,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// at once unless a process the child started (a daemon that did not
 /// detach) still holds the pipes; then `run` returns what it has.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// The most kept of each stream. More is read and dropped, so a child (or
+/// a grandchild holding the pipe) that writes without end cannot grow the
+/// tray's memory. Runner reports are a few KiB.
+pub(crate) const OUTPUT_CAP: usize = 1024 * 1024;
 pub(crate) const PAIR_CODE_ENV: &str = "SCN_PAIR_CODE";
 /// `CREATE_NO_WINDOW`: the console child gets no console window.
 #[cfg(windows)]
@@ -42,9 +53,19 @@ pub fn run(
     timeout: Duration,
 ) -> io::Result<RunOutput> {
     let mut child = command(exe, args, env).spawn()?;
+    let tree = match Tree::adopt(&child) {
+        Ok(tree) => tree,
+        Err(e) => {
+            kill_and_reap(&mut child);
+            return Err(e);
+        }
+    };
     let stdout = Collector::start(child.stdout.take());
     let stderr = Collector::start(child.stderr.take());
-    let (code, timed_out) = wait_or_kill(&mut child, timeout)?;
+    let (code, timed_out) = wait_or_kill(&mut child, timeout, &tree)?;
+    if !timed_out {
+        tree.release();
+    }
     let drain_until = Instant::now() + DRAIN_GRACE;
     Ok(RunOutput {
         code,
@@ -72,7 +93,8 @@ fn command(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
 #[cfg(windows)]
 fn hide_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    // Suspended until `Tree::adopt` has put it in its job.
+    cmd.creation_flags(CREATE_NO_WINDOW | windows_tree::CREATE_SUSPENDED);
 }
 
 #[cfg(not(windows))]
@@ -80,13 +102,18 @@ fn hide_console(_cmd: &mut Command) {}
 
 /// Waits for the child; at the deadline kills and reaps it. Returns the
 /// exit code (`None` on timeout) and whether it timed out.
-fn wait_or_kill(child: &mut Child, timeout: Duration) -> io::Result<(Option<i32>, bool)> {
+fn wait_or_kill(
+    child: &mut Child,
+    timeout: Duration,
+    tree: &Tree,
+) -> io::Result<(Option<i32>, bool)> {
     let deadline = Instant::now().checked_add(timeout);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok((status.code(), false)),
             Ok(None) => {}
             Err(e) => {
+                tree.kill();
                 kill_and_reap(child);
                 return Err(e);
             }
@@ -97,6 +124,7 @@ fn wait_or_kill(child: &mut Child, timeout: Duration) -> io::Result<(Option<i32>
             None => POLL,
         };
         if left.is_zero() {
+            tree.kill();
             kill_and_reap(child);
             return Ok((None, true));
         }
@@ -155,9 +183,162 @@ fn read_all<R: Read>(mut pipe: R, buf: &Mutex<Vec<u8>>) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         };
-        match buf.lock() {
-            Ok(mut guard) => guard.extend_from_slice(&chunk[..n]),
-            Err(poisoned) => poisoned.into_inner().extend_from_slice(&chunk[..n]),
+        let mut guard = match buf.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let room = OUTPUT_CAP.saturating_sub(guard.len());
+        guard.extend_from_slice(&chunk[..n.min(room)]);
+    }
+}
+
+#[cfg(windows)]
+use windows_tree::Tree;
+
+/// Off Windows there is no job: a timeout kills the child only.
+#[cfg(not(windows))]
+struct Tree;
+
+#[cfg(not(windows))]
+impl Tree {
+    fn adopt(_child: &Child) -> io::Result<Tree> {
+        Ok(Tree)
+    }
+    fn kill(&self) {}
+    fn release(self) {}
+}
+
+#[cfg(windows)]
+mod windows_tree {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    pub(super) use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    /// The job holding one runner call and everything it started. `None`
+    /// when no job could be made or joined: the call still runs, and a
+    /// timeout then ends the child only.
+    pub(super) struct Tree {
+        job: Option<OwnedHandle>,
+    }
+
+    impl Tree {
+        /// Puts the suspended `child` in a new kill-on-close job, then
+        /// resumes it. Fails only when the child cannot be resumed.
+        pub(super) fn adopt(child: &Child) -> io::Result<Tree> {
+            let tree = Tree {
+                job: join_new_job(child),
+            };
+            resume_threads(child.id())?;
+            Ok(tree)
         }
+
+        /// Ends every process in the job.
+        pub(super) fn kill(&self) {
+            if let Some(job) = &self.job {
+                // SAFETY: the job handle is open. Failure means the job is
+                // already empty.
+                let _ = unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            }
+        }
+
+        /// Drops kill-on-close, then closes the job: what the child started
+        /// keeps running.
+        pub(super) fn release(self) {
+            if let Some(job) = &self.job {
+                // On failure the drop ends what is left, as on a timeout.
+                let _ = set_limits(job, JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+            }
+        }
+    }
+
+    fn join_new_job(child: &Child) -> Option<OwnedHandle> {
+        // SAFETY: no security attributes, no name.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: a handle CreateJobObjectW just returned to us.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        set_limits(
+            &job,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        )
+        .ok()?;
+        // SAFETY: both handles are open; the child's lives in `child`.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+            return None;
+        }
+        Some(job)
+    }
+
+    fn set_limits(job: &OwnedHandle, flags: u32) -> io::Result<()> {
+        // SAFETY: plain data; all-zero is a valid value.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: `info` is valid for the size passed.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Resumes every thread of process `pid` (a process created suspended
+    /// has one).
+    fn resume_threads(pid: u32) -> io::Result<()> {
+        // SAFETY: no preconditions.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a handle CreateToolhelp32Snapshot just returned to us.
+        let snap = unsafe { OwnedHandle::from_raw_handle(snap) };
+        // SAFETY: plain data; dwSize is set before use.
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut resumed = 0;
+        // SAFETY: the snapshot is open and `entry` is sized.
+        let mut more = unsafe { Thread32First(snap.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: no preconditions; a null handle is checked.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if !thread.is_null() {
+                    // SAFETY: `thread` is open; closed right after.
+                    unsafe {
+                        if ResumeThread(thread) != u32::MAX {
+                            resumed += 1;
+                        }
+                        CloseHandle(thread);
+                    }
+                }
+            }
+            // SAFETY: as for Thread32First.
+            more = unsafe { Thread32Next(snap.as_raw_handle(), &mut entry) } != 0;
+        }
+        if resumed == 0 {
+            return Err(io::Error::other("could not resume the runner"));
+        }
+        Ok(())
     }
 }
