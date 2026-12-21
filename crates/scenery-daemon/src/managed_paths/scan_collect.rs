@@ -24,6 +24,15 @@ pub const MAX_ARG_BYTES: usize = 4096;
 /// body at 8 MiB; 64 KiB is left for the envelope (format, identity, ...).
 pub const MAX_ITEMS_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
 
+/// What [`collect_for_scan`] found, cut to the backend's limits.
+#[derive(Debug, Clone)]
+pub struct Collected {
+    pub items: Vec<DiscoveryItem>,
+    /// Items left out to fit the limits (skills only, unless MCP servers and
+    /// plugins alone are over them).
+    pub dropped: usize,
+}
+
 /// Collect every skill, shadow MCP server and plugin on this machine for a
 /// one-shot scan report. `include_args` is the `auto_submit_mcp` answer from
 /// `GET /scan/session`: redacted MCP args travel only when it is true.
@@ -32,7 +41,7 @@ pub const MAX_ITEMS_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
 /// treated as Scenery-managed and nothing is written anywhere. The one read of
 /// the real `state.db` (read-only, only when it exists) reports a free-mode
 /// skill as a plain skill instead of a suspicious one.
-pub fn collect_for_scan(home: &Path, include_args: bool) -> Result<Vec<DiscoveryItem>> {
+pub fn collect_for_scan(home: &Path, include_args: bool) -> Result<Collected> {
     let conn = scenery_core::state::ephemeral_schema_connection()?;
     let mut items = discoveries::collect_discoveries_in(&conn, &discoveries::extra_roots());
     unflag_free_mode_skills(&mut items);
@@ -47,8 +56,8 @@ pub fn collect_for_scan(home: &Path, include_args: bool) -> Result<Vec<Discovery
         item.source_path = mask_home(&item.source_path, home);
         item.local = None;
     }
-    enforce_limits(&mut items, MAX_REPORT_ITEMS, MAX_ITEMS_BYTES);
-    Ok(items)
+    let dropped = enforce_limits(&mut items, MAX_REPORT_ITEMS, MAX_ITEMS_BYTES);
+    Ok(Collected { items, dropped })
 }
 
 /// A skill whose sidecar names it Scenery-managed reads as suspicious
@@ -152,13 +161,23 @@ fn mask_home(value: &str, home: &Path) -> String {
 /// `detail.args` cut to [`MAX_ARGS`] entries of at most [`MAX_ARG_BYTES`]
 /// bytes, and the serialized list within `max_bytes`. Over the byte budget,
 /// every item's `args` is dropped first (the inventory survives without
-/// them), then items are dropped from the end.
-pub fn enforce_limits(items: &mut Vec<DiscoveryItem>, max_items: usize, max_bytes: usize) {
+/// them). Items are then dropped skills first (from the end): an MCP server
+/// or plugin is cut only when they alone are over a limit. Returns how many
+/// items were dropped.
+pub fn enforce_limits(items: &mut Vec<DiscoveryItem>, max_items: usize, max_bytes: usize) -> usize {
+    let found = items.len();
+    // Skills first, then everything else, so cutting from the end takes
+    // skills before any MCP server or plugin. Stable: order within each
+    // group is kept.
+    items.sort_by_key(|i| i.kind != "skill");
+    let skills = items.iter().filter(|i| i.kind == "skill").count();
     if items.len() > max_items {
         warn!(
             found = items.len(),
-            max_items, "scan_collect: too many items — report truncated"
+            max_items, "scan_collect: too many items — skills left out of the report"
         );
+        let cut = (items.len() - max_items).min(skills);
+        items.drain(skills - cut..skills);
         items.truncate(max_items);
     }
     for item in items.iter_mut() {
@@ -167,7 +186,7 @@ pub fn enforce_limits(items: &mut Vec<DiscoveryItem>, max_items: usize, max_byte
         }
     }
     if serialized_len(items) <= max_bytes {
-        return;
+        return found - items.len();
     }
     warn!("scan_collect: report over the size budget — dropping MCP args");
     for item in items.iter_mut() {
@@ -175,18 +194,29 @@ pub fn enforce_limits(items: &mut Vec<DiscoveryItem>, max_items: usize, max_byte
             obj.remove("args");
         }
     }
-    let mut lens: Vec<usize> = Vec::with_capacity(items.len());
-    for item in items.iter() {
-        lens.push(serde_json::to_vec(item).map(|v| v.len()).unwrap_or(0));
-    }
+    let lens: Vec<usize> = items
+        .iter()
+        .map(|item| serde_json::to_vec(item).map(|v| v.len()).unwrap_or(0))
+        .collect();
     // `[` + `]` + one comma between neighbours.
-    let mut total: usize = 2 + lens.iter().sum::<usize>() + lens.len().saturating_sub(1);
-    while total > max_bytes {
-        let Some(len) = lens.pop() else { break };
-        items.pop();
-        total -= len + usize::from(!lens.is_empty());
+    let size = |n: usize, sum: usize| 2 + sum + n.saturating_sub(1);
+    let mut keep = vec![true; items.len()];
+    let (mut n, mut sum) = (lens.len(), lens.iter().sum::<usize>());
+    // Skills from the end first, then the rest from the end.
+    let skills = items.iter().filter(|i| i.kind == "skill").count();
+    let order = (0..skills).rev().chain((skills..items.len()).rev());
+    for idx in order {
+        if size(n, sum) <= max_bytes {
+            break;
+        }
+        keep[idx] = false;
+        n -= 1;
+        sum -= lens[idx];
         warn!("scan_collect: report over the size budget — dropping an item");
     }
+    let mut flags = keep.into_iter();
+    items.retain(|_| flags.next().unwrap_or(true));
+    found - items.len()
 }
 
 fn args_mut(item: &mut DiscoveryItem) -> Option<&mut Vec<serde_json::Value>> {

@@ -200,8 +200,10 @@ async fn upload_with(
         Ok(s) => s,
         Err(UploadError::RunnerPresent) => return runner_present(out),
         Err(e) => {
-            let items = collect(env, false)?;
-            let report = report::build(items, env.now)?;
+            let got = collect(env, false)?;
+            let mut report = report::build(got.items, env.now)?;
+            report.items_left_out = got.dropped;
+            warn_left_out(&report);
             return save_and_fail(
                 dest(args, env, OutCopy::Pending),
                 &report,
@@ -214,10 +216,13 @@ async fn upload_with(
     if let Some(email) = &session.user_email {
         writeln!(out, "Signed in as {email}.")?;
     }
-    let mut items = collect(env, session.auto_submit_mcp)?;
+    let got = collect(env, session.auto_submit_mcp)?;
+    let mut items = got.items;
     let found = items.len();
     if found > session.max_items {
-        let report = report::build(items, env.now)?;
+        let mut report = report::build(items, env.now)?;
+        report.items_left_out = got.dropped;
+        warn_left_out(&report);
         let why = format!(
             "{found} items is over this org's limit of {}.",
             session.max_items
@@ -225,12 +230,16 @@ async fn upload_with(
         return save_and_fail(dest(args, env, OutCopy::Pending), &report, &why, None, out);
     }
     // Re-apply the collector's caps (args, byte budget) with the session's limit.
-    scenery_daemon::managed_paths::scan_collect::enforce_limits(
+    let dropped = scenery_daemon::managed_paths::scan_collect::enforce_limits(
         &mut items,
         session.max_items,
         scenery_daemon::managed_paths::scan_collect::MAX_ITEMS_BYTES,
     );
-    let report = report::build(items, env.now)?;
+    let mut report = report::build(items, env.now)?;
+    report.items_left_out = got.dropped + dropped;
+    // A cut report still uploads (exit 0): no exit code means "uploaded,
+    // but incomplete", so the cut is a warning on stderr.
+    warn_left_out(&report);
     let written = save_out(args, &report, out)?;
     match upload::post_report(link, &report, &pacing(env)).await {
         Ok(receipt) => {
@@ -273,10 +282,17 @@ fn save_out(
     }
 }
 
+/// Print [`report::left_out_line`] to stderr when items were left out.
+pub(super) fn warn_left_out(report: &report::ScanReport) {
+    if let Some(line) = report::left_out_line(report) {
+        eprintln!("{line}");
+    }
+}
+
 fn collect(
     env: &ScanEnv,
     include_args: bool,
-) -> Result<Vec<scenery_daemon::managed_paths::discoveries::DiscoveryItem>> {
+) -> Result<scenery_daemon::managed_paths::scan_collect::Collected> {
     scenery_daemon::managed_paths::scan_collect::collect_for_scan(&env.home, include_args)
 }
 

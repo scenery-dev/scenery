@@ -232,6 +232,22 @@ fn save_is_private() {
     assert!(report::save(&rep, Some(&path)).is_err());
 }
 
+/// A report that had items left out says how many (and the CLI warns); a
+/// whole report has no such key.
+#[test]
+fn a_cut_report_says_how_many_items_were_left_out() {
+    let fx = Fixture::new();
+    let mut rep = report::build(vec![item("skill", "a")], fx.env(501).now).unwrap();
+    let whole = serde_json::to_value(&rep).unwrap();
+    assert!(whole.get("items_left_out").is_none());
+    assert!(report::left_out_line(&rep).is_none());
+    rep.items_left_out = 3;
+    let cut = serde_json::to_value(&rep).unwrap();
+    assert_eq!(cut["items_left_out"], 3);
+    let line = report::left_out_line(&rep).unwrap();
+    assert!(line.contains("3 items were left out"), "{line}");
+}
+
 /// A free-mode `state.db` (only `local_items` rows, no session, no agent):
 /// the scan runs and lists the skills.
 #[test]
