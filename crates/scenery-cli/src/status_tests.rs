@@ -26,6 +26,7 @@ fn fx() -> Fx {
         system_plist: t.path().join("no-system-plist"),
         managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
         xdg_config_home: None,
+        policy_registry: None,
     };
     Fx { _t: t, env }
 }
@@ -692,4 +693,42 @@ fn a_rejected_refresh_token_reads_ended() {
         serde_json::to_value(collect(&f.env)).unwrap()["sign_in"],
         "ok"
     );
+}
+
+/// With no server in `state.db` (or no `state.db`), `registry` is the
+/// IT-set server; one the database names still wins.
+#[test]
+fn registry_falls_back_to_policy() {
+    // Its own temp dir (not `fx`'s `/tmp`) so it also runs on Windows.
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("h");
+    fs::create_dir_all(&home).unwrap();
+    let root = Utf8PathBuf::from_path_buf(home.join("data")).unwrap();
+    let f = Fx {
+        env: StatusEnv {
+            euid: 501,
+            home,
+            socket: root.join("agent.sock").into_std_path_buf(),
+            root,
+            system_plist: t.path().join("no-system-plist"),
+            managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
+            xdg_config_home: None,
+            policy_registry: Some("https://it.example".into()),
+        },
+        _t: t,
+    };
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["registry"], "https://it.example");
+
+    let c = db(&f);
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["registry"], "https://it.example");
+
+    c.execute(
+        "INSERT INTO sync_state (key, value) VALUES ('registry_url', 'https://daemon-default.example')",
+        [],
+    )
+    .unwrap();
+    let v = serde_json::to_value(collect(&f.env)).unwrap();
+    assert_eq!(v["registry"], "https://daemon-default.example");
 }

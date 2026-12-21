@@ -75,6 +75,7 @@ pub(crate) fn fx(full_runner: bool) -> Fx {
             system_plist: t.path().join("no-system-plist"),
             managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
             xdg_config_home: None,
+            policy_registry: None,
         },
         after_backup: None,
         before_relink: None,

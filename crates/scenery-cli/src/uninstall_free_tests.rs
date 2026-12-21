@@ -861,6 +861,7 @@ async fn full_uninstall_after_choosing_a_handed_over_copy_over_a_stray() {
             system_plist: no_system_plist(&home),
             managed_prefs_plist: home.join("no-managed-prefs.plist"),
             xdg_config_home: None,
+            policy_registry: None,
         },
         use_hooks: Default::default(),
         settle: true,

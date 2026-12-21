@@ -821,6 +821,21 @@ fn apply_pkg_registry_url() {
     }
 }
 
+/// Windows: feed the IT-set server (`HKLM\Software\Policies\Scenery`, then
+/// `HKCU\Software\Scenery`, value `RegistryURL`) to clap's
+/// `env = "SCENERY_REGISTRY_URL"`, so it replaces the default registry URL.
+/// An explicit env var or `--registry-url` flag always wins.
+#[cfg(windows)]
+fn apply_windows_registry_url() {
+    if std::env::var_os("SCENERY_REGISTRY_URL").is_some() {
+        return;
+    }
+    if let Some(url) = scenery_core::win_policy::registry_url() {
+        // SAFETY: called first in `main`, before any threads are spawned.
+        unsafe { std::env::set_var("SCENERY_REGISTRY_URL", url) };
+    }
+}
+
 /// New `PATH` with `<home>/.local/bin` prepended, or `None` when it is already
 /// present. launchd gives system agents a minimal PATH, so `mcp setup` logic
 /// could not otherwise find `claude`.
@@ -851,6 +866,8 @@ fn with_save_context(res: Result<()>, context: &str) -> Result<()> {
 
 fn main() {
     apply_pkg_registry_url();
+    #[cfg(windows)]
+    apply_windows_registry_url();
     let cli = Cli::parse();
     // Before anything is created (the daemon's log folder below): a daemon
     // cannot run on Windows yet, so refuse here and leave no trace.
@@ -4628,13 +4645,31 @@ pub(crate) fn try_open_browser(url: &str) -> bool {
 
     #[cfg(target_os = "windows")]
     {
-        match std::process::Command::new("cmd")
-            .args(["/c", "start", url])
-            .status()
-        {
-            Ok(s) => return s.success(),
-            Err(_) => return false,
+        // The shell opens the URL with the default browser; no console
+        // window and no `cmd` quoting of `&` in query strings. Only web
+        // URLs: "open" on anything else would start a program or file.
+        let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+            return false;
         }
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let verb = wide("open");
+        let file = wide(url);
+        // SAFETY: NUL-terminated UTF-16 strings that outlive the call.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // Values above 32 mean success (documented HINSTANCE contract).
+        return result as isize > 32;
     }
 
     // Unknown platform — report failure so the URL gets printed.

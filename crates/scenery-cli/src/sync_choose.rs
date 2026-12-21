@@ -598,6 +598,7 @@ pub(crate) fn env_for_user(settle: bool) -> Result<ChooseEnv> {
             )),
             socket,
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            policy_registry: scenery_core::win_policy::registry_url(),
         },
         after_backup: None,
         before_relink: None,

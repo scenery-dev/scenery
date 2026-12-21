@@ -56,6 +56,9 @@ pub(crate) struct StatusEnv {
     /// The daemon socket (`scenery_core::state::socket_path_in(root)`).
     pub socket: PathBuf,
     pub xdg_config_home: Option<PathBuf>,
+    /// The IT-set server (`scenery_core::win_policy::registry_url`; always
+    /// `None` off Windows), used when `state.db` names none.
+    pub policy_registry: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub fn run(args: StatusArgs) -> Result<i32> {
         )),
         socket,
         xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        policy_registry: scenery_core::win_policy::registry_url(),
     };
     run_to(&args, &env, &mut std::io::stdout())
 }
@@ -286,7 +290,9 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
                 scenery_core::auth::SESSION_ENDED_KEY
             ))
         })
-        .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"));
+        .or_else(|| db.text("SELECT value FROM sync_state WHERE key = 'registry_url'"))
+        // Windows: the server IT set, before any sign-in recorded one.
+        .or_else(|| env.policy_registry.clone());
     let ended = db.read(scenery_core::auth::session_ended).unwrap_or(false);
     let revoked = db.read(scenery_core::auth::device_revoked).unwrap_or(false);
     // The sign-in needs its `auth_tokens` row and a readable keychain item.
@@ -345,7 +351,7 @@ pub(crate) fn collect(env: &StatusEnv) -> StatusReport {
         user_name,
         org,
         registry,
-        daemon_running: daemon_running(&env.socket),
+        daemon_running: daemon_running(env),
         install_kind,
         mdm_managed: env.managed_prefs_plist.exists(),
         managed,
@@ -495,17 +501,28 @@ fn managed_mcp(db: &Db) -> u64 {
     names.len() as u64
 }
 
-/// True when a connect to the daemon socket succeeds within 500 ms. Nothing
-/// is sent; the connection is closed at once. A missing socket or a stale
-/// socket file with no listener is `false`.
-fn daemon_running(socket: &Path) -> bool {
-    if !socket.exists() {
-        return false;
-    }
-    let Some(endpoint) = socket
-        .to_str()
-        .and_then(|s| scenery_ipc::Endpoint::from_override(s).ok())
-    else {
+/// True when a connect to the daemon endpoint succeeds within 500 ms.
+/// Nothing is sent; the connection is closed at once. Unix: a missing socket
+/// or a stale socket file with no listener is `false`. Windows: the daemon's
+/// named pipe for this user (`Endpoint::in_data_dir`, as `AppState`
+/// derives it); no pipe, or one another user owns, is `false`.
+fn daemon_running(env: &StatusEnv) -> bool {
+    #[cfg(unix)]
+    let endpoint = {
+        let socket = &env.socket;
+        if !socket.exists() {
+            return false;
+        }
+        let Some(endpoint) = socket
+            .to_str()
+            .and_then(|s| scenery_ipc::Endpoint::from_override(s).ok())
+        else {
+            return false;
+        };
+        endpoint
+    };
+    #[cfg(windows)]
+    let Ok(endpoint) = scenery_ipc::Endpoint::in_data_dir(env.root.as_std_path()) else {
         return false;
     };
     let (tx, rx) = std::sync::mpsc::channel();

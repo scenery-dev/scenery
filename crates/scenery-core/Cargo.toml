@@ -71,6 +71,8 @@ security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# The IT-set server address (`win_policy`): RegGetValueW.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [dev-dependencies]
 mockito = "1"
