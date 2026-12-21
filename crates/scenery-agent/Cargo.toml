@@ -1,0 +1,19 @@
+[package]
+name = "scenery-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Scenery runner — Windows supervisor and tray icon (model, menu and words)"
+
+[lib]
+name = "scenery_agent"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

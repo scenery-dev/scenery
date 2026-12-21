@@ -8,6 +8,7 @@ members = [
     "crates/scenery-daemon",
     "crates/scenery-shim",
     "crates/scenery-cli",
+    "crates/scenery-agent",
 ]
 
 [workspace.package]
