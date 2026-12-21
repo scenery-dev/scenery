@@ -20,7 +20,9 @@
 //! Redacted:
 //! - the value after any other flag (`--token opaque`, `-p pw`);
 //! - `-pSECRET` style attached values, `--flag=value` for any other flag;
-//! - any `KEY=VALUE` (`KEY=<redacted>`);
+//! - any `KEY=VALUE` (`KEY=<redacted>`; the whole argument when `KEY` is not a
+//!   plain env-style name of at most 64 chars, or is secret- or high-entropy
+//!   shaped: `c2VjcmV0...==`, `/Users/a/x=1`, `=x`);
 //! - any URL (reduced to its origin, never userinfo, path or query);
 //! - anything credential-shaped ([`scenery_core::skill_tree::looks_like_secret_token`])
 //!   or high-entropy;
@@ -258,6 +260,20 @@ fn flag_name_ok(name: &str) -> bool {
     plain && !secret_shaped(rest) && !high_entropy(rest)
 }
 
+/// A positional `KEY=VALUE`'s name may be shown only when it is a plain
+/// env-style name (`^[A-Za-z_][A-Za-z0-9_]{0,63}$`) that is neither secret-
+/// nor high-entropy shaped (the same checks as a flag name). Same rule as the
+/// backend's `_env_key_ok`.
+fn env_key_ok(k: &str) -> bool {
+    let mut bytes = k.bytes();
+    let plain = k.len() <= 64
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    plain && !secret_shaped(k) && !high_entropy(k)
+}
+
 /// A bare positional or a benign flag's value: keep it only if it is provably
 /// harmless, else `<redacted>`.
 ///
@@ -429,13 +445,17 @@ pub fn redact_args(command_basename: &str, args: &[String]) -> Vec<String> {
             continue;
         }
 
-        // `KEY=VALUE`
+        // `KEY=VALUE`: the name stays only when it is a plain env-style name
+        // that is not secret-shaped; anything else before the `=` (a base64
+        // secret ending in `==`, a path, an empty name) goes whole.
         if let Some((k, _)) = a.split_once('=') {
-            if !k.is_empty() {
-                out.push(format!("{k}={REDACTED}"));
-                i += 1;
-                continue;
-            }
+            out.push(if env_key_ok(k) {
+                format!("{k}={REDACTED}")
+            } else {
+                REDACTED.to_string()
+            });
+            i += 1;
+            continue;
         }
 
         out.push(keep_or_redact_value(
