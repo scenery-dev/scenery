@@ -10,13 +10,14 @@ import Foundation
 /// of its copies is listed.
 public enum NeedsYou {
     /// The tools (merged rows) the attention items stand for, as `ResultsSections.toolKey`s. An item the
-    /// inventory does not list falls back to its kind and name; a protected one (never listed) is left out.
+    /// inventory does not list falls back to its kind and name; a protected one the app does not list
+    /// (`ResultsSections.isListed`) is left out.
     public static func toolKeys(_ attention: [SyncAttentionItem], in inventory: Inventory?) -> Set<String> {
         let byID = Dictionary((inventory?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var keys = Set<String>()
         for item in attention {
             if let known = byID[item.id] {
-                if !known.protected { keys.insert(ResultsSections.toolKey(known)) }
+                if ResultsSections.isListed(known) { keys.insert(ResultsSections.toolKey(known)) }
             } else {
                 keys.insert([item.kind.rawValue, item.name, ""].joined(separator: "\u{1F}"))
             }
