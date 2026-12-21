@@ -21,7 +21,8 @@
 //! [`install_system_poster`]: the library's global poster is a no-op, so
 //! in-process tests can never post. Debug builds also honour
 //! `SCENERY_NO_NOTIFY` (test runs of the real binary set it); release builds
-//! do not read it. No-op off macOS.
+//! do not read it. On Windows the same posts set the per-user change event
+//! (`scenery_ipc::change_event`) the tray icon waits on; no-op elsewhere.
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -86,10 +87,53 @@ impl Poster for GatedPoster {
 
 static SYSTEM_POSTER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Let the global notifier post the real Darwin notification. Called once from
-/// the shipped binary's `main()`; never from library or test code.
+/// Windows: the per-user change event, created once by
+/// [`install_system_poster`]. Empty when it could not be created.
+#[cfg(windows)]
+static CHANGE_EVENT: OnceLock<Option<scenery_ipc::change_event::ChangeEvent>> = OnceLock::new();
+
+/// The Windows poster: sets the per-user change event the tray icon waits
+/// on. A no-op when the event could not be created.
+#[cfg(windows)]
+pub struct WindowsEventPoster;
+
+#[cfg(windows)]
+impl Poster for WindowsEventPoster {
+    fn post(&self) {
+        if let Some(Some(event)) = CHANGE_EVENT.get() {
+            if let Err(e) = event.set() {
+                tracing::debug!("could not set the change event: {e}");
+            }
+        }
+    }
+}
+
+/// Let the global notifier post for real: the Darwin notification on macOS,
+/// the per-user change event on Windows (created here, once; a failure is
+/// logged once and posting becomes a no-op). Called once from the shipped
+/// binary's `main()`; never from library or test code.
 pub fn install_system_poster() {
+    #[cfg(windows)]
+    CHANGE_EVENT.get_or_init(|| match scenery_ipc::change_event::ChangeEvent::create() {
+        Ok(event) => Some(event),
+        Err(e) => {
+            tracing::warn!("could not create the change event for the tray icon: {e}");
+            None
+        }
+    });
     SYSTEM_POSTER_ON.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The platform's real poster.
+fn system_poster() -> Box<dyn Poster> {
+    #[cfg(windows)]
+    {
+        Box::new(WindowsEventPoster)
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(DarwinPoster)
+    }
 }
 
 /// Remembers the last fingerprint and posts when a new one differs.
@@ -213,7 +257,7 @@ fn global() -> &'static ChangeNotifier {
     G.get_or_init(|| {
         ChangeNotifier::new(Box::new(GatedPoster::new(
             &SYSTEM_POSTER_ON,
-            Box::new(DarwinPoster),
+            system_poster(),
         )))
     })
 }

@@ -14,6 +14,9 @@
 compile_error!("scenery-ipc has no transport backend for this target");
 
 pub mod blocking;
+/// Windows only: the per-user change event the daemon sets for the tray icon.
+#[cfg(windows)]
+pub mod change_event;
 mod endpoint;
 #[cfg(unix)]
 mod unix;
