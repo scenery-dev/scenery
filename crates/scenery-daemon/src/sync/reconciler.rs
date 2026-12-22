@@ -2886,6 +2886,36 @@ pub(crate) fn write_managed_mcp_json(state: &AppState) -> Result<()> {
 
 // ── MCP PATCH callback ────────────────────────────────────────────────────────
 
+/// The error text a Windows device sends in place of the install error, which
+/// usually names a local path, until Windows paths are masked (Files plan).
+pub(crate) const WINDOWS_INSTALL_ERROR_TEXT: &str =
+    "Install failed on this Windows device. Details are in the Scenery log on the device.";
+
+/// Body of every installation status PATCH (skill, MCP and plugin): the state
+/// always, plus `error_message` when given. On Windows the error text is
+/// replaced by [`WINDOWS_INSTALL_ERROR_TEXT`] and the real text is logged here;
+/// the state transition is sent unchanged.
+pub(crate) fn installation_status_body(
+    status: &str,
+    error_message: Option<&str>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({ "state": status });
+    if let Some(msg) = error_message {
+        let sent = if cfg!(windows) {
+            warn!(
+                status,
+                error = msg,
+                "reconciler: install error kept on this device"
+            );
+            WINDOWS_INSTALL_ERROR_TEXT
+        } else {
+            msg
+        };
+        body["error_message"] = serde_json::Value::String(sent.to_string());
+    }
+    body
+}
+
 /// Send `PATCH /api/mcp-installations/{id}` to report a state transition.
 ///
 /// Mirrors `report_installation_status` for skills. Fire-and-forget: failures
@@ -2903,10 +2933,7 @@ pub(crate) async fn report_mcp_installation_status(
         installation_id
     );
 
-    let mut body = serde_json::json!({ "state": status });
-    if let Some(msg) = error_message {
-        body["error_message"] = serde_json::Value::String(msg.to_string());
-    }
+    let body = installation_status_body(status, error_message);
 
     let reg_url = registry_url.to_string();
     let state_clone = Arc::clone(state);
@@ -5189,10 +5216,7 @@ async fn patch_state(
     registry_url: &str,
     state: &Arc<AppState>,
 ) {
-    let mut body = serde_json::json!({ "state": status });
-    if let Some(msg) = error_message {
-        body["error_message"] = serde_json::Value::String(msg.to_string());
-    }
+    let body = installation_status_body(status, error_message);
 
     // Load the current access token fresh from SQLite.
     let reg_url = registry_url.to_string();
@@ -5469,5 +5493,60 @@ pub(crate) fn clean_stale_managed_mcp_temp(root: &std::path::Path) {
         {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod status_body_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    const ERR: &str = r"failed to write C:\Users\alice\.claude.json: access denied";
+
+    #[test]
+    fn the_state_is_sent_and_no_error_means_no_error_message() {
+        let body = installation_status_body("installed", None);
+        assert_eq!(body, serde_json::json!({"state": "installed"}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_sends_the_error_text_as_it_is() {
+        let body = installation_status_body("failed", Some(ERR));
+        assert_eq!(body["state"], "failed");
+        assert_eq!(body["error_message"], ERR);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sends_the_fixed_text_and_keeps_the_state() {
+        let body = installation_status_body("failed", Some(ERR));
+        assert_eq!(body["state"], "failed");
+        assert_eq!(body["error_message"], WINDOWS_INSTALL_ERROR_TEXT);
+        assert!(!body.to_string().contains("alice"));
+    }
+
+    /// The MCP status PATCH on Windows carries the fixed text, not the path.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_mcp_status_patch_carries_no_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let state = Arc::new(AppState::bootstrap_in(root).unwrap());
+        let id = Uuid::new_v4();
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("PATCH", format!("/api/mcp-installations/{id}").as_str())
+            .match_body(mockito::Matcher::Json(serde_json::json!({
+                "state": "failed",
+                "error_message": WINDOWS_INSTALL_ERROR_TEXT,
+            })))
+            .with_status(200)
+            .expect(1)
+            .create_async()
+            .await;
+        report_mcp_installation_status_for_test(id, "failed", Some(ERR), &server.url(), &state)
+            .await;
+        m.assert_async().await;
     }
 }

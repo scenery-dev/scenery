@@ -247,6 +247,8 @@ fn check_offline_reports_the_layout_and_that_the_scan_needs_sign_in() {
     assert_eq!(v["scan"]["available"], false);
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn check_previews_the_scan_and_stores_nothing() {
     let env = Env::new();
@@ -330,6 +332,8 @@ fn publish_path() -> &'static str {
     "/portal/custom-tools/skill/11111111-1111-4111-8111-111111111111/publish"
 }
 
+// Windows: only the share tests use it; they are held until masking lands (Files plan).
+#[cfg(unix)]
 fn step_one(env: &Env, url: &str, extra: serde_json::Value) -> serde_json::Value {
     let mut args = serde_json::json!({"name": "notes"});
     if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
@@ -479,6 +483,8 @@ fn a_token_cannot_be_used_for_another_skill() {
     assert_eq!(json(&r)["status"], "confirmation_refused");
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn name_clash_is_reported_with_suggestions_and_mints_no_token() {
     let env = Env::new();
@@ -589,6 +595,8 @@ fn it_review_is_surfaced_in_the_preview_and_the_result() {
     assert_eq!(json(&r)["status"], "pending_review");
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn share_needs_secrets_clean_a_registered_skill_a_login_and_a_passing_scan() {
     let env = Env::new();
@@ -655,6 +663,8 @@ fn share_needs_secrets_clean_a_registered_skill_a_login_and_a_passing_scan() {
     upload.assert();
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn an_old_runner_refusal_says_to_upgrade() {
     let env = Env::new();

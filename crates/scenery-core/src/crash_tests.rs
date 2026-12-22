@@ -110,6 +110,23 @@ fn authed(server_url: String) -> RegistryClient {
     client
 }
 
+/// On Windows crash records are held before any request and stay pending.
+#[cfg(windows)]
+#[test]
+fn held_upload_keeps_records_pending_on_windows() {
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("POST", mockito::Matcher::Any)
+        .expect(0)
+        .create();
+    let (_d, root) = root();
+    write_record(&root, &sample(CrashKind::Panic)).unwrap();
+    let err = upload_pending(&root, &authed(server.url())).unwrap_err();
+    assert!(crate::platform::is_path_masking_hold(&err), "{err:#}");
+    assert_eq!(list_pending(&root).len(), 1, "the record stays pending");
+    mock.assert();
+}
+
 // Windows: path-carrying uploads are held until masking lands (Files plan).
 #[cfg(unix)]
 #[test]

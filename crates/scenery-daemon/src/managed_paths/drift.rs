@@ -559,6 +559,13 @@ impl DriftScanner {
     }
 
     async fn report(&self, events: Vec<DriftReportItem>) -> Result<()> {
+        // Items carry absolute marker paths: held on Windows until its paths
+        // are masked. They are rebuilt from the markers every cycle, so
+        // nothing is lost by not sending them now.
+        if let Err(e) = scenery_core::platform::require_path_masking_ready("drift report") {
+            debug!(error = %e, "drift: report held — sent once Windows paths are masked");
+            return Ok(());
+        }
         let token = self.access_token().await;
         if token.is_empty() {
             debug!("drift: no auth token — skipping report (will retry next cycle)");
@@ -1713,3 +1720,39 @@ pub(super) fn hex_sha256(bytes: &[u8]) -> String {
 #[cfg(all(test, unix))]
 #[path = "drift_tests.rs"]
 mod drift_tests;
+
+/// Windows: the drift report is held before any request. A signed-in state
+/// (token in a temp data dir, keychain disabled) proves the hold, not the
+/// missing token, stops it.
+#[cfg(all(test, windows))]
+mod windows_hold_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[tokio::test]
+    async fn drift_report_is_held_on_windows() {
+        std::env::set_var("SCENERY_DISABLE_KEYCHAIN", "1");
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let state = Arc::new(AppState::bootstrap_in(root).unwrap());
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        scenery_core::auth::save_tokens(&state, &server.url(), "tok", "ref").unwrap();
+        let scanner = DriftScanner::new(Arc::clone(&state), server.url()).unwrap();
+        assert_eq!(scanner.access_token().await, "tok", "the test is signed in");
+        let item = DriftReportItem {
+            slug: "pdf".to_string(),
+            kind: "skill".to_string(),
+            current_hash: "a".to_string(),
+            expected_hash: "b".to_string(),
+            action: "modified".to_string(),
+            detail: Some(serde_json::json!({"path": r"C:\Users\alice\.agents\skills\pdf"})),
+        };
+        scanner.report(vec![item]).await.unwrap();
+        m.assert_async().await;
+    }
+}

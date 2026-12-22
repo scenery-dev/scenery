@@ -2055,3 +2055,39 @@ mod wiring_tests;
 #[cfg(test)]
 #[path = "discoveries_upload_tests.rs"]
 mod upload_tests;
+
+/// Windows: the discoveries upload is held before any request (no HOME
+/// faking here, nothing touches the profile).
+#[cfg(all(test, windows))]
+mod windows_hold_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[tokio::test]
+    async fn discoveries_upload_is_held_on_windows() {
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let items = vec![DiscoveryItem {
+            kind: "skill".to_string(),
+            slug: "pdf".to_string(),
+            source_path: r"C:\Users\alice\.claude\skills\pdf".to_string(),
+            canonical_hash: "h".to_string(),
+            detail: None,
+            local: None,
+        }];
+        let posted = post_discoveries(
+            &items,
+            Some("dev-1".to_string()),
+            &server.url(),
+            &scenery_core::http::async_client().unwrap(),
+            "tok",
+        )
+        .await;
+        assert!(posted.is_none(), "a held upload is not uploaded");
+        m.assert_async().await;
+    }
+}

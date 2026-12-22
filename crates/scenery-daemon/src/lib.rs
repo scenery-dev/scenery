@@ -927,8 +927,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // once per client and respect a deliberate removal. The first tick
     // fires immediately, so this is also the start-up pass.
     //
-    // Windows: the client config writers are the Clients plan; the loop is
-    // not spawned and nothing touches a client config.
+    // Windows: the wiring loop does not run (Clients plan).
     if cfg!(windows) {
         warn!(
             "{}: AI-client wiring (Clients plan)",
@@ -2854,6 +2853,7 @@ where
     }
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(Ok(n))) => info!(uploaded = n, "final audit flush on shutdown complete"),
+        Ok(Ok(Err(e))) if scenery_core::audit::note_if_upload_held(&e) => {}
         Ok(Ok(Err(e))) if is_network_failure(&e) => info!(
             error = format!("{e:#}"),
             "final audit flush on shutdown could not reach the registry; pending events stay in the local store and retry on next start"
@@ -3064,6 +3064,7 @@ pub fn run_sync_tick(
     match audit.flush(&state_view) {
         Ok(n) if n > 0 => info!(count = n, "sync: audit flush uploaded events"),
         Ok(_) => {}
+        Err(e) if scenery_core::audit::note_if_upload_held(&e) => {}
         Err(e) => {
             // `%e` (Display) only prints the outermost `.context(...)` message
             // ("failed to upload audit batch to registry") — it drops the HTTP

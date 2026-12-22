@@ -92,9 +92,7 @@ pub fn service_context_refusal() -> Option<&'static str> {
     let allow = std::env::var(ALLOW_SESSION_0_ENV).is_ok_and(|v| v == "1");
     let refusal = refusal_for(is_system, session_id, allow);
     if refusal.is_none() && session_id == 0 {
-        tracing::warn!(
-            "{ALLOW_SESSION_0_ENV}=1: running in session 0; AI clients in a desktop session will not reach this daemon"
-        );
+        tracing::warn!("running in session 0 by explicit opt-in ({ALLOW_SESSION_0_ENV}=1)");
     }
     refusal
 }
@@ -120,6 +118,13 @@ pub fn require_path_masking_ready(what: &str) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 pub fn require_path_masking_ready(_what: &str) -> anyhow::Result<()> {
     Ok(())
+}
+
+/// Whether `e` is (or wraps) the [`WINDOWS_NOT_READY`] hold of
+/// [`require_path_masking_ready`], so a caller can log it as "held, retried
+/// later" instead of as a failure.
+pub fn is_path_masking_hold(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.to_string() == WINDOWS_NOT_READY)
 }
 
 #[cfg(test)]

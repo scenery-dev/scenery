@@ -223,7 +223,9 @@ impl AuditBuffer for SqliteAuditBuffer {
         // Inline flush on threshold (best-effort — daemon won't crash on error).
         if should_flush {
             if let Err(e) = self.upload_pending() {
-                warn!(error = %e, "threshold-triggered audit flush failed; will retry on next tick");
+                if !note_if_upload_held(&e) {
+                    warn!(error = %e, "threshold-triggered audit flush failed; will retry on next tick");
+                }
             }
         }
 
@@ -284,6 +286,23 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .expect("system clock should be after Unix epoch")
         .as_secs()
+}
+
+/// Whether `e` is the Windows hold on path-carrying uploads. The first hold
+/// is logged at `warn`, later ones at `debug`, so a held flush does not warn
+/// on every sync tick. The events stay queued either way.
+pub fn note_if_upload_held(e: &anyhow::Error) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !crate::platform::is_path_masking_hold(e) {
+        return false;
+    }
+    if WARNED.swap(true, Ordering::Relaxed) {
+        debug!("audit upload held until Windows path masking lands; events stay queued");
+    } else {
+        warn!("audit upload held until Windows path masking lands; events stay queued");
+    }
+    true
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -354,6 +373,43 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1, "event should be in audit_events table");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// On Windows a flush is held before any request: it fails as a hold,
+    /// nothing reaches the server and every row stays queued.
+    #[cfg(windows)]
+    #[test]
+    fn held_flush_keeps_every_row_queued_on_windows() {
+        let (state, root) = temp_state("sqlite-held");
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create();
+        let registry = Arc::new(RegistryClient::new(server.url()));
+        let buf = SqliteAuditBuffer::new(Arc::clone(&registry), &state);
+        for i in 0..3u32 {
+            buf.record(&AuditEvent {
+                event_type: "tool_called".to_string(),
+                payload: serde_json::json!({"path": format!(r"C:\Users\alice\x{i}")}),
+            })
+            .unwrap();
+        }
+        let count = || -> i64 {
+            rusqlite::Connection::open(&state.db_path)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 3);
+        let err = buf.flush(&state).unwrap_err();
+        assert!(
+            note_if_upload_held(&err),
+            "a held flush reads as a hold: {err:#}"
+        );
+        assert_eq!(count(), 3, "held rows stay queued");
+        mock.assert();
         let _ = std::fs::remove_dir_all(&root);
     }
 

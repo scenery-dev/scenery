@@ -1209,6 +1209,7 @@ impl RegistryClient {
         publish_from_discovery_id: Option<&str>,
         duplicate_resolution: Option<&str>,
     ) -> Result<CompilePublishResponse> {
+        crate::platform::require_path_masking_ready("skill publish upload")?;
         let token = self
             .get_auth_token()
             .ok_or_else(|| anyhow::anyhow!("not authenticated; run `scenery auth login` first"))?;
@@ -1608,6 +1609,7 @@ impl RegistryClient {
         slug: &str,
         catalog_name: Option<&str>,
     ) -> Result<AuthoringReply<PreviewScan>> {
+        crate::platform::require_path_masking_ready("skill preview-scan upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -3204,6 +3206,8 @@ mod tests {
     /// mockito's `Matcher::Regex` inspects the raw multipart body; multipart
     /// encoding includes part names in ASCII Content-Disposition headers, so a
     /// plain substring regex match is reliable across boundary values.
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn compile_and_publish_sends_discovery_id_when_some() {
         use mockito::Server;
@@ -3257,6 +3261,8 @@ mod tests {
     /// absent from the request — the mock has no `match_body` for it, so
     /// if the field were present the Regex mock would still pass (this checks
     /// the `None` path completes without error and the basic form is correct).
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn compile_and_publish_omits_discovery_id_when_none() {
         use mockito::Server;
@@ -3455,6 +3461,8 @@ mod tests {
         assert!(client.auto_manage(auto_manage_req(vec![])).is_err());
     }
 
+    // Windows: only the held upload tests use it; they are held until masking lands (Files plan).
+    #[cfg(unix)]
     fn minimal_gz_bytes() -> Vec<u8> {
         use flate2::{write::GzEncoder, Compression};
         use std::io::Write;
@@ -3505,6 +3513,8 @@ mod tests {
         m.assert();
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn authoring_refusals_carry_code_message_suggestions_and_files() {
         use mockito::Server;
@@ -3569,6 +3579,8 @@ mod tests {
         assert!(client.preview_scan(minimal_gz_bytes(), "x", None).is_err());
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn preview_scan_parses_the_verdict_and_never_needs_a_catalog_name() {
         use mockito::Server;
@@ -3732,6 +3744,14 @@ mod tests {
                 device_id: "dev-1",
                 base_version: None,
             })
+            .unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        let err = client
+            .preview_scan(vec![1, 2, 3], "pdf", Some("PDF"))
+            .unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        let err = client
+            .compile_and_publish(vec![1, 2, 3], None, None)
             .unwrap_err();
         assert!(err.to_string().contains(WINDOWS_NOT_READY));
         m.assert();
