@@ -791,6 +791,15 @@ fn annotate_with_upgrade(
     result
 }
 
+/// Built-in tools whose work lands in AI-client folders or configs.
+const CLIENT_FILE_TOOLS: [&str; 5] = [
+    "scenery_install",
+    "scenery_mcp_install",
+    "scenery_mcp_uninstall",
+    "scenery_uninstall",
+    "scenery_update",
+];
+
 #[allow(clippy::too_many_arguments)]
 fn handle_tool_call_inner(
     name: &str,
@@ -834,6 +843,16 @@ fn handle_tool_call_inner(
     // `_` arm below), and only when `run_skill` returns Ok — see the
     // tool_called audit block after this match.
     let mut skill_run_model_source: Option<String> = None;
+
+    // Windows: tools that install, update or remove skills, MCP entries or
+    // plugins in AI-client folders are held (Files and Clients plans).
+    if CLIENT_FILE_TOOLS.contains(&name) {
+        if let Err(e) =
+            scenery_core::platform::require_client_files_ready("install and remove MCP tools")
+        {
+            return ToolCallResult::error_result(e.to_string());
+        }
+    }
 
     let result = match name {
         "scenery_list" => handle_list(state),

@@ -912,7 +912,15 @@ fn main() {
     // (WARN, stderr). `RUST_LOG` overrides either default.
     let _logging_guard = if is_daemon_foreground(&cli.command) {
         match scenery_core::state::AppState::resolve_root_dir() {
-            Ok(root) => logging::init_daemon(root.join("logs").as_std_path()),
+            Ok(root) => {
+                // Windows: the data folder is owner-only before the log
+                // folder is made in it; if it cannot be, nothing is created.
+                if let Err(e) = scenery_core::state::prepare_root_dir(&root) {
+                    eprintln!("scenery: error: {e:#}");
+                    std::process::exit(1);
+                }
+                logging::init_daemon(root.join("logs").as_std_path())
+            }
             Err(e) => {
                 eprintln!(
                     "scenery: warning: failed to resolve state directory for daemon \

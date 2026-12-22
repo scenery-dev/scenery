@@ -493,6 +493,34 @@ async fn dispatch_event(
     list_changed_tx: broadcast::Sender<()>,
     pusher: Option<Arc<ManagedPathsPusher>>,
 ) {
+    // Windows: no client file work and no install status report until the
+    // Files and Clients plans. A snapshot still pins the org, applies the org
+    // policy and records revocations in the database; a revoke is recorded;
+    // an unrevoke is lifted. Everything else is left as it is in the
+    // database, so it is still due when the gate opens, and nothing is
+    // reported to the backend as installed or failed.
+    let files_held = scenery_core::platform::require_client_files_ready(
+        "reconciler (install, remove, revoke teardown, status reports)",
+    )
+    .is_err();
+    if files_held {
+        match &event {
+            SyncEvent::Snapshot { .. } | SyncEvent::Unrevoke { .. } => {}
+            SyncEvent::Revoke {
+                artifact_type,
+                artifact_key,
+                version,
+            } => {
+                record_revocation_only(state, artifact_type, artifact_key, version.as_deref())
+                    .await;
+                return;
+            }
+            other => {
+                debug!(event = event_kind(other), "reconciler: held on Windows");
+                return;
+            }
+        }
+    }
     // A CATALOG event (key `K`, unmapped) for a folder the user's private skill
     // `<owner>~K` occupies must never act on that folder: an install would
     // fetch/overwrite it, a purge would delete the user's work. Refused here,
@@ -869,44 +897,55 @@ async fn dispatch_event(
                 // 50 MB of reads per 5-minute snapshot: see `revoke_sweep`.
                 // The fingerprint walk is blocking I/O with its own time
                 // limit; a timeout or a panic means "everything is due".
-                let plan = {
-                    let (st, en, seen) =
-                        (Arc::clone(state), entries.clone(), already_applied.clone());
-                    let walk = tokio::task::spawn_blocking(move || {
-                        super::revoke_sweep::plan(&st, &en, &seen)
-                    });
-                    match tokio::time::timeout(super::revoke_sweep::MAX_WALK * 2, walk).await {
-                        Ok(Ok(p)) => p,
-                        _ => super::revoke_sweep::Plan::all_due(
-                            entries.len(),
-                            "fingerprint walk timed out",
-                        ),
-                    }
-                };
-                info!(
-                    entries = entries.len(),
-                    due = plan.due.iter().filter(|d| **d).count(),
-                    new_sweep = plan.new_sweep.as_deref().unwrap_or("no"),
-                    "reconciler: revocation redelivery"
-                );
-                for (i, (rec, seen)) in entries.iter().zip(already_applied).enumerate() {
-                    if !plan.due.get(i).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    spawn_revoke(
-                        rec.artifact_type.clone(),
-                        rec.artifact_key.clone(),
-                        rec.version.clone(),
-                        state,
-                        skill_locks,
-                        install_tasks,
-                        backend_registry,
-                        pusher.as_ref().map(Arc::clone),
-                        seen,
-                        !persisted_by_merge,
-                        plan.generation,
+                // Windows: the teardown (and its fingerprint walk of client
+                // folders) is client file work; the merge above already
+                // recorded every entry.
+                if !files_held {
+                    let plan = {
+                        let (st, en, seen) =
+                            (Arc::clone(state), entries.clone(), already_applied.clone());
+                        let walk = tokio::task::spawn_blocking(move || {
+                            super::revoke_sweep::plan(&st, &en, &seen)
+                        });
+                        match tokio::time::timeout(super::revoke_sweep::MAX_WALK * 2, walk).await {
+                            Ok(Ok(p)) => p,
+                            _ => super::revoke_sweep::Plan::all_due(
+                                entries.len(),
+                                "fingerprint walk timed out",
+                            ),
+                        }
+                    };
+                    info!(
+                        entries = entries.len(),
+                        due = plan.due.iter().filter(|d| **d).count(),
+                        new_sweep = plan.new_sweep.as_deref().unwrap_or("no"),
+                        "reconciler: revocation redelivery"
                     );
+                    for (i, (rec, seen)) in entries.iter().zip(already_applied).enumerate() {
+                        if !plan.due.get(i).copied().unwrap_or(true) {
+                            continue;
+                        }
+                        spawn_revoke(
+                            rec.artifact_type.clone(),
+                            rec.artifact_key.clone(),
+                            rec.version.clone(),
+                            state,
+                            skill_locks,
+                            install_tasks,
+                            backend_registry,
+                            pusher.as_ref().map(Arc::clone),
+                            seen,
+                            !persisted_by_merge,
+                            plan.generation,
+                        );
+                    }
                 }
+            }
+
+            // Windows: nothing below runs (installs, removals, their status
+            // reports and the outbox settling are all held).
+            if files_held {
+                return;
             }
 
             // ── Skill reconciliation (unchanged) ─────────────────────────────
@@ -1129,6 +1168,53 @@ async fn dispatch_event(
                 }
             }
         }
+    }
+}
+
+/// Windows hold: persist a live revoke in the database only (no teardown).
+async fn record_revocation_only(
+    state: &Arc<AppState>,
+    artifact_type: &str,
+    artifact_key: &str,
+    version: Option<&str>,
+) {
+    let (st, at, ak, ver) = (
+        Arc::clone(state),
+        artifact_type.to_string(),
+        artifact_key.to_string(),
+        version.map(str::to_string),
+    );
+    match tokio::task::spawn_blocking(move || {
+        revocation::upsert_revocation(&st, &at, &ak, ver.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(())) => info!(
+            artifact_type,
+            artifact_key, "reconciler: revocation recorded; local teardown held on Windows"
+        ),
+        Ok(Err(e)) => warn!(
+            error = format!("{e:#}"),
+            artifact_type, artifact_key, "reconciler: failed to persist revocation"
+        ),
+        Err(e) => warn!(error = %e, "reconciler: revoke persist task panicked"),
+    }
+}
+
+/// Short name of an event, for the log.
+fn event_kind(event: &SyncEvent) -> &'static str {
+    match event {
+        SyncEvent::Install { .. } => "install",
+        SyncEvent::Deactivate { .. } => "deactivate",
+        SyncEvent::Purge { .. } => "purge",
+        SyncEvent::InstallMcp { .. } => "install_mcp",
+        SyncEvent::DeactivateMcp { .. } => "deactivate_mcp",
+        SyncEvent::InstallPlugin { .. } => "install_plugin",
+        SyncEvent::DeactivatePlugin { .. } => "deactivate_plugin",
+        SyncEvent::SkillMerge { .. } => "skill_merge",
+        SyncEvent::Revoke { .. } => "revoke",
+        SyncEvent::Unrevoke { .. } => "unrevoke",
+        SyncEvent::Snapshot { .. } => "snapshot",
     }
 }
 

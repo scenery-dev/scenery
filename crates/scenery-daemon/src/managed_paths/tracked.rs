@@ -534,6 +534,10 @@ pub fn desired_neutralization(state: &AppState, row: &TrackedRow) -> Option<&'st
 /// what must be, restore what no longer must be. Idempotent and cheap; called
 /// on every discovery tick and after revoke/unrevoke/user-revoke/device-revoke.
 pub fn reconcile(state: &AppState) {
+    // Windows: neutralizing and sweeping act on client folders; held.
+    if scenery_core::platform::require_client_files_ready("tracked-skill kill switch").is_err() {
+        return;
+    }
     // A revoked skill copied back into a client folder: out again, with a
     // backup (`reappear`). Cheap when nothing is revoked or nothing is back.
     let _ = reappear::sweep(state);

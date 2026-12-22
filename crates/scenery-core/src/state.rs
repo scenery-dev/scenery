@@ -119,6 +119,7 @@ impl AppState {
     /// Bootstrap state in a specific directory. Useful for tests and
     /// the daemon's `--state-dir` override flag (planned for M2).
     pub fn bootstrap_in(root_dir: Utf8PathBuf) -> Result<Self> {
+        prepare_root_dir(&root_dir)?;
         fs::create_dir_all(root_dir.join("skills"))
             .with_context(|| format!("failed to create skills dir under {root_dir}"))?;
         fs::create_dir_all(root_dir.join("cache"))
@@ -1621,6 +1622,62 @@ CREATE TABLE IF NOT EXISTS artifact_revocations (
 /// SQLite gives its journal files the database's mode (Unix); on Windows
 /// they inherit the folder's owner-only entries. Best effort — a failure is
 /// logged, never fatal.
+/// Windows: create the data folder and make it owner-only (see
+/// [`crate::owner_only`]) before anything is created inside it, so no file of
+/// Scenery's (logs, `state.db`) ever exists with the profile's inherited
+/// access list. A folder that cannot be restricted is an error: the caller
+/// creates nothing else. Unix: nothing (the folder keeps the existing
+/// after-the-fact restriction in `bootstrap_in`).
+#[cfg(windows)]
+pub fn prepare_root_dir(root_dir: &camino::Utf8Path) -> Result<()> {
+    use crate::owner_only::{restrict, Protect};
+    fs::create_dir_all(root_dir)
+        .with_context(|| format!("could not create Scenery's data folder {root_dir}"))?;
+    let restricted = if restrict_forced_to_fail() {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    } else {
+        restrict(root_dir.as_std_path(), Protect::Dir)
+    };
+    restricted.with_context(|| {
+        format!(
+            "could not limit Scenery's data folder {root_dir} to this account, so Scenery \
+             did not start and created nothing in it. Check that this account owns the \
+             folder and may change its permissions"
+        )
+    })
+}
+
+/// Tests only: make the next [`prepare_root_dir`] calls fail as if the
+/// folder's permissions could not be changed (an elevated Administrator can
+/// always change them, so a real failure cannot be set up on the test box).
+#[cfg(all(windows, test))]
+pub(crate) static FORCE_RESTRICT_FAILURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Env var of the same seam for the CLI's integration tests; debug builds
+/// only, compiled out of release builds like `SCENERY_TEST_DATA_DIR`.
+#[cfg(windows)]
+pub const TEST_FAIL_RESTRICT_ENV: &str = "SCENERY_TEST_FAIL_DATA_DIR_RESTRICT";
+
+#[cfg(windows)]
+fn restrict_forced_to_fail() -> bool {
+    #[cfg(test)]
+    if FORCE_RESTRICT_FAILURE.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os(TEST_FAIL_RESTRICT_ENV).is_some_and(|v| v == "1") {
+        return true;
+    }
+    false
+}
+
+/// Unix: nothing; see the Windows variant.
+#[cfg(not(windows))]
+pub fn prepare_root_dir(_root_dir: &camino::Utf8Path) -> Result<()> {
+    Ok(())
+}
+
 fn restrict_to_owner(root_dir: &camino::Utf8Path, db_path: &camino::Utf8Path) {
     use crate::owner_only::{restrict, Protect};
     for (path, what) in [(root_dir, Protect::Dir), (db_path, Protect::File)] {
@@ -1647,6 +1704,28 @@ mod tests {
 
     fn cleanup(path: &Utf8Path) {
         let _ = fs::remove_dir_all(path);
+    }
+
+    /// A data folder that cannot be restricted: bootstrap fails before
+    /// anything is created in it, `state.db` and `logs` included.
+    #[cfg(windows)]
+    #[test]
+    fn bootstrap_refuses_a_root_it_cannot_restrict_and_creates_nothing() {
+        use std::sync::atomic::Ordering;
+        let parent = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(parent.path().join("data")).unwrap();
+        FORCE_RESTRICT_FAILURE.store(true, Ordering::SeqCst);
+        let result = AppState::bootstrap_in(root.clone());
+        FORCE_RESTRICT_FAILURE.store(false, Ordering::SeqCst);
+
+        let Err(err) = result else {
+            panic!("bootstrap succeeded on a folder it could not restrict");
+        };
+        assert!(
+            format!("{err:#}").contains("could not limit Scenery's data folder"),
+            "{err:#}"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 
     #[test]

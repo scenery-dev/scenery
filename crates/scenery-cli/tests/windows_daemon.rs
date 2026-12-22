@@ -228,7 +228,13 @@ fn second_daemon_says_already_running() {
     let out = run_expecting_exit(&h, &mut h.command(&["daemon", "run", "--foreground"]));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "second daemon exited 0: {stderr}");
-    assert!(stderr.contains("already running"), "stderr: {stderr}");
+    let designed = format!(
+        "Scenery is already running for this user (pid {}). To restart it, run \
+         `scenery daemon restart`.",
+        first.id()
+    );
+    assert!(stderr.contains(&designed), "stderr: {stderr}");
+    assert!(!stderr.contains("single-instance lock"), "stderr: {stderr}");
     let s = blocking::Stream::connect(&h.endpoint(), Duration::from_secs(1)).unwrap();
     assert_eq!(
         s.server_pid(),
@@ -268,6 +274,221 @@ fn squatter_pipe_is_not_called_a_daemon() {
         stderr.contains(&format!("(pid {})", std::process::id())),
         "stderr does not name the squatter's pid: {stderr}"
     );
+}
+
+#[test]
+fn silent_squatter_is_said_not_to_answer() {
+    let h = Harness::new();
+    // Binds the name and never accepts: every connect finds it busy.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _squatter: IpcListener = rt
+        .block_on(async { IpcListener::bind(&h.endpoint()) })
+        .unwrap();
+    let out = run_expecting_exit(&h, &mut h.command(&["daemon", "run", "--foreground"]));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "daemon exited 0: {stderr}");
+    assert!(stderr.contains("did not answer"), "stderr: {stderr}");
+    assert!(!stderr.contains("already running"), "stderr: {stderr}");
+}
+
+/// A data folder whose permissions cannot be limited to this account: the
+/// daemon stops with a clear message and creates nothing in it (no logs, no
+/// `state.db`). The failure is the debug-only seam: as an elevated
+/// Administrator (the test box) a real one cannot be set up.
+#[test]
+fn unrestrictable_data_folder_is_fatal_and_creates_nothing() {
+    let h = Harness::new();
+    let root = h.root().join("data");
+    let mut cmd = h.command(&["daemon", "run", "--foreground"]);
+    cmd.env("SCENERY_TEST_DATA_DIR", &root)
+        .env(scenery_core::state::TEST_FAIL_RESTRICT_ENV, "1");
+    let out = run_expecting_exit(&h, &mut cmd);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("could not limit Scenery's data folder"),
+        "stderr: {stderr}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+    assert!(left.is_empty(), "created in the data folder: {left:?}");
+}
+
+/// A daemon signed in with a PAT against a mock backend whose snapshot wants
+/// one skill and one MCP server stays signed in and syncs (device register,
+/// snapshot, SSE) but does no client file work: nothing under the home
+/// folders, no `managed-paths` request, no install-status PATCH, and the
+/// WINDOWS_NOT_READY hold is in the log.
+#[test]
+fn signed_in_daemon_does_no_client_file_work() {
+    use std::sync::{Arc, Mutex};
+
+    let h = Harness::new();
+    let fake_home = tempfile::tempdir().unwrap();
+    // `dirs::home_dir` reads the profile folder from the shell, not from
+    // USERPROFILE, so the real profile is checked too (read only).
+    let real_home = dirs_home();
+    let client_paths = |home: &Path| {
+        [".claude", ".claude.json", ".agents", ".cursor", ".codex"].map(|p| {
+            (
+                p,
+                home.join(p)
+                    .symlink_metadata()
+                    .ok()
+                    .map(|m| m.modified().ok()),
+            )
+        })
+    };
+    let real_before = client_paths(&real_home);
+
+    let snapshot = serde_json::json!({
+        "installations": [{
+            "installation_id": "550e8400-e29b-41d4-a716-446655440000",
+            "skill_id": "win-test-skill",
+            "version": "1.0.0",
+            "state": "desired"
+        }],
+        "mcp_installations": [{
+            "installation_id": "650e8400-e29b-41d4-a716-446655440000",
+            "mcp_server_id": "750e8400-e29b-41d4-a716-446655440000",
+            "mcp_server_name": "Win Test Server",
+            "package_source": "npm:@example/win-test-mcp",
+            "version_pin": null,
+            "server_config": {"command": "npx", "args": ["-y", "@example/win-test-mcp"]},
+            "auth_type": "none",
+            "gateway_server_id": null,
+            "state": "desired"
+        }],
+        "plugin_installations": [],
+        "revocations": []
+    })
+    .to_string();
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut server = mockito::Server::new();
+    // One catch-all per method (mockito matches the method exactly); each
+    // records the request and answers by path.
+    let mut mocks = Vec::new();
+    for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        let (record, body_snapshot) = (Arc::clone(&seen), snapshot.clone());
+        mocks.push(
+            server
+                .mock(method, mockito::Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "text/event-stream")
+                .with_body_from_request(move |req| {
+                    let path = req.path().to_string();
+                    record
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} {}", req.method(), path));
+                    if path.starts_with("/api/devices/register") {
+                        br#"{"device_id":"win-test-device"}"#.to_vec()
+                    } else if path.starts_with("/api/sync/events") {
+                        format!("event: snapshot\ndata: {body_snapshot}\n\n").into_bytes()
+                    } else if path.starts_with("/api/sync/snapshot") {
+                        body_snapshot.clone().into_bytes()
+                    } else {
+                        b"{}".to_vec()
+                    }
+                })
+                .create(),
+        );
+    }
+
+    let mut cmd = h.command(&["daemon", "run", "--foreground"]);
+    cmd.env_remove("SCENERY_DISABLE_FILESYSTEM_RECONCILER")
+        .env("SCENERY_REGISTRY_URL", server.url())
+        .env("SCENERY_TOKEN", "scn_pat_windows_test")
+        .env("USERPROFILE", fake_home.path())
+        .env("HOME", fake_home.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut d = DaemonGuard {
+        h: &h,
+        child: Some(cmd.spawn().unwrap()),
+    };
+
+    // Up to 20 s for the snapshot to reach the reconciler.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let held = "entry_point=\"reconciler";
+    while !h.log().contains(held) {
+        if let Some(status) = d.child().try_wait().unwrap() {
+            panic!("daemon exited ({status}); log: {}", h.log());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the reconciler hold never showed; requests: {:?}\nlog: {}",
+            seen.lock().unwrap(),
+            h.log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // A moment for anything the snapshot would have started.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+
+    let log = h.log();
+    let requests = seen.lock().unwrap().clone();
+    // (a) nothing under the fake home, nothing changed under the real one.
+    let made: Vec<_> = std::fs::read_dir(fake_home.path())
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(made.is_empty(), "written under the fake home: {made:?}");
+    assert_eq!(
+        client_paths(&real_home),
+        real_before,
+        "the real profile changed"
+    );
+    // (b) no managed-paths request, no status PATCH.
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.starts_with("POST /api/devices/register")),
+        "{requests:?}"
+    );
+    assert!(
+        requests.iter().any(|r| r.contains("/api/sync/")),
+        "{requests:?}"
+    );
+    for r in &requests {
+        assert!(!r.contains("managed-paths"), "{r}; all: {requests:?}");
+        assert!(!r.starts_with("PATCH "), "{r}; all: {requests:?}");
+        assert!(!r.contains("/discoveries"), "{r}; all: {requests:?}");
+    }
+    // (c) the hold is logged once per entry point, at warn.
+    let not_ready = scenery_core::platform::WINDOWS_NOT_READY;
+    for entry in [
+        "start-up file work",
+        "reconciler",
+        "drift scanner",
+        "discoveries scanner",
+    ] {
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains(not_ready) && l.contains(&format!("entry_point=\"{entry}")))
+            .collect();
+        assert_eq!(lines.len(), 1, "{entry}: {lines:?}\nlog: {log}");
+        assert!(lines[0].contains("WARN"), "{}", lines[0]);
+    }
+    // The tool the snapshot wants is not recorded as installed.
+    let conn = rusqlite::Connection::open(h.root().join("state.db")).unwrap();
+    let skills: i64 = conn
+        .query_row("SELECT COUNT(*) FROM installed_skills", [], |r| r.get(0))
+        .unwrap();
+    let mcp: i64 = conn
+        .query_row("SELECT COUNT(*) FROM mcp_installations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((skills, mcp), (0, 0));
+}
+
+/// This account's profile folder (what the daemon's `dirs::home_dir`
+/// resolves); this test process's USERPROFILE is the real one.
+fn dirs_home() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
 }
 
 #[test]

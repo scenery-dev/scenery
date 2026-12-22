@@ -170,6 +170,15 @@ pub async fn signed_in_setup(
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping migration");
         return false;
     }
+    // Windows: the built-in skill write and the migration are client file
+    // work. The done flag stays unset, so it runs once the gate opens.
+    if scenery_core::platform::require_client_files_ready(
+        "signed-in setup (built-in skill and migration)",
+    )
+    .is_err()
+    {
+        return false;
+    }
     let probe = Arc::clone(&state);
     if tokio::task::spawn_blocking(move || never_paired(&probe))
         .await
@@ -281,6 +290,10 @@ async fn setup_work(state: Arc<AppState>, registry_url: String, alert: PendingAl
 pub async fn startup_file_work(state: &AppState, registry_url: &str, alert: PendingAlert) {
     if filesystem_reconciler_disabled() {
         info!("managed_paths: SCENERY_DISABLE_FILESYSTEM_RECONCILER set — skipping start-up file work");
+        return;
+    }
+    // Windows: every step below works on client folders or configs.
+    if scenery_core::platform::require_client_files_ready("start-up file work").is_err() {
         return;
     }
 

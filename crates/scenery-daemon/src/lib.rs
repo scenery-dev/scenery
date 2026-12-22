@@ -288,10 +288,21 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // shared state. Acquired first, before any other startup work, so a
     // collision fails fast without having spawned background tasks or
     // touched the registry.
-    let _instance_lock = instance_lock::acquire(&state.root_dir).context(
-        "failed to acquire the daemon's single-instance lock — another \
-         scenery process is already running against this state directory",
-    )?;
+    let _instance_lock = match instance_lock::acquire(&state.root_dir) {
+        Ok(lock) => lock,
+        Err(e) => {
+            // Windows: the holder of the lock normally serves the pipe too;
+            // name it the way a taken pipe name is named.
+            #[cfg(windows)]
+            if let Some(message) = lock_holder_message(&endpoint).await {
+                return Err(anyhow::anyhow!(message));
+            }
+            return Err(e.context(
+                "failed to acquire the daemon's single-instance lock — another \
+                 scenery process is already running against this state directory",
+            ));
+        }
+    };
 
     state.seed_block_third_party_from_sync_state();
     record_daemon_version(&state);
@@ -345,7 +356,13 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         }
     }
 
-    let registry = Arc::new(RegistryClient::new(&registry_url));
+    // Blocking reqwest clients are built and used off the runtime thread
+    // (see "spawn_blocking discipline" above): building one probes with a
+    // throwaway runtime, which must not be dropped inside this one.
+    let registry = {
+        let url = registry_url.clone();
+        Arc::new(off_runtime(move || RegistryClient::new(&url)).await)
+    };
     let audit_buffer = Arc::new(SqliteAuditBuffer::new(Arc::clone(&registry), &state));
 
     // Broadcast channel for `notifications/tools/list_changed`.
@@ -385,31 +402,40 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         .or_else(|| managed_config.as_ref().and_then(|c| c.ollama_model.clone()))
         .unwrap_or_default();
 
-    let ollama = OllamaClient::new(resolved_ollama_url.clone(), resolved_ollama_model.clone());
+    // Built and probed off the runtime thread, with the gateway client.
+    let (ollama, gateway) = {
+        let (url, model) = (resolved_ollama_url.clone(), resolved_ollama_model.clone());
+        let (gateway_url, gateway_state) = (registry_url.clone(), Arc::new(state.clone()));
+        off_runtime(move || {
+            let ollama = OllamaClient::new(url.clone(), model.clone());
 
-    // Report Ollama health at startup.
-    let health = ollama.health_check();
-    if health.reachable {
-        info!(
-            url = %resolved_ollama_url,
-            model = %resolved_ollama_model,
-            "Ollama reachable — local LLM execution enabled"
-        );
-        if let Ok(models) = ollama.list_models() {
-            let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
-            info!(available_models = ?names, "Ollama models available");
-        }
-    } else {
-        warn!(
-            url = %resolved_ollama_url,
-            "Ollama not reachable — LLM steps will fail without a model client"
-        );
-    }
+            // Report Ollama health at startup.
+            let health = ollama.health_check();
+            if health.reachable {
+                info!(
+                    url = %url,
+                    model = %model,
+                    "Ollama reachable — local LLM execution enabled"
+                );
+                if let Ok(models) = ollama.list_models() {
+                    let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+                    info!(available_models = ?names, "Ollama models available");
+                }
+            } else {
+                warn!(
+                    url = %url,
+                    "Ollama not reachable — LLM steps will fail without a model client"
+                );
+            }
 
-    // Build a GatewayModelClient pointing at the same registry URL so that
-    // LLM steps can fall through to the cloud gateway when a local Ollama
-    // model is not available or not preferred.
-    let gateway = GatewayModelClient::new(registry_url.clone(), Arc::new(state.clone()));
+            // A GatewayModelClient pointing at the same registry URL, so LLM
+            // steps can fall through to the cloud gateway when a local
+            // Ollama model is not available or not preferred.
+            let gateway = GatewayModelClient::new(gateway_url, gateway_state);
+            (ollama, gateway)
+        })
+        .await
+    };
 
     // Wire HybridModelClient: Ollama (optional local) → GatewayModelClient.
     // The sampling fallback (McpSamplingClient) is handled at the per-shim
@@ -446,13 +472,18 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // BEFORE anything can push, so the user's directory is whole again and the
     // half-finished tree is never rediscovered as a "user skill". Runs even
     // under the killswitch: it only restores, never installs.
-    managed_paths::drift::settle_sync_use(&state);
-    let recovery = managed_paths::recover_interrupted_conversions(&state);
-    if !recovery.failed.is_empty() {
-        warn!(
-            failed = ?recovery.failed,
-            "startup: could not roll back interrupted skill conversions (will retry next start)"
-        );
+    //
+    // Windows: held with all client file work (nothing can have been
+    // converted there yet).
+    if scenery_core::platform::require_client_files_ready("start-up conversion recovery").is_ok() {
+        managed_paths::drift::settle_sync_use(&state);
+        let recovery = managed_paths::recover_interrupted_conversions(&state);
+        if !recovery.failed.is_empty() {
+            warn!(
+                failed = ?recovery.failed,
+                "startup: could not roll back interrupted skill conversions (will retry next start)"
+            );
+        }
     }
 
     // ── Authoring with Scenery ────────────────────────────────────────────────
@@ -463,8 +494,11 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     managed_paths::authoring::init(Arc::new(state.clone()));
 
     // Servers activated from a 2.2.0 pending hold were removed from the
-    // clients' configs; put them back.
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
+    // clients' configs; put them back. Windows: held (client configs).
+    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
+        && !activated_mcp.is_empty()
+        && scenery_core::platform::require_client_files_ready("start-up MCP entry push").is_ok()
+    {
         let one_shot_pusher = managed_paths::ManagedPathsPusher::new(&state);
         for row in &activated_mcp {
             let slug = mcp_server_slug(&row.mcp_server_name);
@@ -495,7 +529,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // when mode=quarantine, moves aside until IT approves when mode=approve_required.
     // Killswitch: same SCENERY_DISABLE_FILESYSTEM_RECONCILER env var.
     let tick_kicks = Arc::new(socket_dispatch::TickKicks::default());
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
+    // Windows: not spawned (it moves and quarantines client files).
+    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
+        && scenery_core::platform::require_client_files_ready("drift scanner").is_ok()
+    {
         let state_arc_f3 = Arc::new(state.clone());
         // Persist registry_url so the SSE drift-resolution handler can find it.
         if let Err(e) = state_arc_f3.set_sync_state("registry_url", &registry_url) {
@@ -526,7 +563,11 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // successful MCP `initialize` handshake triggers an immediate scan instead
     // of waiting for the next periodic tick. Debounced to 10 s inside the loop.
     let discoveries_kick = Arc::new(Notify::new());
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
+    // Windows: not spawned (its ticks auto-manage, hand over and take back
+    // skills in client folders).
+    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
+        && scenery_core::platform::require_client_files_ready("discoveries scanner").is_ok()
+    {
         let discoveries_state = Arc::new(state.clone());
         Arc::new(
             managed_paths::discoveries::DiscoveriesScanner::new(
@@ -566,14 +607,17 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     let registry_url_opt: Option<String> = Some(registry_url.clone());
 
-    // Use the real registry-backed policy client. `RegistryClient::new` is
-    // cheap (builds an HTTP client); no I/O happens until `fetch_policy` is
-    // called. The 7-day offline grace window in `HttpPolicyClient` means
-    // policy enforcement degrades gracefully when the registry is unreachable.
-    let policy_client: Arc<dyn PolicyClient + Send + Sync> = Arc::new(HttpPolicyClient::new(
-        RegistryClient::new(&registry_url),
-        &state,
-    ));
+    // Use the real registry-backed policy client. No I/O happens until
+    // `fetch_policy` is called; the client is built off the runtime thread
+    // like the one above. The 7-day offline grace window in `HttpPolicyClient`
+    // means policy enforcement degrades gracefully when the registry is
+    // unreachable.
+    let policy_registry = {
+        let url = registry_url.clone();
+        off_runtime(move || RegistryClient::new(&url)).await
+    };
+    let policy_client: Arc<dyn PolicyClient + Send + Sync> =
+        Arc::new(HttpPolicyClient::new(policy_registry, &state));
 
     let state_arc = Arc::new(state.clone());
 
@@ -608,7 +652,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     let sync_state_arc = Arc::new(state.clone());
 
     // F2: Build the managed-paths pusher (gated by the same env var as F1).
-    let f2_pusher = if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
+    // Windows: no pusher (the reconciler holds its file work anyway).
+    let f2_pusher = if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err()
+        && scenery_core::platform::require_client_files_ready("managed-paths pusher").is_ok()
+    {
         let pusher_state = state.clone();
         Some(Arc::new(managed_paths::ManagedPathsPusher::new(
             &pusher_state,
@@ -1035,12 +1082,20 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     // Backoff after a failed accept, so a listener that keeps failing (for
     // example a pipe instance that cannot be created, or EMFILE) does not
-    // spin a core. Reset by the next accept that succeeds.
+    // spin a core. Reset by the next accept that succeeds. The wait is its
+    // own `select!` arm (accepting is off until `accept_after`), so shutdown,
+    // a stop request or a relisten is never held up by it.
     let mut accept_backoff = ACCEPT_BACKOFF_MIN;
+    let mut accept_after: Option<tokio::time::Instant> = None;
 
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
+            () = tokio::time::sleep_until(
+                accept_after.unwrap_or_else(tokio::time::Instant::now)
+            ), if accept_after.is_some() => {
+                accept_after = None;
+            }
+            accepted = listener.accept(), if accept_after.is_none() => {
                 match accepted {
                     Ok(stream) => {
                         let ctx = DaemonContext {
@@ -1049,7 +1104,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                             listener_port,
                             list_changed_tx: list_changed_tx.clone(),
                             discoveries_kick: Arc::clone(&discoveries_kick),
-        tick_kicks: Arc::clone(&tick_kicks),
+                            tick_kicks: Arc::clone(&tick_kicks),
                             sync_controller: Arc::clone(&sync_controller),
                             pending_alert: Arc::clone(&pending_alert),
                             state: state.clone(),
@@ -1061,7 +1116,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                     }
                     Err(e) => {
                         error!(error = %e, retry_in = ?accept_backoff, "accept failed");
-                        tokio::time::sleep(accept_backoff).await;
+                        accept_after = Some(tokio::time::Instant::now() + accept_backoff);
                         accept_backoff = (accept_backoff * 2).min(ACCEPT_BACKOFF_MAX);
                     }
                 }
@@ -1088,6 +1143,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                      over a process that had stolen our socket"
                 );
                 listener = new_listener;
+                accept_after = None;
             }
         }
     }
@@ -1416,37 +1472,64 @@ fn exit_binary_replaced() -> ! {
 /// pipe over here: the takeover that may stop a stale daemon ran earlier
 /// (`attempt_daemon_takeover`), and anything still holding the name now is
 /// left alone.
+/// Run `f` on a blocking thread and wait for it; a panic in `f` resumes here.
+async fn off_runtime<T, F>(f: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
 #[cfg(windows)]
 async fn bind_pipe(endpoint: &Endpoint) -> Result<IpcListener> {
-    use process_probe::ProcessInspector;
-
     match IpcListener::bind(endpoint) {
         Ok(listener) => Ok(listener),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            let probe_endpoint = endpoint.clone();
-            let holder = tokio::task::spawn_blocking(move || {
-                let probe = scenery_ipc::blocking::Stream::connect(
-                    &probe_endpoint,
-                    std::time::Duration::from_millis(500),
-                )
-                .map(|stream| stream.server_pid());
-                match probe {
-                    Ok(Some(pid)) => PipeHolder::Pid {
-                        pid,
-                        is_daemon: process_probe::SystemProcessOps.is_daemon_run(pid),
-                    },
-                    Ok(None) => PipeHolder::UnknownPid,
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                        PipeHolder::OtherAccount
-                    }
-                    Err(e) => PipeHolder::NoAnswer(e),
-                }
-            })
-            .await
-            .context("the pipe probe task failed")?;
+            let holder = probe_pipe_holder(endpoint).await?;
             Err(anyhow::anyhow!(pipe_taken_message(endpoint, &holder)))
         }
         Err(e) => Err(e).with_context(|| format!("failed to create the named pipe {endpoint}")),
+    }
+}
+
+/// Connect to `endpoint` once (500 ms) and say who serves it.
+#[cfg(windows)]
+async fn probe_pipe_holder(endpoint: &Endpoint) -> Result<PipeHolder> {
+    use process_probe::ProcessInspector;
+
+    let probe_endpoint = endpoint.clone();
+    tokio::task::spawn_blocking(move || {
+        let probe = scenery_ipc::blocking::Stream::connect(
+            &probe_endpoint,
+            std::time::Duration::from_millis(500),
+        )
+        .map(|stream| stream.server_pid());
+        match probe {
+            Ok(Some(pid)) => PipeHolder::Pid {
+                pid,
+                is_daemon: process_probe::SystemProcessOps.is_daemon_run(pid),
+            },
+            Ok(None) => PipeHolder::UnknownPid,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => PipeHolder::OtherAccount,
+            Err(e) => PipeHolder::NoAnswer(e),
+        }
+    })
+    .await
+    .context("the pipe probe task failed")
+}
+
+/// The message for a held instance lock when something serves the pipe:
+/// [`pipe_taken_message`] for it. `None` when no pipe of that name exists
+/// (the lock error then stands) or the probe itself failed.
+#[cfg(windows)]
+async fn lock_holder_message(endpoint: &Endpoint) -> Option<String> {
+    match probe_pipe_holder(endpoint).await.ok()? {
+        PipeHolder::NoAnswer(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        holder => Some(pipe_taken_message(endpoint, &holder)),
     }
 }
 
@@ -1454,7 +1537,8 @@ async fn bind_pipe(endpoint: &Endpoint) -> Result<IpcListener> {
 #[cfg(windows)]
 #[derive(Debug)]
 enum PipeHolder {
-    /// A server answered; `is_daemon` when its image is `scenery.exe`.
+    /// A server answered with its pid. `is_daemon` when that process's
+    /// image is `scenery.exe` (Windows reads no command line).
     Pid { pid: u32, is_daemon: bool },
     /// A server answered but its pid could not be read.
     UnknownPid,
@@ -3116,7 +3200,10 @@ pub fn run_sync_tick(
         }
     };
 
-    if !skill_ids.is_empty() {
+    // Windows: lifecycle enforcement and updates write client folders; held.
+    if !skill_ids.is_empty()
+        && scenery_core::platform::require_client_files_ready("skill lifecycle and updates").is_ok()
+    {
         // check_skill_updates performs lifecycle enforcement (uninstall unknown,
         // deactivate unpublished) AND voluntary version updates. It also calls
         // check_skill_status internally, so there is no separate lifecycle-only call.

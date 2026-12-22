@@ -791,7 +791,12 @@ async fn dispatch_event(
     // F3: admin resolved a drift event. Apply the resolution locally and ack
     // the backend. Spawned as its own task so SSE dispatch isn't blocked on
     // the disk + HTTP round-trip.
-    if event_type == "managed_paths_drift_resolution" {
+    //
+    // Windows: held (puts files back or quarantines them); not acked, so the
+    // backend keeps it pending.
+    if event_type == "managed_paths_drift_resolution"
+        && scenery_core::platform::require_client_files_ready("drift resolution").is_ok()
+    {
         #[derive(serde::Deserialize)]
         struct WireDriftResolution {
             drift_id: String,
