@@ -238,7 +238,6 @@ const WIRE_POLL: std::time::Duration = std::time::Duration::from_secs(60);
 ///
 /// **Tracing must be initialized by the caller** before invoking this function.
 pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
-    scenery_core::platform::require_unix_for_now("daemon run")?;
     // Hand free heap pages back to the OS now and then (glibc only): sync work
     // grows the heap, and without this an idle daemon keeps the high-water mark.
     tokio::spawn(async {
@@ -264,7 +263,9 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             .context("failed to resolve the daemon endpoint")?,
     };
     // The socket file itself (stale-file reclaim, identity watch, removal at
-    // shutdown) is a Unix concern the daemon still handles by path.
+    // shutdown) is a Unix concern the daemon still handles by path. A named
+    // pipe has no file: it goes away with the last handle.
+    #[cfg(unix)]
     let socket_path = endpoint_socket_path(&endpoint)?;
 
     // ── Automatic takeover of a verified stale daemon ────────────────────
@@ -898,15 +899,22 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // `socket_path` was already resolved above (before `attempt_daemon_takeover`),
     // from the endpoint: `Endpoint::from_override(opts.socket_path_override)` or
     // `state.ipc_endpoint()`.
+    #[cfg(unix)]
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create socket parent dir: {parent}"))?;
     }
 
-    // `IpcListener::bind` (inside `acquire_socket`) makes it owner-only.
+    // `IpcListener::bind` (inside `acquire_socket` / `bind_pipe`) makes it
+    // owner-only.
+    #[cfg(unix)]
     let mut listener = acquire_socket(&socket_path).await?;
-
+    #[cfg(unix)]
     info!(path = %socket_path, "listening on Unix socket");
+    #[cfg(windows)]
+    let mut listener = bind_pipe(&endpoint).await?;
+    #[cfg(windows)]
+    info!(pipe = %endpoint, "listening on named pipe");
 
     // ── AI-client wiring ──────────────────────────────────────────────────────
     //
@@ -984,8 +992,15 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // Stat'ing our own freshly-bound socket should never fail; if it
     // somehow does, the watch is simply skipped for this run rather than
     // failing daemon startup over a non-critical safeguard.
+    //
+    // Windows: no watch. Nothing can take a pipe name over while this
+    // daemon holds an instance of it, so the sender is dropped and the
+    // `relisten_rx` arm below never fires.
     let (relisten_tx, mut relisten_rx) = mpsc::channel::<IpcListener>(1);
+    #[cfg(unix)]
     spawn_socket_watch(&socket_path, &endpoint, relisten_tx);
+    #[cfg(windows)]
+    drop(relisten_tx);
 
     // ── Binary-replacement watch ─────────────────────────────────────────────
     //
@@ -1004,14 +1019,25 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // a daemon that can't self-detect upgrades should still run normally.
     // Set when the watch fires, so the shutdown tail below can stand down with
     // a non-zero code (see `binary_watch::BINARY_REPLACED_EXIT_CODE`).
+    //
+    // Windows: no binary watch (upgrades are the installer's job), so
+    // nothing notifies `binary_watch_notify` and its arm below never fires.
+    #[cfg(unix)]
     let mut binary_replaced = false;
     let binary_watch_notify = Arc::new(Notify::new());
+    #[cfg(unix)]
     spawn_binary_watch(Arc::clone(&binary_watch_notify));
 
     let shutdown = shutdown_signal()?;
     tokio::pin!(shutdown);
 
+    #[cfg(unix)]
     let socket_path_for_cleanup = socket_path.clone();
+
+    // Backoff after a failed accept, so a listener that keeps failing (for
+    // example a pipe instance that cannot be created, or EMFILE) does not
+    // spin a core. Reset by the next accept that succeeds.
+    let mut accept_backoff = ACCEPT_BACKOFF_MIN;
 
     loop {
         tokio::select! {
@@ -1032,9 +1058,12 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                             stop: Arc::clone(&stop),
                         };
                         tokio::spawn(socket_dispatch::serve_connection(stream, ctx));
+                        accept_backoff = ACCEPT_BACKOFF_MIN;
                     }
                     Err(e) => {
-                        error!(error = %e, "accept failed");
+                        error!(error = %e, retry_in = ?accept_backoff, "accept failed");
+                        tokio::time::sleep(accept_backoff).await;
+                        accept_backoff = (accept_backoff * 2).min(ACCEPT_BACKOFF_MAX);
                     }
                 }
             }
@@ -1047,12 +1076,15 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
             }
             _ = binary_watch_notify.notified() => {
                 info!("binary-replacement watch fired — shutting down");
-                binary_replaced = true;
+                #[cfg(unix)]
+                {
+                    binary_replaced = true;
+                }
                 break;
             }
             Some(new_listener) = relisten_rx.recv() => {
                 info!(
-                    path = %socket_path,
+                    path = %endpoint,
                     "socket watch: swapped to a freshly rebound listener after taking \
                      over a process that had stolen our socket"
                 );
@@ -1101,6 +1133,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
 
     backend.on_shutdown().await;
 
+    #[cfg(unix)]
     if socket_path_for_cleanup.exists() {
         if let Err(e) = std::fs::remove_file(&socket_path_for_cleanup) {
             warn!(
@@ -1122,12 +1155,17 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // ignore a clean exit and that we can no longer rewrite. See
     // `binary_watch::BINARY_REPLACED_EXIT_CODE`. All shutdown work above has
     // already run, so exiting the process directly here is safe.
+    #[cfg(unix)]
     if binary_replaced {
         exit_binary_replaced();
     }
 
     Ok(())
 }
+
+/// First and longest wait after a failed `accept` (see the accept loop).
+const ACCEPT_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// One pass of the AI-client wire loop. A never-paired daemon writes no
 /// client config: under `FirstTimeOnly` (brew/curl) only the one-time
@@ -1180,13 +1218,6 @@ async fn spawn_crash_upload(
 fn endpoint_socket_path(endpoint: &Endpoint) -> Result<camino::Utf8PathBuf> {
     camino::Utf8PathBuf::from_path_buf(endpoint.as_path().to_path_buf())
         .map_err(|p| anyhow::anyhow!("daemon socket path is not UTF-8: {}", p.display()))
-}
-
-/// Windows: the named-pipe endpoint has no socket file; not built yet.
-#[cfg(windows)]
-fn endpoint_socket_path(_endpoint: &Endpoint) -> Result<camino::Utf8PathBuf> {
-    scenery_core::platform::require_unix_for_now("daemon socket path")?;
-    Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY))
 }
 
 /// Resolves on the first shutdown request: SIGTERM or SIGINT on Unix.
@@ -1293,17 +1324,6 @@ fn spawn_socket_watch(
     }
 }
 
-/// Windows: a named pipe has no file identity to watch; the daemon does
-/// not run on Windows yet (`run_daemon` refuses first), so this is never
-/// reached.
-#[cfg(windows)]
-fn spawn_socket_watch(
-    _socket_path: &camino::Utf8Path,
-    _endpoint: &Endpoint,
-    _relisten_tx: mpsc::Sender<IpcListener>,
-) {
-}
-
 /// Binary-replacement watch: see the call site in `run_daemon` and
 /// `binary_watch`'s module docs.
 #[cfg(unix)]
@@ -1377,11 +1397,6 @@ fn spawn_binary_watch(binary_watch_notify: Arc<Notify>) {
     }
 }
 
-/// Windows: no binary watch yet; the daemon does not run on Windows yet
-/// (`run_daemon` refuses first), so this is never reached.
-#[cfg(windows)]
-fn spawn_binary_watch(_binary_watch_notify: Arc<Notify>) {}
-
 /// Stand down with `binary_watch::BINARY_REPLACED_EXIT_CODE`.
 #[cfg(unix)]
 fn exit_binary_replaced() -> ! {
@@ -1393,15 +1408,93 @@ fn exit_binary_replaced() -> ! {
     std::process::exit(binary_watch::BINARY_REPLACED_EXIT_CODE);
 }
 
-/// Windows: unreachable, nothing sets `binary_replaced` there.
+/// Bind this user's daemon pipe, refusing clearly when the name is taken.
+///
+/// On `AddrInUse` the name is probed with a 500 ms connect and the error
+/// names what holds it: this user's Scenery daemon (by the server pid's
+/// image, `is_daemon_run`), another program of this user (by pid), or a
+/// pipe of another account (`PermissionDenied`). A daemon never takes a
+/// pipe over here: the takeover that may stop a stale daemon ran earlier
+/// (`attempt_daemon_takeover`), and anything still holding the name now is
+/// left alone.
 #[cfg(windows)]
-fn exit_binary_replaced() {}
+async fn bind_pipe(endpoint: &Endpoint) -> Result<IpcListener> {
+    use process_probe::ProcessInspector;
 
-/// Windows: binding the daemon endpoint is not built yet.
+    match IpcListener::bind(endpoint) {
+        Ok(listener) => Ok(listener),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let probe_endpoint = endpoint.clone();
+            let holder = tokio::task::spawn_blocking(move || {
+                let probe = scenery_ipc::blocking::Stream::connect(
+                    &probe_endpoint,
+                    std::time::Duration::from_millis(500),
+                )
+                .map(|stream| stream.server_pid());
+                match probe {
+                    Ok(Some(pid)) => PipeHolder::Pid {
+                        pid,
+                        is_daemon: process_probe::SystemProcessOps.is_daemon_run(pid),
+                    },
+                    Ok(None) => PipeHolder::UnknownPid,
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                        PipeHolder::OtherAccount
+                    }
+                    Err(e) => PipeHolder::NoAnswer(e),
+                }
+            })
+            .await
+            .context("the pipe probe task failed")?;
+            Err(anyhow::anyhow!(pipe_taken_message(endpoint, &holder)))
+        }
+        Err(e) => Err(e).with_context(|| format!("failed to create the named pipe {endpoint}")),
+    }
+}
+
+/// What the probe in [`bind_pipe`] found holding the pipe name.
 #[cfg(windows)]
-async fn acquire_socket(_path: &camino::Utf8Path) -> Result<IpcListener> {
-    scenery_core::platform::require_unix_for_now("daemon listener")?;
-    Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY))
+#[derive(Debug)]
+enum PipeHolder {
+    /// A server answered; `is_daemon` when its image is `scenery.exe`.
+    Pid { pid: u32, is_daemon: bool },
+    /// A server answered but its pid could not be read.
+    UnknownPid,
+    /// The pipe belongs to another account.
+    OtherAccount,
+    /// The name exists but nothing answered (busy, or gone meanwhile).
+    NoAnswer(std::io::Error),
+}
+
+#[cfg(windows)]
+fn pipe_taken_message(endpoint: &Endpoint, holder: &PipeHolder) -> String {
+    match holder {
+        PipeHolder::Pid {
+            pid,
+            is_daemon: true,
+        } => format!(
+            "Scenery is already running for this user (pid {pid}). To restart it, run \
+             `scenery daemon restart`."
+        ),
+        PipeHolder::Pid {
+            pid,
+            is_daemon: false,
+        } => format!(
+            "Another program (pid {pid}) holds Scenery's pipe name {endpoint}, so Scenery did \
+             not start. Close that program and try again."
+        ),
+        PipeHolder::UnknownPid => format!(
+            "Another program holds Scenery's pipe name {endpoint}, so Scenery did not start. \
+             Close that program and try again."
+        ),
+        PipeHolder::OtherAccount => format!(
+            "A pipe named {endpoint} exists but belongs to another account, so Scenery did \
+             not start."
+        ),
+        PipeHolder::NoAnswer(e) => format!(
+            "Scenery's pipe name {endpoint} is in use but did not answer ({e}), so Scenery \
+             did not start. Try again in a moment."
+        ),
+    }
 }
 
 /// Acquire the daemon's Unix socket at `path`, refusing to steal it from a
@@ -3852,5 +3945,48 @@ mod registry_origin_tests {
         // pinning again never overwrites.
         pin_registry_origin(&st, "https://evil.example");
         assert!(registry_origin_matches(&st, "https://app.scenery.dev"));
+    }
+}
+
+#[cfg(all(test, windows))]
+#[allow(clippy::unwrap_used)]
+mod bind_pipe_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bind_pipe_names_another_program_that_holds_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = stop_request::test_endpoint(dir.path());
+        let mut squatter = IpcListener::bind(&endpoint).unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok(stream) = squatter.accept().await {
+                held.push(stream);
+            }
+        });
+        let err = bind_pipe(&endpoint).await.unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("Another program (pid {})", std::process::id())),
+            "{err}"
+        );
+        assert!(!err.contains("already running"), "{err}");
+    }
+
+    #[test]
+    fn a_daemon_holder_is_called_already_running() {
+        let endpoint = stop_request::test_endpoint(std::path::Path::new(r"C:\x"));
+        let msg = pipe_taken_message(
+            &endpoint,
+            &PipeHolder::Pid {
+                pid: 42,
+                is_daemon: true,
+            },
+        );
+        assert!(
+            msg.starts_with("Scenery is already running for this user (pid 42)."),
+            "{msg}"
+        );
+        let other = pipe_taken_message(&endpoint, &PipeHolder::OtherAccount);
+        assert!(other.contains("belongs to another account"), "{other}");
     }
 }

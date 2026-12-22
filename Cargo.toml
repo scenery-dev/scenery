@@ -56,6 +56,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# reqwest's debug assertions build and drop a probe runtime whenever a
+# blocking client is built or used, which panics inside the daemon's Tokio
+# runtime ("Cannot drop a runtime ..."), so a debug `scenery daemon run`
+# (the one the Windows daemon tests and `SCENERY_TEST_DATA_DIR` need) died
+# at start on every platform. Release builds never had the probe.
+[profile.dev.package.reqwest]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

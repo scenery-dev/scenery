@@ -870,15 +870,11 @@ fn main() {
     apply_windows_registry_url();
     let cli = Cli::parse();
     // Before anything is created (the daemon's log folder below): a daemon
-    // cannot run on Windows yet, so refuse here and leave no trace.
+    // that may not run in this context is refused here and leaves no trace.
     if is_daemon_foreground(&cli.command) {
         // SYSTEM is always refused; session 0 unless SCENERY_ALLOW_SESSION_0=1.
         if let Some(refusal) = scenery_core::platform::service_context_refusal() {
             eprintln!("scenery: error: {refusal}");
-            std::process::exit(1);
-        }
-        if let Err(e) = scenery_core::platform::require_unix_for_now("daemon run") {
-            eprintln!("scenery: error: {e:#}");
             std::process::exit(1);
         }
     }
@@ -6100,7 +6096,6 @@ async fn cmd_daemon_run(
     ollama_model: Option<String>,
 ) -> Result<()> {
     use scenery_daemon::{run_daemon, DaemonOpts};
-    scenery_core::platform::require_unix_for_now("daemon run")?;
 
     // pkg installs: the system agent owns the daemon, so stand down any
     // per-user agents (ours and brew's) that would fight it for the lock.
