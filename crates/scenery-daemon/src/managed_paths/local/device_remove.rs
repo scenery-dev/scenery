@@ -146,6 +146,9 @@ pub(super) fn remove_catalog_skill(
         }
     };
     let mut message = String::from(REMOVED);
+    if let Some(note) = super::super::left_in_place_note(slug) {
+        message = format!("Scenery no longer manages this skill. {note}");
+    }
     if let Some(at) = done.edits_copied_to.first() {
         message.push_str(&masked(format!(
             " Your edits that were never uploaded were copied to {}.",

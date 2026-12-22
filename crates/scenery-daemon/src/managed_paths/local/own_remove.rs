@@ -92,7 +92,11 @@ pub(super) fn remove(state: &AppState, home: &Path, id: &str, slug: &str) -> Loc
     }
     let Some(mut own) = own else {
         return if removed {
-            LocalResult::new(id, LocalOutcome::Removed, "Removed from this Mac.")
+            let mut message = String::from("Removed from this Mac.");
+            if let Some(note) = super::super::left_in_place_note(slug) {
+                message = format!("Scenery no longer manages this skill. {note}");
+            }
+            LocalResult::new(id, LocalOutcome::Removed, message)
         } else {
             LocalResult::new(
                 id,

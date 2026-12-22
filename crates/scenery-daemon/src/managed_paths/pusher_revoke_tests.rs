@@ -49,6 +49,8 @@ fn edited_skill_with_broken_backups() -> (
         ..Default::default()
     };
     set_marker_provenance(&conn, &dir.to_string_lossy(), &prov).unwrap();
+    // Every managed folder carries its sidecar; an edit in place keeps it.
+    write_file_marker_with(&dir, Some("inst-1"), "x", "2026-01-01T00:00:00Z", &prov).unwrap();
     fs::write(dir.join("SKILL.md"), b"user edits").unwrap();
     fs::write(data.path().join("restore-backups"), "blocker").unwrap();
     (pusher, data, home, dir)

@@ -380,7 +380,7 @@ pub use plugin_marketplace::{
     plugins_bundling_skill, remove_bundled_skill, uninstall_marketplace, uninstall_plugin_bundle,
     BundledSkill, PartialTeardown, PluginBundle,
 };
-pub use pusher::{push_missing_active_skills, ManagedPathsPusher};
+pub use pusher::{left_in_place_note, push_missing_active_skills, ManagedPathsPusher};
 
 /// Wire the F2 pusher into `scenery_core::installer` uninstalls (user uninstalls
 /// via the user remover, registry-sync cleanup via the projection remover), so

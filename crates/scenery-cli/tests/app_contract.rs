@@ -933,6 +933,16 @@ fn teams_scenario(rec: &mut Recorder, tmp_path: &Path) {
     let state = runner_state(&home);
     sign_in(&state, "https://dev.scenery.dev", true);
     catalog_install(&state, &home.join(".agents/skills/catalog"));
+    // Like every folder Scenery manages, `mine` carries its marker file.
+    {
+        use scenery_daemon::managed_paths::marker::{write_file_marker_with, Provenance};
+        let prov = Provenance {
+            origin: Some("auto_managed".into()),
+            skill_id: Some("sk-mine".into()),
+            ..Default::default()
+        };
+        write_file_marker_with(&home.join(".agents/skills/mine"), None, "x", "now", &prov).unwrap();
+    }
     let h = home.to_string_lossy().to_string();
     let c = rusqlite::Connection::open(state.db_path.as_std_path()).unwrap();
     c.execute_batch(&format!(

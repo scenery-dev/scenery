@@ -290,6 +290,10 @@ pub struct RemoveOutcome {
     /// under the removal lock before anything was deleted. `None` for any
     /// other skill.
     pub own: Option<OwnRemoved>,
+    /// What sits at the skill's path is not provably Scenery's (the user put
+    /// it there), so it was left as it is; only Scenery's own links and the
+    /// marker row went.
+    pub left_in_place: Option<PathBuf>,
 }
 
 /// What a teardown found out about an own skill under the removal lock.
@@ -418,6 +422,14 @@ impl ManagedPathsPusher {
     fn owns_path(&self, dir: &Path) -> bool {
         Connection::open(&self.db_path)
             .map(|c| super::marker::db_owns_path(&c, "skill", dir))
+            .unwrap_or(false)
+    }
+
+    /// True iff what is at `dir` now is provably Scenery's own folder (see
+    /// `marker::proves_own_dir`): the gate for deleting it.
+    fn proves_own_dir(&self, dir: &Path) -> bool {
+        Connection::open(&self.db_path)
+            .map(|c| super::marker::proves_own_dir(&c, dir))
             .unwrap_or(false)
     }
 
@@ -1154,23 +1166,13 @@ impl ManagedPathsPusher {
         if tree_dir.exists() || (own_off.is_some() && tree_dir.is_symlink()) {
             // Defense-in-depth: never delete Anthropic-native content.
             ownership::ensure_not_native(&tree_dir)?;
-            // Same ownership rule as push_skill's guard and `links::unlink_dir`:
-            // a real directory here is removed only when our own DB row sits
-            // at this exact path (a retry after a crash may find the marker
-            // file already deleted; a forged marker file proves nothing).
-            // Without this, a slug collision that push_skill refused to annex
-            // would still be destroyed here. A legacy row or no row: refuse
-            // rather than delete; the caller already treats `remove_skill`
-            // failures as non-fatal (warn-and-continue).
-            if own_off.is_none() && !skill_dir.is_symlink() && !self.owns_path(&skill_dir) {
-                // User content that is not ours is not something a teardown
-                // is supposed to remove, so this is not a failure: leave it
-                // and report what we did remove.
-                warn!(
-                    slug,
-                    path = %skill_dir.display(),
-                    "pusher: refusing to remove the directory — not Scenery-managed; left in place"
-                );
+            // The row says what Scenery wrote here once, not what is here now:
+            // the user may have replaced the folder since. Only one that is
+            // provably Scenery's at this moment is deleted (a forged marker
+            // file with no row proves nothing either). The parked tree of a
+            // turned-off skill is in Scenery's own data folder.
+            if own_off.is_none() && !self.proves_own_dir(&skill_dir) {
+                removed |= self.leave_in_place(slug, &skill_dir, &path_key)?;
                 if let Some(e) = unread {
                     return Err(unread_after_teardown(slug, e));
                 }
@@ -1178,6 +1180,7 @@ impl ManagedPathsPusher {
                     removed,
                     backup_failure,
                     own: None,
+                    left_in_place: Some(skill_dir),
                 });
             }
             if own_off.is_some() && tree_dir.is_symlink() {
@@ -1258,12 +1261,7 @@ impl ManagedPathsPusher {
             }
             crash_point(slug, "after_backup")?;
             if !set_aside {
-                if tree_dir.is_symlink() {
-                    fs::remove_file(&tree_dir)
-                } else {
-                    fs::remove_dir_all(&tree_dir)
-                }
-                .with_context(|| {
+                remove_dir_sidecar_last(&tree_dir).with_context(|| {
                     format!("pusher: failed to remove skill dir: {}", tree_dir.display())
                 })?;
             }
@@ -1306,7 +1304,36 @@ impl ManagedPathsPusher {
             removed,
             backup_failure,
             own: own_info,
+            left_in_place: None,
         })
+    }
+
+    /// The folder (or link) at a skill's path is not provably Scenery's: the
+    /// user's content is not something a teardown removes, so this is not a
+    /// failure. It stays as it is and the stale marker row goes, so nothing
+    /// claims it again (a revoked skill's folder is then moved out whole, with
+    /// a backup, by `tracked::reappear`). A row Scenery does not own the path
+    /// by (legacy, or none) is not this function's to drop. Returns whether a
+    /// row was removed.
+    fn leave_in_place(&self, slug: &str, skill_dir: &Path, path_key: &str) -> Result<bool> {
+        warn!(
+            slug,
+            path = %skill_dir.display(),
+            "pusher: refusing to remove the directory — not Scenery-managed; left in place"
+        );
+        if !self.owns_path(skill_dir) {
+            return Ok(false);
+        }
+        // Free mode's record of a handed-over skill closes with the row.
+        super::local::retire_synced(
+            self.db_path.as_std_path(),
+            self.root_dir.as_std_path(),
+            slug,
+            skill_dir,
+        )
+        .context("pusher: could not close the free-mode record of a replaced skill")?;
+        self.delete_db_marker(path_key)
+            .context("pusher: failed to delete managed_path_markers for a replaced skill")
     }
 
     /// Before a teardown (revoke, purge, deactivate) deletes an auto-managed
@@ -2207,6 +2234,39 @@ where
 #[path = "pusher_tests.rs"]
 mod tests;
 
+/// What a user reads after an uninstall that left something at the skill's
+/// path: the removal takes everything that is provably Scenery's, so whatever
+/// is still there is the user's own. `None` when nothing is there.
+pub fn left_in_place_note(slug: &str) -> Option<String> {
+    let dir = resolve_skills_dir().ok()?.join(slug);
+    fs::symlink_metadata(&dir).ok()?;
+    Some(format!(
+        "The folder at {} was not put there by Scenery, so it was left as it is.",
+        scenery_core::path_mask::mask_user_paths(&dir.to_string_lossy())
+    ))
+}
+
+/// Delete the tree at `dir`, its `.scenery-managed.json` last: a delete cut
+/// short leaves the proof that the rest is Scenery's, so the retry finishes it.
+/// Links inside are unlinked, never followed.
+fn remove_dir_sidecar_last(dir: &Path) -> std::io::Result<()> {
+    let sidecar = dir.join(ownership::MANAGED_MARKER_FILENAME);
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path() == sidecar {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            // Windows removes a link to a folder only with `remove_dir`.
+            fs::remove_file(entry.path())
+                .or_else(|e| fs::remove_dir(entry.path()).map_err(|_| e))?;
+        }
+    }
+    fs::remove_dir_all(dir)
+}
+
 /// Move an edited skill tree whole to `<data>/kept-edits/<slug>-<token>`
 /// (same filesystem, so a rename). Returns where it went.
 fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std::path::PathBuf> {
@@ -2224,3 +2284,8 @@ fn keep_unbacked_edits(data_root: &Path, slug: &str, tree: &Path) -> Result<std:
 #[cfg(all(test, unix))]
 #[path = "pusher_revoke_tests.rs"]
 mod revoke_tests;
+
+// Windows: these tests fake the home folder through HOME, which Windows ignores (dirs reads the profile folder), so they would run against the real profile (Files plan).
+#[cfg(all(test, unix))]
+#[path = "pusher_replaced_tests.rs"]
+mod replaced_tests;

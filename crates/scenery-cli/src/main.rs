@@ -6292,6 +6292,10 @@ async fn cmd_skill_uninstall(id: &str, registry_url: Option<&str>) -> Result<()>
                 )
                 .with_context(|| format!("failed to remove leftover files for '{id}'"))?;
             println!("Removed leftover managed files for skill '{id}'.");
+            let folder = state.skill_local_name(id);
+            if let Some(note) = scenery_daemon::managed_paths::left_in_place_note(&folder) {
+                println!("{note}");
+            }
             if let Some(own) = own {
                 archive_own_skill_on_backend(&state, registry_url, &own).await;
             }
@@ -6323,6 +6327,7 @@ async fn cmd_skill_uninstall(id: &str, registry_url: Option<&str>) -> Result<()>
         None => catalog_uninstall::signed_in_registry_url(&conn),
     };
     drop(conn);
+    let folder = state.skill_local_name(id);
     let done = match catalog_uninstall::uninstall_for_user(
         &state,
         id,
@@ -6372,6 +6377,9 @@ async fn cmd_skill_uninstall(id: &str, registry_url: Option<&str>) -> Result<()>
             let _ = sync_attention::now_report_in(&state.root_dir).await;
         }
         _ => println!("Uninstalled skill '{id}' (version {}).", done.version),
+    }
+    if let Some(note) = scenery_daemon::managed_paths::left_in_place_note(&folder) {
+        println!("{note}");
     }
 
     Ok(())

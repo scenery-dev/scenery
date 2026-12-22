@@ -687,6 +687,80 @@ pub fn db_owns_path(conn: &Connection, kind: &str, dir: &Path) -> bool {
     !(is_blank(&row.installation_id) && is_legacy_provenance(&marker_provenance(conn, &row.path)))
 }
 
+/// True iff the folder at `dir` is, as it is NOW, provably the one Scenery put
+/// there. The gate for deleting it (never for a scan: it hashes the tree).
+///
+/// [`db_owns_path`] is necessary but says only that Scenery once wrote this
+/// path: the user may have replaced the folder since. So the content must agree
+/// with the row too, in one of three ways:
+///
+/// - its `.scenery-managed.json` names the row's install (an edit in place
+///   keeps the sidecar). The sidecar only ever confirms a row, never replaces
+///   one: any skill author can ship the file;
+/// - without that, the tree is exactly what the row records, with nothing
+///   beside it that the recorded hash does not cover;
+/// - it is empty: there is nothing to lose.
+///
+/// A symlink is never Scenery's (it writes real folders). Whatever cannot be
+/// read is not proven, and the caller leaves it alone.
+pub fn proves_own_dir(conn: &Connection, dir: &Path) -> bool {
+    if dir.is_symlink() || !db_owns_path(conn, "skill", dir) {
+        return false;
+    }
+    let Ok(Some(row)) = tracked_marker_for_path(conn, "skill", dir) else {
+        return false;
+    };
+    let prov = marker_provenance(conn, &row.path);
+    if let Ok(Some(file)) = read_file_marker(dir) {
+        if sidecar_names_row(&file, &row, &prov) {
+            return true;
+        }
+    }
+    if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none()) {
+        return true;
+    }
+    tree_is_exactly_recorded(dir, &row, &prov)
+}
+
+/// Does the sidecar carry the row's identity? An id both sides have decides
+/// (one that differs came from another install); with none to compare, the
+/// recorded `SKILL.md` hash must be the same.
+fn sidecar_names_row(file: &ManagedMarkerFile, row: &ManagedPathMarker, prov: &Provenance) -> bool {
+    let ids = [
+        (&file.installation_id, &row.installation_id),
+        (&file.skill_uuid, &prov.skill_uuid),
+        (&file.skill_id, &prov.skill_id),
+    ];
+    let mut compared = false;
+    for (theirs, ours) in ids {
+        if is_blank(theirs) || is_blank(ours) {
+            continue;
+        }
+        if theirs != ours {
+            return false;
+        }
+        compared = true;
+    }
+    compared || file.source_sha256 == row.source_sha256
+}
+
+/// Is the tree what the row records, and nothing more? A row with no tree hash
+/// vouches for `SKILL.md` alone, so any other file is unaccounted for.
+fn tree_is_exactly_recorded(dir: &Path, row: &ManagedPathMarker, prov: &Provenance) -> bool {
+    let Ok(survey) = scenery_core::skill_tree::survey(dir) else {
+        return false;
+    };
+    if !survey.dropped.is_empty() {
+        return false;
+    }
+    if prov.tree_hash.as_deref() == Some(survey.tree_hash.as_str()) {
+        return true;
+    }
+    survey.files == 1
+        && std::fs::read(dir.join("SKILL.md"))
+            .is_ok_and(|b| super::drift::hex_sha256(&b) == row.source_sha256)
+}
+
 /// Remember that `link` is a copy Scenery materialised from `canonical`.
 pub fn record_link_copy(conn: &Connection, link: &Path, canonical: &Path) {
     if let Err(e) = conn.execute(
