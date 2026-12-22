@@ -24,9 +24,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// followed — resolve it first to write through it.
 ///
 /// On failure the temp file is removed and `path` is left untouched. Windows
-/// has no mode bits: a new file whose requested mode has no group or other
-/// bits gets an owner-only access list before any content is written; any
-/// other write gets the folder's entries.
+/// has no mode bits; the same rule holds through access lists. The new file
+/// is owner-only ([`crate::owner_only`]) when `path` is owner-only now, or
+/// when `path` does not exist and `new_file_mode` has no group or other bits;
+/// otherwise it gets the folder's entries. The temp file is opened with no
+/// sharing, so nobody else can open it while it is being made owner-only.
 pub fn write_atomic(path: &Path, contents: &[u8], new_file_mode: Option<u32>) -> io::Result<()> {
     let tmp = temp_path_for(path);
     let result = write_new(&tmp, contents, mode_for(path, new_file_mode)?)
@@ -68,13 +70,14 @@ fn mode_for(path: &Path, new_file_mode: Option<u32>) -> io::Result<Option<u32>> 
     }
 }
 
-/// Windows keeps no mode bits: an existing file gives `None` (the new file
-/// gets its folder's entries, as before); a new one gets the requested mode,
-/// which [`write_new`] reads only for "owner-only or not".
+/// Windows keeps no mode bits, so the "bits `path` has now" are read from
+/// its access list: an owner-only file gives `Some(0o600)` and any other
+/// existing file `None` (the folder's entries). A new file gets the
+/// requested mode. [`write_new`] reads the mode only for "owner-only or not".
 #[cfg(windows)]
 fn mode_for(path: &Path, new_file_mode: Option<u32>) -> io::Result<Option<u32>> {
     match fs::metadata(path) {
-        Ok(_) => Ok(None),
+        Ok(_) => Ok(crate::owner_only::is_owner_only(path)?.then_some(0o600)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(new_file_mode),
         Err(e) => Err(e),
     }
@@ -102,14 +105,26 @@ fn write_new(tmp: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
 /// content never exists readable by anyone else.
 #[cfg(windows)]
 fn write_new(tmp: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tmp)?;
+    let mut file = create_unshared(tmp)?;
     if mode.is_some_and(|m| m & 0o077 == 0) {
         crate::owner_only::restrict(tmp, crate::owner_only::Protect::File)?;
     }
     file.write_all(contents)
+}
+
+/// Create `tmp` (which must not exist) with no sharing: until this handle
+/// is closed nobody else can open it, so a handle opened under the folder's
+/// entries, before the file is made owner-only, cannot exist (an access
+/// list change does not revoke a handle already open). `write_new` drops
+/// the handle before the rename.
+#[cfg(windows)]
+fn create_unshared(tmp: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(tmp)
 }
 
 #[cfg(test)]
@@ -170,12 +185,47 @@ mod tests {
         assert!(protected);
         assert!(!crate::owner_only::readable_by_others(&secret).unwrap());
 
-        // A wider mode, or an existing file, keeps the folder's entries.
+        // A rewrite keeps it owner-only, whatever mode is asked for.
+        write_atomic(&secret, b"s2", None).unwrap();
+        assert!(crate::owner_only::is_owner_only(&secret).unwrap());
+        write_atomic(&secret, b"s3", Some(0o644)).unwrap();
+        assert!(crate::owner_only::is_owner_only(&secret).unwrap());
+        assert_eq!(fs::read(&secret).unwrap(), b"s3");
+
+        // A wider mode keeps the folder's entries, and so does a rewrite of
+        // such a file, even when 0600 is asked for (Unix keeps 0664 then).
         let wide = dir.join("wide");
         write_atomic(&wide, b"w", Some(0o644)).unwrap();
         assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
         write_atomic(&wide, b"w2", Some(0o600)).unwrap();
         assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Nobody can open the temp file while it is held, so nobody can hold a
+    /// handle from before it was made owner-only.
+    #[cfg(windows)]
+    #[test]
+    fn temp_file_cannot_be_opened_by_a_second_handle() {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let dir = temp_dir("share");
+        let tmp = dir.join(".x.vh-tmp");
+        let file = create_unshared(&tmp).unwrap();
+        for read in [true, false] {
+            let err = fs::OpenOptions::new()
+                .read(read)
+                .write(!read)
+                .open(&tmp)
+                .unwrap_err();
+            assert_eq!(
+                err.raw_os_error(),
+                Some(ERROR_SHARING_VIOLATION),
+                "read={read}"
+            );
+        }
+        // Making it owner-only still works while it is held.
+        crate::owner_only::restrict(&tmp, crate::owner_only::Protect::File).unwrap();
+        drop(file);
         let _ = fs::remove_dir_all(&dir);
     }
 

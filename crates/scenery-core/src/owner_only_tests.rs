@@ -146,6 +146,31 @@ mod windows {
     }
 
     #[test]
+    fn readable_by_others_sees_a_grant_to_change_the_access_list_or_owner() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("f");
+        std::fs::write(&f, "x").unwrap();
+        for right in ["WD", "WO"] {
+            set_dacl_from_sddl(&f, &format!("D:P(A;;FA;;;{})(A;;{right};;;BU)", user_sid()))
+                .unwrap();
+            assert!(readable_by_others(&f).unwrap(), "{right}");
+            assert!(!is_owner_only(&f).unwrap(), "{right}");
+        }
+    }
+
+    #[test]
+    fn is_owner_only_needs_a_protected_list() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("f");
+        std::fs::write(&f, "x").unwrap();
+        // Inherited from the temp folder: not owner-only, even if only the
+        // three SIDs are listed.
+        assert!(!is_owner_only(&f).unwrap());
+        restrict(&f, Protect::File).unwrap();
+        assert!(is_owner_only(&f).unwrap());
+    }
+
+    #[test]
     fn readable_by_others_false_after_restrict() {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("f");
@@ -165,6 +190,82 @@ mod windows {
         let (protected, aces) = dacl_of(&t.path().join("f"));
         assert!(protected);
         assert_eq!(sids(&aces), three());
+    }
+
+    /// `mklink` (cmd built-in); `kind` is `/J`, `/D` or empty for a file
+    /// symlink. `/J` needs no privilege; symlinks may.
+    fn mklink(kind: &str, link: &Path, target: &Path) -> bool {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "mklink"]);
+        if !kind.is_empty() {
+            cmd.arg(kind);
+        }
+        cmd.arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Restricting a folder never changes anything reached through a link
+    /// inside it: a junction or a directory symlink to an outside folder
+    /// leaves that folder's and its file's access lists byte-identical.
+    #[test]
+    fn restrict_dir_never_changes_what_a_link_inside_points_at() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        // The outside tree carries a Users entry the root does not, so a walk
+        // that followed a link would visibly drop it.
+        set_dacl_from_sddl(
+            outside.path(),
+            &format!("D:P(A;OICI;FA;;;{})(A;OICI;FR;;;BU)", user_sid()),
+        )
+        .unwrap();
+        let inner = outside.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        let file = inner.join("f.txt");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::create_dir(root.path().join("sub")).unwrap();
+
+        assert!(
+            mklink("/J", &root.path().join("sub").join("junction"), &inner),
+            "mklink /J failed"
+        );
+        let symlinked = mklink("/D", &root.path().join("dirlink"), &inner);
+        eprintln!("directory symlink created: {symlinked}");
+        let lone = outside.path().join("lone.txt");
+        std::fs::write(&lone, "y").unwrap();
+        let file_linked = mklink("", &root.path().join("filelink"), &lone);
+        eprintln!("file symlink created: {file_linked}");
+        let before_lone = raw_dacl(&lone).unwrap();
+
+        let before_dir = raw_dacl(&inner).unwrap();
+        let before_file = raw_dacl(&file).unwrap();
+        assert!(
+            !read_dacl(&inner).unwrap().0,
+            "the outside folder must inherit"
+        );
+        assert!(sids(&dacl_of(&inner).1).contains(USERS));
+        assert!(sids(&dacl_of(&file).1).contains(USERS));
+
+        restrict(root.path(), Protect::Dir).unwrap();
+
+        assert_eq!(
+            raw_dacl(&inner).unwrap(),
+            before_dir,
+            "outside folder changed"
+        );
+        assert_eq!(raw_dacl(&lone).unwrap(), before_lone, "linked file changed");
+        assert_eq!(
+            raw_dacl(&file).unwrap(),
+            before_file,
+            "outside file changed"
+        );
+        // The root itself and a real child are restricted.
+        assert_eq!(sids(&dacl_of(root.path()).1), three());
+        assert_eq!(sids(&dacl_of(&root.path().join("sub")).1), three());
     }
 
     #[test]

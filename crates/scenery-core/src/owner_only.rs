@@ -37,7 +37,9 @@ pub fn restrict(path: &Path, what: Protect) -> io::Result<()> {
 }
 
 /// Unix: mode & 0o077 != 0. Windows: an allow entry grants read or write data
-/// (or generic read, write or all) to any SID other than those three.
+/// (or generic read, write or all), or the right to change the access list or
+/// the owner (with which an account can grant itself read), to any SID other
+/// than those three.
 #[cfg(unix)]
 pub fn readable_by_others(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
@@ -47,8 +49,11 @@ pub fn readable_by_others(path: &Path) -> io::Result<bool> {
 #[cfg(windows)]
 pub use windows_impl::{readable_by_others, restrict};
 
+#[cfg(windows)]
+pub(crate) use windows_impl::is_owner_only;
+
 #[cfg(all(windows, test))]
-pub(crate) use windows_impl::{read_dacl, set_dacl_from_sddl};
+pub(crate) use windows_impl::{raw_dacl, read_dacl, set_dacl_from_sddl};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -69,7 +74,7 @@ mod windows_impl {
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFullPathNameW, FILE_APPEND_DATA, FILE_READ_DATA, FILE_WRITE_DATA,
+        GetFullPathNameW, FILE_APPEND_DATA, FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
     };
 
     /// SYSTEM.
@@ -85,13 +90,16 @@ mod windows_impl {
     const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 0x9;
     const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0xB;
 
-    /// Rights that let someone read or change a file's content.
-    const DATA_RIGHTS: u32 = FILE_READ_DATA
+    /// Rights that let someone read or change a file's content, directly or
+    /// by first changing its access list or taking ownership.
+    const EXPOSING_RIGHTS: u32 = FILE_READ_DATA
         | FILE_WRITE_DATA
         | FILE_APPEND_DATA
         | GENERIC_READ
         | GENERIC_WRITE
-        | GENERIC_ALL;
+        | GENERIC_ALL
+        | WRITE_DAC
+        | WRITE_OWNER;
 
     /// Memory returned by a Win32 call that must be released with `LocalFree`.
     struct LocalAlloc(*mut c_void);
@@ -247,9 +255,10 @@ mod windows_impl {
         pub flags: u8,
     }
 
-    /// `path`'s DACL: whether it is protected, and its entries. `None`
-    /// entries means a NULL DACL (everyone has full access).
-    pub(crate) fn read_dacl(path: &Path) -> io::Result<(bool, Option<Vec<Ace>>)> {
+    /// `path`'s security descriptor (DACL part only), its control bits and a
+    /// pointer to its DACL (null for a NULL DACL). The pointer is valid while
+    /// the returned guard lives.
+    fn get_dacl(path: &Path) -> io::Result<(LocalAlloc, u16, *mut ACL)> {
         let name = long_path(path)?;
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -270,14 +279,36 @@ mod windows_impl {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
-        let _descriptor = LocalAlloc(descriptor);
+        let guard = LocalAlloc(descriptor);
 
         let mut control: u16 = 0;
         let mut revision: u32 = 0;
-        // SAFETY: `descriptor` is valid until `_descriptor` drops.
+        // SAFETY: `descriptor` is valid until `guard` drops.
         if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        Ok((guard, control, dacl))
+    }
+
+    /// The DACL's control bits and raw bytes, for comparing two reads.
+    #[cfg(test)]
+    pub(crate) fn raw_dacl(path: &Path) -> io::Result<(u16, Vec<u8>)> {
+        let (_descriptor, control, dacl) = get_dacl(path)?;
+        if dacl.is_null() {
+            return Ok((control, Vec::new()));
+        }
+        // SAFETY: `dacl` points at a valid ACL of `AclSize` bytes inside the
+        // descriptor, alive until `_descriptor` drops.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(dacl as *const u8, usize::from((*dacl).AclSize)).to_vec()
+        };
+        Ok((control, bytes))
+    }
+
+    /// `path`'s DACL: whether it is protected, and its entries. `None`
+    /// entries means a NULL DACL (everyone has full access).
+    pub(crate) fn read_dacl(path: &Path) -> io::Result<(bool, Option<Vec<Ace>>)> {
+        let (_descriptor, control, dacl) = get_dacl(path)?;
         let protected = control & SE_DACL_PROTECTED != 0;
         if dacl.is_null() {
             return Ok((protected, None));
@@ -326,16 +357,29 @@ mod windows_impl {
     }
 
     pub fn readable_by_others(path: &Path) -> io::Result<bool> {
-        let me = scenery_ipc::windows_security::current_user_sid_string()?;
         let (_, aces) = read_dacl(path)?;
+        others_can_reach(aces.as_deref())
+    }
+
+    /// Whether `path` is owner-only the way [`restrict`] leaves it: a
+    /// protected access list (nothing inherited from the folder) that gives
+    /// no one but the user, SYSTEM and Administrators any exposing right.
+    /// The Windows counterpart of "mode has no group or other bits".
+    pub(crate) fn is_owner_only(path: &Path) -> io::Result<bool> {
+        let (protected, aces) = read_dacl(path)?;
+        Ok(protected && !others_can_reach(aces.as_deref())?)
+    }
+
+    /// `aces` is `None` for a NULL DACL, which grants everyone everything.
+    fn others_can_reach(aces: Option<&[Ace]>) -> io::Result<bool> {
         let Some(aces) = aces else {
-            // A NULL DACL grants everyone everything.
             return Ok(true);
         };
+        let me = scenery_ipc::windows_security::current_user_sid_string()?;
         Ok(aces.iter().any(|ace| {
             ace.allow
                 && u32::from(ace.flags) & INHERIT_ONLY_ACE == 0
-                && ace.mask & DATA_RIGHTS != 0
+                && ace.mask & EXPOSING_RIGHTS != 0
                 && match &ace.sid {
                     Some(sid) => sid != &me && sid != SYSTEM_SID && sid != ADMINS_SID,
                     // An entry whose SID cannot be read counts as someone else.
