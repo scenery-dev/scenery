@@ -9,7 +9,8 @@
 //! - Tokio current-thread runtime (the caller chooses; defaults to
 //!   `current_thread` in the binary).
 //! - One task per accepted shim connection, routed through `socket_dispatch`.
-//! - SIGTERM / SIGINT cause the accept loop to stop; in-flight tasks drain for
+//! - SIGTERM / SIGINT (Windows: Ctrl-C, Ctrl-Break, console close) or a
+//!   `daemon/stop` over the local transport cause the accept loop to stop; in-flight tasks drain for
 //!   up to 2 s, then the socket file is removed and the function returns.
 //!
 //! # Socket
@@ -86,6 +87,7 @@ mod protocol_frame;
 mod socket_dispatch;
 #[cfg(unix)]
 mod socket_watch;
+pub mod stop_request;
 pub mod sync;
 mod sync_retry;
 use scenery_core::http::AsyncSendTrackedExt;
@@ -858,6 +860,8 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // this function) is held. Non-fatal: `mcp_http::start_listener` returns
     // `Ok(None)` (logging loudly) when the feature is disabled or the port
     // can't be bound, and the daemon continues on stdio/Unix-socket only.
+    // `daemon/stop` from the local transport (see `stop_request`).
+    let stop = Arc::new(Notify::new());
     let mcp_http_ctx = DaemonContext {
         backend: Arc::clone(&backend),
         oauth_state: Arc::clone(&oauth_state),
@@ -869,6 +873,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
         pending_alert: Arc::clone(&pending_alert),
         state: state.clone(),
         registry_url: registry_url.clone(),
+        // Its own signal that nothing waits on: `dispatch` never notifies
+        // `stop`, and even a future mistake there could not stop the daemon
+        // from the HTTP listener.
+        stop: Arc::new(Notify::new()),
     };
     let mut mcp_http_port: Option<u16> = None;
     let mcp_http_handle = match mcp_http::start_listener(mcp_http_ctx).await {
@@ -1013,6 +1021,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                             pending_alert: Arc::clone(&pending_alert),
                             state: state.clone(),
                             registry_url: registry_url.clone(),
+                            stop: Arc::clone(&stop),
                         };
                         tokio::spawn(socket_dispatch::serve_connection(stream, ctx));
                     }
@@ -1022,6 +1031,10 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
                 }
             }
             () = &mut shutdown => {
+                break;
+            }
+            () = stop.notified() => {
+                info!("stop requested over the local transport");
                 break;
             }
             _ = binary_watch_notify.notified() => {
@@ -1184,13 +1197,21 @@ fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
     })
 }
 
-/// Resolves on the first shutdown request: Ctrl-C on Windows.
+/// Resolves on the first shutdown request on Windows: Ctrl-C, Ctrl-Break
+/// or the console closing. All three handlers are registered before this
+/// returns, so a registration failure stops `run_daemon` before its accept
+/// loop instead of resolving at once.
 #[cfg(windows)]
 fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
-    Ok(async {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => info!("received Ctrl-C — shutting down"),
-            Err(e) => error!(error = %e, "Ctrl-C handler failed — shutting down"),
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let mut ctrl_c = ctrl_c().context("failed to register the Ctrl-C handler")?;
+    let mut ctrl_break = ctrl_break().context("failed to register the Ctrl-Break handler")?;
+    let mut ctrl_close = ctrl_close().context("failed to register the console close handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = ctrl_c.recv() => info!("received Ctrl-C — shutting down"),
+            _ = ctrl_break.recv() => info!("received Ctrl-Break — shutting down"),
+            _ = ctrl_close.recv() => info!("console closing — shutting down"),
         }
     })
 }

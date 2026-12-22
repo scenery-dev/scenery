@@ -174,6 +174,11 @@ pub struct DaemonContext {
     /// Registry URL the daemon is currently pointed at — needed to construct
     /// an `AuthClient` for `auth/get_portal_session`.
     pub registry_url: String,
+    /// `daemon/stop` over the local transport: `run_loop` notifies it after
+    /// acking, and `run_daemon`'s accept loop takes the graceful-stop path.
+    /// `dispatch` never touches it, so the MCP HTTP listener cannot stop the
+    /// daemon.
+    pub stop: Arc<Notify>,
 }
 
 /// How long after adoption an alert keeps being delivered to newly-connecting
@@ -265,6 +270,21 @@ async fn run_loop(
 
                 // Notifications (no id) require no response.
                 if request.id.is_none() {
+                    continue;
+                }
+
+                // `daemon/stop` is answered here, never in `dispatch`: only the
+                // owner-only local transport reaches this loop, while the MCP
+                // HTTP listener calls `dispatch` directly.
+                if request.method == crate::stop_request::STOP_METHOD {
+                    info!("daemon/stop: acking, then stopping");
+                    let response = JsonRpcResponse::success(
+                        request.id,
+                        serde_json::json!({ "stopping": true, "pid": std::process::id() }),
+                    );
+                    send_response(&mut writer, &response).await;
+                    let _ = writer.flush().await;
+                    ctx.stop.notify_one();
                     continue;
                 }
 
@@ -403,6 +423,7 @@ pub(crate) async fn dispatch(ctx: &DaemonContext, request: JsonRpcRequest) -> Js
             handle_get_portal_session(id, &ctx.state, &ctx.registry_url).await
         }
 
+        // `daemon/stop` lands here too: it is handled only in `run_loop`.
         other => {
             debug!(method = %other, "unknown method");
             JsonRpcResponse::error(id, METHOD_NOT_FOUND, format!("unknown method: {other}"))

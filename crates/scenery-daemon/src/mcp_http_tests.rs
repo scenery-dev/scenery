@@ -191,6 +191,7 @@ fn make_ctx(registry_url: &str, state: AppState) -> DaemonContext {
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state,
         registry_url: registry_url.to_string(),
+        stop: Arc::new(Notify::new()),
     }
 }
 
@@ -1318,5 +1319,38 @@ async fn pinned_port_held_by_another_process_fails_closed() {
             .as_deref()
             .is_some_and(|m| m.contains(&squatted.to_string())),
         "user must be alerted: {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_http_refuses_daemon_stop() {
+    // Claude Code's local MCP HTTP listener must never be able to stop the
+    // daemon: `daemon/stop` is answered only on the local transport.
+    let jwks = jwks_mock_server().await;
+    let state = make_test_state();
+    seed_existing_session(&state, "user-1");
+    let ctx = make_ctx(&jwks.url(), state);
+    let stop = Arc::clone(&ctx.stop);
+    let (base, local_key) = start_test_listener(ctx).await;
+
+    let token = TokenOpts::valid(&jwks.url()).encode();
+    let resp = post_mcp(
+        &base,
+        &local_key,
+        Some(&token),
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"daemon/stop"}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["error"]["code"],
+        scenery_mcp::protocol::METHOD_NOT_FOUND
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), stop.notified())
+            .await
+            .is_err(),
+        "the MCP HTTP listener must not stop the daemon"
     );
 }

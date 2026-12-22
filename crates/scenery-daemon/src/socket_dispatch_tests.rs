@@ -81,6 +81,7 @@ fn make_ctx() -> DaemonContext {
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state: make_test_state(),
         registry_url: "https://example.invalid".to_string(),
+        stop: Arc::new(Notify::new()),
     }
 }
 
@@ -230,6 +231,7 @@ async fn dispatch_auth_get_oauth_listener_port_when_none() {
         pending_alert: Arc::new(std::sync::Mutex::new(None)),
         state: make_test_state(),
         registry_url: "https://example.invalid".to_string(),
+        stop: Arc::new(Notify::new()),
     };
     let resp = dispatch(
         &ctx,
@@ -371,5 +373,55 @@ async fn forced_ticks_keep_a_floor_and_coalesce() {
             .await
             .is_err(),
         "pending kicks were coalesced into the tick that runs"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_stop_acks_with_pid_then_notifies() {
+    use scenery_mcp::backend::{read_framed, write_framed};
+
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = crate::stop_request::test_endpoint(dir.path());
+    let mut listener = scenery_ipc::IpcListener::bind(&endpoint).unwrap();
+    let ctx = make_ctx();
+    let stop = Arc::clone(&ctx.stop);
+    let server = tokio::spawn(async move {
+        let stream = listener.accept().await.unwrap();
+        super::serve_connection(stream, ctx).await;
+    });
+
+    let client = scenery_ipc::IpcStream::connect(&endpoint).await.unwrap();
+    let (mut reader, mut writer) = client.into_split();
+    let body = serde_json::to_vec(&serde_json::json!({
+        "jsonrpc": "2.0", "id": 7, "method": "daemon/stop", "params": {}
+    }))
+    .unwrap();
+    write_framed(&mut writer, &body).await.unwrap();
+
+    let frame = read_framed(&mut reader).await.unwrap().unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+    assert_eq!(reply["id"], 7);
+    assert_eq!(
+        reply["result"],
+        serde_json::json!({"stopping": true, "pid": std::process::id()})
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), stop.notified())
+        .await
+        .expect("daemon/stop must notify ctx.stop");
+    drop(writer);
+    drop(reader);
+    server.abort();
+}
+
+#[tokio::test]
+async fn dispatch_does_not_know_daemon_stop() {
+    let ctx = make_ctx();
+    let resp = dispatch(&ctx, make_request("daemon/stop", serde_json::json!({}))).await;
+    assert_eq!(resp.error.unwrap().code, METHOD_NOT_FOUND);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), ctx.stop.notified())
+            .await
+            .is_err(),
+        "dispatch must never notify ctx.stop"
     );
 }
