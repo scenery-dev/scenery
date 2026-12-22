@@ -280,15 +280,6 @@ pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
     }
 }
 
-/// Windows: there is no socket file; the daemon serves a named pipe
-/// ([`endpoint_in`]). This path is not a pipe name, so
-/// `Endpoint::from_override` refuses it and a caller handed it sees "no
-/// daemon". On Windows only `doctor` and `daemon restart` still read it.
-#[cfg(windows)]
-pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
-    root.join("agent.sock")
-}
-
 // ── Sync state helpers (RUN2) ─────────────────────────────────────────────────
 
 impl AppState {

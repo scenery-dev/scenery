@@ -34,6 +34,8 @@ fn make_db(f: &Fx, token_rows: usize) {
     }
 }
 
+// Windows: only the agent-file tests use it (Package plan).
+#[cfg(unix)]
 fn agent_dir(f: &Fx) -> PathBuf {
     #[cfg(target_os = "macos")]
     let d = f.home.join("Library").join("LaunchAgents");
@@ -67,6 +69,8 @@ fn auth_tokens_row_is_full_runner() {
     assert_eq!(run(&f), RunnerPresence::FullRunner);
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn user_plist_is_full_runner() {
     let f = fx();
@@ -79,6 +83,8 @@ fn user_plist_is_full_runner() {
     assert_eq!(run(&f), RunnerPresence::FullRunner);
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn brew_plist_is_full_runner() {
     let f = fx();
@@ -94,6 +100,8 @@ fn brew_plist_is_full_runner() {
 // Agent files are checked before `state.db`: a freshly installed runner
 // (agent, no `state.db` yet) is a full runner.
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn user_plist_without_state_db_is_full_runner() {
     let f = fx();
@@ -114,6 +122,8 @@ fn pkg_plist_without_state_db_is_full_runner() {
     assert!(!f.root.join("state.db").exists());
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn brew_plist_without_state_db_is_full_runner() {
     let f = fx();
@@ -126,6 +136,8 @@ fn brew_plist_without_state_db_is_full_runner() {
     assert!(!f.root.join("state.db").exists());
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn foreign_agent_is_pkg_or_brew_only() {
     let f = fx();
@@ -212,6 +224,8 @@ fn detect_writes_nothing() {
     assert_eq!(before, listing(&f.root));
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn linux_agent_files_cover_units_autostart_and_xdg() {
     let home = Path::new("/h");

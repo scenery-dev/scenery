@@ -6441,7 +6441,8 @@ mod wait_until_tests;
 #[path = "btpi_tests.rs"]
 mod btpi_tests;
 
-#[cfg(test)]
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(all(test, unix))]
 mod path_local_bin_tests {
     use super::path_with_local_bin;
     use std::ffi::OsStr;

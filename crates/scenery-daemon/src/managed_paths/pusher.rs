@@ -167,7 +167,9 @@ static BEFORE_WRITE_HOOK: std::sync::Mutex<Option<fn(&Path)>> = std::sync::Mutex
 /// `remove_skill_inner` (`after_backup`, `after_delete`, `after_row_clear`):
 /// the hook (given the slug and the point) returns `true` to stop there with an error, undoing nothing.
 #[cfg(test)]
-static REMOVE_CRASH: std::sync::Mutex<Option<fn(&str, &str) -> bool>> = std::sync::Mutex::new(None);
+type RemoveCrashHook = fn(&str, &str) -> bool;
+#[cfg(test)]
+static REMOVE_CRASH: std::sync::Mutex<Option<RemoveCrashHook>> = std::sync::Mutex::new(None);
 
 #[cfg(all(test, unix))]
 pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
@@ -177,7 +179,9 @@ pub(crate) fn set_remove_crash_hook(hook: Option<fn(&str, &str) -> bool>) {
 /// Tests only: run code at a named point (`before_lock`) of
 /// `remove_skill_inner`, to interleave another command deterministically.
 #[cfg(test)]
-static REMOVE_PAUSE: std::sync::Mutex<Option<fn(&str, &str)>> = std::sync::Mutex::new(None);
+type RemovePauseHook = fn(&str, &str);
+#[cfg(test)]
+static REMOVE_PAUSE: std::sync::Mutex<Option<RemovePauseHook>> = std::sync::Mutex::new(None);
 
 #[cfg(all(test, unix))]
 pub(crate) fn set_remove_pause_hook(hook: Option<fn(&str, &str)>) {

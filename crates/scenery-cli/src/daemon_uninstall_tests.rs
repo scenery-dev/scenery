@@ -111,6 +111,8 @@ fn daemon_uninstall_refuses_a_pkg_or_brew_agent_it_does_not_own() {
     assert_eq!(v["removed"], true);
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn daemon_uninstall_failure_exits_1_with_home_masked() {
     let f = fx();

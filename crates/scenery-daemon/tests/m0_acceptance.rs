@@ -34,6 +34,8 @@
 //! Rust integration test layout.  The daemon crate is the natural home because
 //! the daemon binary being exercised is its `[[bin]]` target.
 
+// Windows: drives the daemon over its Unix socket and stops it with SIGTERM; tests/windows_daemon.rs covers Windows (Plan 2).
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)] // integration tests may unwrap for clarity
 
 use serde_json::{json, Value};

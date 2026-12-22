@@ -47,6 +47,22 @@ pub(crate) struct DoctorReport {
 
 const NO_DATA_FOLDER: &str = "could not open Scenery's data folder";
 
+/// What the details call this machine: "this computer" on Windows, "this
+/// Mac" elsewhere (the Linux and macOS text stays as it was).
+#[cfg(windows)]
+pub(crate) const THIS_MACHINE: &str = "this computer";
+/// What the details call this machine: "this computer" on Windows, "this
+/// Mac" elsewhere (the Linux and macOS text stays as it was).
+#[cfg(not(windows))]
+pub(crate) const THIS_MACHINE: &str = "this Mac";
+
+/// The header label for [`DoctorReport::socket`]: the socket path on Unix,
+/// the pipe name on Windows. Padded to the header's column.
+#[cfg(windows)]
+const ENDPOINT_LABEL: &str = "Pipe:           ";
+#[cfg(not(windows))]
+const ENDPOINT_LABEL: &str = "Socket path:    ";
+
 fn check(id: &'static str, status: CheckStatus, detail: impl Into<String>) -> Check {
     Check {
         id,
@@ -97,7 +113,7 @@ pub(crate) fn text_label(id: &str) -> &'static str {
 pub(crate) fn render_text(r: &DoctorReport) -> String {
     let mut out = format!(
         "Scenery runner version: {}\nState directory: {}\nState database:  {}\n\
-         Socket path:     {}\nRegistry URL: {}\n",
+         {ENDPOINT_LABEL} {}\nRegistry URL: {}\n",
         r.runner_version, r.state_dir, r.state_db, r.socket, r.registry
     );
     for c in &r.checks {
@@ -163,31 +179,44 @@ pub(crate) fn dir_size_bytes(dir: &std::path::Path) -> u64 {
     total
 }
 
-/// Attempt a daemon socket connection with a 500 ms deadline.
+/// The words for a failed connect to the daemon's endpoint. Unix: every
+/// error is "not running" (a missing or stale socket file). Windows: no
+/// pipe of that name is "not running"; a pipe another account owns is not
+/// called a daemon; a pipe that stays busy is "not answering".
+fn connect_failure_words(e: &std::io::Error) -> String {
+    #[cfg(windows)]
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            return "not running; another account holds the name of its pipe".to_string()
+        }
+        std::io::ErrorKind::TimedOut => return "not answering".to_string(),
+        _ => {}
+    }
+    let _ = e;
+    "not running".to_string()
+}
+
+/// Attempt a daemon connection with a 500 ms deadline. Nothing is sent.
 /// Returns a human-readable status string.
-async fn probe_daemon_socket(path: &str) -> String {
+async fn probe_daemon_socket(endpoint: &scenery_ipc::Endpoint) -> String {
     use tokio::time::{timeout, Duration};
 
-    // No socket file means no daemon, whatever the path looks like (a path
-    // too long for a socket is also "not there"), so the words never depend
-    // on the machine.
-    if !Path::new(path).exists() {
+    // Unix: no socket file means no daemon, whatever the path looks like (a
+    // path too long for a socket is also "not there"), so the words never
+    // depend on the machine. Windows has no such pre-check: a metadata call
+    // on `\\.\pipe\...` would open a pipe instance without the owner check.
+    #[cfg(unix)]
+    if !endpoint.as_path().exists() {
         return "not running".to_string();
     }
-    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(path) else {
-        return "not running".to_string();
-    };
     match timeout(
         Duration::from_millis(500),
-        scenery_ipc::IpcStream::connect(&endpoint),
+        scenery_ipc::IpcStream::connect(endpoint),
     )
     .await
     {
         Ok(Ok(_)) => "running".to_string(),
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            "not running".to_string()
-        }
-        Ok(Err(_)) => "not running".to_string(),
+        Ok(Err(e)) => connect_failure_words(&e),
         Err(_) => "not answering".to_string(),
     }
 }
@@ -198,16 +227,13 @@ async fn probe_daemon_socket(path: &str) -> String {
 /// Returns a human-readable status string:
 /// - "running on port 39127"          — success (any port)
 /// - "not running"                    — daemon unreachable or listener not bound
-async fn probe_oauth_listener_port(socket_path: &str) -> String {
+async fn probe_oauth_listener_port(endpoint: &scenery_ipc::Endpoint) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::{timeout, Duration};
 
-    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
-        return "not running".to_string();
-    };
     let connected = match timeout(
         Duration::from_millis(500),
-        scenery_ipc::IpcStream::connect(&endpoint),
+        scenery_ipc::IpcStream::connect(endpoint),
     )
     .await
     {
@@ -585,7 +611,7 @@ fn query_sync_status(db: &Db) -> Check {
         return check_hint(
             "live_updates",
             CheckStatus::Fail,
-            "this Mac is not registered for live updates",
+            format!("{THIS_MACHINE} is not registered for live updates"),
             "run `scenery auth login`",
         );
     }
@@ -594,7 +620,7 @@ fn query_sync_status(db: &Db) -> Check {
             "live_updates",
             CheckStatus::Warn,
             format!(
-                "not working since {since}: the server did not accept this Mac's sign-in. \
+                "not working since {since}: the server did not accept {THIS_MACHINE}'s sign-in. \
                  The runner tries again every 5 to 15 minutes"
             ),
             "if it persists, run `scenery auth login`",
@@ -746,7 +772,7 @@ pub(crate) fn held_skills_check(db: &Db, home: Option<&Path>) -> Check {
         {
             deleted = true;
             items.push(format!(
-                "deleted on this Mac: {slug}, your own skill synced from free mode; \
+                "deleted on {THIS_MACHINE}: {slug}, your own skill synced from free mode; \
                  reinstall it from the portal"
             ));
         }
@@ -819,7 +845,7 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
         return check_hint(
             "signed_in",
             CheckStatus::Fail,
-            "your organization signed this Mac out; pair it again",
+            format!("your organization signed {THIS_MACHINE} out; pair it again"),
             "run `scenery auth pair` with a code from the portal",
         );
     }
@@ -829,7 +855,7 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
         return check(
             "signed_in",
             CheckStatus::Warn,
-            "the server ended this Mac's sign-in; sign in again",
+            format!("the server ended {THIS_MACHINE}'s sign-in; sign in again"),
         );
     }
     match registry {
@@ -837,7 +863,7 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
             SignIn::Unreadable => check(
                 "signed_in",
                 CheckStatus::Warn,
-                "sign-in can't be read on this Mac; sign in again",
+                format!("sign-in can't be read on {THIS_MACHINE}; sign in again"),
             ),
             SignIn::Locked => check(
                 "signed_in",
@@ -851,7 +877,7 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
             SignIn::Missing => check(
                 "signed_in",
                 CheckStatus::Warn,
-                "the sign-in is missing on this Mac; sign in again",
+                format!("the sign-in is missing on {THIS_MACHINE}; sign in again"),
             ),
             // `from_access` never gives `ended`, `revoked` (checked above) or `none`.
             SignIn::Ok | SignIn::None | SignIn::Ended | SignIn::Revoked => {
@@ -906,13 +932,24 @@ fn device_active_check(db: &Db) -> Check {
         Ok(Some(at)) => check_hint(
             "device_active",
             CheckStatus::Fail,
-            format!("access for this Mac was turned off by your organization at {at}"),
+            format!("access for {THIS_MACHINE} was turned off by your organization at {at}"),
             "run `scenery auth pair`",
         ),
         Ok(None) => check("device_active", CheckStatus::Ok, "allowed"),
     }
 }
 
+/// Windows: nothing starts Scenery at sign-in yet (the installer adds that).
+#[cfg(windows)]
+fn service_installed_check(_home: &Path) -> Check {
+    check(
+        "service_installed",
+        CheckStatus::Warn,
+        "Scenery is not set to start when you sign in to this computer",
+    )
+}
+
+#[cfg(not(windows))]
 fn service_installed_check(home: &Path) -> Check {
     use crate::install::presence;
     let system = Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH);
@@ -930,6 +967,7 @@ fn service_installed_check(home: &Path) -> Check {
 }
 
 /// Who installed the agent, in plain words, and where its file is.
+#[cfg(not(windows))]
 pub(crate) fn service_installed_detail(
     kind: crate::install::presence::InstallKind,
     path: Option<&str>,
@@ -1003,7 +1041,9 @@ fn claude_code_config_check(path: &str, readable_by_others: bool) -> Check {
         check_hint(
             "claude_code_config",
             CheckStatus::Warn,
-            format!("Claude Code's settings file {path} can be read by other users on this Mac"),
+            format!(
+                "Claude Code's settings file {path} can be read by other users on {THIS_MACHINE}"
+            ),
             "it holds the local key; run `scenery mcp setup --rotate-local-key` to rotate it \
              and tighten the file",
         )
@@ -1110,21 +1150,23 @@ pub(crate) async fn collect_hooked(
 ) -> DoctorReport {
     let bundled = env!("CARGO_PKG_VERSION");
     let home_path = home.map(Path::to_path_buf).unwrap_or_default();
-    let socket = root.map(scenery_core::state::socket_path_in);
+    // `Err` (Windows: no SID for the pipe name) reads as not running.
+    let endpoint = root.map(scenery_core::state::endpoint_in);
     let fail_folder = |id: &'static str| check(id, CheckStatus::Fail, NO_DATA_FOLDER);
 
     let d = read_db_checks(root, home, busy);
     before_probes();
 
-    let daemon = match &socket {
-        Some(s) => {
-            let probe = probe_daemon_socket(s.as_str()).await;
+    let daemon = match &endpoint {
+        Some(Ok(e)) => {
+            let probe = probe_daemon_socket(e).await;
             if probe == "running" {
                 check("daemon_running", CheckStatus::Ok, probe)
             } else {
                 check("daemon_running", CheckStatus::Fail, probe)
             }
         }
+        Some(Err(_)) => check("daemon_running", CheckStatus::Fail, "not running"),
         None => fail_folder("daemon_running"),
     };
     let server = match probe_registry(registry).await {
@@ -1135,9 +1177,9 @@ pub(crate) async fn collect_hooked(
         Ok(()) => check("scan_service", CheckStatus::Ok, "reachable"),
         Err(why) => check("scan_service", CheckStatus::Warn, why),
     };
-    let helper = match &socket {
-        Some(s) => {
-            let status = probe_oauth_listener_port(s.as_str()).await;
+    let helper = match &endpoint {
+        Some(Ok(e)) => {
+            let status = probe_oauth_listener_port(e).await;
             let ok = status.starts_with("running");
             check(
                 "sign_in_helper",
@@ -1149,6 +1191,7 @@ pub(crate) async fn collect_hooked(
                 status,
             )
         }
+        Some(Err(_)) => check("sign_in_helper", CheckStatus::Warn, "not running"),
         None => fail_folder("sign_in_helper"),
     };
 
@@ -1193,7 +1236,7 @@ pub(crate) async fn collect_hooked(
         registry: registry.to_string(),
         state_dir: masked(root.map(|r| r.to_string())),
         state_db: masked(root.map(|r| r.join("state.db").to_string())),
-        socket: masked(socket.map(|s| s.to_string())),
+        socket: masked(endpoint.and_then(Result::ok).map(|e| e.to_string())),
         checks,
     }
 }

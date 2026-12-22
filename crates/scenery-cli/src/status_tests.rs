@@ -24,9 +24,15 @@ fn test_endpoint(root: &camino::Utf8Path) -> scenery_ipc::Endpoint {
 }
 
 fn fx() -> Fx {
+    // Unix: `/tmp`, so the socket path fits in `sun_path`. Windows has no
+    // `/tmp` and no such limit (the pipe name does not grow with the path).
+    #[cfg(unix)]
+    let tmp_base = std::path::PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let tmp_base = std::env::temp_dir();
     let t = tempfile::Builder::new()
         .prefix("st")
-        .tempdir_in("/tmp")
+        .tempdir_in(tmp_base)
         .unwrap();
     let home = t.path().join("h");
     fs::create_dir_all(&home).unwrap();
@@ -86,7 +92,8 @@ const USER_AGENT: &str = "dev.scenery.agent.plist";
 const USER_AGENT: &str = "scenery.service";
 #[cfg(target_os = "macos")]
 const BREW_AGENT: &str = "sh.brew.scenery.plist";
-#[cfg(not(target_os = "macos"))]
+// Windows: only the install-kind test uses it (Package plan).
+#[cfg(all(unix, not(target_os = "macos")))]
 const BREW_AGENT: &str = "sh.brew.scenery.service";
 
 #[test]
@@ -347,6 +354,8 @@ fn status_identity_cached_before_the_name_was_kept_has_no_name() {
     assert_eq!(r.user_name, None);
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn status_install_kind_precedence() {
     let f = fx();
@@ -360,6 +369,8 @@ fn status_install_kind_precedence() {
     assert_eq!(collect(&f.env).install_kind, Some("pkg"));
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn status_agent_without_state_db_is_full_runner() {
     let f = fx();
@@ -414,9 +425,15 @@ fn status_backup_location_is_masked() {
     let _ = db(&f);
     assert!(collect(&f.env).backup_location.is_none());
     fs::create_dir_all(f.env.root.join("restore-backups")).unwrap();
+    // `~` plus the rest as this platform joins it (Windows: `~\data\...`).
+    let want = std::path::Path::new("~")
+        .join("data")
+        .join("restore-backups")
+        .display()
+        .to_string();
     assert_eq!(
         collect(&f.env).backup_location.as_deref(),
-        Some("~/data/restore-backups")
+        Some(want.as_str())
     );
 }
 
@@ -658,6 +675,8 @@ fn a_revoked_device_reads_revoked_with_its_server() {
 /// The server ended the session (the row is gone, the marker names its
 /// server): `sign_in` is `ended`, not signed in, and `registry` is still the
 /// server to sign in to again. A deliberate sign-out (no marker) stays `none`.
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn a_session_the_server_ended_reads_ended_with_its_server() {
     let f = fx();

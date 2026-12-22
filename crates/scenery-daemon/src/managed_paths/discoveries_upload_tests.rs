@@ -364,7 +364,7 @@ mod tracked_free_mode {
         let post = server
             .mock("POST", "/portal/managed-paths/discoveries")
             .match_request(|req| {
-                let v: serde_json::Value = serde_json::from_slice(&req.body().unwrap()).unwrap();
+                let v: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
                 let items = v["items"].as_array().unwrap();
                 items.len() == 50
                     && items

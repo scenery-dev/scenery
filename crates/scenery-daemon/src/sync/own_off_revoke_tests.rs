@@ -138,14 +138,13 @@ fn live_own(synced: bool) -> Fx {
         .unwrap();
     }
     drop(conn);
-    let fx = Fx {
+    Fx {
         _tmp: tmp,
         home,
         state,
         _lock: lock,
         prev_home,
-    };
-    fx
+    }
 }
 
 fn turned_off_own(synced: bool) -> Fx {

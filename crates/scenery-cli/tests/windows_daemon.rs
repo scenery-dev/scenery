@@ -707,6 +707,77 @@ fn status_reports_a_running_daemon_with_its_version() {
 }
 
 #[test]
+fn status_sees_the_running_daemon() {
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let out = h.command(&["status", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["daemon_running"], true, "{v}");
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
+/// `doctor` finds the daemon on its pipe, asks it for the sign-in helper's
+/// port, and calls this machine "this computer".
+#[test]
+fn doctor_sees_the_running_daemon() {
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let out = h.command(&["doctor", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let check = |id: &str| {
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} check: {v}"))
+            .clone()
+    };
+    let daemon = check("daemon_running");
+    assert_eq!(daemon["status"], "ok", "{daemon}");
+    assert_eq!(daemon["detail"], "running", "{daemon}");
+    let helper = check("sign_in_helper");
+    assert!(
+        helper["detail"].as_str().unwrap().starts_with("running"),
+        "{helper}"
+    );
+    let service = check("service_installed");
+    assert_eq!(service["status"], "warn", "{service}");
+    for c in v["checks"].as_array().unwrap() {
+        assert!(!c["detail"].as_str().unwrap().contains("Mac"), "{c}");
+    }
+    let pipe = v["socket"].as_str().unwrap();
+    assert!(pipe.starts_with(r"\\.\pipe\scenery-agent-"), "{pipe}");
+
+    let text = h.command(&["doctor"]).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains(&format!("Pipe:            {pipe}\n")),
+        "{text}"
+    );
+    assert!(!text.contains("Socket path"), "{text}");
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
+#[test]
+fn doctor_without_daemon_says_not_running() {
+    let h = Harness::new();
+    let out = h.command(&["doctor", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let daemon = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "daemon_running")
+        .unwrap()
+        .clone();
+    assert_eq!(daemon["status"], "fail", "{daemon}");
+    assert_eq!(daemon["detail"], "not running", "{daemon}");
+}
+
+#[test]
 fn status_without_daemon_says_not_running() {
     let h = Harness::new();
     let out = h.command(&["status", "--json"]).output().unwrap();

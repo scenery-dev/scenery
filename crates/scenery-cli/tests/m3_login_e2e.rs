@@ -20,6 +20,8 @@
 //!
 //! The daemon-not-running test runs without the ignore flag.
 
+// Windows: talks to the daemon over a Unix socket (`std::os::unix`); tests/windows_daemon.rs covers Windows (Plan 2).
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
 use serde_json::json;

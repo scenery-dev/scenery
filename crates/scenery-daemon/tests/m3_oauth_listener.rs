@@ -30,6 +30,8 @@
 //!
 //! All synchronous I/O is fine here because this is a `#[test]` (not `#[tokio::test]`).
 
+// Windows: talks to the daemon over a Unix socket (`std::os::unix`); tests/windows_daemon.rs covers Windows (Plan 2).
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
 use serde_json::{json, Value};

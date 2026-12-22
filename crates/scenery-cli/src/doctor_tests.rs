@@ -98,7 +98,7 @@ fn text_is_rendered_from_the_report() {
             "Scenery runner version: 2.8.3",
             "State directory: ~/Library/Application Support/Scenery",
             "State database:  ~/Library/Application Support/Scenery/state.db",
-            "Socket path:     ~/Library/Application Support/Scenery/agent.sock",
+            &format!("{ENDPOINT_LABEL} ~/Library/Application Support/Scenery/agent.sock"),
             "Registry URL: https://dev.scenery.dev",
         ],
         "{text}"
@@ -313,12 +313,14 @@ fn held_skills_lists_handed_over_skills_whose_folder_is_gone() {
     let h = held_skills_check(&db, Some(&home));
     assert_eq!(h.status, CheckStatus::Warn);
     assert!(
-        h.detail.contains("deleted on this Mac: gone"),
+        h.detail
+            .contains(&format!("deleted on {THIS_MACHINE}: gone")),
         "{}",
         h.detail
     );
     assert!(
-        !h.detail.contains("deleted on this Mac: here"),
+        !h.detail
+            .contains(&format!("deleted on {THIS_MACHINE}: here")),
         "{}",
         h.detail
     );
@@ -344,15 +346,22 @@ fn no_detail_carries_the_home_path() {
     );
     let r = block_on(collect_in(DEAD, Some(&home), Some(&root)));
     let json = serde_json::to_string(&r).unwrap();
+    // The home as it reads inside JSON (Windows: its `\` escaped).
+    let home_text = home.display().to_string();
+    let home_in_json = serde_json::to_string(&home_text).unwrap();
+    let home_in_json = home_in_json.trim_matches('"');
     assert!(
-        !json.contains(&home.display().to_string()),
+        !json.contains(&home_text) && !json.contains(home_in_json),
         "home path leaked: {json}"
     );
+    // `~` plus the rest of the path as this platform writes it (Windows
+    // joins with `\`).
+    let masked = |p: &std::path::Path| p.display().to_string().replacen(&home_text, "~", 1);
     let h = get(&r, "skills_held");
-    assert!(h.detail.contains("~/.claude/skills/leaky"), "{}", h.detail);
+    assert!(h.detail.contains(&masked(&held)), "{}", h.detail);
     assert!(h.detail.contains("secret in ~/x"), "{}", h.detail);
-    assert_eq!(r.state_dir, "~/data");
-    assert_eq!(r.state_db, "~/data/state.db");
+    assert_eq!(r.state_dir, masked(&home.join("data")));
+    assert_eq!(r.state_db, masked(&home.join("data").join("state.db")));
 }
 
 #[test]
@@ -394,8 +403,23 @@ fn doctor_writes_nothing_when_there_is_no_scenery_folder() {
         "{}",
         daemon.detail
     );
-    assert_eq!(get(&r, "service_installed").status, CheckStatus::Fail);
-    assert_eq!(get(&r, "server_reachable").detail, "could not connect");
+    // Windows: nothing starts Scenery at sign-in yet, a warning there.
+    assert_eq!(
+        get(&r, "service_installed").status,
+        if cfg!(windows) {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Fail
+        }
+    );
+    // Windows answers a refused connection to 127.0.0.1 only after about two
+    // seconds of retries, past the probe's one-second limit, so it reads as
+    // "timed out" there; both are the fixed words.
+    let server = get(&r, "server_reachable").detail.as_str();
+    assert!(
+        server == "could not connect" || (cfg!(windows) && server == "timed out"),
+        "{server}"
+    );
     assert_eq!(get(&r, "scan_service").status, CheckStatus::Warn);
     assert_eq!(get(&r, "sign_in_helper").status, CheckStatus::Warn);
     assert_eq!(get(&r, "version_match").status, CheckStatus::Warn);
@@ -515,7 +539,10 @@ fn an_unreadable_sign_in_warns_in_plain_words() {
         scenery_core::auth::KeychainAccess::Refused,
     );
     assert_eq!(c.status, CheckStatus::Warn);
-    assert_eq!(c.detail, "sign-in can't be read on this Mac; sign in again");
+    assert_eq!(
+        c.detail,
+        format!("sign-in can't be read on {THIS_MACHINE}; sign in again")
+    );
     assert!(c.hint.is_none());
 }
 
@@ -548,7 +575,7 @@ fn a_missing_sign_in_warns() {
     assert_eq!(c.status, CheckStatus::Warn);
     assert_eq!(
         c.detail,
-        "the sign-in is missing on this Mac; sign in again"
+        format!("the sign-in is missing on {THIS_MACHINE}; sign in again")
     );
     assert!(c.hint.is_none());
 }
@@ -573,7 +600,7 @@ fn a_revoked_device_asks_to_pair_again() {
     assert_eq!(c.status, CheckStatus::Fail);
     assert_eq!(
         c.detail,
-        "your organization signed this Mac out; pair it again"
+        format!("your organization signed {THIS_MACHINE} out; pair it again")
     );
     assert!(c.hint.as_deref().unwrap().contains("scenery auth pair"));
 }
@@ -631,16 +658,53 @@ fn the_daemon_probe_says_the_same_whatever_the_path_length() {
     let tmp = tempfile::tempdir().unwrap();
     let short = tmp.path().join("a.sock");
     let long = tmp.path().join("x".repeat(150)).join("agent.sock");
+    let endpoint = |p: &std::path::Path| scenery_ipc::Endpoint::from_override(p.to_str().unwrap());
     for p in [&short, &long] {
-        let word = block_on(probe_daemon_socket(p.to_str().unwrap()));
+        let word = block_on(probe_daemon_socket(&endpoint(p).unwrap()));
         assert_eq!(word, "not running", "{}", p.display());
     }
     // A stale socket file nobody listens on.
     drop(UnixListener::bind(&short).unwrap());
     assert_eq!(
-        block_on(probe_daemon_socket(short.to_str().unwrap())),
+        block_on(probe_daemon_socket(&endpoint(&short).unwrap())),
         "not running"
     );
+}
+
+/// Windows: no pipe of that name is "not running", and a pipe this account
+/// cannot open is never called the daemon. Nothing probes the name with a
+/// metadata call first.
+#[cfg(windows)]
+#[test]
+fn the_daemon_probe_reads_the_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint = scenery_core::state::endpoint_in(&utf8(tmp.path().join("data"))).unwrap();
+    assert_eq!(block_on(probe_daemon_socket(&endpoint)), "not running");
+    assert_eq!(
+        block_on(probe_oauth_listener_port(&endpoint)),
+        "not running"
+    );
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        connect_failure_words(&denied),
+        "not running; another account holds the name of its pipe"
+    );
+    let busy = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    assert_eq!(connect_failure_words(&busy), "not answering");
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert_eq!(connect_failure_words(&gone), "not running");
+}
+
+#[cfg(windows)]
+#[test]
+fn service_installed_says_not_set_to_start_on_windows() {
+    let c = service_installed_check(Path::new("C:\\nowhere"));
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(
+        c.detail,
+        "Scenery is not set to start when you sign in to this computer"
+    );
+    assert!(c.hint.is_none());
 }
 
 #[test]
@@ -711,9 +775,10 @@ fn terminal_words(detail: &str) -> Option<String> {
     if detail.contains('(') || detail.contains(')') {
         return Some("parentheses".into());
     }
-    let lower = detail.to_lowercase();
-    for (i, _) in lower.match_indices("scenery ") {
-        let next = lower[i + "scenery ".len()..].chars().next();
+    // The command is lowercase `scenery`; "Scenery" with a capital is the
+    // product's name in a sentence.
+    for (i, _) in detail.match_indices("scenery ") {
+        let next = detail[i + "scenery ".len()..].chars().next();
         if next.is_some_and(|c| c.is_ascii_lowercase()) {
             return Some("scenery <subcommand>".into());
         }
@@ -757,6 +822,7 @@ fn the_plain_words_rule_catches_terminal_text() {
         "HTTP 503",
         "2026-12-02 14:02:00 UTC",
         "could not open Scenery's data folder",
+        "Scenery is not set to start when you sign in to this computer",
     ] {
         assert!(terminal_words(good).is_none(), "{good}");
     }
@@ -855,13 +921,13 @@ fn no_json_detail_reads_like_a_terminal() {
     }
     let held = get(&r, "skills_held");
     for want in [
-        "held back, not uploaded and not changed: leaky",
-        "blocked by your organization, not changed: bad",
-        "will retry: flaky",
-        "deleted on this Mac: gone",
-        "update blocked: edited",
+        "held back, not uploaded and not changed: leaky".to_string(),
+        "blocked by your organization, not changed: bad".to_string(),
+        "will retry: flaky".to_string(),
+        format!("deleted on {THIS_MACHINE}: gone"),
+        "update blocked: edited".to_string(),
     ] {
-        assert!(held.detail.contains(want), "{want}: {}", held.detail);
+        assert!(held.detail.contains(&want), "{want}: {}", held.detail);
     }
     assert!(get(&r, "auto_manage").detail.contains("turned off: old"));
     assert_eq!(get(&r, "last_sync").detail, "not known");
@@ -890,7 +956,6 @@ fn no_json_detail_reads_like_a_terminal() {
     assert_plain(&block_on(collect_in(DEAD, Some(&home), Some(&none))).checks);
 
     // The checks whose inputs a test cannot arrange on this Mac.
-    use crate::install::presence::InstallKind;
     let mut pure = vec![
         version_check("2.8.3", Some("2.9.0")),
         version_check("2.8.3", None),
@@ -905,7 +970,13 @@ fn no_json_detail_reads_like_a_terminal() {
     ] {
         pure.push(claude_code_port_check(39140, &status));
     }
-    for kind in [InstallKind::Pkg, InstallKind::Brew, InstallKind::UserAgent] {
+    // Windows: agent files and presence differ on Windows (Package plan).
+    #[cfg(not(windows))]
+    for kind in [
+        crate::install::presence::InstallKind::Pkg,
+        crate::install::presence::InstallKind::Brew,
+        crate::install::presence::InstallKind::UserAgent,
+    ] {
         pure.push(check(
             "service_installed",
             CheckStatus::Ok,
@@ -915,6 +986,8 @@ fn no_json_detail_reads_like_a_terminal() {
     assert_plain(&pure);
 }
 
+// Windows: agent files and presence differ on Windows (Package plan).
+#[cfg(unix)]
 #[test]
 fn service_installed_says_who_installed_it() {
     use crate::install::presence::InstallKind;
@@ -938,13 +1011,18 @@ fn commands_move_to_the_hint_and_the_text_keeps_them() {
     let root = utf8(tmp.path().join("data"));
     let _state = scenery_core::state::AppState::bootstrap_in(root.clone()).unwrap();
     let live = query_sync_status(&Db::open(&root).unwrap());
-    assert_eq!(live.detail, "this Mac is not registered for live updates");
+    assert_eq!(
+        live.detail,
+        format!("{THIS_MACHINE} is not registered for live updates")
+    );
     assert_eq!(live.hint.as_deref(), Some("run `scenery auth login`"));
 
     let config = claude_code_config_check("~/.claude.json", true);
     assert_eq!(
         config.detail,
-        "Claude Code's settings file ~/.claude.json can be read by other users on this Mac"
+        format!(
+            "Claude Code's settings file ~/.claude.json can be read by other users on {THIS_MACHINE}"
+        )
     );
     assert!(config
         .hint
@@ -954,10 +1032,10 @@ fn commands_move_to_the_hint_and_the_text_keeps_them() {
 
     let text = render_text(&report(vec![live]));
     assert!(
-        text.contains(
-            "SSE sync:        this Mac is not registered for live updates; \
+        text.contains(&format!(
+            "SSE sync:        {THIS_MACHINE} is not registered for live updates; \
              run `scenery auth login`  (problem)\n"
-        ),
+        )),
         "{text}"
     );
 }

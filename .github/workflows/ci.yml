@@ -103,9 +103,10 @@ jobs:
       - name: install.sh tests
         run: sh scripts/test_install_sh.sh
 
-  # Windows: the workspace compiles, lints and passes its library tests on
-  # x86_64-pc-windows-msvc. It does not run there yet, so no fmt (the Linux
-  # job covers it) and no sh script tests. The static C runtime comes from
+  # Windows: the workspace compiles, lints and passes its library and CLI
+  # tests on x86_64-pc-windows-msvc, and the daemon runs there (each
+  # windows_daemon test in its own temp data dir). No fmt (the Linux job
+  # covers it) and no sh script tests. The static C runtime comes from
   # .cargo/config.toml; setting RUSTFLAGS here would replace it.
   windows:
     name: 'windows: clippy + test'
@@ -135,6 +136,14 @@ jobs:
 
       - name: Unfinished Windows paths refuse
         run: cargo test -p scenery-cli --locked --test windows_not_ready
+
+      # The CLI's own unit tests (the bin target; --lib above has none).
+      - name: CLI unit tests
+        run: cargo test -p scenery-cli --bin scenery --locked -- --test-threads=1
+
+      # The real binary: daemon on its pipe, shim, status, doctor, restart.
+      - name: Daemon runs on Windows
+        run: cargo test -p scenery-cli --test windows_daemon --locked -- --test-threads=1
 
   audit:
     name: cargo audit

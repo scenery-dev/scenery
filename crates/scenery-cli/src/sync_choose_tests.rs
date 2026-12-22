@@ -1226,7 +1226,7 @@ fn mixed_restore(original_at_claude: bool, edited: bool) {
     }
     // Nothing the user wrote is lost: the stray's content and the edit are
     // at their path or in the report folder.
-    let mut kept: Vec<Vec<(String, String, bool, Vec<u8>)>> = Vec::new();
+    let mut kept = Vec::new();
     if let Ok(rd) = fs::read_dir(report_dir.join("edited")) {
         for e in rd {
             kept.push(content(&e.unwrap().path()));

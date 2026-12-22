@@ -503,6 +503,8 @@ fn refresh_after_upstream_change_shows_update_available() {
     assert_eq!(v["results"][0]["result"], "up_to_date");
 }
 
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(unix)]
 #[test]
 fn remove_source_keeps_installed_skill() {
     let t = tempfile::tempdir().unwrap();
@@ -527,6 +529,8 @@ fn remove_source_keeps_installed_skill() {
     assert!(!e.home.join(".agents/skills/proofread").exists());
 }
 
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(unix)]
 #[test]
 fn uninstall_then_reinstall() {
     let t = tempfile::tempdir().unwrap();
@@ -597,6 +601,8 @@ fn plan_json_has_plan_and_planned_result() {
     assert_eq!(plan["clients"][2]["summary"], "not_on_this_mac");
 }
 
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(unix)]
 #[test]
 fn plan_json_shows_codex_parts_with_losses() {
     let t = tempfile::tempdir().unwrap();
@@ -630,6 +636,8 @@ fn plan_json_shows_codex_parts_with_losses() {
 
 /// A plugin `proof` with one MCP server and two hook events (one with a
 /// matcher naming a Claude tool Codex does not have).
+// Windows: only tests gated for the Files plan use it.
+#[cfg(unix)]
 fn config_plugin_fake() -> Fake {
     Fake::with(&[
         (
@@ -655,6 +663,8 @@ fn config_plugin_fake() -> Fake {
     ])
 }
 
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(unix)]
 #[test]
 fn plan_json_shows_mcp_and_hooks_per_client() {
     let t = tempfile::tempdir().unwrap();
@@ -1019,6 +1029,8 @@ fn install_on_installed_plugin_finishes_missing_clients() {
         .is_none());
 }
 
+// Windows: separators and links differ on Windows (Files plan).
+#[cfg(unix)]
 #[test]
 fn restore_after_plugin_and_skill_installs_leaves_nothing_of_scenery_behind() {
     use crate::uninstall::free::restore_free_mode;

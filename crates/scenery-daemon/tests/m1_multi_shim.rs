@@ -24,6 +24,8 @@
 //!
 //! Marked `#[ignore]` — requires pre-built release binaries.
 
+// Windows: drives the daemon over its Unix socket and signals it with SIGTERM/SIGKILL; tests/windows_daemon.rs covers Windows (Plan 2).
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)] // integration tests may unwrap for clarity
 
 use serde_json::{json, Value};
