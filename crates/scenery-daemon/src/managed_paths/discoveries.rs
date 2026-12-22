@@ -1191,6 +1191,12 @@ async fn post_discoveries(
     http_client: &reqwest::Client,
     token: &str,
 ) -> Option<Posted> {
+    // Items carry local paths: held on Windows until its paths are masked.
+    // `None` is "not uploaded": nothing is memoised, the next tick retries.
+    if let Err(e) = scenery_core::platform::require_path_masking_ready("discoveries upload") {
+        debug!(error = %e, "discoveries: upload held — will retry next tick");
+        return None;
+    }
     let body = DiscoveriesBody {
         device_id,
         items: masked_for_upload(items),

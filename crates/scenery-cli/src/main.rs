@@ -872,6 +872,11 @@ fn main() {
     // Before anything is created (the daemon's log folder below): a daemon
     // cannot run on Windows yet, so refuse here and leave no trace.
     if is_daemon_foreground(&cli.command) {
+        // SYSTEM is always refused; session 0 unless SCENERY_ALLOW_SESSION_0=1.
+        if let Some(refusal) = scenery_core::platform::service_context_refusal() {
+            eprintln!("scenery: error: {refusal}");
+            std::process::exit(1);
+        }
         if let Err(e) = scenery_core::platform::require_unix_for_now("daemon run") {
             eprintln!("scenery: error: {e:#}");
             std::process::exit(1);
@@ -923,6 +928,11 @@ fn main() {
     } else {
         logging::init_cli()
     };
+    // The check above ran before logging existed; run it again so a session-0
+    // opt-in reaches the daemon log at `warn`. It passed then, so it passes now.
+    if cfg!(windows) && is_daemon_foreground(&cli.command) {
+        let _ = scenery_core::platform::service_context_refusal();
+    }
 
     // No runner command may ever make macOS show a keychain password prompt
     // (a differently signed build's item would otherwise block the daemon and
@@ -951,6 +961,8 @@ fn main() {
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan(args) => {
+            // Runnerless scan is not part of the Windows runner.
+            scenery_core::platform::require_unix_for_now("scan")?;
             let code = scan::run(args).await?;
             if code != 0 {
                 std::process::exit(code);

@@ -304,6 +304,8 @@ fn the_builtin_skill_is_never_checked_or_shared() {
 
 // ── share ──
 
+// Windows: only the share tests use it; they are held until masking lands (Files plan).
+#[cfg(unix)]
 fn ok_preview(server: &mut Server) -> mockito::Mock {
     server
         .mock("POST", "/runner/skills/preview-scan")
@@ -312,6 +314,8 @@ fn ok_preview(server: &mut Server) -> mockito::Mock {
         .create()
 }
 
+// Windows: only the share tests use it; they are held until masking lands (Files plan).
+#[cfg(unix)]
 fn ok_upload(server: &mut Server) -> mockito::Mock {
     server
         .mock("POST", "/runner/skills/register")
@@ -320,6 +324,8 @@ fn ok_upload(server: &mut Server) -> mockito::Mock {
         .create()
 }
 
+// Windows: only the share tests use it; they are held until masking lands (Files plan).
+#[cfg(unix)]
 fn publish_path() -> &'static str {
     "/portal/custom-tools/skill/11111111-1111-4111-8111-111111111111/publish"
 }
@@ -337,6 +343,8 @@ fn step_one(env: &Env, url: &str, extra: serde_json::Value) -> serde_json::Value
     ))
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn share_is_two_steps_and_the_token_is_single_use() {
     let env = Env::new();
@@ -386,6 +394,8 @@ fn share_is_two_steps_and_the_token_is_single_use() {
     }
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_changed_tree_or_a_different_name_refuses_the_token_and_spends_it() {
     let env = Env::new();
@@ -444,6 +454,8 @@ fn a_changed_tree_or_a_different_name_refuses_the_token_and_spends_it() {
     publish.assert();
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_token_cannot_be_used_for_another_skill() {
     let env = Env::new();
@@ -484,6 +496,8 @@ fn name_clash_is_reported_with_suggestions_and_mints_no_token() {
     assert!(v.get("confirm_token").is_none());
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_branch_of_a_catalog_skill_gets_the_coming_soon_block() {
     let env = Env::new();
@@ -516,6 +530,8 @@ fn a_branch_of_a_catalog_skill_gets_the_coming_soon_block() {
         .contains("coming soon"));
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_publish_time_name_clash_asks_for_another_name() {
     let env = Env::new();
@@ -542,6 +558,8 @@ fn a_publish_time_name_clash_asks_for_another_name() {
     assert_eq!(json(&r)["status"], "name_clash");
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn it_review_is_surfaced_in_the_preview_and_the_result() {
     let env = Env::new();
@@ -659,6 +677,8 @@ fn an_old_runner_refusal_says_to_upgrade() {
     assert_eq!(json(&r)["reason"], "runner_upgrade_required");
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn a_successful_upload_moves_the_recorded_tree_hash_forward() {
     let env = Env::new();

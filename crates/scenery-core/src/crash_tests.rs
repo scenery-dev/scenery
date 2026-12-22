@@ -110,6 +110,8 @@ fn authed(server_url: String) -> RegistryClient {
     client
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn upload_deletes_on_success() {
     let mut server = mockito::Server::new();
@@ -148,6 +150,8 @@ fn upload_keeps_records_on_retryable_or_auth_failures() {
     }
 }
 
+// Windows: path-carrying uploads are held until masking lands (Files plan).
+#[cfg(unix)]
 #[test]
 fn upload_drops_records_the_backend_rejects_as_invalid() {
     for code in [400, 413, 422] {

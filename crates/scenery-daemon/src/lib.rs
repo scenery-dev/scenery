@@ -918,7 +918,15 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // minute). pkg installs enforce the entry; brew/curl installs add it
     // once per client and respect a deliberate removal. The first tick
     // fires immediately, so this is also the start-up pass.
-    if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
+    //
+    // Windows: the client config writers are the Clients plan; the loop is
+    // not spawned and nothing touches a client config.
+    if cfg!(windows) {
+        warn!(
+            "{}: AI-client wiring (Clients plan)",
+            scenery_core::platform::WINDOWS_NOT_READY
+        );
+    } else if std::env::var("SCENERY_DISABLE_FILESYSTEM_RECONCILER").is_err() {
         if let Some(home) = dirs::home_dir() {
             let wire_state = state.clone();
             let policy = if scenery_core::pkg_mode::is_pkg_managed() {

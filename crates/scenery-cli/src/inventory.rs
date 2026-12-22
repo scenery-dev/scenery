@@ -34,9 +34,15 @@ pub(crate) fn real_euid() -> u32 {
         // SAFETY: geteuid has no preconditions and cannot fail.
         unsafe { libc::geteuid() }
     }
+    // Windows: SYSTEM reads as root, so every "run as root" refusal also
+    // refuses SYSTEM.
     #[cfg(not(unix))]
     {
-        1
+        if scenery_core::platform::is_system_account() {
+            0
+        } else {
+            1
+        }
     }
 }
 

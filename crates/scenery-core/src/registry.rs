@@ -870,6 +870,7 @@ impl RegistryClient {
     /// token is present the request is sent unauthenticated and will be
     /// rejected with 401 once the backend enables auth enforcement.
     pub fn upload_audit_batch(&self, events: &[AuditEventPayload]) -> Result<()> {
+        crate::platform::require_path_masking_ready("audit upload")?;
         if events.is_empty() {
             return Ok(());
         }
@@ -913,6 +914,7 @@ impl RegistryClient {
     /// should drop them). Auth failures (401/403/404), 429 and 5xx are `Err`
     /// so the records stay queued.
     pub fn upload_crash_reports(&self, reports: &[crate::crash::CrashRecord]) -> Result<()> {
+        crate::platform::require_path_masking_ready("crash report upload")?;
         let url = format!(
             "{}/api/sync/crash-reports",
             self.base_url.trim_end_matches('/')
@@ -1283,6 +1285,7 @@ impl RegistryClient {
     /// Uses its own client with [`AUTO_MANAGE_TIMEOUT`]: the backend compiles
     /// and scans before answering.
     pub fn auto_manage(&self, req: AutoManageRequest<'_>) -> Result<AutoManageReply> {
+        crate::platform::require_path_masking_ready("auto-manage upload")?;
         let token = self
             .get_auth_token()
             .ok_or_else(|| anyhow::anyhow!("not authenticated; run `scenery auth login` first"))?;
@@ -1354,6 +1357,7 @@ impl RegistryClient {
         &self,
         req: RegisterSkillRequest<'_>,
     ) -> Result<AuthoringReply<AutoManageResponse>> {
+        crate::platform::require_path_masking_ready("skill register upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(req.tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -1374,6 +1378,7 @@ impl RegistryClient {
         &self,
         req: LocalVersionRequest<'_>,
     ) -> Result<AuthoringReply<LocalVersionResponse>> {
+        crate::platform::require_path_masking_ready("local version upload")?;
         let file_part = reqwest::blocking::multipart::Part::bytes(req.tar_gz)
             .file_name("skill-source.tar.gz")
             .mime_str("application/gzip")
@@ -3308,6 +3313,8 @@ mod tests {
         }
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn auto_manage_sends_every_field_with_user_bearer_and_parses_the_response() {
         use mockito::{Matcher, Server};
@@ -3388,6 +3395,8 @@ mod tests {
         }
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn auto_manage_maps_protocol_refusals_and_fails_on_server_errors() {
         use mockito::Server;
@@ -3458,6 +3467,8 @@ mod tests {
 
     // ── Authoring with Scenery (register / preview-scan / share) ──────────────
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn register_sends_the_fields_with_the_user_bearer_and_parses_the_answer() {
         use mockito::{Matcher, Server};
@@ -3659,5 +3670,70 @@ mod tests {
             }
             _ => panic!("expected refusal"),
         }
+    }
+
+    /// Until the Files plan masks Windows paths, nothing that carries a local
+    /// path leaves a Windows machine: every hold fires before a request is
+    /// built, so the server sees no request at all.
+    #[cfg(windows)]
+    #[test]
+    fn path_uploads_are_held_on_windows() {
+        use crate::platform::WINDOWS_NOT_READY;
+        let mut server = mockito::Server::new();
+        let m = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create();
+        let client = RegistryClient::new(server.url());
+        client.set_auth("tok");
+        client.set_device_id("dev-1");
+
+        let event = AuditEventPayload {
+            event_type: "tool_called".to_string(),
+            payload: serde_json::json!({"path": r"C:\Users\alice\x"}),
+            created_at: 1_700_000_000,
+        };
+        let err = client.upload_audit_batch(&[event]).unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+
+        let record = crate::crash::CrashRecord {
+            report_id: "r1".to_string(),
+            kind: crate::crash::CrashKind::Panic,
+            runner_version: "2.9.1".to_string(),
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            occurred_at: "2026-12-21T00:00:00Z".to_string(),
+            message: Some(r"C:\Users\alice\x".to_string()),
+            location: None,
+            backtrace: None,
+        };
+        let err = client.upload_crash_reports(&[record]).unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+
+        let err = client
+            .auto_manage(auto_manage_req(vec![1, 2, 3]))
+            .unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        let err = client
+            .register_skill(RegisterSkillRequest {
+                tar_gz: vec![1, 2, 3],
+                slug: "pdf",
+                tree_hash: "abc123",
+                device_id: "dev-1",
+                mode: "manage",
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        let err = client
+            .upload_local_version(LocalVersionRequest {
+                tar_gz: vec![1, 2, 3],
+                skill_id: "pdf",
+                tree_hash: "abc123",
+                device_id: "dev-1",
+                base_version: None,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains(WINDOWS_NOT_READY));
+        m.assert();
     }
 }

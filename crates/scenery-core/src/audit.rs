@@ -357,6 +357,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn sqlite_buffer_flush_deletes_rows_on_success() {
         use mockito::Server;
@@ -435,6 +437,8 @@ mod tests {
     /// message (which is all plain `%e` / `Display` would show). This test
     /// asserts the error produced by `flush()` still carries that detail
     /// through the full `anyhow` chain when formatted with `{:#}`.
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn sqlite_buffer_flush_error_chain_includes_http_status_and_body() {
         use mockito::Server;
@@ -491,6 +495,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Windows: path-carrying uploads are held until masking lands (Files plan).
+    #[cfg(unix)]
     #[test]
     fn sqlite_buffer_survives_daemon_restart() {
         use mockito::Server;

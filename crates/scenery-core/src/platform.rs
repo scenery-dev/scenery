@@ -22,3 +22,135 @@ pub fn require_unix_for_now(what: &str) -> anyhow::Result<()> {
 pub fn require_unix_for_now(_what: &str) -> anyhow::Result<()> {
     Ok(())
 }
+
+/// Refusal when the token user is `S-1-5-18` (LocalSystem).
+pub const RUNS_AS_SYSTEM: &str =
+    "Scenery runs as the signed-in user, not as SYSTEM. Start it from that user's session.";
+
+/// Refusal when the process runs in session 0 without the opt-in.
+pub const IN_SESSION_0: &str = "Scenery needs a signed-in desktop session and does not run in session 0 (a service or an SSH login). Start it from the user's desktop.";
+
+/// The environment variable that lets a session-0 process run. Honoured in
+/// every build and logged at `warn`; it never lets SYSTEM run.
+pub const ALLOW_SESSION_0_ENV: &str = "SCENERY_ALLOW_SESSION_0";
+
+/// Pure rule, testable everywhere. SYSTEM is always refused; session 0 unless allowed.
+pub fn refusal_for(
+    is_system: bool,
+    session_id: u32,
+    allow_session_0: bool,
+) -> Option<&'static str> {
+    if is_system {
+        return Some(RUNS_AS_SYSTEM);
+    }
+    if session_id == 0 && !allow_session_0 {
+        return Some(IN_SESSION_0);
+    }
+    None
+}
+
+/// Windows: the token user is `S-1-5-18`. Unix: false.
+///
+/// A failed token query counts as SYSTEM, so the refusal fails closed.
+#[cfg(windows)]
+pub fn is_system_account() -> bool {
+    match scenery_ipc::windows_security::current_user_sid_string() {
+        Ok(sid) => sid == "S-1-5-18",
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the token user; treating it as SYSTEM");
+            true
+        }
+    }
+}
+
+/// Windows: the token user is `S-1-5-18`. Unix: false.
+#[cfg(not(windows))]
+pub fn is_system_account() -> bool {
+    false
+}
+
+/// Windows: [`refusal_for`] on the token user, the current process's session
+/// and `SCENERY_ALLOW_SESSION_0 == "1"`. Unix: `None`.
+#[cfg(windows)]
+pub fn service_context_refusal() -> Option<&'static str> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+    let is_system = is_system_account();
+    let mut session_id: u32 = 0;
+    // SAFETY: GetCurrentProcessId has no preconditions; session_id is a valid
+    // out pointer for the duration of the call.
+    let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) };
+    if ok == 0 {
+        // Unknown session: treat it as session 0 so the opt-in still decides.
+        tracing::warn!(
+            error = %std::io::Error::last_os_error(),
+            "could not read the session id; treating it as session 0"
+        );
+        session_id = 0;
+    }
+    let allow = std::env::var(ALLOW_SESSION_0_ENV).is_ok_and(|v| v == "1");
+    let refusal = refusal_for(is_system, session_id, allow);
+    if refusal.is_none() && session_id == 0 {
+        tracing::warn!(
+            "{ALLOW_SESSION_0_ENV}=1: running in session 0; AI clients in a desktop session will not reach this daemon"
+        );
+    }
+    refusal
+}
+
+/// Windows: [`refusal_for`] on the token user, session and opt-in. Unix: `None`.
+#[cfg(not(windows))]
+pub fn service_context_refusal() -> Option<&'static str> {
+    None
+}
+
+/// `Err(anyhow!(WINDOWS_NOT_READY))` on Windows until the Files plan's path
+/// masking lands; `Ok(())` elsewhere.
+///
+/// Callers keep the data queued and retry later: nothing is dropped or
+/// marked sent because of this error.
+#[cfg(windows)]
+pub fn require_path_masking_ready(what: &str) -> anyhow::Result<()> {
+    tracing::debug!(what, "holding an upload that carries local paths");
+    Err(anyhow::anyhow!(WINDOWS_NOT_READY))
+}
+
+/// `Err(anyhow!(WINDOWS_NOT_READY))` on Windows, `Ok(())` elsewhere.
+#[cfg(not(windows))]
+pub fn require_path_masking_ready(_what: &str) -> anyhow::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_is_refused_even_with_opt_in() {
+        assert_eq!(refusal_for(true, 1, true), Some(RUNS_AS_SYSTEM));
+    }
+
+    #[test]
+    fn session_0_is_refused_without_opt_in() {
+        assert_eq!(refusal_for(false, 0, false), Some(IN_SESSION_0));
+    }
+
+    #[test]
+    fn session_0_is_allowed_with_opt_in() {
+        assert_eq!(refusal_for(false, 0, true), None);
+    }
+
+    #[test]
+    fn desktop_session_is_allowed() {
+        assert_eq!(refusal_for(false, 2, false), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_has_no_service_refusal_and_no_hold() {
+        assert_eq!(service_context_refusal(), None);
+        assert!(!is_system_account());
+        assert!(require_path_masking_ready("audit").is_ok());
+    }
+}
