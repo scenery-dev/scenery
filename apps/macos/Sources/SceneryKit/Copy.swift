@@ -1216,7 +1216,7 @@ public enum Copy {
         case .checkLiveUpdates: return "Live updates from your organization"
         case .checkLastSync: return "Synced recently"
         case .checkToolsInSync: return "Organization tools installed"
-        case .checkKillSwitch: return "Blocked tools checked quickly"
+        case .checkKillSwitch: return "Blocked-tools check"
         case .checkSkillsHeld: return "Skills held back"
         case .checkAutoManage: return "Skills looked after automatically"
         case .checkUploadQueue: return "Activity uploads"

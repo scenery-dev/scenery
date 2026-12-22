@@ -31,7 +31,7 @@
 //! cache are always torn down. No file content is read.
 //!
 //! What the walk could not see is logged once per cause and root (`~`-masked)
-//! and recorded in `sync_state` (`REVOKE_SWEEP_FULL_KEY`) for `scenery doctor`.
+//! and recorded in `sync_state` (`REVOKE_SWEEP_MODE_KEY`) for `scenery doctor`.
 //!
 //! One gap Unix does not have: on Windows a file's owner can set its change
 //! time (`SetFileInformationByHandle`), so a deliberate same-size rewrite in
@@ -505,15 +505,25 @@ fn log_unseen(unseen: &UnseenSet) {
     }
 }
 
-/// Records in `sync_state` whether the sweep runs in "full sweep every time"
-/// mode and why, for `scenery doctor`. Written only when it changes.
+/// Records in `sync_state` how the sweep's change check runs, for
+/// `scenery doctor`: `{"causes": [], "roots": 0}` when every watched folder
+/// was seen, else the causes and how many roots. Written only when it
+/// changes (no time in it, so an unchanged state writes nothing).
 fn record_unseen(state: &AppState, unseen: &UnseenSet) {
+    let causes: BTreeSet<&str> = unseen.iter().map(|(w, _)| w.words()).collect();
+    let roots: HashSet<&PathBuf> = unseen.iter().map(|(_, r)| r).collect();
+    let value = serde_json::json!({"causes": causes, "roots": roots.len()}).to_string();
+    store_mode(state, Some(value));
+}
+
+/// Drops the record: no walk ran (the Windows client files gate held the
+/// sweep), so an earlier run's record would be stale.
+pub(super) fn forget_mode(state: &AppState) {
+    store_mode(state, None);
+}
+
+fn store_mode(state: &AppState, value: Option<String>) {
     static LAST: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let value = (!unseen.is_empty()).then(|| {
-        let causes: BTreeSet<&str> = unseen.iter().map(|(w, _)| w.words()).collect();
-        let roots: HashSet<&PathBuf> = unseen.iter().map(|(_, r)| r).collect();
-        serde_json::json!({"causes": causes, "roots": roots.len()}).to_string()
-    });
     let Ok(mut last) = LAST.get_or_init(|| Mutex::new(HashMap::new())).lock() else {
         return;
     };
@@ -522,8 +532,8 @@ fn record_unseen(state: &AppState, unseen: &UnseenSet) {
         return;
     }
     let done = match &value {
-        Some(v) => state.set_sync_state(super::REVOKE_SWEEP_FULL_KEY, v),
-        None => state.delete_sync_state(super::REVOKE_SWEEP_FULL_KEY),
+        Some(v) => state.set_sync_state(super::REVOKE_SWEEP_MODE_KEY, v),
+        None => state.delete_sync_state(super::REVOKE_SWEEP_MODE_KEY),
     };
     match done {
         Ok(()) => {
@@ -751,9 +761,7 @@ fn stat_text(_p: &Path, m: &std::fs::Metadata, _own: bool) -> Result<String, Str
 #[cfg(windows)]
 fn stat_text(p: &Path, m: &std::fs::Metadata, own: bool) -> Result<String, String> {
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    let open_itself = own && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    let i = win::query(p, open_itself)?;
+    let i = win::query(p, opens_itself(m.file_attributes(), own))?;
     Ok(format!(
         "|{:x}|{}|{}|{}|{:x}:{:032x}",
         i.attributes,
@@ -763,6 +771,16 @@ fn stat_text(p: &Path, m: &std::fs::Metadata, own: bool) -> Result<String, Strin
         i.volume,
         i.file_id
     ))
+}
+
+/// Whether the stat opens `p` itself (`FILE_FLAG_OPEN_REPARSE_POINT`): only
+/// for `p`'s own metadata (`own`) when it is a reparse point. A link's
+/// followed target is always opened as the target, even when the target's
+/// attributes carry the reparse bit (a cloud or compressed placeholder).
+#[cfg(windows)]
+pub(super) fn opens_itself(attributes: u32, own: bool) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    own && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 /// Test hook: has this entry been filed as applied under the current sweep?

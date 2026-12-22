@@ -40,6 +40,7 @@ struct RunnerSectionTests {
         #expect(allCheckIds.count == 19)
         for id in allCheckIds { #expect(DoctorPresentation.label(for: id) != nil, "\(id)") }
         #expect(DoctorPresentation.label(for: "daemon_running") == "Runner running")
+        #expect(DoctorPresentation.label(for: "kill_switch_check") == "Blocked-tools check")
         #expect(DoctorPresentation.label(for: "new_thing") == nil)
     }
 

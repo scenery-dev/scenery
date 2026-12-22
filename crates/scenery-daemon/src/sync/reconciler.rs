@@ -899,7 +899,14 @@ async fn dispatch_event(
                 // limit; a timeout or a panic means "everything is due".
                 // Windows: the teardown (and its fingerprint walk of client
                 // folders) is client file work; the merge above already
-                // recorded every entry.
+                // recorded every entry. No walk ran, so nothing may claim
+                // how the check runs: drop any record of an earlier run.
+                if files_held {
+                    let st = Arc::clone(state);
+                    let _ =
+                        tokio::task::spawn_blocking(move || super::revoke_sweep::forget_mode(&st))
+                            .await;
+                }
                 if !files_held {
                     let plan = {
                         let (st, en, seen) =

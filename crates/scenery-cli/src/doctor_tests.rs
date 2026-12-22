@@ -882,7 +882,7 @@ fn no_json_detail_reads_like_a_terminal() {
         );
     }
     let user_revoked = scenery_core::auth::USER_REVOKED_KEY;
-    let full_key = scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY;
+    let full_key = scenery_daemon::sync::REVOKE_SWEEP_MODE_KEY;
     sql(
         &state,
         &format!(
@@ -934,7 +934,6 @@ fn no_json_detail_reads_like_a_terminal() {
         "live_updates",
         "last_sync",
         "tools_in_sync",
-        "kill_switch_check",
         "skills_held",
         "upload_queue",
     ] {
@@ -942,7 +941,11 @@ fn no_json_detail_reads_like_a_terminal() {
     }
     assert_eq!(
         get(&r, "kill_switch_check").detail,
-        "full sweep on every pass: the drive keeps no change time in 1 folder"
+        "checks every blocked tool in full each time, which is slower: the drive keeps no change time in 1 folder"
+    );
+    assert!(
+        !warned.contains(&"kill_switch_check"),
+        "a note, not a warning"
     );
     let held = get(&r, "skills_held");
     for want in [
@@ -1130,29 +1133,45 @@ fn claude_json_open_to_users_is_reported() {
 }
 
 #[test]
-fn the_kill_switch_row_says_whether_every_pass_is_a_full_sweep() {
+fn the_kill_switch_row_is_a_note_in_each_of_its_three_states() {
     use scenery_core::state::AppState;
     let tmp = tempfile::tempdir().unwrap();
     let root = utf8(tmp.path().join("data"));
     let state = AppState::bootstrap_in(root.clone()).unwrap();
-    let c = kill_switch_check(&Db::open(&root).unwrap());
-    assert_eq!(c.status, CheckStatus::Ok);
-    assert_eq!(c.detail, "redoes work only when something changed");
-    let key = scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY;
+    let row = || kill_switch_check(&Db::open(&root).unwrap());
+    // Never walked (never synced, or the Windows gate holds the sweep).
+    let c = row();
+    assert_eq!(
+        (c.status, c.detail.as_str()),
+        (CheckStatus::Ok, "not checked yet")
+    );
+    let key = scenery_daemon::sync::REVOKE_SWEEP_MODE_KEY;
+    state
+        .set_sync_state(key, r#"{"causes":[],"roots":0}"#)
+        .unwrap();
+    let c = row();
+    assert_eq!(
+        (c.status, c.detail.as_str()),
+        (CheckStatus::Ok, "redoes work only when something changed")
+    );
     state
         .set_sync_state(
             key,
             r#"{"causes":["a link points outside the checked folders","the drive keeps no change time"],"roots":2}"#,
         )
         .unwrap();
-    let c = kill_switch_check(&Db::open(&root).unwrap());
-    assert_eq!(c.status, CheckStatus::Warn);
+    let c = row();
+    assert_eq!(c.status, CheckStatus::Ok, "slower, never a problem");
     assert_eq!(
         c.detail,
-        "full sweep on every pass: a link points outside the checked folders; \
-         the drive keeps no change time in 2 folders"
+        "checks every blocked tool in full each time, which is slower: a link points outside the \
+         checked folders; the drive keeps no change time in 2 folders"
     );
     state.set_sync_state(key, "not json").unwrap();
-    let c = kill_switch_check(&Db::open(&root).unwrap());
-    assert_eq!(c.detail, "full sweep on every pass, reason not known");
+    let c = row();
+    assert_eq!(c.status, CheckStatus::Ok);
+    assert_eq!(
+        c.detail,
+        "checks every blocked tool in full each time, which is slower, reason not known"
+    );
 }

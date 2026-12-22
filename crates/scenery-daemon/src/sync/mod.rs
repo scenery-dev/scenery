@@ -23,10 +23,13 @@ pub(crate) mod trust_apply;
 
 pub use reconciler::ReconcilerHandle;
 
-/// `sync_state` key: present while the revoke sweep's change check cannot
-/// see part of a watched folder, so every pass is a full sweep. JSON
-/// `{"causes": [<plain words>], "roots": <count>}`; absent when all is seen.
-pub const REVOKE_SWEEP_FULL_KEY: &str = "revoke_sweep_full_sweep";
+/// `sync_state` key: how the revoke sweep's change check ran last, JSON
+/// `{"causes": [<plain words>], "roots": <count>}`. Empty causes: every
+/// watched folder was seen, so a pass redoes work only when something
+/// changed; otherwise every pass is a full sweep (slower, never less safe).
+/// Absent: no walk has run (never synced, or the Windows client files gate
+/// holds the sweep).
+pub const REVOKE_SWEEP_MODE_KEY: &str = "revoke_sweep_mode";
 pub use sse_client::SyncEvent;
 
 use anyhow::Result;

@@ -594,36 +594,33 @@ fn unreadable(id: &'static str) -> Check {
     check(id, CheckStatus::Warn, UNREADABLE)
 }
 
-/// Whether the revoke sweep's change check sees every watched folder, or
-/// tears every revocation down again on each pass, and why (recorded by the
-/// daemon, `REVOKE_SWEEP_FULL_KEY`).
+/// How the revoke sweep's change check runs (recorded by the daemon,
+/// `REVOKE_SWEEP_MODE_KEY`). A note about speed, never a problem: a full
+/// sweep still applies every revocation, and the user cannot change it, so
+/// every state is `Ok`. No record: no walk has run yet (never synced, or
+/// the Windows client files gate holds the sweep).
 fn kill_switch_check(db: &Db) -> Check {
     const ID: &str = "kill_switch_check";
-    let raw = match db.sync_state(scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY) {
+    const FULL: &str = "checks every blocked tool in full each time, which is slower";
+    let raw = match db.sync_state(scenery_daemon::sync::REVOKE_SWEEP_MODE_KEY) {
         Err(()) => return unreadable(ID),
-        Ok(None) => {
-            return check(
-                ID,
-                CheckStatus::Ok,
-                "redoes work only when something changed",
-            )
-        }
+        Ok(None) => return check(ID, CheckStatus::Ok, "not checked yet"),
         Ok(Some(raw)) => raw,
     };
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let causes: Vec<&str> = v["causes"]
+    let causes: Option<Vec<&str>> = v["causes"]
         .as_array()
-        .map(|a| a.iter().filter_map(|c| c.as_str()).collect())
-        .unwrap_or_default();
-    let detail = match (causes.is_empty(), v["roots"].as_u64()) {
-        (false, Some(n)) => format!(
-            "full sweep on every pass: {} in {n} {}",
-            causes.join("; "),
+        .map(|a| a.iter().filter_map(|c| c.as_str()).collect());
+    let detail = match (causes, v["roots"].as_u64()) {
+        (Some(c), Some(0)) if c.is_empty() => "redoes work only when something changed".to_string(),
+        (Some(c), Some(n)) if !c.is_empty() => format!(
+            "{FULL}: {} in {n} {}",
+            c.join("; "),
             if n == 1 { "folder" } else { "folders" }
         ),
-        _ => "full sweep on every pass, reason not known".to_string(),
+        _ => format!("{FULL}, reason not known"),
     };
-    check(ID, CheckStatus::Warn, detail)
+    check(ID, CheckStatus::Ok, detail)
 }
 
 fn query_audit_queue_depth(db: &Db) -> Check {

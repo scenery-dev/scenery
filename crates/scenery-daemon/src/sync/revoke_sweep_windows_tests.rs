@@ -9,8 +9,8 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::sync::revoke_sweep::{
-    applied, has_sweep, is_applied, plan, stat_text_for_test, test_home, walk_world_for_test,
-    world_digests_with, Unseen,
+    applied, has_sweep, is_applied, opens_itself, plan, stat_text_for_test, test_home,
+    walk_world_for_test, world_digests_with, Unseen,
 };
 use crate::sync::sse_client::{RevocationRecord, SyncEvent};
 use scenery_core::revocation::{self, RevocationEntry};
@@ -395,7 +395,7 @@ fn a_refused_link_is_reported_with_its_root_and_recorded_until_it_goes() {
     let list = vec![entry("a")];
     let _ = plan(&state, &list, &[true]);
     let raw = state
-        .get_sync_state(crate::sync::REVOKE_SWEEP_FULL_KEY)
+        .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
         .unwrap()
         .expect("full-sweep mode recorded");
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -405,9 +405,46 @@ fn a_refused_link_is_reported_with_its_root_and_recorded_until_it_goes() {
     let (_, unseen) = walk_world_for_test(state.root_dir.as_std_path());
     assert!(unseen.is_empty(), "{unseen:?}");
     let _ = plan(&state, &list, &[true]);
+    let raw = state
+        .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
+        .unwrap()
+        .expect("efficient mode recorded");
+    assert_eq!(raw, r#"{"causes":[],"roots":0}"#);
+}
+
+/// The open flag: a reparse point's own stat opens it itself; a link's
+/// followed target never does, even when the target's attributes carry the
+/// reparse bit (a cloud or compressed placeholder), so its own times and id
+/// are read. Needs no reparse file on disk.
+#[test]
+fn only_an_own_reparse_point_is_opened_itself() {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ARCHIVE as ARCHIVE, FILE_ATTRIBUTE_REPARSE_POINT as REPARSE,
+    };
+    assert!(
+        !opens_itself(REPARSE | ARCHIVE, false),
+        "a target is followed"
+    );
+    assert!(opens_itself(REPARSE, true), "a link's own stat");
+    assert!(!opens_itself(ARCHIVE, true), "a plain file");
+}
+
+/// While the client files gate holds the sweep no walk runs, so a record of
+/// an earlier run is dropped and `scenery doctor` says "not checked yet".
+#[tokio::test]
+async fn a_gated_snapshot_drops_a_stored_check_record() {
+    let _home = TempHome::new();
+    let (_t, state) = new_state();
+    assert!(scenery_core::platform::require_client_files_ready("test").is_err());
+    let _ = plan(&state, &[entry("a")], &[true]);
+    assert!(state
+        .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
+        .unwrap()
+        .is_some());
+    dispatch(snapshot(&[("mcp_server", "a")]), &state).await;
     assert_eq!(
         state
-            .get_sync_state(crate::sync::REVOKE_SWEEP_FULL_KEY)
+            .get_sync_state(crate::sync::REVOKE_SWEEP_MODE_KEY)
             .unwrap(),
         None
     );

@@ -46,7 +46,7 @@
       "status": "warn"
     },
     {
-      "detail": "redoes work only when something changed",
+      "detail": "not checked yet",
       "id": "kill_switch_check",
       "status": "ok"
     },
