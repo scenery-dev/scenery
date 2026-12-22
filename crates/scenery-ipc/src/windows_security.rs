@@ -93,12 +93,13 @@ fn sid_to_string(sid: PSID) -> io::Result<String> {
     String::from_utf16(units).map_err(|_| io::Error::other("a SID string was not valid UTF-16"))
 }
 
-/// The current process token's `TOKEN_USER`, in a buffer aligned for it.
-fn token_user() -> io::Result<Vec<u64>> {
+/// The `TOKEN_USER` of `process`'s token, in a buffer aligned for it.
+/// `process` needs `PROCESS_QUERY_LIMITED_INFORMATION`.
+fn token_user(process: HANDLE) -> io::Result<Vec<u64>> {
     let mut raw: HANDLE = ptr::null_mut();
-    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
-    // closing; `raw` receives a token handle we own.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+    // SAFETY: `process` is a process handle (or the current-process
+    // pseudo-handle) valid for the call; `raw` receives a token handle we own.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `raw` is a token handle just opened for us; OwnedHandle
@@ -140,7 +141,15 @@ fn token_user() -> io::Result<Vec<u64>> {
 
 /// The current user's SID in string form, e.g. `S-1-5-21-...-1001`.
 pub fn current_user_sid_string() -> io::Result<String> {
-    let buf = token_user()?;
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.
+    process_user_sid_string(unsafe { GetCurrentProcess() })
+}
+
+/// The SID, in string form, of the user `process` runs as. `process` is a
+/// handle the caller keeps open for the call, opened with at least
+/// `PROCESS_QUERY_LIMITED_INFORMATION`.
+pub fn process_user_sid_string(process: HANDLE) -> io::Result<String> {
+    let buf = token_user(process)?;
     // SAFETY: `buf` holds a TOKEN_USER written by GetTokenInformation; its
     // `User.Sid` points into `buf`, which outlives the conversion.
     let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };

@@ -16,8 +16,8 @@
 //! can exit and the kernel can hand its pid number to something completely
 //! unrelated. Sending SIGKILL at that point would signal the wrong
 //! process. [`TakeoverIo::still_same_process`] exists specifically to catch
-//! this: implementations must re-verify the pid's identity (argv +
-//! same-uid) immediately before the KILL decision, not trust the
+//! this: implementations must re-verify the pid's identity
+//! (`ProcessInspector::identity` + same-uid) immediately before the KILL decision, not trust the
 //! fingerprint captured at the start. If that re-check fails,
 //! [`execute_takeover`] refuses to send SIGKILL at all — see
 //! `TakeoverResult::RefusedPidReused`.
@@ -135,8 +135,9 @@ fn wait_until_free<IO: TakeoverIo>(
 /// neither of which has other work competing for the thread at that point.
 pub struct SystemTakeoverIo<'a, I: ProcessInspector, K: ProcessKiller> {
     pid: u32,
-    /// argv captured at verification time, re-checked against the pid's
-    /// *current* argv immediately before SIGKILL — the pid-reuse guard.
+    /// `ProcessInspector::identity` captured at verification time,
+    /// re-checked against the pid's *current* identity immediately before
+    /// SIGKILL — the pid-reuse guard.
     fingerprint_argv: Vec<u8>,
     inspector: &'a I,
     killer: &'a K,
@@ -169,7 +170,7 @@ impl<'a, I: ProcessInspector, K: ProcessKiller> TakeoverIo for SystemTakeoverIo<
         if self.inspector.same_uid_alive(self.pid) != Some(true) {
             return false;
         }
-        self.inspector.argv(self.pid).as_deref() == Some(self.fingerprint_argv.as_slice())
+        self.inspector.identity(self.pid).as_deref() == Some(self.fingerprint_argv.as_slice())
     }
 
     fn sleep(&mut self, d: Duration) {

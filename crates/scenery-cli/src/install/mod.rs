@@ -941,14 +941,14 @@ pub(crate) fn daemon_socket_path() -> String {
 /// so both platform installers (`linux.rs`'s `reap_stray_daemons`,
 /// `macos.rs`'s pre-bootstrap reap) execute a takeover identically rather
 /// than each hand-rolling their own SIGTERM/SIGKILL dance.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn take_over_verified_pid(
     pid: u32,
 ) -> scenery_daemon::daemon_takeover_signal::TakeoverResult {
     use scenery_daemon::process_probe::ProcessInspector;
 
     let fingerprint = scenery_daemon::process_probe::SystemProcessOps
-        .argv(pid)
+        .identity(pid)
         .unwrap_or_default();
     let mut io = scenery_daemon::daemon_takeover_signal::SystemTakeoverIo::new(
         pid,
@@ -971,6 +971,7 @@ pub(crate) fn take_over_verified_pid(
 /// no side effects when nothing is listening or the holder can't be
 /// verified as stale (the normal "refuse, name the pid" diagnostics at each
 /// call site are unaffected either way).
+#[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn reap_stray_daemon_via_socket(socket_path: &str) -> bool {
     let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {

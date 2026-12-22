@@ -29,7 +29,9 @@
 //!    [`cmdline_is_daemon_run`]'s doc comment for why this must never be a
 //!    substring test (a prior substring-matching version of this exact
 //!    check killed an innocent `bash -c ...` shell during live
-//!    verification — commit `0a862ca`);
+//!    verification — commit `0a862ca`); on Windows, which reads no command
+//!    line, the pid is only ever the server of this user's pipe and its
+//!    image must be `scenery.exe` (`ProcessInspector::is_daemon_run`);
 //! 4. it is verifiably **older** than this build (via a version learned
 //!    from its own socket `initialize` response — every build since M0
 //!    answers this), **or** its on-disk executable has been replaced or
@@ -105,11 +107,7 @@ pub fn verify_pid<I: ProcessInspector>(
         }
     }
 
-    let argv_matches = inspector
-        .argv(pid)
-        .map(|argv| cmdline_is_daemon_run(&argv))
-        .unwrap_or(false);
-    if !argv_matches {
+    if !inspector.is_daemon_run(pid) {
         return Verdict::Refuse(format!(
             "pid {pid} does not look like a `scenery daemon run` process — refusing"
         ));
@@ -147,7 +145,7 @@ pub fn verify_pid<I: ProcessInspector>(
 /// forced to also supply a takeover executor.
 ///
 /// `run_takeover` is invoked only for a [`Verdict::TakeOver`], with the pid
-/// and its argv fingerprint (captured at verification time, for the
+/// and its identity fingerprint (`ProcessInspector::identity`, captured at verification time, for the
 /// pid-reuse guard — see `daemon_takeover_signal`'s doc comment) as
 /// arguments. Real callers pass a closure that builds a
 /// `daemon_takeover_signal::SystemTakeoverIo` and calls `execute_takeover`;
@@ -170,8 +168,8 @@ where
     match &verdict {
         Verdict::Refuse(_) => (verdict, None),
         Verdict::TakeOver { pid, .. } => {
-            let argv = inspector.argv(*pid).unwrap_or_default();
-            let result = run_takeover(*pid, argv);
+            let identity = inspector.identity(*pid).unwrap_or_default();
+            let result = run_takeover(*pid, identity);
             (verdict, Some(result))
         }
     }
@@ -195,12 +193,7 @@ pub fn resolve_unique_daemon_run_pid<I: ProcessInspector>(
         .into_iter()
         .filter(|&pid| pid != our_pid)
         .filter(|&pid| inspector.same_uid_alive(pid) == Some(true))
-        .filter(|&pid| {
-            inspector
-                .argv(pid)
-                .map(|argv| cmdline_is_daemon_run(&argv))
-                .unwrap_or(false)
-        })
+        .filter(|&pid| inspector.is_daemon_run(pid))
         .collect();
 
     candidates.dedup();

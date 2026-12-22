@@ -1524,12 +1524,17 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, endpoint: &Endpoint) {
     // that follows this function's return in `run_daemon`.
     let lock_held_by_other = instance_lock::acquire(root_dir).is_err();
 
+    // Windows: only the server of this user's pipe is ever a candidate; a
+    // lock held with no pipe server is left alone (no process scan).
     let candidate_pid = match (socket_peer.pid, lock_held_by_other) {
         (Some(pid), _) => Some(pid),
+        #[cfg(unix)]
         (None, true) => daemon_takeover::resolve_unique_daemon_run_pid(
             &process_probe::SystemProcessOps,
             our_pid,
         ),
+        #[cfg(windows)]
+        (None, true) => None,
         (None, false) => None,
     };
 
@@ -1556,13 +1561,19 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, endpoint: &Endpoint) {
                 "daemon takeover: verified stale — taking over"
             );
             let fingerprint = process_probe::SystemProcessOps
-                .argv(pid)
+                .identity(pid)
                 .unwrap_or_default();
+            #[cfg(unix)]
+            let killer = process_probe::SystemProcessOps;
+            #[cfg(windows)]
+            let killer = process_probe::PipeStopKiller {
+                endpoint: endpoint.clone(),
+            };
             let mut io = daemon_takeover_signal::SystemTakeoverIo::new(
                 pid,
                 fingerprint,
                 &process_probe::SystemProcessOps,
-                &process_probe::SystemProcessOps,
+                &killer,
             );
             let result = daemon_takeover_signal::execute_takeover(
                 &mut io,

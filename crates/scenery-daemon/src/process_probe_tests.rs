@@ -9,8 +9,58 @@
 //! unrelated process that happens to run under the same uid.
 
 use super::*;
-#[cfg(unix)]
+#[cfg(windows)]
+use std::process::Stdio;
 use std::process::{Child, Command};
+use std::time::Duration;
+
+/// Windows: our own `ping.exe` child (stock on every Windows), with null
+/// stdio. Wrapped in [`ChildGuard`] so it is ended even when an assertion
+/// fails.
+#[cfg(windows)]
+fn spawn_dummy_child() -> ChildGuard {
+    let child = Command::new("ping.exe")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("failed to spawn dummy `ping.exe` child for test");
+    ChildGuard(child)
+}
+
+/// Kills and reaps the child it holds when dropped, so a failing assertion
+/// never leaves a test's own child running.
+#[cfg(windows)]
+struct ChildGuard(Child);
+
+#[cfg(windows)]
+impl ChildGuard {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// End the child now and wait for it.
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A daemon endpoint of this test's own; keep the temp dir alive with it.
+#[cfg(windows)]
+fn unique_endpoint() -> (tempfile::TempDir, scenery_ipc::Endpoint) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let endpoint = crate::stop_request::test_endpoint(dir.path());
+    (dir, endpoint)
+}
 
 /// Spawn our own short-lived `sleep` child so tests can exercise the real
 /// inspector/killer against a real pid without ever touching a process we
@@ -46,7 +96,6 @@ fn argv_diagnostics(pid: u32, child: &mut Child) -> String {
     }
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
 #[cfg(unix)]
 #[test]
 fn same_uid_alive_true_for_our_own_child() {
@@ -59,7 +108,13 @@ fn same_uid_alive_true_for_our_own_child() {
     let _ = child.wait();
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(windows)]
+#[test]
+fn same_uid_alive_true_for_our_own_child() {
+    let child = spawn_dummy_child();
+    assert_eq!(SystemProcessOps.same_uid_alive(child.id()), Some(true));
+}
+
 #[cfg(unix)]
 #[test]
 fn same_uid_alive_none_after_process_exits_and_is_reaped() {
@@ -76,7 +131,20 @@ fn same_uid_alive_none_after_process_exits_and_is_reaped() {
     );
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+#[cfg(windows)]
+#[test]
+fn same_uid_alive_none_after_process_exits_and_is_reaped() {
+    let mut child = spawn_dummy_child();
+    let pid = child.id();
+    child.end();
+
+    assert_eq!(
+        SystemProcessOps.same_uid_alive(pid),
+        None,
+        "an exited pid must not read back as alive"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn real_argv_of_dummy_child_is_rejected_by_the_production_matcher() {
@@ -108,7 +176,16 @@ fn real_argv_of_dummy_child_is_rejected_by_the_production_matcher() {
     let _ = child.wait();
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+/// Windows reads no command line: the daemon is recognised by being the
+/// pipe server, running as this user and running `scenery.exe`.
+#[cfg(windows)]
+#[test]
+fn real_argv_of_dummy_child_is_rejected_by_the_production_matcher() {
+    let child = spawn_dummy_child();
+    assert_eq!(SystemProcessOps.argv(child.id()), None);
+    assert!(!SystemProcessOps.is_daemon_run(child.id()));
+}
+
 #[cfg(unix)]
 #[test]
 fn all_pids_includes_our_own_child() {
@@ -125,6 +202,15 @@ fn all_pids_includes_our_own_child() {
     let _ = child.wait();
 }
 
+/// Windows never scans for a lock holder (only the pipe server is a
+/// candidate), so the list is empty by design.
+#[cfg(windows)]
+#[test]
+fn all_pids_includes_our_own_child() {
+    let _child = spawn_dummy_child();
+    assert!(SystemProcessOps.all_pids().is_empty());
+}
+
 #[test]
 fn exe_replaced_or_deleted_is_false_for_our_own_still_running_binary() {
     // Only the other process's own exe being deleted counts as stale; our
@@ -137,7 +223,6 @@ fn exe_replaced_or_deleted_is_false_for_our_own_still_running_binary() {
     );
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
 #[cfg(unix)]
 #[test]
 fn exe_replaced_or_deleted_does_not_panic_on_an_unrelated_process() {
@@ -152,7 +237,15 @@ fn exe_replaced_or_deleted_does_not_panic_on_an_unrelated_process() {
     let _ = child.wait();
 }
 
-// Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+/// Windows cannot yet tell a renamed-aside image from a normal one, so this
+/// is always undetermined.
+#[cfg(windows)]
+#[test]
+fn exe_replaced_or_deleted_does_not_panic_on_an_unrelated_process() {
+    let child = spawn_dummy_child();
+    assert_eq!(SystemProcessOps.exe_replaced_or_deleted(child.id()), None);
+}
+
 #[cfg(unix)]
 #[test]
 fn kill_on_already_reaped_pid_returns_an_error_not_a_panic() {
@@ -165,6 +258,114 @@ fn kill_on_already_reaped_pid_returns_an_error_not_a_panic() {
     // panic — library code in this crate must not panic (see crate-level
     // policy).
     assert!(SystemProcessOps.kill(pid).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn kill_on_already_reaped_pid_returns_an_error_not_a_panic() {
+    let mut child = spawn_dummy_child();
+    let pid = child.id();
+    child.end();
+    let (_dir, endpoint) = unique_endpoint();
+    assert!(PipeStopKiller { endpoint }.kill(pid).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn is_daemon_run_false_for_a_non_scenery_image() {
+    let child = spawn_dummy_child();
+    assert!(!SystemProcessOps.is_daemon_run(child.id()));
+}
+
+#[cfg(windows)]
+#[test]
+fn identity_is_stable_and_none_after_exit() {
+    let mut child = spawn_dummy_child();
+    let pid = child.id();
+    let first = SystemProcessOps.identity(pid);
+    assert!(first.is_some(), "identity of our own live child");
+    assert_eq!(first, SystemProcessOps.identity(pid));
+    child.end();
+    assert_eq!(SystemProcessOps.identity(pid), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_kill_refuses_a_process_that_is_not_scenery() {
+    let child = spawn_dummy_child();
+    let (_dir, endpoint) = unique_endpoint();
+    let k = PipeStopKiller { endpoint };
+    assert_eq!(
+        k.kill(child.id()).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(SystemProcessOps.same_uid_alive(child.id()), Some(true));
+}
+
+/// This test process serves the endpoint and acks the stop with its own pid,
+/// which is the real pipe server pid; asking it to stop `ping.exe` must still
+/// be refused, and `ping.exe` must be left running.
+#[cfg(windows)]
+#[test]
+fn pipe_stop_killer_refuses_when_the_pipe_server_is_another_pid() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let child = spawn_dummy_child();
+    let (_dir, endpoint) = unique_endpoint();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let mut listener = rt
+        .block_on(async { scenery_ipc::IpcListener::bind(&endpoint) })
+        .expect("bind test endpoint");
+    rt.spawn(async move {
+        let Ok(stream) = listener.accept().await else {
+            return;
+        };
+        let (mut reader, mut writer) = stream.into_split();
+        let mut len = [0u8; 4];
+        if reader.read_exact(&mut len).await.is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; u32::from_be_bytes(len) as usize];
+        if reader.read_exact(&mut buf).await.is_err() {
+            return;
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"stopping": true, "pid": std::process::id()}
+        }))
+        .unwrap_or_default();
+        let _ = writer.write_all(&(body.len() as u32).to_be_bytes()).await;
+        let _ = writer.write_all(&body).await;
+        let _ = writer.flush().await;
+        let mut rest = [0u8; 1];
+        let _ = reader.read(&mut rest).await;
+    });
+
+    let k = PipeStopKiller { endpoint };
+    let err = k.terminate(child.id()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    assert_eq!(SystemProcessOps.same_uid_alive(child.id()), Some(true));
+}
+
+#[test]
+fn wait_for_exit_sees_a_child_exit() {
+    let mut child = spawn_dummy_child();
+    let pid = child.id();
+
+    // Asserted after the child is ended, so a failure never leaves it running.
+    let exited_while_live = wait_for_exit(pid, Duration::from_millis(200));
+
+    #[cfg(unix)]
+    {
+        let _ = child.kill();
+        let _ = child.wait(); // reap, or the zombie still answers kill(pid, 0)
+    }
+    #[cfg(windows)]
+    let _ = child.0.kill();
+
+    let exited_after_kill = wait_for_exit(pid, Duration::from_secs(2));
+    assert!(!exited_while_live, "a live child has not exited");
+    assert!(exited_after_kill, "the child was killed");
 }
 
 #[cfg(target_os = "macos")]

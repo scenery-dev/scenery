@@ -78,6 +78,15 @@ unicode-normalization = "0.1"
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Process inspection and termination for daemon takeover (`process_probe`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+] }
+
 [dev-dependencies]
 serde_json.workspace = true
 dirs.workspace = true
