@@ -72,7 +72,7 @@ fn snapshot() -> Fingerprint {
 
 #[test]
 fn unfinished_windows_paths_fail_loudly() {
-    let cases: [&[&str]; 1] = [&["daemon", "install"]];
+    let cases: [&[&str]; 2] = [&["daemon", "install"], &["daemon", "uninstall"]];
     for args in cases {
         let before = snapshot();
         let out = run(args);

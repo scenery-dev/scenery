@@ -108,7 +108,11 @@ pub fn install() -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::install();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    // Windows: start at sign-in is the installer's job (a later plan).
+    #[cfg(windows)]
+    return Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY));
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     anyhow::bail!(
         "scenery daemon install is not yet supported on this platform \
          (macOS and Linux only)"
@@ -141,7 +145,14 @@ pub fn uninstall_to(out: &mut dyn std::io::Write) -> Result<AgentRemoval> {
     #[cfg(target_os = "linux")]
     return linux::uninstall_to(out);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    // Windows: start at sign-in is the installer's job (a later plan).
+    #[cfg(windows)]
+    {
+        let _ = out;
+        Err(anyhow::anyhow!(scenery_core::platform::WINDOWS_NOT_READY))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = out;
         anyhow::bail!(
@@ -167,6 +178,8 @@ pub fn stop_brew_service() -> Result<bool> {
 
 /// Whether the agent's job is loaded (macOS: `launchctl print`; Linux has no
 /// separate load step, so `true`).
+// Windows restarts without an agent (`daemon_restart::decide_windows`).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn agent_loaded() -> bool {
     #[cfg(target_os = "macos")]
     return macos::agent_loaded();
@@ -187,6 +200,8 @@ pub(crate) fn macos_restart_with_for_tests(
 /// one without rewriting the unit file. Useful for picking up a new auth
 /// token, env vars, or to recover from a stuck state. `plan` says which
 /// `launchctl` calls on macOS; Linux restarts its systemd user unit.
+// Windows restarts without an agent (`daemon_restart::decide_windows`).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn restart_agent(plan: &crate::daemon_restart::RestartPlan) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -447,6 +462,7 @@ pub(crate) fn socket_is_reachable(socket_path: &str, timeout_ms: u64) -> bool {
 // module below (macOS: waiting for Homebrew's job to come up after a
 // bootstrap/kickstart recovery — see `macos::install`'s competing-manager
 // guard).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn wait_for_socket(socket_path: &str, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {

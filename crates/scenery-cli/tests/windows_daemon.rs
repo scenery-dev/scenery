@@ -11,7 +11,8 @@
 use camino::Utf8PathBuf;
 use scenery_core::crash::{self, CrashKind};
 use scenery_core::platform::IN_SESSION_0;
-use scenery_daemon::stop_request::request_stop;
+use scenery_daemon::process_probe::wait_for_exit;
+use scenery_daemon::stop_request::{request_stop, request_stop_to_pid};
 use scenery_ipc::{blocking, Endpoint, IpcListener};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -711,4 +712,169 @@ fn status_without_daemon_says_not_running() {
     let out = h.command(&["status", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["daemon_running"], false, "{v}");
+}
+
+// ── `daemon restart` ─────────────────────────────────────────────────────────
+
+/// A daemon `daemon restart` starts is not this test's child. On drop this
+/// asks whatever serves the harness's own pipe (only this test's daemons can)
+/// to stop and waits for it to exit, until the pipe is gone; it never ends a
+/// process by pid or by name.
+struct StopWhateverServes<'a>(&'a Harness);
+
+impl Drop for StopWhateverServes<'_> {
+    fn drop(&mut self) {
+        for _ in 0..3 {
+            match request_stop(&self.0.endpoint(), Duration::from_secs(2)) {
+                Ok(ack) => {
+                    if !wait_for_exit(ack.pid, EXIT_TIMEOUT) {
+                        eprintln!("daemon pid {} did not exit after a stop request", ack.pid);
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// Runs `scenery <args>` and waits up to 30 s for it to exit (the tray's own
+/// limit) and 2 s more for its output pipes to close: a daemon it started
+/// must not hold them.
+fn run_restart(h: &Harness, args: &[&str]) -> (Option<i32>, String, String) {
+    use std::io::Read;
+    let mut child = h
+        .command(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let reader = |mut pipe: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+        rx
+    };
+    let out = reader(Box::new(child.stdout.take().unwrap()));
+    let err = reader(Box::new(child.stderr.take().unwrap()));
+    let Some(code) = wait_exit(&mut child, Duration::from_secs(30)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!(
+            "`scenery {args:?}` did not exit within 30 s; log: {}",
+            h.log()
+        );
+    };
+    let grace = Duration::from_secs(2);
+    let stdout = out
+        .recv_timeout(grace)
+        .expect("stdout stayed open after the CLI exited: the daemon inherited it");
+    let stderr = err
+        .recv_timeout(grace)
+        .expect("stderr stayed open after the CLI exited: the daemon inherited it");
+    (code, stdout, stderr)
+}
+
+fn pipe_server(h: &Harness) -> Option<u32> {
+    blocking::Stream::connect(&h.endpoint(), Duration::from_secs(1))
+        .ok()
+        .and_then(|s| s.server_pid())
+}
+
+#[test]
+fn restart_replaces_the_daemon() {
+    let h = Harness::new();
+    let _cleanup = StopWhateverServes(&h);
+    let mut a = DaemonGuard::start(&h);
+    let a_pid = a.id();
+
+    let (code, stdout, stderr) = run_restart(&h, &["daemon", "restart", "--json"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}\nlog: {}",
+        h.log()
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["schema"], 1, "{v}");
+    assert_eq!(v["command"], "restart", "{v}");
+    assert_eq!(v["restarted"], true, "{v}");
+    assert_eq!(v["running"], true, "{v}");
+    assert_eq!(v["reason"], "restarted", "{v}");
+    assert_eq!(v["install_kind"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["message"], "Scenery restarted.", "{v}");
+
+    assert!(
+        wait_exit(a.child(), EXIT_TIMEOUT).is_some(),
+        "the old daemon did not exit within 10 s"
+    );
+    let b = pipe_server(&h).expect("nothing answers on the pipe after the restart");
+    assert_ne!(b, a_pid, "the pipe is still served by the old daemon");
+
+    request_stop_to_pid(&h.endpoint(), b, Duration::from_secs(2)).unwrap();
+    assert!(
+        wait_for_exit(b, EXIT_TIMEOUT),
+        "the new daemon did not exit after a stop request"
+    );
+}
+
+#[test]
+fn restart_starts_a_daemon_when_none_is_running() {
+    let h = Harness::new();
+    let _cleanup = StopWhateverServes(&h);
+    assert_eq!(pipe_server(&h), None);
+
+    let (code, stdout, stderr) = run_restart(&h, &["daemon", "restart"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}\nlog: {}",
+        h.log()
+    );
+    let b = pipe_server(&h).expect("nothing answers on the pipe after the restart");
+    let line = format!("Scenery {} restarted (pid {b}).", env!("CARGO_PKG_VERSION"));
+    assert!(stdout.contains(&line), "stdout: {stdout}");
+
+    request_stop_to_pid(&h.endpoint(), b, Duration::from_secs(2)).unwrap();
+    assert!(wait_for_exit(b, EXIT_TIMEOUT));
+}
+
+#[test]
+fn restart_leaves_a_pipe_server_that_is_not_scenery_alone() {
+    let h = Harness::new();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut squatter: IpcListener = rt
+        .block_on(async { IpcListener::bind(&h.endpoint()) })
+        .unwrap();
+    rt.spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(stream) = squatter.accept().await {
+            held.push(stream);
+        }
+    });
+
+    let (code, stdout, stderr) = run_restart(&h, &["daemon", "restart", "--json"]);
+    assert_eq!(code, Some(1), "stdout: {stdout}\nstderr: {stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["reason"], "failed", "{v}");
+    assert_eq!(v["restarted"], false, "{v}");
+    let message = v["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Scenery could not be stopped, so it was not restarted."),
+        "{message}"
+    );
+    assert!(message.contains("Task Manager"), "{message}");
+    assert!(
+        message.contains(&format!("PID {}", std::process::id())),
+        "{message}"
+    );
+    // Nothing was started and the squatter (this process) still serves.
+    assert_eq!(pipe_server(&h), Some(std::process::id()));
+    assert!(!h.root().join("logs").exists(), "a daemon was started");
 }
