@@ -825,8 +825,9 @@ enum KeychainProbe {
     /// binary read it (it was created by a differently signed build), or the
     /// user denied it. Never retried in a loop; see [`KeychainAccessRefused`].
     Refused,
-    /// The login keychain is locked. Temporary: no refusal is remembered, the
-    /// next read tries again (silently, there is no UI).
+    /// The login keychain is locked (Windows: Credential Manager failed).
+    /// Temporary: no refusal is remembered, the next read tries again
+    /// (silently, there is no UI).
     Locked,
     /// Keychain is unavailable on this system (headless, no D-Bus, etc.).
     Unavailable,
@@ -848,10 +849,11 @@ pub enum KeychainWrite {
     /// An item exists that this build may not update (or macOS would have
     /// needed UI).
     Refused,
-    /// The login keychain is locked.
+    /// The login keychain is locked (Windows: Credential Manager would not
+    /// take the write).
     Locked,
-    /// No usable keychain (headless and the like): the secrets file is the
-    /// store.
+    /// No usable keychain (headless and the like), or on Windows a sign-in
+    /// too large for Credential Manager: the secrets file is the store.
     Unavailable,
 }
 
@@ -891,7 +893,11 @@ pub struct KeychainLocked;
 
 impl std::fmt::Display for KeychainLocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the Mac's keychain is locked")
+        if cfg!(target_os = "windows") {
+            write!(f, "Windows Credential Manager could not be read")
+        } else {
+            write!(f, "the Mac's keychain is locked")
+        }
     }
 }
 
@@ -904,10 +910,17 @@ pub struct KeychainSaveFailed;
 
 impl std::fmt::Display for KeychainSaveFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Scenery could not save the sign-in to the keychain on this Mac"
-        )
+        if cfg!(target_os = "windows") {
+            write!(
+                f,
+                "Scenery could not save the sign-in to Windows Credential Manager"
+            )
+        } else {
+            write!(
+                f,
+                "Scenery could not save the sign-in to the keychain on this Mac"
+            )
+        }
     }
 }
 
@@ -967,9 +980,26 @@ fn keychain_for(registry_url: &str) -> Option<std::sync::Arc<dyn KeychainBackend
     system_keychain()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn system_keychain() -> Option<std::sync::Arc<dyn KeychainBackend>> {
-    Some(std::sync::Arc::new(SystemKeychain))
+    Some(std::sync::Arc::new(SystemKeychain {}))
+}
+
+#[cfg(target_os = "windows")]
+fn system_keychain() -> Option<std::sync::Arc<dyn KeychainBackend>> {
+    Some(std::sync::Arc::new(SystemKeychain { target: None }))
+}
+
+/// Test seam: the real Windows Credential Manager backend, but every read,
+/// write and delete uses the credential `target` instead of the one derived
+/// from the registry URL, so a test touches only a credential it named.
+/// Register it with [`set_test_keychain`]. Not for production code.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub fn credential_manager_with_target(target: &str) -> std::sync::Arc<dyn KeychainBackend> {
+    std::sync::Arc::new(SystemKeychain {
+        target: Some(target.to_string()),
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1003,17 +1033,14 @@ fn locked_from_status(rc: i32, status: u32) -> bool {
     rc != 0 || status & UNLOCK_STATE == 0
 }
 
-/// Why a keychain write failed, from a read made right after it. On macOS
-/// only "no usable keychain" lets the caller use the secrets file; a locked
+/// Why a macOS keychain write failed, from a read made right after it. Only
+/// "no usable keychain" lets the caller use the secrets file; a locked
 /// keychain is temporary; anything else (an item that is there, or not
 /// there, but would not take the write) is a refused save, and nothing is
-/// written to the file. Elsewhere (Windows) every failed write falls back to
-/// the secrets file, as it always has.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+/// written to the file. (Windows maps the Credential Manager error itself,
+/// [`credential_write_outcome`].)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn write_failure_from_read(read: &KeychainRead) -> KeychainWrite {
-    if !cfg!(target_os = "macos") {
-        return KeychainWrite::Unavailable;
-    }
     match read {
         KeychainRead::Unavailable => KeychainWrite::Unavailable,
         KeychainRead::Locked => KeychainWrite::Locked,
@@ -1021,6 +1048,60 @@ fn write_failure_from_read(read: &KeychainRead) -> KeychainWrite {
             KeychainWrite::Refused
         }
     }
+}
+
+/// A Windows Credential Manager write, as the token store sees it. Only a
+/// secret over the 2560-byte blob limit (`CRED_MAX_CREDENTIAL_BLOB_SIZE`)
+/// sends the sign-in to the owner-only secrets file (`Unavailable`). Any
+/// other failure is `Locked`: temporary, the save fails with
+/// [`KeychainSaveFailed`], nothing is deleted and nothing goes to the file.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn credential_write_outcome(res: keyring::Result<()>) -> KeychainWrite {
+    match res {
+        Ok(()) => KeychainWrite::Stored,
+        Err(keyring::Error::TooLong(ref what, _)) if what == "secret" => KeychainWrite::Unavailable,
+        Err(e) => {
+            // The error names the Windows error code, never the secret.
+            warn!(error = %e, "Credential Manager would not save the sign-in");
+            KeychainWrite::Locked
+        }
+    }
+}
+
+/// A Windows Credential Manager read, as the token store sees it: the bytes
+/// as UTF-8 (a value that is not UTF-8 reads as not found, as one that is
+/// not our JSON does), no credential as not found, and any other failure as
+/// `Locked`: temporary, never a sign-out, never a fall back to the file.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn credential_read_outcome(res: keyring::Result<Vec<u8>>) -> KeychainRead {
+    match res {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => KeychainRead::Found(s),
+            Err(e) => {
+                wipe(e.into_bytes());
+                KeychainRead::NotFound
+            }
+        },
+        Err(keyring::Error::NoEntry) => KeychainRead::NotFound,
+        Err(e) => {
+            debug!(error = %e, "Credential Manager read failed");
+            KeychainRead::Locked
+        }
+    }
+}
+
+/// Overwrite a buffer that held a secret before it is freed.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn wipe(mut bytes: Vec<u8>) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, exclusive reference into `bytes`;
+        // a volatile write keeps the compiler from dropping the overwrite.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Whether the default (login) keychain is locked, per
@@ -1043,7 +1124,32 @@ fn default_keychain_locked() -> bool {
 /// directly on macOS (keyring cannot tell a refused read from other errors,
 /// and its delete reads the item first); writes go through `keyring`.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-struct SystemKeychain;
+struct SystemKeychain {
+    /// Windows: the credential target name to use instead of
+    /// [`credential_target`] (tests only, see
+    /// [`credential_manager_with_target`]).
+    #[cfg(target_os = "windows")]
+    target: Option<String>,
+}
+
+/// The Credential Manager target name for a registry's sign-in:
+/// `registry::<url>.com.scenery.agent`, as `keyring` names it by default.
+#[cfg(target_os = "windows")]
+fn credential_target(registry_url: &str) -> String {
+    format!("{}.{KEYRING_SERVICE}", keyring_account(registry_url))
+}
+
+#[cfg(target_os = "windows")]
+impl SystemKeychain {
+    /// The `keyring` entry for `registry_url`'s credential.
+    fn entry(&self, registry_url: &str) -> keyring::Result<keyring::Entry> {
+        let target = match &self.target {
+            Some(t) => t.clone(),
+            None => credential_target(registry_url),
+        };
+        keyring::Entry::new_with_target(&target, KEYRING_SERVICE, &keyring_account(registry_url))
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl KeychainBackend for SystemKeychain {
@@ -1078,30 +1184,45 @@ impl KeychainBackend for SystemKeychain {
                 }
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         {
-            let entry = match keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) {
-                Ok(e) => e,
-                Err(_) => return KeychainRead::Unavailable,
-            };
-            match entry.get_password() {
-                Ok(s) => KeychainRead::Found(s),
-                Err(keyring::Error::NoEntry) => KeychainRead::NotFound,
-                Err(_) => KeychainRead::Unavailable,
-            }
+            credential_read_outcome(self.entry(registry_url).and_then(|e| e.get_secret()))
         }
     }
 
     fn write(&self, registry_url: &str, blob: &str) -> KeychainWrite {
-        let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url)) else {
-            return KeychainWrite::Unavailable;
-        };
-        match entry.set_password(blob) {
-            Ok(()) => KeychainWrite::Stored,
-            Err(e) => {
-                debug!(error = %e, "keychain set_password failed");
-                write_failure_from_read(&self.read(registry_url))
+        #[cfg(target_os = "macos")]
+        {
+            let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url))
+            else {
+                return KeychainWrite::Unavailable;
+            };
+            match entry.set_password(blob) {
+                Ok(()) => KeychainWrite::Stored,
+                Err(e) => {
+                    debug!(error = %e, "keychain set_password failed");
+                    write_failure_from_read(&self.read(registry_url))
+                }
             }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // The UTF-8 bytes (`set_password` would store UTF-16, halving
+            // what fits under the 2560-byte blob limit).
+            let entry = match self.entry(registry_url) {
+                Ok(e) => e,
+                Err(e) => return credential_write_outcome(Err(e)),
+            };
+            let outcome = credential_write_outcome(entry.set_secret(blob.as_bytes()));
+            if outcome == KeychainWrite::Unavailable {
+                // A copy saved there earlier would otherwise be left behind
+                // (the file's newer `saved_at` wins over it on every read).
+                let _ = entry.delete_credential();
+                warn!(
+                    "sign-in too large for Credential Manager; stored in the owner-only secrets folder"
+                );
+            }
+            outcome
         }
     }
 
@@ -1115,10 +1236,9 @@ impl KeychainBackend for SystemKeychain {
                 &keyring_account(registry_url),
             );
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(registry_url))
-            {
+            if let Ok(entry) = self.entry(registry_url) {
                 let _ = entry.delete_credential();
             }
         }
@@ -1426,11 +1546,12 @@ fn reconcile_into_keychain(state: &AppState, registry_url: &str, newer: &OwnedKe
 }
 
 /// Put the secrets in their store: the keychain, or the secrets file when
-/// there is no usable keychain. On macOS a keychain that refuses (after one
-/// delete-and-retry) or is locked fails with [`KeychainSaveFailed`] and
-/// nothing is written to the file (a stale keychain item could otherwise
-/// shadow it). Elsewhere a failed keychain write falls back to the file, as
-/// it always has. The caller holds the key lock.
+/// there is no usable keychain (or, on Windows, the sign-in is too large for
+/// Credential Manager). On macOS and Windows a keychain that refuses (after
+/// one delete-and-retry) or is locked (Windows: any Credential Manager
+/// failure) fails with [`KeychainSaveFailed`] and nothing is written to the
+/// file (a stale keychain item could otherwise shadow it). The caller holds
+/// the key lock.
 fn store_secrets(state: &AppState, registry_url: &str, blob: &OwnedKeychainBlob) -> Result<()> {
     let root = state.root_dir.as_std_path();
     let name = token_secret_name(registry_url);
@@ -1442,7 +1563,9 @@ fn store_secrets(state: &AppState, registry_url: &str, blob: &OwnedKeychainBlob)
             let _ = secret_file::remove(root, &name);
             Ok(())
         }
-        KeychainWrite::Refused | KeychainWrite::Locked if cfg!(target_os = "macos") => {
+        KeychainWrite::Refused | KeychainWrite::Locked
+            if cfg!(any(target_os = "macos", target_os = "windows")) =>
+        {
             Err(KeychainSaveFailed.into())
         }
         _ => {
@@ -3102,10 +3225,10 @@ mod tests {
         sign_in_saved_at(state, url).unwrap().is_some()
     }
 
-    /// On macOS a write refused even after the delete-and-retry is
-    /// `KeychainSaveFailed`: no secrets file, and a first-time save that
-    /// failed creates no `auth_tokens` row. Elsewhere the same failure falls
-    /// back to the secrets file, as it always has.
+    /// On macOS and Windows a write refused even after the delete-and-retry
+    /// is `KeychainSaveFailed`: no secrets file, and a first-time save that
+    /// failed creates no `auth_tokens` row. On Linux (no keychain of its own)
+    /// the same failure of a registered keychain falls back to the file.
     #[test]
     fn refused_save_after_delete_retry_fails_on_macos_and_uses_the_file_elsewhere() {
         let url = "https://nofile-save.example";
@@ -3118,12 +3241,16 @@ mod tests {
         let res = save_tokens(&state, url, "new-acc", "new-ref");
 
         assert_eq!(kc.deletes(), 1, "one delete-and-retry");
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             let err = res.unwrap_err();
             assert!(is_keychain_save_failed(&err), "{err:#}");
             assert_eq!(
                 err.to_string(),
-                "Scenery could not save the sign-in to the keychain on this Mac"
+                if cfg!(target_os = "windows") {
+                    "Scenery could not save the sign-in to Windows Credential Manager"
+                } else {
+                    "Scenery could not save the sign-in to the keychain on this Mac"
+                }
             );
             assert!(!secrets_file_exists(&state, url), "no plaintext fallback");
             assert!(!has_row(&state, url), "a failed save writes no row");
@@ -3255,7 +3382,7 @@ mod tests {
 
     /// If the stale item can't be replaced either, the legacy columns stay
     /// (tokens are still loadable) and the move is retried at next start.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn move_legacy_keeps_the_columns_when_the_save_fails() {
         let url = "https://legacy-keep.example";
@@ -3327,23 +3454,9 @@ mod tests {
     }
 
     /// After a failed `set_password` on macOS, only a read that finds no
-    /// usable keychain may send tokens to the file; elsewhere every failure
-    /// does, as before.
+    /// usable keychain may send tokens to the file.
     #[test]
     fn write_failure_maps_every_read_outcome() {
-        if !cfg!(target_os = "macos") {
-            // Windows: every failed write falls back to the secrets file.
-            for read in [
-                KeychainRead::Locked,
-                KeychainRead::Refused,
-                KeychainRead::NotFound,
-                KeychainRead::Found("{}".into()),
-                KeychainRead::Unavailable,
-            ] {
-                assert_eq!(write_failure_from_read(&read), KeychainWrite::Unavailable);
-            }
-            return;
-        }
         assert_eq!(
             write_failure_from_read(&KeychainRead::Unavailable),
             KeychainWrite::Unavailable
@@ -3364,6 +3477,74 @@ mod tests {
             write_failure_from_read(&KeychainRead::NotFound),
             KeychainWrite::Refused
         );
+    }
+
+    /// Windows Credential Manager outcomes: only an over-limit secret goes
+    /// to the file; every other failure is a temporary error.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn credential_manager_errors_map_to_the_token_store() {
+        let failure = || keyring::Error::PlatformFailure("boom".into());
+        assert_eq!(credential_write_outcome(Ok(())), KeychainWrite::Stored);
+        assert_eq!(
+            credential_write_outcome(Err(keyring::Error::TooLong("secret".into(), 2560))),
+            KeychainWrite::Unavailable
+        );
+        assert_eq!(
+            credential_write_outcome(Err(keyring::Error::TooLong("target".into(), 32767))),
+            KeychainWrite::Locked,
+            "only the secret's size falls back to the file"
+        );
+        assert_eq!(
+            credential_write_outcome(Err(keyring::Error::NoStorageAccess("1312".into()))),
+            KeychainWrite::Locked
+        );
+        assert_eq!(
+            credential_write_outcome(Err(failure())),
+            KeychainWrite::Locked
+        );
+
+        assert!(matches!(
+            credential_read_outcome(Ok(b"{}".to_vec())),
+            KeychainRead::Found(s) if s == "{}"
+        ));
+        assert!(matches!(
+            credential_read_outcome(Ok(vec![0xff, 0xfe])),
+            KeychainRead::NotFound
+        ));
+        assert!(matches!(
+            credential_read_outcome(Err(keyring::Error::NoEntry)),
+            KeychainRead::NotFound
+        ));
+        assert!(matches!(
+            credential_read_outcome(Err(failure())),
+            KeychainRead::Locked
+        ));
+    }
+
+    /// On Windows a Credential Manager failure fails the save; nothing goes
+    /// to the secrets file and the saved sign-in is not deleted.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn credential_manager_failure_is_an_error_not_a_file() {
+        let url = "https://cm-fail-save.example";
+        let kc = FakeKeychain::new(Some(&blob_json("kept", Some(1))), false);
+        kc.set(&kc.locked, true);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("cm-fail-save");
+        let state = state_with_row(&root, url);
+
+        let err = save_tokens(&state, url, "new", "new-ref").unwrap_err();
+
+        assert!(is_keychain_save_failed(&err));
+        assert_eq!(
+            err.to_string(),
+            "Scenery could not save the sign-in to Windows Credential Manager"
+        );
+        assert!(!secrets_file_exists(&state, url), "no file fallback");
+        assert_eq!(kc.deletes(), 0);
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Fix 3: a newer file beats an older keychain item, and the keychain is
@@ -3464,7 +3645,7 @@ mod tests {
 
     /// Fix 5: a locked keychain fails the save at once; the saved sign-in is
     /// not deleted.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn locked_keychain_save_does_not_delete_the_item() {
         let url = "https://locked-save.example";

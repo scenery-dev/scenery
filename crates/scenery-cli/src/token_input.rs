@@ -9,7 +9,8 @@
 //! - **stdin, when stdin is not a terminal** — the headless / CI path, e.g.
 //!   `scenery auth token < pat.txt`.
 //! - **a hidden prompt, when stdin is a terminal** — terminal echo is turned
-//!   off while the token is typed or pasted (Unix).
+//!   off while the token is typed or pasted (termios on Unix, the console
+//!   mode on Windows).
 //!
 //! [`resolve_token`] is the pure decision function (injectable readers, so
 //! it is testable without a terminal); [`read_token_live`] wires it to the
@@ -96,11 +97,55 @@ fn read_line_hidden(stdin: &io::Stdin) -> io::Result<Option<String>> {
     result
 }
 
-/// No termios outside Unix: the token is still read from the console rather
-/// than argv, but is echoed as typed.
-#[cfg(not(unix))]
+/// Read one line from the console on stdin with echo turned off
+/// (`ENABLE_ECHO_INPUT` cleared), restoring the original console mode on
+/// every path, a panic included.
+#[cfg(windows)]
 fn read_line_hidden(stdin: &io::Stdin) -> io::Result<Option<String>> {
-    read_one_line(&mut stdin.lock())
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE, ENABLE_ECHO_INPUT,
+        STD_INPUT_HANDLE,
+    };
+
+    /// Puts the console mode back when dropped.
+    struct RestoreMode {
+        handle: HANDLE,
+        original: CONSOLE_MODE,
+    }
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            // SAFETY: `handle` is the process's console input handle, read
+            // below; `original` is the mode GetConsoleMode returned for it.
+            unsafe { SetConsoleMode(self.handle, self.original) };
+        }
+    }
+
+    // SAFETY: GetStdHandle takes no pointers. The handle it returns belongs
+    // to the process's standard input and must not be closed, so no guard
+    // closes it.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    if handle.is_null() {
+        return Err(io::Error::other("there is no console input"));
+    }
+    let mut original: CONSOLE_MODE = 0;
+    // SAFETY: `handle` is a valid console input handle and `original` a
+    // valid out pointer for the duration of the call.
+    if unsafe { GetConsoleMode(handle, &mut original) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let restore = RestoreMode { handle, original };
+    // SAFETY: as above; only the echo bit changes (line input stays on).
+    if unsafe { SetConsoleMode(handle, original & !ENABLE_ECHO_INPUT) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let result = read_one_line(&mut stdin.lock());
+    drop(restore);
+    result
 }
 
 /// Real entry point used by `cmd_auth_token`: reads the token from stdin

@@ -42,8 +42,14 @@ uuid.workspace = true
 libc.workspace = true
 
 # `try_open_browser`: ShellExecuteW opens the URL in the default browser.
+# `token_input`: console echo off while a token is typed.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 base64.workspace = true
