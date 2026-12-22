@@ -31,7 +31,7 @@
 //!     -- --include-ignored --nocapture
 //! ```
 
-// Windows: drives the daemon over its Unix socket and signals it with SIGTERM/SIGKILL; tests/windows_daemon.rs covers Windows (Plan 2).
+// Windows: talks to the daemon over `std::os::unix::net::UnixStream`; Windows port tracked on the board.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // integration tests may unwrap for clarity
 

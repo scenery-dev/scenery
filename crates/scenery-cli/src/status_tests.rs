@@ -675,11 +675,14 @@ fn a_revoked_device_reads_revoked_with_its_server() {
 /// The server ended the session (the row is gone, the marker names its
 /// server): `sign_in` is `ended`, not signed in, and `registry` is still the
 /// server to sign in to again. A deliberate sign-out (no marker) stays `none`.
-// Windows: agent files and presence differ on Windows (Package plan).
-#[cfg(unix)]
 #[test]
 fn a_session_the_server_ended_reads_ended_with_its_server() {
     let f = fx();
+    // Unix: the agent file makes this a full runner. Windows has no agent
+    // file yet (the installer adds start at sign-in), and a sign-in row
+    // cannot stand in: with a row, `sign_in` reads the row, not the marker
+    // this test is about. So there presence is `free_mode`.
+    #[cfg(unix)]
     fs::write(agent_dir(&f).join(USER_AGENT), "x").unwrap();
     let c = db(&f);
     c.execute_batch(
@@ -690,7 +693,14 @@ fn a_session_the_server_ended_reads_ended_with_its_server() {
     let v = serde_json::to_value(collect(&f.env)).unwrap();
     assert_eq!(v["sign_in"], "ended");
     assert_eq!(v["signed_in"], false);
-    assert_eq!(v["presence"], "full_runner");
+    assert_eq!(
+        v["presence"],
+        if cfg!(unix) {
+            "full_runner"
+        } else {
+            "free_mode"
+        }
+    );
     assert_eq!(v["registry"], "https://dev.scenery.dev");
 
     c.execute(

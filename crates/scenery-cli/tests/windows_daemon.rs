@@ -641,6 +641,81 @@ fn shim_relays_initialize_and_tools_list() {
     assert_eq!(d.stop(), Some(0), "log: {}", h.log());
 }
 
+/// The shim's core contract: the daemon dies mid-session (no clean
+/// shutdown), and the next request gets a JSON-RPC -32001 error within 3 s
+/// that says how to get it back.
+#[test]
+fn shim_reports_the_daemon_gone_mid_session() {
+    use std::io::Write;
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let mut shim = ShimGuard(spawn_shim(&h));
+    let rx = line_reader(shim.0.stdout.take().unwrap());
+    let mut stdin = shim.0.stdin.take().unwrap();
+    writeln!(stdin, "{INITIALIZE}").unwrap();
+    stdin.flush().unwrap();
+    let init = next_response(&rx, Duration::from_secs(10)).expect("no initialize response");
+    assert!(init.get("error").is_none(), "{init}");
+
+    d.kill();
+    let sent = Instant::now();
+    writeln!(stdin, "{TOOLS_LIST}").unwrap();
+    stdin.flush().unwrap();
+    let resp = next_response(&rx, Duration::from_secs(3))
+        .expect("no response within 3 s of the daemon being killed");
+    assert!(sent.elapsed() <= Duration::from_secs(3));
+    assert_eq!(resp["id"], 2, "{resp}");
+    assert_eq!(resp["error"]["code"], -32001, "{resp}");
+    let message = resp["error"]["message"].as_str().unwrap();
+    assert!(message.contains("scenery daemon restart"), "{message}");
+    drop(stdin);
+    let _ = wait_exit(&mut shim.0, Duration::from_secs(5));
+}
+
+/// Two shims on one daemon are both served.
+#[test]
+fn two_shims_are_served_at_once() {
+    use std::io::Write;
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let mut shims = [ShimGuard(spawn_shim(&h)), ShimGuard(spawn_shim(&h))];
+    let mut io: Vec<_> = shims
+        .iter_mut()
+        .map(|s| {
+            (
+                s.0.stdin.take().unwrap(),
+                line_reader(s.0.stdout.take().unwrap()),
+            )
+        })
+        .collect();
+    // Both are connected before either asks anything.
+    for (stdin, _) in &mut io {
+        writeln!(stdin, "{INITIALIZE}").unwrap();
+        stdin.flush().unwrap();
+    }
+    for (stdin, _) in &mut io {
+        writeln!(stdin, "{TOOLS_LIST}").unwrap();
+        stdin.flush().unwrap();
+    }
+    for (n, (_, rx)) in io.iter().enumerate() {
+        let first = next_response(rx, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("shim {n}: no initialize response"));
+        let second = next_response(rx, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("shim {n}: no tools/list response"));
+        assert_eq!(first["id"], 1, "shim {n}: {first}");
+        assert!(first.get("error").is_none(), "shim {n}: {first}");
+        assert_eq!(second["id"], 2, "shim {n}: {second}");
+        assert!(second["result"]["tools"].is_array(), "shim {n}: {second}");
+    }
+    for (n, (stdin, _)) in io.into_iter().enumerate() {
+        drop(stdin);
+        let code = wait_exit(&mut shims[n].0, Duration::from_secs(5))
+            .unwrap_or_else(|| panic!("shim {n} did not exit after stdin closed"));
+        assert_eq!(code, Some(0), "shim {n}");
+    }
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
 #[test]
 fn shim_without_daemon_says_how_to_start_it() {
     use std::io::Write;
@@ -776,6 +851,83 @@ fn doctor_without_daemon_says_not_running() {
         .clone();
     assert_eq!(daemon["status"], "fail", "{daemon}");
     assert_eq!(daemon["detail"], "not running", "{daemon}");
+}
+
+/// `doctor --json`'s `daemon_running` check, and how long the run took.
+fn doctor_daemon_row(h: &Harness) -> (serde_json::Value, Duration) {
+    let started = Instant::now();
+    let mut child = h
+        .command(&["doctor", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    if wait_exit(&mut child, Duration::from_secs(20)).is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("doctor --json did not exit within 20 s");
+    }
+    let took = started.elapsed();
+    let out = child.wait_with_output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let row = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "daemon_running")
+        .unwrap()
+        .clone();
+    (row, took)
+}
+
+/// A pipe server of this account that is not Scenery's daemon answers on
+/// the name: doctor never calls it running and says the name is held.
+#[test]
+fn doctor_does_not_call_a_squatter_the_daemon() {
+    let h = Harness::new();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut squatter: IpcListener = rt
+        .block_on(async { IpcListener::bind(&h.endpoint()) })
+        .unwrap();
+    rt.spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(stream) = squatter.accept().await {
+            held.push(stream);
+        }
+    });
+    let (row, _) = doctor_daemon_row(&h);
+    assert_eq!(row["status"], "fail", "{row}");
+    assert_eq!(
+        row["detail"], "not running; another program holds the name of its pipe",
+        "{row}"
+    );
+}
+
+/// A pipe that is bound and never accepts: doctor still finishes within 5 s
+/// (no abandoned connect holds it up). Its one instance takes doctor's
+/// connect even though it never accepts, and its server is this test, not
+/// Scenery, so the name reads as held by another program.
+#[test]
+fn doctor_finishes_quickly_against_a_silent_squatter() {
+    let h = Harness::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _squatter: IpcListener = rt
+        .block_on(async { IpcListener::bind(&h.endpoint()) })
+        .unwrap();
+    let (row, took) = doctor_daemon_row(&h);
+    assert_eq!(row["status"], "fail", "{row}");
+    assert_eq!(
+        row["detail"], "not running; another program holds the name of its pipe",
+        "{row}"
+    );
+    assert!(took < Duration::from_secs(5), "doctor took {took:?}");
 }
 
 #[test]

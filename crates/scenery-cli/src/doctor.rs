@@ -196,16 +196,50 @@ fn connect_failure_words(e: &std::io::Error) -> String {
     "not running".to_string()
 }
 
+/// Windows: the pipe answered, but its server is not this user's Scenery
+/// daemon (the pipe owner check already passed, so it is this account's).
+#[cfg(windows)]
+const HELD_BY_OTHER_PROGRAM: &str = "not running; another program holds the name of its pipe";
+
+/// Windows: a blocking connect bounded to 500 ms (busy wait included) on its
+/// own thread, so nothing outlives the probe and holds up the runtime's
+/// shutdown. A server counts as the daemon only when its pid is a
+/// `scenery daemon run` process; any other pipe server is named as such.
+/// Nothing is sent.
+#[cfg(windows)]
+async fn probe_daemon_socket(endpoint: &scenery_ipc::Endpoint) -> String {
+    use scenery_daemon::process_probe::{ProcessInspector, SystemProcessOps};
+    use std::time::Duration;
+
+    let endpoint = endpoint.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let words =
+            match scenery_ipc::blocking::Stream::connect(&endpoint, Duration::from_millis(500)) {
+                Ok(stream) => match stream.server_pid() {
+                    Some(pid) if SystemProcessOps.is_daemon_run(pid) => "running".to_string(),
+                    _ => HELD_BY_OTHER_PROGRAM.to_string(),
+                },
+                Err(e) => connect_failure_words(&e),
+            };
+        let _ = tx.send(words);
+    });
+    match tokio::time::timeout(Duration::from_secs(2), rx).await {
+        Ok(Ok(words)) => words,
+        _ => "not answering".to_string(),
+    }
+}
+
 /// Attempt a daemon connection with a 500 ms deadline. Nothing is sent.
 /// Returns a human-readable status string.
+#[cfg(unix)]
 async fn probe_daemon_socket(endpoint: &scenery_ipc::Endpoint) -> String {
     use tokio::time::{timeout, Duration};
 
-    // Unix: no socket file means no daemon, whatever the path looks like (a
-    // path too long for a socket is also "not there"), so the words never
-    // depend on the machine. Windows has no such pre-check: a metadata call
-    // on `\\.\pipe\...` would open a pipe instance without the owner check.
-    #[cfg(unix)]
+    // No socket file means no daemon, whatever the path looks like (a path
+    // too long for a socket is also "not there"), so the words never depend
+    // on the machine. (Windows has its own probe above: a metadata call on
+    // `\\.\pipe\...` would open a pipe instance without the owner check.)
     if !endpoint.as_path().exists() {
         return "not running".to_string();
     }
@@ -1177,7 +1211,13 @@ pub(crate) async fn collect_hooked(
         Ok(()) => check("scan_service", CheckStatus::Ok, "reachable"),
         Err(why) => check("scan_service", CheckStatus::Warn, why),
     };
+    // The helper is asked only when the daemon probe found the daemon: any
+    // other answer means there is no daemon to ask (the words are the same
+    // "not running" the helper probe gives then), and a pipe that is busy or
+    // not Scenery's is never opened a second time.
+    let daemon_found = daemon.status == CheckStatus::Ok;
     let helper = match &endpoint {
+        Some(Ok(_)) if !daemon_found => check("sign_in_helper", CheckStatus::Warn, "not running"),
         Some(Ok(e)) => {
             let status = probe_oauth_listener_port(e).await;
             let ok = status.starts_with("running");

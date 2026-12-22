@@ -20,7 +20,7 @@
 //!
 //! The daemon-not-running test runs without the ignore flag.
 
-// Windows: talks to the daemon over a Unix socket (`std::os::unix`); tests/windows_daemon.rs covers Windows (Plan 2).
+// Windows: talks to the daemon over `std::os::unix::net::UnixStream`; Windows port tracked on the board.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 

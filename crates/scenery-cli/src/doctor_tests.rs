@@ -105,6 +105,21 @@ fn text_is_rendered_from_the_report() {
     );
 }
 
+/// The macOS and Linux text is exactly what it was before Windows support:
+/// both said "this Mac", and the header line is the old `Socket path:` one.
+#[cfg(not(windows))]
+#[test]
+fn unix_wording_is_unchanged() {
+    assert_eq!(THIS_MACHINE, "this Mac");
+    let text = render_text(&report(vec![]));
+    assert!(
+        text.contains(
+            "\nSocket path:     ~/Library/Application Support/Scenery/agent.sock\nRegistry URL: "
+        ),
+        "{text}"
+    );
+}
+
 #[test]
 fn long_labels_always_keep_a_space_before_the_detail() {
     let r = report(vec![

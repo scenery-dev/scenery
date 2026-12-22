@@ -25,7 +25,7 @@
 //! bash scripts/m5_acceptance.sh
 //! ```
 
-// Windows: drives the daemon over its Unix socket and signals it with SIGTERM/SIGKILL; tests/windows_daemon.rs covers Windows (Plan 2).
+// Windows: waits on a hard-coded `agent.sock` path and signals the daemon with `libc::kill`; Windows port tracked on the board.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // integration tests may use unwrap for clarity
 

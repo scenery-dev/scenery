@@ -111,6 +111,7 @@ jobs:
   windows:
     name: 'windows: clippy + test'
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
       # aws-lc-sys uses its prebuilt NASM objects, so NASM is not installed.
       AWS_LC_SYS_PREBUILT_NASM: "1"
