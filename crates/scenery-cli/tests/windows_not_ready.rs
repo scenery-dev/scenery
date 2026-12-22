@@ -3,11 +3,13 @@
 //! user's real profile; `--version` still works. Real binary.
 //!
 //! The profile is not redirected: `dirs` reads the Known Folder API on
-//! Windows and ignores `USERPROFILE`, `HOME`, `APPDATA` and `LOCALAPPDATA`,
-//! so the binary always resolves the real per-user folders. The test
-//! therefore snapshots the places the binary would write (its data folders
-//! and the Claude Code config it wires) before and after each command and
-//! asserts they are unchanged.
+//! Windows. Observed on the build box (Windows Server 2025): `home_dir`
+//! ignores `USERPROFILE` and `LOCALAPPDATA`, and `data_local_dir` ignores
+//! `LOCALAPPDATA` but follows `USERPROFILE` (`<USERPROFILE>\AppData\Local`
+//! when that folder exists, `None` when it does not). The home folder is
+//! therefore always the real one, so the test snapshots the places the
+//! binary would write (its data folders and the Claude Code config it
+//! wires) before and after each command and asserts they are unchanged.
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
 
@@ -102,9 +104,10 @@ fn version_works_on_windows() {
 /// a temp data dir that does not exist yet, and asserts each one refuses
 /// with exit 1 and the not-ready message, before anything is created: the
 /// `.claude` folder stays empty, nothing else appears in the home, the data
-/// dir is not created and the real profile is unchanged. Windows ignores
-/// `HOME` and `USERPROFILE` for the profile folder, hence the real-profile
-/// snapshot as well.
+/// dir is not created and the real profile is unchanged. `dirs::home_dir`
+/// ignores `USERPROFILE` on Windows (the temp `USERPROFILE` only moves
+/// `data_local_dir`, to `None` here since it has no `AppData\Local`), hence
+/// the real-profile snapshot as well.
 fn assert_refused(cases: &[&[&str]]) {
     for args in cases {
         let home = tempfile::tempdir().unwrap();

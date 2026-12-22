@@ -329,8 +329,11 @@ fn signed_in_daemon_does_no_client_file_work() {
 
     let h = Harness::new();
     let fake_home = tempfile::tempdir().unwrap();
-    // `dirs::home_dir` reads the profile folder from the shell, not from
-    // USERPROFILE, so the real profile is checked too (read only).
+    // `dirs::home_dir` ignores USERPROFILE on Windows (observed on the build
+    // box), so the daemon's home is the real profile, checked too (read
+    // only). The fake USERPROFILE below only moves `dirs::data_local_dir`
+    // (to `None`, as the folder has no AppData\Local); the data dir comes
+    // from SCENERY_TEST_DATA_DIR.
     let real_home = dirs_home();
     let client_paths = |home: &Path| {
         [".claude", ".claude.json", ".agents", ".cursor", ".codex"].map(|p| {
@@ -488,7 +491,8 @@ fn signed_in_daemon_does_no_client_file_work() {
 }
 
 /// This account's profile folder (what the daemon's `dirs::home_dir`
-/// resolves); this test process's USERPROFILE is the real one.
+/// resolves whatever its USERPROFILE says); this test process's USERPROFILE
+/// is the real one.
 fn dirs_home() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
 }
