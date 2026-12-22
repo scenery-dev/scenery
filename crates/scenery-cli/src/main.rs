@@ -872,10 +872,16 @@ fn main() {
     // Before anything is created (the daemon's log folder below): a daemon
     // that may not run in this context is refused here and leaves no trace.
     if is_daemon_foreground(&cli.command) {
-        // SYSTEM is always refused; session 0 unless SCENERY_ALLOW_SESSION_0=1.
+        // SYSTEM is always refused; session 0 unless SCENERY_ALLOW_SESSION_0=1;
+        // an elevated token unless SCENERY_ALLOW_ELEVATED=1 (exit 2, like root).
         if let Some(refusal) = scenery_core::platform::service_context_refusal() {
             eprintln!("scenery: error: {refusal}");
-            std::process::exit(1);
+            let code = if refusal == scenery_core::platform::RUNS_ELEVATED {
+                2
+            } else {
+                1
+            };
+            std::process::exit(code);
         }
     }
     // Before any thread exists: cap glibc's malloc arenas for the daemon (F6).
@@ -918,6 +924,13 @@ fn main() {
                 if let Err(e) = scenery_core::state::prepare_root_dir(&root) {
                     eprintln!("scenery: error: {e:#}");
                     std::process::exit(1);
+                }
+                // Windows: a running process pins its working directory (the
+                // folder cannot be deleted or renamed, the drive not ejected),
+                // so the daemon works from its own data folder.
+                #[cfg(windows)]
+                if let Err(e) = std::env::set_current_dir(&root) {
+                    eprintln!("scenery: warning: could not change to Scenery's data folder: {e}");
                 }
                 logging::init_daemon(root.join("logs").as_std_path())
             }

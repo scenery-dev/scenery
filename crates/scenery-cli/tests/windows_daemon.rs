@@ -10,7 +10,7 @@
 
 use camino::Utf8PathBuf;
 use scenery_core::crash::{self, CrashKind};
-use scenery_core::platform::IN_SESSION_0;
+use scenery_core::platform::{IN_SESSION_0, RUNS_ELEVATED};
 use scenery_daemon::process_probe::wait_for_exit;
 use scenery_daemon::stop_request::{request_stop, request_stop_to_pid};
 use scenery_ipc::{blocking, Endpoint, IpcListener};
@@ -51,6 +51,7 @@ impl Harness {
         cmd.args(args)
             .env("SCENERY_TEST_DATA_DIR", self.root())
             .env("SCENERY_ALLOW_SESSION_0", "1")
+            .env("SCENERY_ALLOW_ELEVATED", "1")
             .env("SCENERY_DISABLE_KEYCHAIN", "1")
             .env("SCENERY_NO_NOTIFY", "1")
             .env("SCENERY_DISABLE_FILESYSTEM_RECONCILER", "1")
@@ -875,7 +876,15 @@ fn restart_replaces_the_daemon() {
     assert_eq!(v["running"], true, "{v}");
     assert_eq!(v["reason"], "restarted", "{v}");
     assert_eq!(v["install_kind"], serde_json::Value::Null, "{v}");
-    assert_eq!(v["message"], "Scenery restarted.", "{v}");
+    // Over SSH the session's job refuses breakaway, so the daemon starts in
+    // it and the message says it may stop with the window; elsewhere not.
+    let message = v["message"].as_str().unwrap();
+    assert!(
+        message == "Scenery restarted."
+            || message == "Scenery restarted. Scenery may stop when this window closes.",
+        "{v}"
+    );
+    println!("restart message here: {message}");
 
     assert!(
         wait_exit(a.child(), EXIT_TIMEOUT).is_some(),
@@ -936,16 +945,72 @@ fn restart_leaves_a_pipe_server_that_is_not_scenery_alone() {
     assert_eq!(v["reason"], "failed", "{v}");
     assert_eq!(v["restarted"], false, "{v}");
     let message = v["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("Scenery could not be stopped, so it was not restarted."),
-        "{message}"
+    // Not Scenery: no pid is named and nobody is told to end anything.
+    assert_eq!(
+        message,
+        "Another program is using Scenery's connection; Scenery was not restarted."
     );
-    assert!(message.contains("Task Manager"), "{message}");
     assert!(
-        message.contains(&format!("PID {}", std::process::id())),
+        !message.contains("PID") && !message.contains("End "),
         "{message}"
     );
     // Nothing was started and the squatter (this process) still serves.
     assert_eq!(pipe_server(&h), Some(std::process::id()));
     assert!(!h.root().join("logs").exists(), "a daemon was started");
+}
+
+#[test]
+fn refuses_elevated_without_opt_in() {
+    if !scenery_core::platform::is_elevated() {
+        println!("the test process is not elevated: the refusal cannot be observed from here");
+        return;
+    }
+    let h = Harness::new();
+    let mut cmd = h.command(&["daemon", "run", "--foreground"]);
+    cmd.env_remove(scenery_core::platform::ALLOW_ELEVATED_ENV);
+    let out = run_expecting_exit(&h, &mut cmd);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains(RUNS_ELEVATED), "stderr: {stderr}");
+    assert!(
+        !h.root().join("logs").exists(),
+        "the log folder was created"
+    );
+
+    // Restart refuses too, before anything is stopped or started.
+    let _cleanup = StopWhateverServes(&h);
+    let mut cmd = h.command(&["daemon", "restart", "--json"]);
+    cmd.env_remove(scenery_core::platform::ALLOW_ELEVATED_ENV);
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "stdout: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["message"], RUNS_ELEVATED, "{v}");
+    assert_eq!(pipe_server(&h), None, "a daemon was started");
+}
+
+#[test]
+fn restarted_daemon_does_not_hold_the_callers_folder() {
+    let h = Harness::new();
+    let _cleanup = StopWhateverServes(&h);
+    let caller_dir = tempfile::tempdir().unwrap();
+    let caller = caller_dir.path().to_path_buf();
+    let mut cmd = h.command(&["daemon", "restart", "--json"]);
+    cmd.current_dir(&caller);
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}\nlog: {}",
+        h.log()
+    );
+    let b = pipe_server(&h).expect("nothing answers on the pipe after the restart");
+
+    // The daemon is running; the folder the CLI ran from can go.
+    std::fs::remove_dir(&caller).expect("the caller's folder is held by the daemon");
+    std::mem::forget(caller_dir);
+
+    request_stop_to_pid(&h.endpoint(), b, Duration::from_secs(2)).unwrap();
+    assert!(wait_for_exit(b, EXIT_TIMEOUT));
 }

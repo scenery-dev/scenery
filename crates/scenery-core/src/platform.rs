@@ -34,19 +34,57 @@ pub const IN_SESSION_0: &str = "Scenery needs a signed-in desktop session and do
 /// every build and logged at `warn`; it never lets SYSTEM run.
 pub const ALLOW_SESSION_0_ENV: &str = "SCENERY_ALLOW_SESSION_0";
 
-/// Pure rule, testable everywhere. SYSTEM is always refused; session 0 unless allowed.
-pub fn refusal_for(
-    is_system: bool,
-    session_id: u32,
-    allow_session_0: bool,
-) -> Option<&'static str> {
-    if is_system {
+/// Refusal when the process token is elevated (an administrator window)
+/// without the opt-in: every MCP server the daemon starts would run with
+/// administrator rights.
+pub const RUNS_ELEVATED: &str = "Scenery does not run from an administrator window. Close it and start Scenery from a normal window.";
+
+/// The environment variable that lets an elevated process run. Honoured in
+/// every build and logged at `warn`; it never lets SYSTEM run.
+pub const ALLOW_ELEVATED_ENV: &str = "SCENERY_ALLOW_ELEVATED";
+
+/// The facts [`refusal_for`] decides on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunContext {
+    pub is_system: bool,
+    pub session_id: u32,
+    pub allow_session_0: bool,
+    pub elevated: bool,
+    pub allow_elevated: bool,
+}
+
+/// Pure rule, testable everywhere. SYSTEM is always refused (checked first,
+/// no opt-in); session 0 and an elevated token unless allowed.
+pub fn refusal_for(ctx: RunContext) -> Option<&'static str> {
+    if ctx.is_system {
         return Some(RUNS_AS_SYSTEM);
     }
-    if session_id == 0 && !allow_session_0 {
+    if ctx.session_id == 0 && !ctx.allow_session_0 {
         return Some(IN_SESSION_0);
     }
+    if ctx.elevated && !ctx.allow_elevated {
+        return Some(RUNS_ELEVATED);
+    }
     None
+}
+
+/// Windows: the process token is elevated. A failed query counts as
+/// elevated, so the refusal fails closed. Unix: false.
+#[cfg(windows)]
+pub fn is_elevated() -> bool {
+    match scenery_ipc::windows_security::current_token_elevated() {
+        Ok(elevated) => elevated,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the token elevation; treating it as elevated");
+            true
+        }
+    }
+}
+
+/// Windows: the process token is elevated. Unix: false.
+#[cfg(not(windows))]
+pub fn is_elevated() -> bool {
+    false
 }
 
 /// Windows: the token user is `S-1-5-18`. Unix: false.
@@ -69,8 +107,9 @@ pub fn is_system_account() -> bool {
     false
 }
 
-/// Windows: [`refusal_for`] on the token user, the current process's session
-/// and `SCENERY_ALLOW_SESSION_0 == "1"`. Unix: `None`.
+/// Windows: [`refusal_for`] on the token user, the current process's session,
+/// the token's elevation and the two opt-ins (`SCENERY_ALLOW_SESSION_0` and
+/// `SCENERY_ALLOW_ELEVATED`, each exactly `"1"`). Unix: `None`.
 #[cfg(windows)]
 pub fn service_context_refusal() -> Option<&'static str> {
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -89,10 +128,19 @@ pub fn service_context_refusal() -> Option<&'static str> {
         );
         session_id = 0;
     }
-    let allow = std::env::var(ALLOW_SESSION_0_ENV).is_ok_and(|v| v == "1");
-    let refusal = refusal_for(is_system, session_id, allow);
+    let ctx = RunContext {
+        is_system,
+        session_id,
+        allow_session_0: std::env::var(ALLOW_SESSION_0_ENV).is_ok_and(|v| v == "1"),
+        elevated: !is_system && is_elevated(),
+        allow_elevated: std::env::var(ALLOW_ELEVATED_ENV).is_ok_and(|v| v == "1"),
+    };
+    let refusal = refusal_for(ctx);
     if refusal.is_none() && session_id == 0 {
         tracing::warn!("running in session 0 by explicit opt-in ({ALLOW_SESSION_0_ENV}=1)");
+    }
+    if refusal.is_none() && ctx.elevated {
+        tracing::warn!("running elevated by explicit opt-in ({ALLOW_ELEVATED_ENV}=1)");
     }
     refusal
 }
@@ -186,24 +234,53 @@ fn first_client_files_hold(what: &'static str) -> bool {
 mod tests {
     use super::*;
 
+    fn ctx(is_system: bool, session_id: u32, allow_session_0: bool) -> RunContext {
+        RunContext {
+            is_system,
+            session_id,
+            allow_session_0,
+            elevated: false,
+            allow_elevated: false,
+        }
+    }
+
     #[test]
     fn system_is_refused_even_with_opt_in() {
-        assert_eq!(refusal_for(true, 1, true), Some(RUNS_AS_SYSTEM));
+        let mut c = ctx(true, 1, true);
+        c.elevated = true;
+        c.allow_elevated = true;
+        assert_eq!(refusal_for(c), Some(RUNS_AS_SYSTEM));
     }
 
     #[test]
     fn session_0_is_refused_without_opt_in() {
-        assert_eq!(refusal_for(false, 0, false), Some(IN_SESSION_0));
+        assert_eq!(refusal_for(ctx(false, 0, false)), Some(IN_SESSION_0));
     }
 
     #[test]
     fn session_0_is_allowed_with_opt_in() {
-        assert_eq!(refusal_for(false, 0, true), None);
+        assert_eq!(refusal_for(ctx(false, 0, true)), None);
     }
 
     #[test]
     fn desktop_session_is_allowed() {
-        assert_eq!(refusal_for(false, 2, false), None);
+        assert_eq!(refusal_for(ctx(false, 2, false)), None);
+    }
+
+    #[test]
+    fn elevated_is_refused_without_opt_in() {
+        let mut c = ctx(false, 2, false);
+        c.elevated = true;
+        assert_eq!(refusal_for(c), Some(RUNS_ELEVATED));
+        c.allow_elevated = true;
+        assert_eq!(refusal_for(c), None);
+    }
+
+    #[test]
+    fn session_0_opt_in_does_not_allow_elevated() {
+        let mut c = ctx(false, 0, true);
+        c.elevated = true;
+        assert_eq!(refusal_for(c), Some(RUNS_ELEVATED));
     }
 
     #[cfg(not(windows))]
@@ -211,6 +288,7 @@ mod tests {
     fn unix_has_no_service_refusal_and_no_hold() {
         assert_eq!(service_context_refusal(), None);
         assert!(!is_system_account());
+        assert!(!is_elevated());
         assert!(require_path_masking_ready("audit").is_ok());
         assert_eq!(require_client_files_ready("drift scanner"), Ok(()));
     }

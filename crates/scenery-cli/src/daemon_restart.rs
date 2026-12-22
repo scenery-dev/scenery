@@ -1,5 +1,6 @@
 //! `scenery daemon restart [--json]`: restart the background agent in place,
-//! and say what happened in one JSON object for the Mac app.
+//! and say what happened in one JSON object for the Mac app and the Windows
+//! tray.
 //!
 //! ```json
 //! {"schema": 1, "command": "restart", "restarted": true, "running": true,
@@ -7,10 +8,24 @@
 //!  "install_kind": "pkg|brew|user_agent|null", "message": "..."}
 //! ```
 //!
-//! Exit 0 restarted, 1 failed, 2 refused (Homebrew runs it, nothing is
-//! installed, or run as root). `message` uses fixed plain words, never the
-//! raw text of an OS error. When the restart worked but the daemon has not
-//! answered within 10 seconds, it is still `restarted` with `running: false`.
+//! Consumers act on the exit code and show `message`; `reason` is detail.
+//! `message` uses fixed plain words, never the raw text of an OS error.
+//!
+//! macOS and Linux restart the installed agent: exit 0 restarted, 1 failed,
+//! 2 refused (Homebrew runs it, nothing is installed, or run as root). When
+//! the restart worked but the daemon has not answered within 10 seconds, it
+//! is still `restarted` with `running: false` and exit 0 (the service
+//! manager keeps trying).
+//!
+//! Windows has no agent yet: restart asks the daemon serving this user's
+//! pipe to stop (only a verified `scenery.exe` of this user; nothing else is
+//! ever stopped or named by pid), then starts a hidden `daemon run` itself,
+//! also when none was running, and waits for it to answer. Exit 0 when the
+//! new daemon answers; 1 when the old one could not be stopped (nothing is
+//! started), the new one could not be started, stopped again or did not
+//! answer within 10 seconds (`restarted: true, running: false`); 2 refused
+//! (SYSTEM, session 0 or an administrator window without the opt-in).
+//! `install_kind` is always null there.
 
 use std::path::PathBuf;
 
@@ -199,17 +214,79 @@ pub(crate) fn decide(env: &RestartEnv) -> (i32, RestartReport, Option<String>) {
     }
 }
 
-/// What stopping the running daemon did (Windows).
+/// Restart refused when run as SYSTEM (Windows).
+pub(crate) const RESTART_AS_SYSTEM: &str =
+    "Run this as the user whose Scenery you want to restart, not as SYSTEM.";
+/// The pipe is served by a program that is not this user's Scenery.
+pub(crate) const STOP_OTHER_PROGRAM: &str =
+    "Another program is using Scenery's connection; Scenery was not restarted.";
+/// The pipe belongs to another account.
+pub(crate) const STOP_OTHER_ACCOUNT: &str =
+    "Another account on this computer is using Scenery's connection; Scenery was not restarted.";
+/// The data folder (and so the pipe name) could not be found.
+pub(crate) const STOP_NO_DATA_FOLDER: &str = "Scenery's data folder could not be found.";
+/// The pipe is busy and nothing answered; its server cannot be named.
+pub(crate) const STOP_BUSY: &str = "Scenery's connection is busy and did not answer; Scenery was not restarted. Try again in a moment.";
+/// The pipe could not be opened for another reason.
+pub(crate) const STOP_UNREACHABLE: &str =
+    "Scenery's connection could not be opened; Scenery was not restarted.";
+/// Added to the success message when the daemon could not leave the
+/// caller's job, so it may end when the caller does.
+pub(crate) const IN_CALLER_JOB: &str = "Scenery may stop when this window closes.";
+
+/// The message for a verified `scenery.exe` of this user (`pid`) that did
+/// not take the stop request or did not exit after it.
+pub(crate) fn not_responding_message(pid: u32) -> String {
+    format!(
+        "Scenery could not be stopped, so it was not restarted. Scenery did not respond. \
+         End scenery.exe (PID {pid}) on the Details tab of Task Manager, then try again."
+    )
+}
+
+/// What stopping the running daemon did (Windows). Only a process verified
+/// as this user's `scenery.exe` is ever named by pid.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StopOutcome {
     /// No daemon serves this user's pipe.
     NotRunning,
-    /// It was asked to stop and has exited.
+    /// It was asked to stop and has exited (or was already gone).
     Stopped,
-    /// It could not be stopped. The text is fixed plain words (never an OS
-    /// error) saying what the user can do; it is added to the message.
-    StopFailed(String),
+    /// The pipe is served by a program that is not this user's Scenery.
+    OtherProgram,
+    /// The pipe belongs to another account.
+    OtherAccount,
+    /// The data folder could not be found.
+    NoDataFolder,
+    /// The pipe is busy and nothing answered.
+    Busy,
+    /// The pipe could not be opened for another reason.
+    Unreachable,
+    /// This user's verified `scenery.exe` did not ack or did not exit.
+    NotResponding(u32),
+}
+
+/// How the started daemon came up (Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartOutcome {
+    /// Started outside the caller's job.
+    Detached,
+    /// The caller's job refused breakaway: started inside it.
+    InCallerJob,
+}
+
+/// What the wait for the new daemon saw (Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitOutcome {
+    /// The started daemon (or, if it lost the race, another verified
+    /// Scenery of this user) answers on the pipe.
+    Answering,
+    /// Nothing answered within 10 seconds.
+    NotAnswering,
+    /// The started daemon exited and no Scenery answers.
+    Exited,
 }
 
 /// Everything a Windows restart needs from the machine, injected for tests.
@@ -217,13 +294,13 @@ pub(crate) enum StopOutcome {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WindowsRestartEnv<'a> {
     pub is_system: bool,
-    /// Why a daemon may not run in this context (session 0 without the
-    /// opt-in); checked before anything is stopped.
-    pub session_refusal: Option<&'static str>,
+    /// Why a daemon may not run in this context (session 0 or an elevated
+    /// token without the opt-in); checked before anything is stopped.
+    pub context_refusal: Option<&'static str>,
     pub stop_running: &'a dyn Fn() -> StopOutcome,
-    pub start: &'a dyn Fn() -> Result<()>,
-    pub wait_running: &'a dyn Fn() -> bool,
-    /// The daemon's log folder, named when it does not answer.
+    pub start: &'a dyn Fn() -> Result<StartOutcome>,
+    pub wait_running: &'a dyn Fn() -> WaitOutcome,
+    /// The daemon's log folder, named when it does not come up.
     pub log_dir: Option<String>,
 }
 
@@ -239,58 +316,79 @@ pub(crate) fn decide_windows(env: &WindowsRestartEnv) -> (i32, RestartReport, Op
         install_kind: None,
         message,
     };
+    let failed = |message: String| (1, report(false, false, "failed", message), None);
     if env.is_system {
         return (
             2,
-            report(
-                false,
-                false,
-                "failed",
-                "Run this as the user whose Scenery you want to restart, not as SYSTEM.".into(),
-            ),
+            report(false, false, "failed", RESTART_AS_SYSTEM.into()),
             None,
         );
     }
-    if let Some(refusal) = env.session_refusal {
+    if let Some(refusal) = env.context_refusal {
         return (2, report(false, false, "failed", refusal.into()), None);
     }
-    if let StopOutcome::StopFailed(advice) = (env.stop_running)() {
-        return (
+    match (env.stop_running)() {
+        StopOutcome::NotRunning | StopOutcome::Stopped => {}
+        StopOutcome::OtherProgram => return failed(STOP_OTHER_PROGRAM.into()),
+        StopOutcome::OtherAccount => return failed(STOP_OTHER_ACCOUNT.into()),
+        StopOutcome::NoDataFolder => return failed(STOP_NO_DATA_FOLDER.into()),
+        StopOutcome::Busy => return failed(STOP_BUSY.into()),
+        StopOutcome::Unreachable => return failed(STOP_UNREACHABLE.into()),
+        StopOutcome::NotResponding(pid) => return failed(not_responding_message(pid)),
+    }
+    let started = match (env.start)() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                1,
+                report(
+                    false,
+                    false,
+                    "failed",
+                    "Scenery could not be started.".into(),
+                ),
+                Some(format!("{e:#}")),
+            )
+        }
+    };
+    let log_sentence = || match &env.log_dir {
+        Some(dir) => format!(" Its log is in {dir}."),
+        None => String::new(),
+    };
+    match (env.wait_running)() {
+        WaitOutcome::Answering => {
+            let mut message = "Scenery restarted.".to_string();
+            if started == StartOutcome::InCallerJob {
+                message.push(' ');
+                message.push_str(IN_CALLER_JOB);
+            }
+            (0, report(true, true, "restarted", message), None)
+        }
+        // No supervisor brings it back on Windows, so both are failures.
+        WaitOutcome::NotAnswering => (
             1,
             report(
+                true,
                 false,
-                false,
-                "failed",
-                format!("Scenery could not be stopped, so it was not restarted. {advice}"),
+                "restarted",
+                format!(
+                    "Scenery was restarted but has not answered yet.{}",
+                    log_sentence()
+                ),
             ),
             None,
-        );
-    }
-    if let Err(e) = (env.start)() {
-        return (
+        ),
+        WaitOutcome::Exited => (
             1,
             report(
+                true,
                 false,
-                false,
-                "failed",
-                "Scenery could not be started.".into(),
+                "restarted",
+                format!("Scenery started but stopped again.{}", log_sentence()),
             ),
-            Some(format!("{e:#}")),
-        );
-    }
-    if (env.wait_running)() {
-        return (
-            0,
-            report(true, true, "restarted", "Scenery restarted.".into()),
             None,
-        );
+        ),
     }
-    // No supervisor brings it back on Windows, so this is a failure.
-    let mut message = "Scenery was restarted but has not answered yet.".to_string();
-    if let Some(dir) = &env.log_dir {
-        message.push_str(&format!(" Its log is in {dir}."));
-    }
-    (1, report(true, false, "restarted", message), None)
 }
 
 /// Prints the result (JSON, or text) and returns the exit code.
@@ -339,7 +437,7 @@ pub(crate) fn run(json: bool) -> Result<i32> {
 mod win {
     //! The real Windows environment for [`super::decide_windows`].
 
-    use super::{decide_windows, StopOutcome, WindowsRestartEnv};
+    use super::{decide_windows, StartOutcome, StopOutcome, WaitOutcome, WindowsRestartEnv};
     use anyhow::{Context, Result};
     use scenery_daemon::process_probe::{
         wait_for_exit, PipeStopKiller, ProcessInspector, ProcessKiller, SystemProcessOps,
@@ -349,6 +447,7 @@ mod win {
     use std::cell::{Cell, RefCell};
     use std::io;
     use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -360,6 +459,7 @@ mod win {
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
     const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
     const KILL_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+    const RACE_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
     const START_TIMEOUT: Duration = Duration::from_secs(10);
 
     pub(super) fn run(json: bool) -> Result<i32> {
@@ -373,24 +473,24 @@ mod win {
 
         let stop = || match &endpoint {
             Some(e) => stop_running(e),
-            None => StopOutcome::StopFailed(advice(None)),
+            None => StopOutcome::NoDataFolder,
         };
         let start = || {
-            let child = spawn_daemon()?;
+            let (child, outcome) = spawn_daemon(root.as_ref().map(|r| r.as_std_path().into()))?;
             *started.borrow_mut() = Some(child);
-            Ok(())
+            Ok(outcome)
         };
         let wait = || {
             let Some(endpoint) = &endpoint else {
-                return false;
+                return WaitOutcome::NotAnswering;
             };
-            let pid = wait_answering(endpoint, &started);
+            let (outcome, pid) = wait_answering(endpoint, &started);
             answered_by.set(pid);
-            pid.is_some()
+            outcome
         };
         let env = WindowsRestartEnv {
             is_system: scenery_core::platform::is_system_account(),
-            session_refusal: scenery_core::platform::service_context_refusal(),
+            context_refusal: scenery_core::platform::service_context_refusal(),
             stop_running: &stop,
             start: &start,
             wait_running: &wait,
@@ -407,6 +507,9 @@ mod win {
                 ),
                 None => println!("Scenery daemon restarted."),
             }
+            if report.message.ends_with(super::IN_CALLER_JOB) {
+                println!("{}", super::IN_CALLER_JOB);
+            }
         } else {
             eprintln!("{}", report.message);
             if let Some(d) = detail {
@@ -416,44 +519,42 @@ mod win {
         Ok(code)
     }
 
-    /// What to tell the user when the running daemon cannot be stopped.
-    /// Nothing is ever ended by pid, by name or with `taskkill`.
-    fn advice(pid: Option<u32>) -> String {
-        match pid {
-            Some(pid) => format!(
-                "Scenery did not respond. End scenery.exe (PID {pid}) on the Details tab \
-                 of Task Manager, then try again."
-            ),
-            None => "Scenery did not respond. End scenery.exe on the Details tab of Task \
-                     Manager, then try again."
-                .to_string(),
-        }
-    }
-
-    /// Asks whoever serves this user's pipe to stop. Only a daemon that
-    /// acked the stop and still runs after 10 s is ended, through the handle
-    /// pinned while it was the verified server (`PipeStopKiller`).
+    /// Asks whoever serves this user's pipe to stop, after checking it is
+    /// this user's `scenery.exe`. Only a daemon that acked the stop and
+    /// still runs after 10 s is ended, through the handle pinned while it was
+    /// the verified server (`PipeStopKiller`). Nothing else is ever ended,
+    /// and nothing not verified as Scenery is named by pid.
     fn stop_running(endpoint: &Endpoint) -> StopOutcome {
         let pid = match StopRequest::connect(endpoint, CONNECT_TIMEOUT) {
             Ok(request) => request.server_pid(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return StopOutcome::NotRunning,
-            Err(e) => {
-                tracing::warn!(error = %e, "restart: the daemon pipe could not be reached");
-                return StopOutcome::StopFailed(advice(None));
-            }
+            Err(e) => return classify_connect_error(&e),
         };
         let Some(pid) = pid else {
-            return StopOutcome::StopFailed(advice(None));
+            return StopOutcome::Unreachable;
         };
+        let ops = SystemProcessOps;
+        match ops.same_uid_alive(pid) {
+            // Gone already (a restart racing this one stopped it).
+            None => return StopOutcome::Stopped,
+            Some(false) => return StopOutcome::OtherAccount,
+            Some(true) => {}
+        }
+        if !ops.is_daemon_run(pid) {
+            return StopOutcome::OtherProgram;
+        }
         let killer = PipeStopKiller::new(endpoint.clone());
         if let Err(e) = killer.terminate(pid) {
             tracing::warn!(pid, error = %e, "restart: the daemon did not take the stop request");
-            return StopOutcome::StopFailed(advice(Some(pid)));
+            // A daemon that never acks is never force-closed. But one that a
+            // racing restart already stopped is not a failure.
+            if e.kind() != io::ErrorKind::TimedOut && wait_for_exit(pid, RACE_EXIT_TIMEOUT) {
+                return StopOutcome::Stopped;
+            }
+            return StopOutcome::NotResponding(pid);
         }
         if wait_for_exit(pid, EXIT_TIMEOUT) {
             return StopOutcome::Stopped;
         }
-        let ops = SystemProcessOps;
         if ops.same_uid_alive(pid) == Some(true) && ops.is_daemon_run(pid) {
             match killer.kill(pid) {
                 Ok(()) if wait_for_exit(pid, KILL_EXIT_TIMEOUT) => return StopOutcome::Stopped,
@@ -461,31 +562,60 @@ mod win {
                 Err(e) => tracing::warn!(pid, error = %e, "restart: could not end the daemon"),
             }
         }
-        StopOutcome::StopFailed(advice(Some(pid)))
+        StopOutcome::NotResponding(pid)
+    }
+
+    /// The pipe could not be opened: why, in the outcome's terms.
+    fn classify_connect_error(e: &io::Error) -> StopOutcome {
+        match e.kind() {
+            io::ErrorKind::NotFound => StopOutcome::NotRunning,
+            // The owner check: the pipe belongs to another account.
+            io::ErrorKind::PermissionDenied => StopOutcome::OtherAccount,
+            io::ErrorKind::TimedOut => StopOutcome::Busy,
+            _ => {
+                tracing::warn!(error = %e, "restart: the daemon pipe could not be opened");
+                StopOutcome::Unreachable
+            }
+        }
     }
 
     /// Starts `scenery.exe daemon run --foreground` (this same executable)
     /// as a hidden background process of this user that outlives this one:
     /// no console window, its own process group, out of the caller's job
-    /// when the job allows it, no std handle of ours. Not waited for.
-    fn spawn_daemon() -> Result<Child> {
+    /// when the job allows it, no std handle of ours, working from the data
+    /// folder (or the executable's folder) so it pins no folder of the
+    /// caller's. Not waited for.
+    fn spawn_daemon(data_root: Option<PathBuf>) -> Result<(Child, StartOutcome)> {
         let exe = std::env::current_exe().context("could not find the Scenery executable")?;
+        let cwd = data_root
+            .filter(|r| r.is_dir())
+            .or_else(|| exe.parent().map(PathBuf::from));
         stop_inheriting_std_handles();
         let spawn = |flags: u32| {
-            Command::new(&exe)
-                .args(["daemon", "run", "--foreground"])
+            let mut cmd = Command::new(&exe);
+            cmd.args(["daemon", "run", "--foreground"])
+                // A pair code is for one sign-in call only. `SCENERY_TOKEN`
+                // stays: the daemon reads it by design (PAT sign-in at start).
+                .env_remove(crate::pair::PAIR_CODE_ENV)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .creation_flags(flags)
-                .spawn()
+                .creation_flags(flags);
+            if let Some(dir) = &cwd {
+                cmd.current_dir(dir);
+            }
+            cmd.spawn()
         };
         let base = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         match spawn(base | CREATE_BREAKAWAY_FROM_JOB) {
-            Ok(child) => Ok(child),
-            // A job that does not allow breakaway: start it inside the job.
+            Ok(child) => Ok((child, StartOutcome::Detached)),
             Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-                spawn(base).context("could not start the Scenery daemon")
+                tracing::warn!(
+                    "restart: the caller's job does not allow breakaway; the daemon starts \
+                     inside it and may stop when the caller exits"
+                );
+                let child = spawn(base).context("could not start the Scenery daemon")?;
+                Ok((child, StartOutcome::InCallerJob))
             }
             Err(e) => Err(e).context("could not start the Scenery daemon"),
         }
@@ -511,26 +641,48 @@ mod win {
             }
             // SAFETY: `handle` is a valid handle of this process; only its
             // inherit flag is cleared. A failure leaves it as it was.
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+            if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+                tracing::warn!(
+                    error = %io::Error::last_os_error(),
+                    "restart: could not stop a std handle from being inherited"
+                );
+            }
         }
     }
 
-    /// Up to 10 s for a daemon to answer on the pipe; the pid of the one
-    /// that does. Stops early when the started daemon has exited.
-    fn wait_answering(endpoint: &Endpoint, started: &RefCell<Option<Child>>) -> Option<u32> {
+    /// Up to 10 s for the started daemon to answer on the pipe, proven by
+    /// pid: its own pid, or, once it has exited (it lost the start to
+    /// another starter), a verified `scenery.exe` of this user. Returns the
+    /// outcome and the pid that answered.
+    fn wait_answering(
+        endpoint: &Endpoint,
+        started: &RefCell<Option<Child>>,
+    ) -> (WaitOutcome, Option<u32>) {
+        let child_pid = started.borrow().as_ref().map(Child::id);
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
-            if let Ok(stream) = blocking::Stream::connect(endpoint, Duration::from_millis(500)) {
-                if let Some(pid) = stream.server_pid() {
-                    return Some(pid);
-                }
-            }
             let exited = started
                 .borrow_mut()
                 .as_mut()
                 .is_some_and(|c| c.try_wait().ok().flatten().is_some());
-            if exited || Instant::now() >= deadline {
-                return None;
+            let server = blocking::Stream::connect(endpoint, Duration::from_millis(500))
+                .ok()
+                .and_then(|s| s.server_pid());
+            if let Some(pid) = server {
+                if Some(pid) == child_pid {
+                    return (WaitOutcome::Answering, Some(pid));
+                }
+                let ops = SystemProcessOps;
+                if exited && ops.same_uid_alive(pid) == Some(true) && ops.is_daemon_run(pid) {
+                    return (WaitOutcome::Answering, Some(pid));
+                }
+            }
+            if exited {
+                // Gave the pipe one look after the exit above; nothing ours.
+                return (WaitOutcome::Exited, None);
+            }
+            if Instant::now() >= deadline {
+                return (WaitOutcome::NotAnswering, None);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
