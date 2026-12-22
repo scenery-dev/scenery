@@ -46,6 +46,11 @@
       "status": "warn"
     },
     {
+      "detail": "redoes work only when something changed",
+      "id": "kill_switch_check",
+      "status": "ok"
+    },
+    {
       "detail": "none",
       "id": "skills_held",
       "status": "ok"

@@ -26,9 +26,15 @@ pub(super) struct Info {
     pub file_id: u128,
 }
 
+/// `<call> failed: os error <code>`, read right after the failing call.
+fn last_error(call: &str) -> String {
+    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    format!("{call} failed: os error {code}")
+}
+
 /// Opens `p` for no access. `own_link`: open a reparse point itself, never
 /// what it points to.
-fn open(p: &Path, own_link: bool) -> Option<OwnedHandle> {
+fn open(p: &Path, own_link: bool) -> Result<OwnedHandle, String> {
     let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
     if own_link {
@@ -48,18 +54,18 @@ fn open(p: &Path, own_link: bool) -> Option<OwnedHandle> {
         )
     };
     if h == INVALID_HANDLE_VALUE || h.is_null() {
-        return None;
+        return Err(last_error("CreateFileW"));
     }
     // SAFETY: `h` is a valid handle just opened and owned by nothing else;
     // the guard closes it.
-    Some(unsafe { OwnedHandle::from_raw_handle(h) })
+    Ok(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
 /// Volume serial and file id. `FileIdInfo` (64-bit serial, 128-bit id) where
 /// the filesystem answers it, else the 32-bit serial and 64-bit index of
 /// `GetFileInformationByHandle`. One filesystem always answers the same way,
 /// so the same file gives the same pair on every pass.
-fn ids(h: &OwnedHandle) -> Option<(u64, u128)> {
+fn ids(h: &OwnedHandle) -> Result<(u64, u128), String> {
     let mut id = FILE_ID_INFO::default();
     // SAFETY: `h` is open; the buffer is a FILE_ID_INFO of the size passed.
     let ok = unsafe {
@@ -71,7 +77,7 @@ fn ids(h: &OwnedHandle) -> Option<(u64, u128)> {
         )
     };
     if ok != 0 {
-        return Some((
+        return Ok((
             id.VolumeSerialNumber,
             u128::from_le_bytes(id.FileId.Identifier),
         ));
@@ -80,15 +86,15 @@ fn ids(h: &OwnedHandle) -> Option<(u64, u128)> {
     // SAFETY: `h` is open; `bh` is a writable BY_HANDLE_FILE_INFORMATION.
     let ok = unsafe { GetFileInformationByHandle(h.as_raw_handle(), &mut bh) };
     if ok == 0 {
-        return None;
+        return Err(last_error("GetFileInformationByHandle"));
     }
     let index = (u64::from(bh.nFileIndexHigh) << 32) | u64::from(bh.nFileIndexLow);
-    Some((u64::from(bh.dwVolumeSerialNumber), u128::from(index)))
+    Ok((u64::from(bh.dwVolumeSerialNumber), u128::from(index)))
 }
 
-/// Times, attributes and identity of `p`; `None` when it cannot be opened or
-/// queried.
-pub(super) fn query(p: &Path, own_link: bool) -> Option<Info> {
+/// Times, attributes and identity of `p`; the failing call and its system
+/// error code when it cannot be opened or queried.
+pub(super) fn query(p: &Path, own_link: bool) -> Result<Info, String> {
     let h = open(p, own_link)?;
     let mut basic = FILE_BASIC_INFO::default();
     // SAFETY: `h` is open; the buffer is a FILE_BASIC_INFO of the size passed.
@@ -101,10 +107,10 @@ pub(super) fn query(p: &Path, own_link: bool) -> Option<Info> {
         )
     };
     if ok == 0 {
-        return None;
+        return Err(last_error("GetFileInformationByHandleEx(FileBasicInfo)"));
     }
     let (volume, file_id) = ids(&h)?;
-    Some(Info {
+    Ok(Info {
         attributes: basic.FileAttributes,
         last_write: basic.LastWriteTime,
         change_time: basic.ChangeTime,
@@ -116,18 +122,21 @@ pub(super) fn query(p: &Path, own_link: bool) -> Option<Info> {
 /// The volume serial of `p` itself (a reparse point is not followed), the
 /// same number `query` gives.
 pub(super) fn volume_of(p: &Path) -> Option<u64> {
-    let h = open(p, true)?;
-    ids(&h).map(|(v, _)| v)
+    let h = open(p, true).ok()?;
+    ids(&h).ok().map(|(v, _)| v)
 }
 
 /// Whether the filesystem holding `p` keeps a change time that a rewrite
 /// cannot put back: NTFS and ReFS. FAT and exFAT keep none (and a 2 s
 /// write time), others are not known to: the caller then counts the walk as
-/// changed on every pass. A `p` that cannot be opened (absent) has nothing to
-/// hide: true.
-pub(super) fn fs_sees_rewrites(p: &Path) -> bool {
-    let Some(h) = open(p, true) else {
-        return true;
+/// changed on every pass. A `p` that does not exist has nothing to hide:
+/// true. Any other failure is returned with its system error code (the
+/// caller counts it as no change time).
+pub(super) fn fs_sees_rewrites(p: &Path) -> Result<bool, String> {
+    let h = match open(p, true) {
+        Ok(h) => h,
+        Err(_) if std::fs::symlink_metadata(p).is_err() => return Ok(true),
+        Err(e) => return Err(e),
     };
     let mut name = [0u16; 64];
     // SAFETY: `h` is open; `name` is writable for the length passed; the
@@ -145,9 +154,9 @@ pub(super) fn fs_sees_rewrites(p: &Path) -> bool {
         )
     };
     if ok == 0 {
-        return false;
+        return Err(last_error("GetVolumeInformationByHandleW"));
     }
     let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
     let fs = String::from_utf16_lossy(&name[..len]);
-    fs.eq_ignore_ascii_case("NTFS") || fs.eq_ignore_ascii_case("ReFS")
+    Ok(fs.eq_ignore_ascii_case("NTFS") || fs.eq_ignore_ascii_case("ReFS"))
 }

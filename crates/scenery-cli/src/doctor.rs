@@ -96,6 +96,7 @@ pub(crate) fn text_label(id: &str) -> &'static str {
         "live_updates" => "SSE sync:",
         "last_sync" => "Last sync:",
         "tools_in_sync" => "Reconcile:",
+        "kill_switch_check" => "Kill switch check:",
         "skills_held" => "Held skills:",
         "auto_manage" => "Auto-manage:",
         "upload_queue" => "Audit queue:",
@@ -591,6 +592,38 @@ impl Db {
 
 fn unreadable(id: &'static str) -> Check {
     check(id, CheckStatus::Warn, UNREADABLE)
+}
+
+/// Whether the revoke sweep's change check sees every watched folder, or
+/// tears every revocation down again on each pass, and why (recorded by the
+/// daemon, `REVOKE_SWEEP_FULL_KEY`).
+fn kill_switch_check(db: &Db) -> Check {
+    const ID: &str = "kill_switch_check";
+    let raw = match db.sync_state(scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY) {
+        Err(()) => return unreadable(ID),
+        Ok(None) => {
+            return check(
+                ID,
+                CheckStatus::Ok,
+                "redoes work only when something changed",
+            )
+        }
+        Ok(Some(raw)) => raw,
+    };
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let causes: Vec<&str> = v["causes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|c| c.as_str()).collect())
+        .unwrap_or_default();
+    let detail = match (causes.is_empty(), v["roots"].as_u64()) {
+        (false, Some(n)) => format!(
+            "full sweep on every pass: {} in {n} {}",
+            causes.join("; "),
+            if n == 1 { "folder" } else { "folders" }
+        ),
+        _ => "full sweep on every pass, reason not known".to_string(),
+    };
+    check(ID, CheckStatus::Warn, detail)
 }
 
 fn query_audit_queue_depth(db: &Db) -> Check {
@@ -1123,6 +1156,7 @@ struct DbChecks {
     live_updates: Check,
     last_sync: Check,
     tools_in_sync: Check,
+    kill_switch_check: Check,
     skills_held: Check,
     auto_manage: Check,
     upload_queue: Check,
@@ -1153,6 +1187,7 @@ fn read_db_checks(
         live_updates: with_db("live_updates", &query_sync_status),
         last_sync: with_db("last_sync", &query_last_sync_time),
         tools_in_sync: with_db("tools_in_sync", &query_reconcile_status),
+        kill_switch_check: with_db("kill_switch_check", &kill_switch_check),
         skills_held: with_db("skills_held", &|d| held_skills_check(d, home)),
         auto_manage: with_db("auto_manage", &auto_manage_check),
         upload_queue: with_db("upload_queue", &query_audit_queue_depth),
@@ -1245,6 +1280,7 @@ pub(crate) async fn collect_hooked(
         d.live_updates,
         d.last_sync,
         d.tools_in_sync,
+        d.kill_switch_check,
         d.skills_held,
         d.auto_manage,
         d.upload_queue,

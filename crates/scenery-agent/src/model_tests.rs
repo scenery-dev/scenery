@@ -141,7 +141,7 @@ fn fixtures_parse() {
     let text = std::fs::read_to_string(dir.join("doctor-signed-in.json")).unwrap();
     let doctor: crate::support::Doctor = serde_json::from_str(&text).unwrap();
     assert_eq!(doctor.runner_version, "0.0.0-fixture");
-    assert_eq!(doctor.checks.len(), 16);
+    assert_eq!(doctor.checks.len(), 17);
 
     let text = std::fs::read_to_string(dir.join("status-user-agent-sign-in-revoked.json")).unwrap();
     let revoked: Status = serde_json::from_str(&text).unwrap();

@@ -9,7 +9,8 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::sync::revoke_sweep::{
-    applied, has_sweep, is_applied, plan, stat_text_for_test, test_home, world_digests_with,
+    applied, has_sweep, is_applied, plan, stat_text_for_test, test_home, walk_world_for_test,
+    world_digests_with, Unseen,
 };
 use crate::sync::sse_client::{RevocationRecord, SyncEvent};
 use scenery_core::revocation::{self, RevocationEntry};
@@ -342,4 +343,72 @@ async fn a_revoke_held_by_the_gate_is_due_on_the_first_sweep_after_it_opens() {
     // Only a teardown that ran and finished is remembered.
     finish(&state, p.generation, &list, &[0, 1]);
     assert_eq!(pass(&state, &list).0, vec![false, false, true]);
+}
+
+/// `~/.claude.json` as a file symlink to a dotfiles copy (the build box is
+/// elevated, so a symlink needs no developer mode): a same-size rewrite of
+/// the target with its mtime put back is seen, because the link's target is
+/// folded with the target's own change time and file id, never the link's.
+#[test]
+fn a_rewrite_behind_a_file_link_with_its_mtime_put_back_is_seen() {
+    let home = TempHome::new();
+    let (_tmp, state) = new_state();
+    let dot = home.path().join("dotfiles");
+    std::fs::create_dir_all(&dot).unwrap();
+    let target = dot.join("claude.json");
+    std::fs::write(&target, "{\"a\":1}").unwrap();
+    let link = home.path().join(".claude.json");
+    std::os::windows::fs::symlink_file(&target, &link).expect("file symlink (elevated box)");
+    let old = SystemTime::now() - Duration::from_secs(86_400);
+    set_mtime(&target, old);
+    let own = fields(&link);
+    assert_ne!(
+        own[4],
+        fields(&target)[4],
+        "the link's own stat is the link"
+    );
+    let d1 = digests(state.root_dir.as_std_path());
+    never_capped(&d1);
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&target, "{\"a\":2}").unwrap();
+    set_mtime(&target, old);
+    assert_eq!(fields(&link), own, "the link itself did not change");
+    assert_ne!(
+        digests(state.root_dir.as_std_path()),
+        d1,
+        "the target's rewrite is seen"
+    );
+}
+
+/// A link up to the home folder is refused: reported with its cause and
+/// root, recorded for `scenery doctor`, and the record goes once it is gone.
+#[test]
+fn a_refused_link_is_reported_with_its_root_and_recorded_until_it_goes() {
+    let home = TempHome::new();
+    let (_tmp, state) = new_state();
+    let skills = home.path().join(".claude").join("skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    let up = skills.join("up");
+    junction(&up, home.path());
+    let (_, unseen) = walk_world_for_test(state.root_dir.as_std_path());
+    assert_eq!(unseen, vec![(Unseen::RefusedLink, skills.clone())]);
+    let list = vec![entry("a")];
+    let _ = plan(&state, &list, &[true]);
+    let raw = state
+        .get_sync_state(crate::sync::REVOKE_SWEEP_FULL_KEY)
+        .unwrap()
+        .expect("full-sweep mode recorded");
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["causes"][0], Unseen::RefusedLink.words());
+    assert_eq!(v["roots"], 1);
+    std::fs::remove_dir(&up).unwrap();
+    let (_, unseen) = walk_world_for_test(state.root_dir.as_std_path());
+    assert!(unseen.is_empty(), "{unseen:?}");
+    let _ = plan(&state, &list, &[true]);
+    assert_eq!(
+        state
+            .get_sync_state(crate::sync::REVOKE_SWEEP_FULL_KEY)
+            .unwrap(),
+        None
+    );
 }

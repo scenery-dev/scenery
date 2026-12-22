@@ -239,7 +239,7 @@ public enum CopyKey: String, CaseIterable {
     case checkDaemonRunning, checkServiceInstalled, checkSignedIn, checkDeviceActive, checkServerReachable
     case checkScanService, checkLiveUpdates, checkLastSync, checkToolsInSync, checkSkillsHeld, checkAutoManage
     case checkUploadQueue, checkSignInHelper, checkVersionMatch, checkClaudeCodePort, checkClaudeCodeConfig
-    case checkStateDb, checkRestoreBackups
+    case checkStateDb, checkRestoreBackups, checkKillSwitch
     case restartConfirmTitle, restartConfirmBody, restartConfirmButton, runnerRestarted, runnerRestartNotAnswering
     case runnerRestartFailedPlain, runnerRestartNotInstalled
     case signOutConfirmTitle, signOutConfirmBody, signOutConfirmButton, runnerSignedOut
@@ -1216,6 +1216,7 @@ public enum Copy {
         case .checkLiveUpdates: return "Live updates from your organization"
         case .checkLastSync: return "Synced recently"
         case .checkToolsInSync: return "Organization tools installed"
+        case .checkKillSwitch: return "Blocked tools checked quickly"
         case .checkSkillsHeld: return "Skills held back"
         case .checkAutoManage: return "Skills looked after automatically"
         case .checkUploadQueue: return "Activity uploads"

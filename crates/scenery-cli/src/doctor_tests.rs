@@ -1,6 +1,6 @@
 use super::*;
 
-const IDS: [&str; 18] = [
+const IDS: [&str; 19] = [
     "daemon_running",
     "service_installed",
     "signed_in",
@@ -10,6 +10,7 @@ const IDS: [&str; 18] = [
     "live_updates",
     "last_sync",
     "tools_in_sync",
+    "kill_switch_check",
     "skills_held",
     "auto_manage",
     "upload_queue",
@@ -397,6 +398,7 @@ fn doctor_writes_nothing_when_there_is_no_scenery_folder() {
         "live_updates",
         "last_sync",
         "tools_in_sync",
+        "kill_switch_check",
         "skills_held",
         "auto_manage",
         "upload_queue",
@@ -649,6 +651,7 @@ fn a_locked_database_warns_and_never_says_signed_out() {
         "live_updates",
         "last_sync",
         "tools_in_sync",
+        "kill_switch_check",
         "skills_held",
         "auto_manage",
         "upload_queue",
@@ -879,6 +882,7 @@ fn no_json_detail_reads_like_a_terminal() {
         );
     }
     let user_revoked = scenery_core::auth::USER_REVOKED_KEY;
+    let full_key = scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY;
     sql(
         &state,
         &format!(
@@ -886,6 +890,7 @@ fn no_json_detail_reads_like_a_terminal() {
              INSERT INTO sync_state (key, value) VALUES ('{user_revoked}', '2026-12-01T00:00:00Z');
              INSERT INTO sync_state (key, value) VALUES ('device_revoked_at', '2026-12-01T00:00:00Z');
              INSERT INTO sync_state (key, value) VALUES ('update_blocked:edited', '1');
+             INSERT INTO sync_state (key, value) VALUES ('{full_key}', '{{\"causes\":[\"the drive keeps no change time\"],\"roots\":1}}');
              INSERT INTO meta (key, value) VALUES ('last_sync_at', 'yesterday');
              INSERT INTO installed_skills (skill_id, active_version, install_root, current_status, installed_at, source)
                VALUES ('acme', '1.0.0', '/unused', 'error', 'now', 'registry');
@@ -929,11 +934,16 @@ fn no_json_detail_reads_like_a_terminal() {
         "live_updates",
         "last_sync",
         "tools_in_sync",
+        "kill_switch_check",
         "skills_held",
         "upload_queue",
     ] {
         assert!(warned.contains(&id), "{id} not exercised: {warned:?}");
     }
+    assert_eq!(
+        get(&r, "kill_switch_check").detail,
+        "full sweep on every pass: the drive keeps no change time in 1 folder"
+    );
     let held = get(&r, "skills_held");
     for want in [
         "held back, not uploaded and not changed: leaky".to_string(),
@@ -1117,4 +1127,32 @@ fn claude_json_open_to_users_is_reported() {
         .unwrap();
     assert!(status.success());
     assert_eq!(config_file_is_group_or_world_readable(&f), Some(true));
+}
+
+#[test]
+fn the_kill_switch_row_says_whether_every_pass_is_a_full_sweep() {
+    use scenery_core::state::AppState;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = utf8(tmp.path().join("data"));
+    let state = AppState::bootstrap_in(root.clone()).unwrap();
+    let c = kill_switch_check(&Db::open(&root).unwrap());
+    assert_eq!(c.status, CheckStatus::Ok);
+    assert_eq!(c.detail, "redoes work only when something changed");
+    let key = scenery_daemon::sync::REVOKE_SWEEP_FULL_KEY;
+    state
+        .set_sync_state(
+            key,
+            r#"{"causes":["a link points outside the checked folders","the drive keeps no change time"],"roots":2}"#,
+        )
+        .unwrap();
+    let c = kill_switch_check(&Db::open(&root).unwrap());
+    assert_eq!(c.status, CheckStatus::Warn);
+    assert_eq!(
+        c.detail,
+        "full sweep on every pass: a link points outside the checked folders; \
+         the drive keeps no change time in 2 folders"
+    );
+    state.set_sync_state(key, "not json").unwrap();
+    let c = kill_switch_check(&Db::open(&root).unwrap());
+    assert_eq!(c.detail, "full sweep on every pass, reason not known");
 }

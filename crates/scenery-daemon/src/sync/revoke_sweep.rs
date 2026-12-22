@@ -29,13 +29,22 @@
 //! whose change time cannot be trusted; an entry that cannot be opened). The
 //! first snapshot after the daemon starts always sweeps. Entries new to the
 //! cache are always torn down. No file content is read.
+//!
+//! What the walk could not see is logged once per cause and root (`~`-masked)
+//! and recorded in `sync_state` (`REVOKE_SWEEP_FULL_KEY`) for `scenery doctor`.
+//!
+//! One gap Unix does not have: on Windows a file's owner can set its change
+//! time (`SetFileInformationByHandle`), so a deliberate same-size rewrite in
+//! place that restores both the write time and the change time is not seen
+//! until the sweep is older than [`MAX_SWEEP_AGE`] (6 hours). On Unix the
+//! kernel sets ctime and no user can put it back.
 
 use scenery_core::revocation::RevocationEntry;
 use scenery_core::state::AppState;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -158,7 +167,8 @@ pub(super) fn plan_at(
         // The last walk is still running (a stuck mount): count as changed.
         return Plan::all_due(entries.len(), "previous fingerprint walk still running");
     }
-    let world = world_digests(state.root_dir.as_std_path());
+    let (world, unseen) = walk_world(state.root_dir.as_std_path(), MAX_ENTRIES, MAX_WALK);
+    record_unseen(state, &unseen);
     let all_due = |why: String| Plan {
         due: vec![true; entries.len()],
         generation,
@@ -378,25 +388,65 @@ mod test_home {
     }
 }
 
-/// One `(path, digest)` per watched root. When the walk hit its entry or
-/// time limit, a final `("walk limit", <unique>)` item is added: the result
-/// never equals an earlier one, so the caller sweeps everything (a root
-/// checked after the limit could hide an edit).
+/// One `(path, digest)` per watched root. When the walk could not see
+/// everything (see [`Unseen`]), a final `("walk limit", <unique>)` item is
+/// added: the result never equals an earlier one, so the caller sweeps
+/// everything (a root checked after the limit could hide an edit).
+#[cfg(test)]
 pub(super) fn world_digests(root_dir: &Path) -> Vec<(String, String)> {
     world_digests_with(root_dir, MAX_ENTRIES, MAX_WALK)
 }
 
+#[cfg(test)]
 pub(super) fn world_digests_with(
     root_dir: &Path,
     max_entries: usize,
     max_time: Duration,
 ) -> Vec<(String, String)> {
+    walk_world(root_dir, max_entries, max_time).0
+}
+
+/// Why the walk could not see a part of a root. Any of them makes every
+/// pass a full sweep (a false "changed" costs work, never a missed revoke).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Unseen {
+    WalkLimit,
+    RefusedLink,
+    OtherDrive,
+    NoChangeTime,
+    Unreadable,
+}
+
+impl Unseen {
+    /// Plain words for the log and for `scenery doctor`.
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Unseen::WalkLimit => "too many files to check in time",
+            Unseen::RefusedLink => "a link points outside the checked folders",
+            Unseen::OtherDrive => "a folder is on another drive",
+            Unseen::NoChangeTime => "the drive keeps no change time",
+            Unseen::Unreadable => "a file or folder could not be read",
+        }
+    }
+}
+
+/// What the walk could not see, by cause and root.
+type UnseenSet = BTreeSet<(Unseen, PathBuf)>;
+
+/// The digests, and what could not be seen in which root.
+fn walk_world(
+    root_dir: &Path,
+    max_entries: usize,
+    max_time: Duration,
+) -> (Vec<(String, String)>, UnseenSet) {
     let roots = watched(root_dir);
     let mut walk = Walk {
         visited: HashSet::new(),
         budget: max_entries,
         deadline: Instant::now() + max_time,
-        capped: false,
+        unseen: BTreeSet::new(),
+        root: PathBuf::new(),
+        error_logged: false,
         homes: watch_home()
             .map(|h| {
                 let real = std::fs::canonicalize(&h).unwrap_or_else(|_| h.clone());
@@ -408,28 +458,79 @@ pub(super) fn world_digests_with(
     let mut out = Vec::new();
     for (p, deep) in &roots {
         let mut h = Sha256::new();
+        walk.root = p.clone();
+        walk.error_logged = false;
         walk.base_dev = device_of(p);
-        if !fs_sees_rewrites(p) {
-            // Its change time cannot be trusted: unseen, so changed.
-            walk.capped = true;
-            h.update(b"\0no-change-time\0");
+        match fs_sees_rewrites(p) {
+            Ok(true) => {}
+            Ok(false) => {
+                // Its change time cannot be trusted: unseen, so changed.
+                walk.miss(Unseen::NoChangeTime);
+                h.update(b"\0no-change-time\0");
+            }
+            Err(e) => {
+                // It exists but its drive cannot be asked: unseen.
+                walk.log_error(&e);
+                walk.miss(Unseen::Unreadable);
+                h.update(b"\0unreadable-root\0");
+            }
         }
         walk.visit(&mut h, p, *deep, 0);
         out.push((p.display().to_string(), hex::encode(h.finalize())));
     }
-    if walk.capped {
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        if !WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                "revocation sweep: the fingerprint walk hit its limit; sweeping every pass"
-            );
-        }
+    if !walk.unseen.is_empty() {
+        log_unseen(&walk.unseen);
         out.push((
             "walk limit".to_string(),
             GENERATION.fetch_add(1, Ordering::Relaxed).to_string(),
         ));
     }
-    out
+    (out, walk.unseen)
+}
+
+/// Warns once per process for each cause and root, path `~`-masked.
+fn log_unseen(unseen: &UnseenSet) {
+    static LOGGED: OnceLock<Mutex<HashSet<(Unseen, PathBuf)>>> = OnceLock::new();
+    let Ok(mut logged) = LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock() else {
+        return;
+    };
+    for (why, root) in unseen {
+        if logged.insert((*why, root.clone())) {
+            tracing::warn!(
+                cause = why.words(),
+                root = %crate::managed_paths::mcp_discovery::mask_home_dir(&root.display().to_string()),
+                "revocation sweep: part of a watched folder cannot be checked for changes, so every revocation is torn down again on each pass"
+            );
+        }
+    }
+}
+
+/// Records in `sync_state` whether the sweep runs in "full sweep every time"
+/// mode and why, for `scenery doctor`. Written only when it changes.
+fn record_unseen(state: &AppState, unseen: &UnseenSet) {
+    static LAST: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    let value = (!unseen.is_empty()).then(|| {
+        let causes: BTreeSet<&str> = unseen.iter().map(|(w, _)| w.words()).collect();
+        let roots: HashSet<&PathBuf> = unseen.iter().map(|(_, r)| r).collect();
+        serde_json::json!({"causes": causes, "roots": roots.len()}).to_string()
+    });
+    let Ok(mut last) = LAST.get_or_init(|| Mutex::new(HashMap::new())).lock() else {
+        return;
+    };
+    let key = state.db_path.as_std_path().to_path_buf();
+    if last.get(&key) == Some(&value) {
+        return;
+    }
+    let done = match &value {
+        Some(v) => state.set_sync_state(super::REVOKE_SWEEP_FULL_KEY, v),
+        None => state.delete_sync_state(super::REVOKE_SWEEP_FULL_KEY),
+    };
+    match done {
+        Ok(()) => {
+            last.insert(key, value);
+        }
+        Err(e) => tracing::debug!(error = %e, "revocation sweep: could not record its mode"),
+    }
 }
 
 #[cfg(unix)]
@@ -447,12 +548,12 @@ fn device_of(p: &Path) -> Option<u64> {
 /// Whether the filesystem holding `p` keeps a change time a rewrite cannot
 /// put back (always on unix: ctime is set by the kernel).
 #[cfg(unix)]
-fn fs_sees_rewrites(_p: &Path) -> bool {
-    true
+fn fs_sees_rewrites(_p: &Path) -> Result<bool, String> {
+    Ok(true)
 }
 
 #[cfg(windows)]
-fn fs_sees_rewrites(p: &Path) -> bool {
+fn fs_sees_rewrites(p: &Path) -> Result<bool, String> {
     win::fs_sees_rewrites(p)
 }
 
@@ -461,8 +562,12 @@ struct Walk {
     visited: HashSet<PathBuf>,
     budget: usize,
     deadline: Instant,
-    /// A limit (entries or time) was hit: the digests are incomplete.
-    capped: bool,
+    /// What could not be seen, per root: the digests are incomplete.
+    unseen: UnseenSet,
+    /// The watched root being walked.
+    root: PathBuf,
+    /// The first query error of this root was logged.
+    error_logged: bool,
     /// The home folder, raw and canonical.
     homes: Vec<PathBuf>,
     /// Device of the current root: a folder on another one (a network mount)
@@ -471,6 +576,23 @@ struct Walk {
 }
 
 impl Walk {
+    /// Counts part of the current root as unseen (changed on every pass).
+    fn miss(&mut self, why: Unseen) {
+        self.unseen.insert((why, self.root.clone()));
+    }
+
+    /// The first failed query of a root, at debug, with the system's code.
+    fn log_error(&mut self, e: &str) {
+        if !self.error_logged {
+            self.error_logged = true;
+            tracing::debug!(
+                root = %crate::managed_paths::mcp_discovery::mask_home_dir(&self.root.display().to_string()),
+                error = e,
+                "revocation sweep: a stat failed"
+            );
+        }
+    }
+
     /// Folds `p` into `h`: its own stat, and when it is a link also its
     /// target's; a folder (or a link to one) is listed, to every level when
     /// `deep`. Stat only.
@@ -480,27 +602,31 @@ impl Walk {
             h.update(b"\0absent\0");
             return;
         };
-        self.fold_stat(h, p, &own);
+        self.fold_stat(h, p, &own, true);
         let linked = own.file_type().is_symlink();
         let mut is_dir = own.is_dir();
         // Resolved only for a link or a folder (a plain file needs none: one
-        // syscall less per entry, the walk's main cost on Windows).
-        let resolve = || std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        // syscall less per entry, the walk's main cost on Windows), and at
+        // most once per entry.
+        let mut real: Option<PathBuf> = None;
+        let mut resolve = || {
+            real.get_or_insert_with(|| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+                .clone()
+        };
         if linked {
-            let real = resolve();
             // Never follow a link up to `/`, the home folder or another
             // ancestor of a watched root (it would drag in the machine), nor
             // onto another filesystem (a network mount).
-            if self.refuses_link(&real) {
+            if self.refuses_link(&resolve()) {
                 // Unseen content: count as changed on every pass.
-                self.capped = true;
+                self.miss(Unseen::RefusedLink);
                 h.update(b"\0refused\0");
                 return;
             }
             match std::fs::metadata(p) {
                 Ok(target) => {
                     h.update(b"\0->");
-                    self.fold_stat(h, p, &target);
+                    self.fold_stat(h, p, &target, false);
                     is_dir = target.is_dir();
                 }
                 Err(_) => {
@@ -515,7 +641,7 @@ impl Walk {
         }
         // A real folder that is a mount point of another filesystem.
         if depth > 0 && self.base_dev.is_some() && device_of(p) != self.base_dev {
-            self.capped = true;
+            self.miss(Unseen::OtherDrive);
             h.update(b"\0other-fs\0");
             return;
         }
@@ -533,7 +659,7 @@ impl Walk {
         kids.sort();
         for k in kids {
             if self.budget == 0 || Instant::now() >= self.deadline {
-                self.capped = true;
+                self.miss(Unseen::WalkLimit);
                 h.update(b"\0cap\0");
                 return;
             }
@@ -546,14 +672,18 @@ impl Walk {
         }
     }
 
-    /// Folds one stat of `p` (`m` is its own metadata or, for a link, its
-    /// target's). One that could not be read is unseen: counted as changed.
-    fn fold_stat(&mut self, h: &mut Sha256, p: &Path, m: &std::fs::Metadata) {
-        let text = stat_text(p, m);
-        if text == UNREADABLE {
-            self.capped = true;
+    /// Folds one stat of `p`: its own (`own`, `m` from `symlink_metadata`)
+    /// or, for a link, its target's (`m` from `metadata`). One that could
+    /// not be read is unseen: counted as changed.
+    fn fold_stat(&mut self, h: &mut Sha256, p: &Path, m: &std::fs::Metadata, own: bool) {
+        match stat_text(p, m, own) {
+            Ok(text) => h.update(text.as_bytes()),
+            Err(e) => {
+                self.log_error(&e);
+                self.miss(Unseen::Unreadable);
+                h.update(UNREADABLE.as_bytes());
+            }
         }
-        h.update(text.as_bytes());
     }
 
     /// A link is not followed onto `/`, the home folder or an ancestor of it
@@ -570,16 +700,16 @@ impl Walk {
         match std::fs::symlink_metadata(k) {
             Err(_) => h.update(b"\0absent\0"),
             Ok(m) => {
-                self.fold_stat(h, k, &m);
+                self.fold_stat(h, k, &m, true);
                 if m.file_type().is_symlink() {
                     let real = std::fs::canonicalize(k).unwrap_or_else(|_| k.to_path_buf());
                     if self.refuses_link(&real) {
                         // Unseen content: count as changed on every pass.
-                        self.capped = true;
+                        self.miss(Unseen::RefusedLink);
                         h.update(b"\0refused");
                     } else {
                         match std::fs::metadata(k) {
-                            Ok(t) => self.fold_stat(h, k, &t),
+                            Ok(t) => self.fold_stat(h, k, &t, false),
                             Err(_) => h.update(b"\0dangling"),
                         }
                     }
@@ -590,13 +720,13 @@ impl Walk {
     }
 }
 
-/// What `stat_text` gives for an entry it could not open.
+/// What the fingerprint folds in for an entry it could not open.
 const UNREADABLE: &str = "|unreadable";
 
 #[cfg(unix)]
-fn stat_text(_p: &Path, m: &std::fs::Metadata) -> String {
+fn stat_text(_p: &Path, m: &std::fs::Metadata, _own: bool) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
-    format!(
+    Ok(format!(
         "|{:o}|{}|{}.{}|{}.{}|{}",
         m.mode(),
         m.len(),
@@ -605,30 +735,34 @@ fn stat_text(_p: &Path, m: &std::fs::Metadata) -> String {
         m.ctime(),
         m.ctime_nsec(),
         m.ino()
-    )
+    ))
 }
 
 /// Attributes, size, last write and change time (100 ns ticks), volume serial
-/// and 128-bit file id, from a handle opened for no access: `p` itself when
-/// `m` is a reparse point's own metadata (a link is never followed here),
-/// else what `p` resolves to. `UNREADABLE` when it cannot be opened.
+/// and 128-bit file id, from a handle opened for no access.
+///
+/// `own` (`m` is `p`'s own metadata): `p` itself is opened, never what it
+/// points to, whenever it is a reparse point (a link, a junction, or a cloud
+/// or compressed placeholder, which is then not followed either). Not `own`
+/// (`m` is a link's followed target): the open always follows `p` to the
+/// final target, even when that target is itself a non-link reparse point
+/// whose metadata carries the reparse bit, so the target's own times and id
+/// are read, never the link's again. Opening with no access reads no data.
 #[cfg(windows)]
-fn stat_text(p: &Path, m: &std::fs::Metadata) -> String {
+fn stat_text(p: &Path, m: &std::fs::Metadata, own: bool) -> Result<String, String> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    let own_link = m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    match win::query(p, own_link) {
-        Some(i) => format!(
-            "|{:x}|{}|{}|{}|{:x}:{:032x}",
-            i.attributes,
-            m.len(),
-            i.last_write,
-            i.change_time,
-            i.volume,
-            i.file_id
-        ),
-        None => UNREADABLE.to_string(),
-    }
+    let open_itself = own && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let i = win::query(p, open_itself)?;
+    Ok(format!(
+        "|{:x}|{}|{}|{}|{:x}:{:032x}",
+        i.attributes,
+        m.len(),
+        i.last_write,
+        i.change_time,
+        i.volume,
+        i.file_id
+    ))
 }
 
 /// Test hook: has this entry been filed as applied under the current sweep?
@@ -657,11 +791,20 @@ pub(super) fn has_sweep(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-/// Test hook: the stat text the fingerprint folds in for `p`.
+/// Test hook: the stat text the fingerprint folds in for `p` itself.
 #[cfg(all(test, windows))]
 pub(super) fn stat_text_for_test(p: &Path) -> String {
     let m = std::fs::symlink_metadata(p).expect("stat");
-    stat_text(p, &m)
+    stat_text(p, &m, true).expect("stat text")
+}
+
+/// Test hook: the walk's digests and what it could not see.
+#[cfg(all(test, windows))]
+pub(super) fn walk_world_for_test(
+    root_dir: &Path,
+) -> (Vec<(String, String)>, Vec<(Unseen, PathBuf)>) {
+    let (d, u) = walk_world(root_dir, MAX_ENTRIES, MAX_WALK);
+    (d, u.into_iter().collect())
 }
 
 /// Test hook: take the walk slot, as a walk stuck on a dead mount would.

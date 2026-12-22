@@ -176,6 +176,7 @@ public enum DoctorPresentation {
         case "live_updates": key = .checkLiveUpdates
         case "last_sync": key = .checkLastSync
         case "tools_in_sync": key = .checkToolsInSync
+        case "kill_switch_check": key = .checkKillSwitch
         case "skills_held": key = .checkSkillsHeld
         case "auto_manage": key = .checkAutoManage
         case "upload_queue": key = .checkUploadQueue

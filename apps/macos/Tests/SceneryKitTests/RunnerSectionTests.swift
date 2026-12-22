@@ -8,7 +8,7 @@ private let now = RunnerJSON.parseDate("2026-12-02T16:02:00Z")!
 
 private let allCheckIds = [
     "daemon_running", "service_installed", "signed_in", "device_active", "server_reachable", "scan_service",
-    "live_updates", "last_sync", "tools_in_sync", "skills_held", "auto_manage", "upload_queue", "sign_in_helper",
+    "live_updates", "last_sync", "tools_in_sync", "kill_switch_check", "skills_held", "auto_manage", "upload_queue", "sign_in_helper",
     "version_match", "claude_code_port", "claude_code_config", "state_db", "restore_backups",
 ]
 
@@ -29,7 +29,7 @@ struct RunnerSectionTests {
         #expect(try Fixtures.signOut("sign-out.json").schema == 1)
         #expect(try Fixtures.signOut("sign-out-not-signed-in.json").schema == 1)
         let d = try Fixtures.doctor("doctor-signed-in.json")
-        #expect(d.checks.count == 16)
+        #expect(d.checks.count == 17)
         #expect(d.stateDir == "~/Library/Application Support/Scenery")
         #expect(try Fixtures.restart("restart-not-installed.json").reason == .notInstalled)
         #expect(try Fixtures.restart("restart-brew.json").installKind == .brew)
@@ -37,7 +37,7 @@ struct RunnerSectionTests {
     }
 
     @Test func every_check_id_has_a_label() {
-        #expect(allCheckIds.count == 18)
+        #expect(allCheckIds.count == 19)
         for id in allCheckIds { #expect(DoctorPresentation.label(for: id) != nil, "\(id)") }
         #expect(DoctorPresentation.label(for: "daemon_running") == "Runner running")
         #expect(DoctorPresentation.label(for: "new_thing") == nil)
@@ -45,7 +45,7 @@ struct RunnerSectionTests {
 
     @Test func doctor_rows_follow_the_report() throws {
         let rows = DoctorPresentation.rows(try Fixtures.doctor("doctor-signed-in.json"))
-        #expect(rows.count == 16)
+        #expect(rows.count == 17)
         #expect(rows[0] == CheckRow(label: "Runner running", status: .fail, detail: "not running"))
     }
 
@@ -248,7 +248,7 @@ struct RunnerSectionTests {
         #expect(r.checks.count == 1 && r.stateDir == nil)
         let ids = Set(try Fixtures.doctor("doctor-signed-in.json").checks.map(\.id))
         #expect(!ids.contains("claude_code_port") && !ids.contains("claude_code_config"))
-        #expect(DoctorPresentation.rows(try Fixtures.doctor("doctor-signed-in.json")).count == 16)
+        #expect(DoctorPresentation.rows(try Fixtures.doctor("doctor-signed-in.json")).count == 17)
     }
 
     @Test func restart_reason_unknown_and_not_answering() async throws {
