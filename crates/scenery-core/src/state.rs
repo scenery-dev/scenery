@@ -1618,20 +1618,17 @@ CREATE TABLE IF NOT EXISTS artifact_revocations (
 /// Make the data directory and `state.db` owner-only. Defence in depth now
 /// that secrets live elsewhere: the database still describes what is
 /// installed and where, and older builds created both world-readable.
-/// SQLite gives its journal files the database's mode. Best effort — a
-/// failure is logged, never fatal.
-#[cfg(unix)]
+/// SQLite gives its journal files the database's mode (Unix); on Windows
+/// they inherit the folder's owner-only entries. Best effort — a failure is
+/// logged, never fatal.
 fn restrict_to_owner(root_dir: &camino::Utf8Path, db_path: &camino::Utf8Path) {
-    use std::os::unix::fs::PermissionsExt;
-    for (path, mode) in [(root_dir, 0o700), (db_path, 0o600)] {
-        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+    use crate::owner_only::{restrict, Protect};
+    for (path, what) in [(root_dir, Protect::Dir), (db_path, Protect::File)] {
+        if let Err(e) = restrict(path.as_std_path(), what) {
             tracing::warn!(path = %path, error = %e, "could not restrict permissions");
         }
     }
 }
-
-#[cfg(not(unix))]
-fn restrict_to_owner(_root_dir: &camino::Utf8Path, _db_path: &camino::Utf8Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -2216,6 +2213,22 @@ mod tests {
         assert_eq!(
             AppState::resolve_root_dir().unwrap().as_std_path(),
             t.path()
+        );
+    }
+
+    /// bootstrap_in on a temp root needs no env change.
+    #[cfg(windows)]
+    #[test]
+    fn bootstrap_in_restricts_root_and_state_db() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(t.path().join("Scenery")).unwrap();
+        let state = AppState::bootstrap_in(root.clone()).unwrap();
+        assert!(!crate::owner_only::readable_by_others(root.as_std_path()).unwrap());
+        assert!(!crate::owner_only::readable_by_others(state.db_path.as_std_path()).unwrap());
+        let (protected, _) = crate::owner_only::read_dacl(root.as_std_path()).unwrap();
+        assert!(
+            protected,
+            "the data folder must not rely on the profile's defaults"
         );
     }
 

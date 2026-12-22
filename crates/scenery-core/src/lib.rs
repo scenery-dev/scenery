@@ -37,6 +37,7 @@ pub mod managed;
 pub mod model;
 pub mod name_collision;
 pub mod own_uninstall_outbox;
+pub mod owner_only;
 pub mod pack;
 pub mod path_mask;
 pub mod pkg_mode;

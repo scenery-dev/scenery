@@ -351,18 +351,12 @@ enum PortStatus {
 /// H3: whether `path` is readable or writable by anyone other than its
 /// owner — the mode the Zero-CLI Phase 2 spike found `~/.claude.json` at
 /// (0664) on Linux, which would hand the local key this file holds to
-/// every other local user. Unix only; `None` on Windows or any I/O error
-/// (doctor just omits the line rather than failing the whole run over it).
-#[cfg(unix)]
+/// every other local user. On Windows: an allow entry gives another account
+/// read or write access ([`scenery_core::owner_only::readable_by_others`]).
+/// `None` on any I/O error (doctor just omits the line rather than failing
+/// the whole run over it).
 fn config_file_is_group_or_world_readable(path: &std::path::Path) -> Option<bool> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path).ok()?.permissions().mode();
-    Some(mode & 0o077 != 0)
-}
-
-#[cfg(not(unix))]
-fn config_file_is_group_or_world_readable(_path: &std::path::Path) -> Option<bool> {
-    None
+    scenery_core::owner_only::readable_by_others(path).ok()
 }
 
 /// Probe `<base>/health`. `Ok` on a 2xx; `Err` carries a fixed word.

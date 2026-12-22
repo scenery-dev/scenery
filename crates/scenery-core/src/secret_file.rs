@@ -8,12 +8,14 @@
 //! client's config file.
 //!
 //! Each secret is one file in `<root>/secrets/`. The directory is forced to
-//! 0700 on every write and each file is created 0600 through
+//! 0700 (Windows: an owner-only access list, see [`crate::owner_only`]) on
+//! every write and each file is created 0600 through
 //! [`write_atomic`], so the content is never readable by anyone else, even
 //! for a moment. One file per secret means the daemon and the CLI never
 //! read-modify-write a shared file.
 
 use crate::atomic_file::write_atomic;
+use crate::owner_only::{restrict, Protect};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,18 +54,22 @@ pub fn remove(root: &Path, name: &str) -> io::Result<()> {
 
 #[cfg(unix)]
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
     // Also tightens a directory created earlier, or under a loose umask.
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    restrict(dir, Protect::Dir)
 }
 
-#[cfg(not(unix))]
+/// The folder briefly has its parent's entries after creation; it holds no
+/// secret then, and every secret file is created owner-only on its own
+/// (`write_atomic` with 0600).
+#[cfg(windows)]
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)
+    fs::create_dir_all(dir)?;
+    restrict(dir, Protect::Dir)
 }
 
 #[cfg(test)]
@@ -93,6 +99,19 @@ mod tests {
         remove(&root, "k").unwrap();
         remove(&root, "k").unwrap();
         assert_eq!(read(&root, "k").unwrap(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn secret_file_is_owner_only_on_windows() {
+        use crate::owner_only::readable_by_others;
+        let root = temp_root("acl");
+        write(&root, "k", "v").unwrap();
+        assert!(!readable_by_others(&secrets_dir(&root)).unwrap());
+        assert!(!readable_by_others(&secrets_dir(&root).join("k")).unwrap());
+        let (protected, _) = crate::owner_only::read_dacl(&secrets_dir(&root)).unwrap();
+        assert!(protected);
         let _ = fs::remove_dir_all(&root);
     }
 

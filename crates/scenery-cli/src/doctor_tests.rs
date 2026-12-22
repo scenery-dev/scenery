@@ -1000,3 +1000,24 @@ fn tools_in_sync_counts_errors_like_the_app() {
     assert_eq!(c.detail, "1 installed, 1 turned off, 1 error");
     assert_eq!(c.hint.as_deref(), Some("run `scenery sync status`"));
 }
+
+/// `icacls` ships with every Windows; it adds a Users read entry the way an
+/// admin (or a tool) loosening the file would.
+#[cfg(windows)]
+#[test]
+fn claude_json_open_to_users_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join(".claude.json");
+    std::fs::write(&f, "{}").unwrap();
+    scenery_core::owner_only::restrict(&f, scenery_core::owner_only::Protect::File).unwrap();
+    assert_eq!(config_file_is_group_or_world_readable(&f), Some(false));
+
+    let status = std::process::Command::new("icacls")
+        .arg(&f)
+        .args(["/grant", "*S-1-5-32-545:(R)"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(config_file_is_group_or_world_readable(&f), Some(true));
+}

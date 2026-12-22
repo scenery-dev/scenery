@@ -521,12 +521,8 @@ impl RestoreJournal {
         fs::write(tmp_path.as_std_path(), &json)
             .with_context(|| format!("restore_journal: failed to write tmp journal {tmp_path}"))?;
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(tmp_path.as_std_path(), fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("restore_journal: failed to chmod {tmp_path}"))?;
-        }
+        crate::owner_only::restrict(tmp_path.as_std_path(), crate::owner_only::Protect::File)
+            .with_context(|| format!("restore_journal: failed to restrict {tmp_path}"))?;
 
         fs::rename(tmp_path.as_std_path(), self.journal_path().as_std_path()).with_context(
             || {

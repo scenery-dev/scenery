@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// followed — resolve it first to write through it.
 ///
 /// On failure the temp file is removed and `path` is left untouched. Windows
-/// has no mode bits, so there the arguments only steer the write itself.
+/// has no mode bits: a new file whose requested mode has no group or other
+/// bits gets an owner-only access list before any content is written; any
+/// other write gets the folder's entries.
 pub fn write_atomic(path: &Path, contents: &[u8], new_file_mode: Option<u32>) -> io::Result<()> {
     let tmp = temp_path_for(path);
     let result = write_new(&tmp, contents, mode_for(path, new_file_mode)?)
@@ -66,9 +68,16 @@ fn mode_for(path: &Path, new_file_mode: Option<u32>) -> io::Result<Option<u32>> 
     }
 }
 
-#[cfg(not(unix))]
-fn mode_for(_path: &Path, _new_file_mode: Option<u32>) -> io::Result<Option<u32>> {
-    Ok(None)
+/// Windows keeps no mode bits: an existing file gives `None` (the new file
+/// gets its folder's entries, as before); a new one gets the requested mode,
+/// which [`write_new`] reads only for "owner-only or not".
+#[cfg(windows)]
+fn mode_for(path: &Path, new_file_mode: Option<u32>) -> io::Result<Option<u32>> {
+    match fs::metadata(path) {
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(new_file_mode),
+        Err(e) => Err(e),
+    }
 }
 
 /// Create `tmp` (which must not exist) with `mode` and write `contents`.
@@ -88,12 +97,18 @@ fn write_new(tmp: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
     file.write_all(contents)
 }
 
-#[cfg(not(unix))]
-fn write_new(tmp: &Path, contents: &[u8], _mode: Option<u32>) -> io::Result<()> {
+/// A mode with no group or other bits makes `tmp` owner-only
+/// ([`crate::owner_only::restrict`]) while it is still empty, so the
+/// content never exists readable by anyone else.
+#[cfg(windows)]
+fn write_new(tmp: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp)?;
+    if mode.is_some_and(|m| m & 0o077 == 0) {
+        crate::owner_only::restrict(tmp, crate::owner_only::Protect::File)?;
+    }
     file.write_all(contents)
 }
 
@@ -142,6 +157,25 @@ mod tests {
         assert!(write_atomic(&path, b"new", Some(0o600)).is_err());
         assert!(path.is_dir());
         assert_eq!(entries(&dir), vec!["claude.json".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_owner_only_file_gets_a_protected_access_list() {
+        let dir = temp_dir("acl");
+        let secret = dir.join("secret");
+        write_atomic(&secret, b"s", Some(0o600)).unwrap();
+        let (protected, _) = crate::owner_only::read_dacl(&secret).unwrap();
+        assert!(protected);
+        assert!(!crate::owner_only::readable_by_others(&secret).unwrap());
+
+        // A wider mode, or an existing file, keeps the folder's entries.
+        let wide = dir.join("wide");
+        write_atomic(&wide, b"w", Some(0o644)).unwrap();
+        assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
+        write_atomic(&wide, b"w2", Some(0o600)).unwrap();
+        assert!(!crate::owner_only::read_dacl(&wide).unwrap().0);
         let _ = fs::remove_dir_all(&dir);
     }
 
