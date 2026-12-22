@@ -116,6 +116,21 @@ pub(crate) struct LocalEnv {
 }
 
 pub async fn run(args: LocalArgs) -> Result<i32> {
+    // Windows: every command that writes skill, plugin or client folders is
+    // refused before anything is read or created; `archive` and `compare`
+    // are read-only.
+    let writes = match &args.command {
+        LocalCommand::Manage(_) => Some("local manage"),
+        LocalCommand::Disable(_) => Some("local disable"),
+        LocalCommand::Enable(_) => Some("local enable"),
+        LocalCommand::Remove(_) => Some("local remove"),
+        LocalCommand::Restore(_) => Some("local restore"),
+        LocalCommand::RestoreOne(_) => Some("local restore-one"),
+        LocalCommand::Archive(_) | LocalCommand::Compare(_) => None,
+    };
+    if let Some(command) = writes {
+        scenery_core::platform::require_client_files_ready(command)?;
+    }
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = AppState::resolve_root_dir()?;
     let presence = crate::install::presence::detect(root.as_std_path(), &home);
@@ -129,8 +144,7 @@ pub async fn run(args: LocalArgs) -> Result<i32> {
     if kick {
         // A skill turned off, on or removed under a runner: ask it to sync now. A
         // runner that is not running is not a failure of the command.
-        let socket = scenery_core::state::socket_path_in(&env.root).into_std_path_buf();
-        let _ = crate::sync_attention::now_report(&socket).await;
+        let _ = crate::sync_attention::now_report_in(&env.root).await;
     }
     Ok(code)
 }

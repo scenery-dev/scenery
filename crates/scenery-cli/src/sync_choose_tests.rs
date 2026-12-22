@@ -70,7 +70,9 @@ pub(crate) fn fx(full_runner: bool) -> Fx {
         status: StatusEnv {
             euid: 501,
             home,
-            socket: root.join("agent.sock").into_std_path_buf(),
+            endpoint: Some(
+                scenery_ipc::Endpoint::from_override(root.join("agent.sock").as_str()).unwrap(),
+            ),
             root,
             system_plist: t.path().join("no-system-plist"),
             managed_prefs_plist: t.path().join("no-managed-prefs.plist"),

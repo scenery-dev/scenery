@@ -102,9 +102,12 @@ async fn daemon_auth_reload_skips_a_leading_notification_frame() {
             .expect("write response frame");
     });
 
-    let result = tokio::time::timeout(Duration::from_secs(5), daemon_auth_reload(&socket_path))
-        .await
-        .expect("daemon_auth_reload timed out");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        daemon_auth_reload(&scenery_ipc::Endpoint::from_override(&socket_path).unwrap()),
+    )
+    .await
+    .expect("daemon_auth_reload timed out");
 
     server.await.expect("fake daemon task panicked");
 
@@ -136,9 +139,12 @@ async fn daemon_auth_reload_reads_response_with_no_leading_notification() {
             .expect("write response frame");
     });
 
-    let result = tokio::time::timeout(Duration::from_secs(5), daemon_auth_reload(&socket_path))
-        .await
-        .expect("daemon_auth_reload timed out");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        daemon_auth_reload(&scenery_ipc::Endpoint::from_override(&socket_path).unwrap()),
+    )
+    .await
+    .expect("daemon_auth_reload timed out");
 
     server.await.expect("fake daemon task panicked");
 
@@ -175,9 +181,12 @@ async fn daemon_auth_reload_reports_inactive_after_notification_when_sync_genuin
             .expect("write response frame");
     });
 
-    let result = tokio::time::timeout(Duration::from_secs(5), daemon_auth_reload(&socket_path))
-        .await
-        .expect("daemon_auth_reload timed out");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        daemon_auth_reload(&scenery_ipc::Endpoint::from_override(&socket_path).unwrap()),
+    )
+    .await
+    .expect("daemon_auth_reload timed out");
 
     server.await.expect("fake daemon task panicked");
 

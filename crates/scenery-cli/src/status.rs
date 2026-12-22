@@ -53,8 +53,9 @@ pub(crate) struct StatusEnv {
     pub root: Utf8PathBuf,
     pub system_plist: PathBuf,
     pub managed_prefs_plist: PathBuf,
-    /// The daemon socket (`scenery_core::state::socket_path_in(root)`).
-    pub socket: PathBuf,
+    /// The daemon endpoint (`scenery_core::state::endpoint_in(root)`); `None`
+    /// when it cannot be derived, which reads as "not running".
+    pub endpoint: Option<scenery_ipc::Endpoint>,
     pub xdg_config_home: Option<PathBuf>,
     /// The IT-set server (`scenery_core::win_policy::registry_url`; always
     /// `None` off Windows), used when `state.db` names none.
@@ -102,7 +103,7 @@ pub fn run(args: StatusArgs) -> Result<i32> {
     // Only resolves the path; nothing is created.
     let root = scenery_core::state::AppState::resolve_root_dir()
         .context("could not resolve Scenery's data folder")?;
-    let socket = scenery_core::state::socket_path_in(&root).into_std_path_buf();
+    let endpoint = scenery_core::state::endpoint_in(&root).ok();
     let env = StatusEnv {
         euid: crate::inventory::real_euid(),
         home,
@@ -112,7 +113,7 @@ pub fn run(args: StatusArgs) -> Result<i32> {
             "{}.plist",
             scenery_core::pkg_mode::MANAGED_PREFS_DOMAIN
         )),
-        socket,
+        endpoint,
         xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         policy_registry: scenery_core::win_policy::registry_url(),
     };
@@ -504,27 +505,16 @@ fn managed_mcp(db: &Db) -> u64 {
 /// True when a connect to the daemon endpoint succeeds within 500 ms.
 /// Nothing is sent; the connection is closed at once. Unix: a missing socket
 /// or a stale socket file with no listener is `false`. Windows: the daemon's
-/// named pipe for this user (`Endpoint::in_data_dir`, as `AppState`
-/// derives it); no pipe, or one another user owns, is `false`.
+/// named pipe for this data dir (never probed with `exists()`, which would
+/// open an instance); no pipe, or one another user owns, is `false`.
 fn daemon_running(env: &StatusEnv) -> bool {
-    #[cfg(unix)]
-    let endpoint = {
-        let socket = &env.socket;
-        if !socket.exists() {
-            return false;
-        }
-        let Some(endpoint) = socket
-            .to_str()
-            .and_then(|s| scenery_ipc::Endpoint::from_override(s).ok())
-        else {
-            return false;
-        };
-        endpoint
-    };
-    #[cfg(windows)]
-    let Ok(endpoint) = scenery_ipc::Endpoint::in_data_dir(env.root.as_std_path()) else {
+    let Some(endpoint) = env.endpoint.clone() else {
         return false;
     };
+    #[cfg(unix)]
+    if !endpoint.as_path().exists() {
+        return false;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let connected =

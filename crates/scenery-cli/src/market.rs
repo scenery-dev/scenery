@@ -134,6 +134,23 @@ impl RepoFetcher for NoNetwork {
 }
 
 pub fn run(args: MarketArgs) -> Result<i32> {
+    // Windows: every command that writes is refused before anything is read
+    // or created: install, update and uninstall write AI-client folders, and
+    // add, refresh and remove write Scenery's data folder, which on Windows
+    // only the daemon creates (with its owner-only access list). `list` and
+    // `plan` are read-only.
+    let writes = match &args.command {
+        MarketCommand::Add(_) => Some("market add"),
+        MarketCommand::Refresh(_) => Some("market refresh"),
+        MarketCommand::Install(_) => Some("market install"),
+        MarketCommand::Update(_) => Some("market update"),
+        MarketCommand::Uninstall(_) => Some("market uninstall"),
+        MarketCommand::Remove(_) => Some("market remove"),
+        MarketCommand::List(_) | MarketCommand::Plan(_) => None,
+    };
+    if let Some(command) = writes {
+        scenery_core::platform::require_client_files_ready(command)?;
+    }
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = AppState::resolve_root_dir()?;
     let presence = crate::install::presence::detect(root.as_std_path(), &home);

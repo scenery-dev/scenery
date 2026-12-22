@@ -37,6 +37,9 @@ fn daemon_endpoint_contains_scenery_on_macos() {
 
 /// `daemon_required_error` returns an error with code -32001 and a message
 /// containing the install hint.
+// Windows: the message names `scenery daemon restart` instead; see
+// `daemon_required_error_names_restart_on_windows` (Windows runner plan 2).
+#[cfg(unix)]
 #[test]
 fn daemon_required_error_contains_install_hint() {
     let resp = daemon_required_error(
@@ -295,4 +298,21 @@ fn aggregator_exclusions_apply_only_to_claude_code() {
     ] {
         assert!(crate::aggregator_exclusions(client, keys.clone()).is_empty());
     }
+}
+
+/// Windows: -32001 and the Windows start hint, no `launchctl`.
+#[cfg(windows)]
+#[test]
+fn daemon_required_error_names_restart_on_windows() {
+    let resp = daemon_required_error(Some(serde_json::json!(1)), "pipe not found");
+    let err = resp
+        .error
+        .expect("daemon-required response must be an error");
+    assert_eq!(err.code, -32001i64);
+    assert_eq!(
+        err.message,
+        "Scenery is not running on this computer. Start it with `scenery daemon restart`. \
+         Detail: pipe not found"
+    );
+    assert!(!err.message.contains("launchctl"), "{}", err.message);
 }

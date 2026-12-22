@@ -962,6 +962,14 @@ fn main() {
     }
 }
 
+/// Refuses, before anything is created or changed, a command that works on
+/// AI-client files in this process (outside the daemon's own gate):
+/// `WINDOWS_NOT_READY` on Windows, `Ok` elsewhere.
+fn require_client_files_ready(command: &'static str) -> Result<()> {
+    scenery_core::platform::require_client_files_ready(command)?;
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Scan(args) => {
@@ -1022,6 +1030,7 @@ async fn run(cli: Cli) -> Result<()> {
             all_devices,
             version,
         }) => {
+            require_client_files_ready("skill install")?;
             cmd_skill_install(
                 &skill_ref,
                 link,
@@ -1082,6 +1091,7 @@ async fn run(cli: Cli) -> Result<()> {
             cmd_skill_convert(path, output_dir.as_deref()).await
         }
         Command::Skill(SkillCommand::Uninstall { id, registry_url }) => {
+            require_client_files_ready("skill uninstall")?;
             cmd_skill_uninstall(&id, registry_url.as_deref()).await
         }
         Command::Skill(SkillCommand::Merge {
@@ -1089,7 +1099,14 @@ async fn run(cli: Cli) -> Result<()> {
             continue_,
             apply,
             registry_url,
-        }) => skill_edits::cmd_skill_merge(&slug, continue_, apply, registry_url.as_deref()).await,
+        }) => {
+            // `--apply` swaps the merged tree into the live skill (a client
+            // folder); without it the merge stays in Scenery's data folder.
+            if apply {
+                require_client_files_ready("skill merge --apply")?;
+            }
+            skill_edits::cmd_skill_merge(&slug, continue_, apply, registry_url.as_deref()).await
+        }
         Command::Skill(SkillCommand::Share {
             slug,
             name,
@@ -1127,7 +1144,10 @@ async fn run(cli: Cli) -> Result<()> {
             id,
             all,
             registry_url,
-        }) => cmd_skill_update(id.as_deref(), all, registry_url.as_deref()).await,
+        }) => {
+            require_client_files_ready("skill update")?;
+            cmd_skill_update(id.as_deref(), all, registry_url.as_deref()).await
+        }
         Command::Skill(SkillCommand::Author {
             name,
             prompt_file,
@@ -1168,7 +1188,10 @@ async fn run(cli: Cli) -> Result<()> {
             dry_run,
             rotate_local_key,
         }) => cmd_mcp_setup(client.as_deref(), dry_run, rotate_local_key).await,
-        Command::Mcp(McpCommand::Remove) => cmd_mcp_remove().await,
+        Command::Mcp(McpCommand::Remove) => {
+            require_client_files_ready("mcp remove")?;
+            cmd_mcp_remove().await
+        }
         Command::Mcp(McpCommand::Sync) => cmd_mcp_sync().await,
         Command::Mcp(McpCommand::Backends) => cmd_mcp_backends().await,
 
@@ -1208,7 +1231,10 @@ async fn run(cli: Cli) -> Result<()> {
             registry_url,
             all_devices,
         }) => cmd_plugin_install(&slug, version.as_deref(), &registry_url, all_devices).await,
-        Command::Plugin(PluginCommand::Uninstall { slug }) => cmd_plugin_uninstall(&slug).await,
+        Command::Plugin(PluginCommand::Uninstall { slug }) => {
+            require_client_files_ready("plugin uninstall")?;
+            cmd_plugin_uninstall(&slug).await
+        }
         Command::Plugin(PluginCommand::Import { path, output_dir }) => {
             cmd_plugin_import(path, output_dir).await
         }
@@ -1242,6 +1268,7 @@ async fn run(cli: Cli) -> Result<()> {
             use_copy,
             json,
         }) => {
+            require_client_files_ready("sync choose")?;
             let action = match (&keep, &use_copy) {
                 (Some(k), _) => sync_choose::Action::Keep(k),
                 (None, Some(u)) => sync_choose::Action::Use(u),
@@ -1254,7 +1281,12 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
 
-        Command::Migrate(args) => commands_migrate::run(args).await,
+        Command::Migrate(args) => {
+            if matches!(args, commands_migrate::MigrateCommand::Rollback { .. }) {
+                require_client_files_ready("migrate rollback")?;
+            }
+            commands_migrate::run(args).await
+        }
         Command::Uninstall {
             yes,
             purge,
@@ -1276,6 +1308,14 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// The command that starts the daemon, as messages name it: `daemon install`
+/// writes and starts the agent on macOS and Linux; on Windows the daemon is
+/// started with `daemon restart`.
+#[cfg(unix)]
+const START_DAEMON_HINT: &str = "scenery daemon install";
+#[cfg(windows)]
+const START_DAEMON_HINT: &str = "scenery daemon restart";
+
 /// Result of asking a running daemon to reload credentials and start syncing.
 #[derive(Debug, PartialEq, Eq)]
 enum DaemonReload {
@@ -1292,16 +1332,13 @@ enum DaemonReload {
 ///
 /// Best-effort with a short deadline — the caller has already persisted tokens,
 /// so a down daemon is not an error here; it will sync on its next start.
-async fn daemon_auth_reload(socket_path: &str) -> DaemonReload {
+async fn daemon_auth_reload(endpoint: &scenery_ipc::Endpoint) -> DaemonReload {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::{timeout, Duration};
 
-    let Ok(endpoint) = scenery_ipc::Endpoint::from_override(socket_path) else {
-        return DaemonReload::DaemonDown;
-    };
     let connected = match timeout(
         Duration::from_secs(2),
-        scenery_ipc::IpcStream::connect(&endpoint),
+        scenery_ipc::IpcStream::connect(endpoint),
     )
     .await
     {
@@ -1387,8 +1424,11 @@ async fn daemon_auth_reload(socket_path: &str) -> DaemonReload {
 /// print a status line tailored to the outcome.  Shared by `auth login`,
 /// `auth pair`, and `auth token`.
 async fn finish_auth(state: &scenery_core::state::AppState) {
-    let socket_path = state.socket_path();
-    match daemon_auth_reload(socket_path.as_str()).await {
+    let reload = match state.ipc_endpoint() {
+        Ok(endpoint) => daemon_auth_reload(&endpoint).await,
+        Err(_) => DaemonReload::DaemonDown,
+    };
+    match reload {
         DaemonReload::SyncActive => {
             println!("Daemon is syncing your governed skills now.");
         }
@@ -1400,7 +1440,7 @@ async fn finish_auth(state: &scenery_core::state::AppState) {
         }
         DaemonReload::DaemonDown => {
             println!(
-                "Saved. Start the daemon with `scenery daemon install` and \
+                "Saved. Start the daemon with `{START_DAEMON_HINT}` and \
                  your skills will sync automatically."
             );
         }
@@ -1914,7 +1954,7 @@ async fn install_via_desired_state(
             eprintln!();
             anyhow::bail!(
                 "timed out waiting for '{skill_id}' to install — the daemon may not be \
-                 running. Run 'scenery daemon install' to enable background sync, \
+                 running. Run '{START_DAEMON_HINT}' to enable background sync, \
                  or 'scenery sync status' to check for errors."
             );
         }
@@ -2121,7 +2161,7 @@ fn interpret_projection(
         None => anyhow::bail!(
             "'{skill_id}' is installed in the runner but the daemon never reported writing \
              its files within {NATIVE_PROJECTION_TIMEOUT_SECS}s. Check the daemon log in \
-             {daemon_log_dir}, or run 'scenery daemon install' if the daemon is not running."
+             {daemon_log_dir}, or run '{START_DAEMON_HINT}' if the daemon is not running."
         ),
     }
 }
@@ -4400,7 +4440,7 @@ async fn cmd_auth_login(registry_url: &str) -> Result<()> {
         Ok(Err(_)) | Err(_) => {
             eprintln!(
                 "scenery: auth login requires the running daemon — \
-                 run `scenery daemon install` first"
+                 run `{START_DAEMON_HINT}` first"
             );
             std::process::exit(2);
         }
@@ -4866,9 +4906,10 @@ async fn run_auth_logout(
     // but not fatal.
     clear_device(&state);
     // Tell a running daemon, so it stops syncing from the token it holds.
-    let socket_path = state.socket_path();
-    report.daemon_notified =
-        daemon_auth_reload(socket_path.as_str()).await != DaemonReload::DaemonDown;
+    report.daemon_notified = match state.ipc_endpoint() {
+        Ok(endpoint) => daemon_auth_reload(&endpoint).await != DaemonReload::DaemonDown,
+        Err(_) => false,
+    };
     report.message = if sign_in_unreadable {
         format!(
             "Logged out from {registry_url}. The saved sign-in could not be read on this Mac, \
@@ -5562,7 +5603,7 @@ fn describe_claude_code_entry(
 }
 
 async fn cmd_mcp_setup(client: Option<&str>, dry_run: bool, rotate_local_key: bool) -> Result<()> {
-    scenery_core::platform::require_unix_for_now("mcp setup")?;
+    require_client_files_ready("mcp setup")?;
     use scenery_mcp::setup::{
         build_mcp_entry, claude_code_supports_http_oauth, detect_ai_clients, detect_claude_code,
         pick_free_callback_port, uninstall_claude_skills, write_claude_code_entry, write_mcp_entry,
@@ -6306,8 +6347,7 @@ async fn cmd_skill_uninstall(id: &str, registry_url: Option<&str>) -> Result<()>
                  add it again from the portal.",
                 done.version
             );
-            let socket = scenery_core::state::socket_path_in(&state.root_dir).into_std_path_buf();
-            let _ = sync_attention::now_report(&socket).await;
+            let _ = sync_attention::now_report_in(&state.root_dir).await;
         }
         _ => println!("Uninstalled skill '{id}' (version {}).", done.version),
     }
@@ -6368,8 +6408,7 @@ async fn cmd_plugin_uninstall(slug: &str) -> Result<()> {
     match r.result {
         LocalOutcome::Removed => {
             println!("Uninstalled plugin '{slug}'. {}", r.message);
-            let socket = scenery_core::state::socket_path_in(&state.root_dir).into_std_path_buf();
-            let _ = sync_attention::now_report(&socket).await;
+            let _ = sync_attention::now_report_in(&state.root_dir).await;
             Ok(())
         }
         _ => anyhow::bail!("plugin '{slug}' was not uninstalled: {}", r.message),

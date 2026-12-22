@@ -856,7 +856,10 @@ async fn full_uninstall_after_choosing_a_handed_over_copy_over_a_stray() {
         status: crate::status::StatusEnv {
             euid: 501,
             home: home.clone(),
-            socket: state.root_dir.join("agent.sock").into_std_path_buf(),
+            endpoint: Some(
+                scenery_ipc::Endpoint::from_override(state.root_dir.join("agent.sock").as_str())
+                    .unwrap(),
+            ),
             root: state.root_dir.clone(),
             system_plist: no_system_plist(&home),
             managed_prefs_plist: home.join("no-managed-prefs.plist"),

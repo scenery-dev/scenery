@@ -459,11 +459,22 @@ fn filter_tools_for_aggregator(
 /// Build the standard JSON-RPC error response served while the shim is in
 /// `DaemonRequired` mode. The same shape is returned for every request so
 /// AI clients can display a consistent message to the user.
+#[cfg(unix)]
 fn daemon_required_error(id: Option<serde_json::Value>, reason: &str) -> JsonRpcResponse {
     let message = format!(
         "Scenery daemon unreachable. Run `scenery daemon install` to install \
          and start it, or restart it with `launchctl kickstart gui/$(id -u)/dev.scenery.agent` \
          (macOS) / `systemctl --user start scenery-agent` (Linux). Detail: {reason}"
+    );
+    JsonRpcResponse::error(id, DAEMON_UNREACHABLE, message)
+}
+
+/// Windows: the daemon is started and restarted with `scenery daemon restart`.
+#[cfg(windows)]
+fn daemon_required_error(id: Option<serde_json::Value>, reason: &str) -> JsonRpcResponse {
+    let message = format!(
+        "Scenery is not running on this computer. Start it with `scenery daemon restart`. \
+         Detail: {reason}"
     );
     JsonRpcResponse::error(id, DAEMON_UNREACHABLE, message)
 }

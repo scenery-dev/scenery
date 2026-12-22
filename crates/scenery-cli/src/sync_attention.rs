@@ -43,6 +43,7 @@ use anyhow::{Context, Result};
 use camino::Utf8Path;
 use rusqlite::Connection;
 use scenery_daemon::managed_paths::{inventory, inventory_plugins, sync_view};
+use scenery_ipc::Endpoint;
 use serde::Serialize;
 
 use crate::doctor::{Db, OpenErr};
@@ -480,16 +481,17 @@ pub(crate) struct NowReport {
 
 const NOT_RUNNING: &str = "The Scenery runner is not running.";
 
-/// One length-prefixed JSON-RPC call on the daemon socket, as `auth/reload`
-/// does it. `None` when nothing answers (no daemon, a dead socket, no reply).
-async fn daemon_call(socket: &Path, method: &str) -> Option<serde_json::Value> {
+/// One length-prefixed JSON-RPC call on the daemon endpoint, as
+/// `auth/reload` does it. `None` when nothing answers (no daemon, a dead
+/// socket or pipe, no reply). The reply is framed, so nothing relies on a
+/// half-close (a Windows pipe has none).
+async fn daemon_call(endpoint: &Endpoint, method: &str) -> Option<serde_json::Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::{timeout, Duration};
 
-    let endpoint = scenery_ipc::Endpoint::from_override(socket.to_str()?).ok()?;
     let stream = timeout(
         Duration::from_secs(2),
-        scenery_ipc::IpcStream::connect(&endpoint),
+        scenery_ipc::IpcStream::connect(endpoint),
     )
     .await
     .ok()?
@@ -524,8 +526,8 @@ async fn daemon_call(socket: &Path, method: &str) -> Option<serde_json::Value> {
     frame.get("result").cloned()
 }
 
-pub(crate) async fn now_report(socket: &Path) -> NowReport {
-    let answer = daemon_call(socket, "sync/kick").await;
+pub(crate) async fn now_report(endpoint: &Endpoint) -> NowReport {
+    let answer = daemon_call(endpoint, "sync/kick").await;
     let started = answer
         .as_ref()
         .and_then(|r| r.get("started"))
@@ -545,12 +547,25 @@ pub(crate) async fn now_report(socket: &Path) -> NowReport {
     }
 }
 
+/// [`now_report`] on `root`'s endpoint; a root with no endpoint reads as
+/// "not running".
+pub(crate) async fn now_report_in(root: &Utf8Path) -> NowReport {
+    match scenery_core::state::endpoint_in(root) {
+        Ok(endpoint) => now_report(&endpoint).await,
+        Err(_) => NowReport {
+            schema: 1,
+            command: "sync_now",
+            started: false,
+            message: NOT_RUNNING.to_string(),
+        },
+    }
+}
+
 /// Asks the running daemon for one sync. Exit 0 started, 1 not running.
 pub(crate) async fn run_now(json: bool) -> Result<i32> {
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
-    let socket = scenery_core::state::socket_path_in(&root).into_std_path_buf();
-    let report = now_report(&socket).await;
+    let report = now_report_in(&root).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

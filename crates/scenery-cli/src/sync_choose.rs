@@ -542,7 +542,10 @@ pub(crate) async fn run_in(
         Action::Use(id) => crate::sync_use::use_copy(env, id),
     };
     if c.moved {
-        let kick = crate::sync_attention::now_report(&env.status.socket).await;
+        let kick = match &env.status.endpoint {
+            Some(endpoint) => crate::sync_attention::now_report(endpoint).await,
+            None => crate::sync_attention::now_report_in(&env.status.root).await,
+        };
         let note = if kick.started {
             match action {
                 Action::Keep(_) => "Scenery will manage it on this sync.".to_string(),
@@ -585,7 +588,7 @@ pub(crate) fn env_for_user(settle: bool) -> Result<ChooseEnv> {
     let home = dirs::home_dir().context("could not resolve the home directory")?;
     let root = scenery_core::state::AppState::resolve_root_dir()
         .map_err(|_| anyhow::anyhow!("could not find Scenery's data folder"))?;
-    let socket = scenery_core::state::socket_path_in(&root).into_std_path_buf();
+    let endpoint = scenery_core::state::endpoint_in(&root).ok();
     Ok(ChooseEnv {
         status: StatusEnv {
             euid: crate::inventory::real_euid(),
@@ -596,7 +599,7 @@ pub(crate) fn env_for_user(settle: bool) -> Result<ChooseEnv> {
                 "{}.plist",
                 scenery_core::pkg_mode::MANAGED_PREFS_DOMAIN
             )),
-            socket,
+            endpoint,
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
             policy_registry: scenery_core::win_policy::registry_url(),
         },

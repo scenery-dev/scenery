@@ -72,11 +72,7 @@ fn snapshot() -> Fingerprint {
 
 #[test]
 fn unfinished_windows_paths_fail_loudly() {
-    let cases: [&[&str]; 3] = [
-        &["daemon", "install"],
-        &["mcp", "setup"],
-        &["uninstall", "--yes"],
-    ];
+    let cases: [&[&str]; 1] = [&["daemon", "install"]];
     for args in cases {
         let before = snapshot();
         let out = run(args);
@@ -100,4 +96,144 @@ fn version_works_on_windows() {
         stdout.contains(env!("CARGO_PKG_VERSION")),
         "--version printed {stdout}"
     );
+}
+
+/// Runs each command with a temp home (an empty `.claude` folder in it) and
+/// a temp data dir that does not exist yet, and asserts each one refuses
+/// with exit 1 and the not-ready message, before anything is created: the
+/// `.claude` folder stays empty, nothing else appears in the home, the data
+/// dir is not created and the real profile is unchanged. Windows ignores
+/// `HOME` and `USERPROFILE` for the profile folder, hence the real-profile
+/// snapshot as well.
+fn assert_refused(cases: &[&[&str]]) {
+    for args in cases {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude");
+        std::fs::create_dir(&claude).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("Scenery");
+        let before = snapshot();
+        let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
+            .args(*args)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("SCENERY_TEST_DATA_DIR", &root)
+            .env("SCENERY_DISABLE_KEYCHAIN", "1")
+            .env("SCENERY_REGISTRY_URL", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        let after = snapshot();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}; stderr: {stderr}");
+        assert!(
+            stderr.contains(WINDOWS_NOT_READY),
+            "{args:?} stderr lacks the not-ready message: {stderr}"
+        );
+        let in_claude: Vec<_> = std::fs::read_dir(&claude).unwrap().flatten().collect();
+        assert!(in_claude.is_empty(), "{args:?} wrote {in_claude:?}");
+        let in_home: Vec<_> = std::fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(in_home, [".claude"], "{args:?} wrote into the home");
+        assert!(!root.exists(), "{args:?} created the data dir");
+        assert_eq!(before, after, "{args:?} changed the real profile");
+    }
+}
+
+#[test]
+fn skill_commands_that_write_client_folders_refuse() {
+    assert_refused(&[
+        &["skill", "install", "some-skill"],
+        &["skill", "install", "--link", "some-skill"],
+        &["skill", "uninstall", "some-skill"],
+        &["skill", "update", "some-skill"],
+        &["skill", "merge", "some-skill", "--apply"],
+    ]);
+}
+
+#[test]
+fn local_commands_that_write_refuse() {
+    assert_refused(&[
+        &["local", "manage", "--from", "inventory.json", "--all"],
+        &["local", "disable", "skill:shared:x"],
+        &["local", "enable", "skill:shared:x"],
+        &["local", "remove", "skill:shared:x"],
+        &["local", "restore", "--json"],
+        &["local", "restore-one", "removed:x:1"],
+    ]);
+}
+
+#[test]
+fn market_commands_that_write_refuse() {
+    assert_refused(&[
+        &["market", "add", "owner/repo"],
+        &["market", "refresh"],
+        &["market", "install", "market:owner/repo:skill:x"],
+        &["market", "update", "market:owner/repo:skill:x"],
+        &["market", "uninstall", "market:owner/repo:skill:x"],
+        &["market", "remove", "owner/repo"],
+    ]);
+}
+
+#[test]
+fn mcp_client_config_commands_refuse() {
+    assert_refused(&[&["mcp", "setup"], &["mcp", "remove"]]);
+}
+
+#[test]
+fn plugin_uninstall_refuses() {
+    assert_refused(&[&["plugin", "uninstall", "some-plugin"]]);
+}
+
+#[test]
+fn sync_choose_refuses() {
+    assert_refused(&[
+        &["sync", "choose", "--keep", "skill:claude-code:x"],
+        &["sync", "choose", "--use", "skill:claude-code:x"],
+    ]);
+}
+
+#[test]
+fn migrate_rollback_refuses() {
+    assert_refused(&[&["migrate", "rollback", "--ts", "2026-01-01T000000Z", "--yes"]]);
+}
+
+#[test]
+fn whole_product_uninstall_refuses() {
+    assert_refused(&[&["uninstall", "--yes"], &["uninstall", "--dry-run"]]);
+}
+
+/// The read-only neighbours of the refused commands still run on Windows
+/// (whatever their answer, it is not the not-ready refusal) and create
+/// nothing.
+#[test]
+fn read_only_commands_still_run() {
+    let cases: [&[&str]; 4] = [
+        &["local", "archive", "--json"],
+        &["market", "list", "--json"],
+        &["sync", "attention", "--json"],
+        &["status", "--json"],
+    ];
+    for args in cases {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("Scenery");
+        let before = snapshot();
+        let out = Command::new(env!("CARGO_BIN_EXE_scenery"))
+            .args(args)
+            .env("SCENERY_TEST_DATA_DIR", &root)
+            .env("SCENERY_DISABLE_KEYCHAIN", "1")
+            .env_remove("SCENERY_REGISTRY_URL")
+            .output()
+            .unwrap();
+        let after = snapshot();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains(WINDOWS_NOT_READY),
+            "{args:?} was refused: {stderr}"
+        );
+        assert!(!root.exists(), "{args:?} created the data dir");
+        assert_eq!(before, after, "{args:?} changed the real profile");
+    }
 }

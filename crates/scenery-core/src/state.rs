@@ -246,24 +246,27 @@ impl AppState {
         Ok(rows)
     }
 
-    /// Convenience: return the path where the daemon Unix socket is expected.
-    ///
-    /// macOS: `~/Library/Application Support/Scenery/agent.sock`
-    /// Linux: `$XDG_RUNTIME_DIR/scenery/agent.sock` (falls back to root_dir)
-    pub fn socket_path(&self) -> Utf8PathBuf {
-        socket_path_in(&self.root_dir)
-    }
-
     /// The daemon's endpoint for this data dir (`scenery_ipc`'s single
     /// derivation; see [`scenery_ipc::Endpoint::in_data_dir`]).
     pub fn ipc_endpoint(&self) -> std::io::Result<scenery_ipc::Endpoint> {
-        scenery_ipc::Endpoint::in_data_dir(self.root_dir.as_std_path())
+        endpoint_in(&self.root_dir)
     }
 }
 
-/// Where the daemon socket is for a data dir `root` (see
-/// [`AppState::socket_path`]). Pure: reads only `$XDG_RUNTIME_DIR` on Linux.
-/// Delegates to [`scenery_ipc::Endpoint::in_data_dir`], the one derivation.
+/// The daemon's endpoint for a data dir `root` (the `.../Scenery` folder):
+/// [`scenery_ipc::Endpoint::in_data_dir`], the one derivation. Unix: the
+/// socket path. Windows: the pipe name (the default data dir gives
+/// `\\.\pipe\scenery-agent-<SID>`, any other its own name). A caller that
+/// gets `Err` treats the daemon as not running.
+pub fn endpoint_in(root: &Utf8Path) -> std::io::Result<scenery_ipc::Endpoint> {
+    scenery_ipc::Endpoint::in_data_dir(root.as_std_path())
+}
+
+/// Where the daemon socket is for a data dir `root`, as a path (for the
+/// install and doctor code that shows or polls it). Pure: reads only
+/// `$XDG_RUNTIME_DIR` on Linux. Delegates to
+/// [`scenery_ipc::Endpoint::in_data_dir`], the one derivation. Code that
+/// talks to the daemon uses [`endpoint_in`] instead.
 #[cfg(unix)]
 pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
     match scenery_ipc::Endpoint::in_data_dir(root.as_std_path()) {
@@ -277,10 +280,10 @@ pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
     }
 }
 
-/// Windows: there is no socket. The value is only ever handed back to
-/// `scenery_ipc`, whose Windows transport answers `Unsupported` to every
-/// connect, so every caller sees "no daemon", which is true: `daemon run`
-/// refuses on Windows until the named-pipe backend lands.
+/// Windows: there is no socket file; the daemon serves a named pipe
+/// ([`endpoint_in`]). This path is not a pipe name, so
+/// `Endpoint::from_override` refuses it and a caller handed it sees "no
+/// daemon". On Windows only `doctor` and `daemon restart` still read it.
 #[cfg(windows)]
 pub fn socket_path_in(root: &Utf8Path) -> Utf8PathBuf {
     root.join("agent.sock")
@@ -1908,9 +1911,9 @@ mod tests {
     fn socket_path_is_inside_root_on_macos() {
         let root = temp_root("socket");
         let state = AppState::bootstrap_in(root.clone()).expect("bootstrap");
-        let sock = state.socket_path();
+        let sock = state.ipc_endpoint().unwrap().to_string();
         assert!(
-            sock.as_str().contains("Scenery") || sock.as_str().contains("vh-state-tests"),
+            sock.contains("Scenery") || sock.contains("vh-state-tests"),
             "socket path should be under the data dir: {sock}"
         );
         cleanup(&root);

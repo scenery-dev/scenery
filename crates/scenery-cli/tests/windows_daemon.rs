@@ -555,3 +555,160 @@ fn refuses_session_0_without_opt_in() {
         "the log folder was created"
     );
 }
+
+/// Reads the shim's stdout lines on a thread, so a read can time out.
+fn line_reader(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<String> {
+    use std::io::BufRead;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// The next stdout line that is a response (carries an `id`) within `timeout`.
+fn next_response(
+    rx: &std::sync::mpsc::Receiver<String>,
+    timeout: Duration,
+) -> Option<serde_json::Value> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let line = rx.recv_timeout(left).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        if v.get("id").is_some() {
+            return Some(v);
+        }
+    }
+}
+
+fn spawn_shim(h: &Harness) -> Child {
+    h.command(&["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Ends a shim a test started, if it is still there.
+struct ShimGuard(Child);
+
+impl Drop for ShimGuard {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"windows-test","version":"0"}}}"#;
+const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+
+#[test]
+fn shim_relays_initialize_and_tools_list() {
+    use std::io::Write;
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let mut shim = ShimGuard(spawn_shim(&h));
+    let rx = line_reader(shim.0.stdout.take().unwrap());
+    let mut stdin = shim.0.stdin.take().unwrap();
+    writeln!(stdin, "{INITIALIZE}").unwrap();
+    writeln!(stdin, "{TOOLS_LIST}").unwrap();
+    stdin.flush().unwrap();
+
+    let deadline = Duration::from_secs(10);
+    let first = next_response(&rx, deadline).expect("no initialize response within 10 s");
+    let second = next_response(&rx, deadline).expect("no tools/list response within 10 s");
+    assert_eq!(first["id"], 1, "{first}");
+    assert_eq!(second["id"], 2, "{second}");
+    assert!(first.get("error").is_none(), "{first}");
+    assert!(second.get("error").is_none(), "{second}");
+    assert!(second["result"]["tools"].is_array(), "{second}");
+
+    drop(stdin);
+    let code = wait_exit(&mut shim.0, Duration::from_secs(5))
+        .expect("the shim did not exit within 5 s of stdin closing");
+    assert_eq!(code, Some(0));
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
+#[test]
+fn shim_without_daemon_says_how_to_start_it() {
+    use std::io::Write;
+    let h = Harness::new();
+    let mut shim = ShimGuard(spawn_shim(&h));
+    let rx = line_reader(shim.0.stdout.take().unwrap());
+    let mut stdin = shim.0.stdin.take().unwrap();
+    writeln!(stdin, "{INITIALIZE}").unwrap();
+    stdin.flush().unwrap();
+    let resp = next_response(&rx, Duration::from_secs(10)).expect("no response within 10 s");
+    assert_eq!(resp["error"]["code"], -32001, "{resp}");
+    let message = resp["error"]["message"].as_str().unwrap();
+    assert!(message.contains("scenery daemon restart"), "{message}");
+    assert!(!message.contains("launchctl"), "{message}");
+    drop(stdin);
+    let _ = wait_exit(&mut shim.0, Duration::from_secs(5));
+}
+
+#[test]
+fn sync_now_reaches_the_daemon() {
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let out = h.command(&["sync", "now", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["started"], true, "{v}");
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
+#[test]
+fn sync_now_without_daemon_says_not_running() {
+    let h = Harness::new();
+    let out = h.command(&["sync", "now", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "stdout: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["started"], false, "{v}");
+}
+
+#[test]
+fn status_reports_a_running_daemon_with_its_version() {
+    let h = Harness::new();
+    let d = DaemonGuard::start(&h);
+    let out = h.command(&["status", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["daemon_running"], true, "{v}");
+    assert_eq!(v["daemon_version"], env!("CARGO_PKG_VERSION"), "{v}");
+
+    let out = h.command(&["status"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("daemon running: yes"), "{text}");
+    assert!(
+        text.contains(&format!("daemon version: {}", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+    assert_eq!(d.stop(), Some(0), "log: {}", h.log());
+}
+
+#[test]
+fn status_without_daemon_says_not_running() {
+    let h = Harness::new();
+    let out = h.command(&["status", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["daemon_running"], false, "{v}");
+}

@@ -167,7 +167,11 @@ pub(crate) fn refuse_uninstall(pkg_managed: bool, local_only: bool) -> bool {
 
 /// Entry point wired from `main.rs`.
 pub async fn run(opts: UninstallOpts) -> Result<()> {
-    scenery_core::platform::require_unix_for_now("uninstall")?;
+    // Windows: the whole command is refused. It restores AI-client folders
+    // and configs throughout (free-mode restore, skill and MCP teardown, the
+    // restore journal), interleaved with removing Scenery's own data, so no
+    // part of it runs until the client file work is built there.
+    scenery_core::platform::require_client_files_ready("uninstall")?;
     run_with_system_plist(opts, Path::new(scenery_core::pkg_mode::SYSTEM_PLIST_PATH)).await
 }
 

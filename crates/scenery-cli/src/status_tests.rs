@@ -10,6 +10,19 @@ struct Fx {
     env: StatusEnv,
 }
 
+/// The fixture's own endpoint: a socket in the temp data dir on Unix (never
+/// the real `$XDG_RUNTIME_DIR` one), the temp data dir's own pipe on Windows.
+fn test_endpoint(root: &camino::Utf8Path) -> scenery_ipc::Endpoint {
+    #[cfg(unix)]
+    {
+        scenery_ipc::Endpoint::from_override(root.join("agent.sock").as_str()).unwrap()
+    }
+    #[cfg(windows)]
+    {
+        scenery_core::state::endpoint_in(root).unwrap()
+    }
+}
+
 fn fx() -> Fx {
     let t = tempfile::Builder::new()
         .prefix("st")
@@ -21,7 +34,7 @@ fn fx() -> Fx {
     let env = StatusEnv {
         euid: 501,
         home,
-        socket: root.join("agent.sock").into_std_path_buf(),
+        endpoint: Some(test_endpoint(&root)),
         root,
         system_plist: t.path().join("no-system-plist"),
         managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
@@ -370,11 +383,12 @@ fn status_daemon_running_detects_socket() {
     let f = fx();
     fs::create_dir_all(f.env.root.as_std_path()).unwrap();
     assert!(!collect(&f.env).daemon_running);
-    let listener = std::os::unix::net::UnixListener::bind(&f.env.socket).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(f.env.endpoint.as_ref().unwrap().as_path()).unwrap();
     assert!(collect(&f.env).daemon_running);
     drop(listener);
     // A stale socket file with no listener is not a running daemon.
-    assert!(f.env.socket.exists());
+    assert!(f.env.endpoint.as_ref().unwrap().as_path().exists());
     assert!(!collect(&f.env).daemon_running);
 }
 
@@ -708,7 +722,7 @@ fn registry_falls_back_to_policy() {
         env: StatusEnv {
             euid: 501,
             home,
-            socket: root.join("agent.sock").into_std_path_buf(),
+            endpoint: Some(test_endpoint(&root)),
             root,
             system_plist: t.path().join("no-system-plist"),
             managed_prefs_plist: t.path().join("no-managed-prefs.plist"),
