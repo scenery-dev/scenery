@@ -189,8 +189,10 @@ fn sign_out_removes_the_sign_in_from_both_places() {
     };
     let (_dir, root) = temp_root();
     let state = AppState::bootstrap_in(root.clone()).unwrap();
+    // Over Credential Manager's 2560-byte limit, so it goes to the file.
     let access = "B".repeat(2000);
-    save_tokens(&state, url, &access, "big-refresh").unwrap();
+    let refresh = "b".repeat(1000);
+    save_tokens(&state, url, &access, &refresh).unwrap();
     assert!(secret_file_holds_tokens(&root));
     // An older copy in Credential Manager (saved_at 1).
     cred.put(br#"{"access_token":"old","refresh_token":"old-r","saved_at":1}"#);
