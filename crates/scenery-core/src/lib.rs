@@ -59,6 +59,7 @@ pub mod state;
 pub mod timefmt;
 pub mod trust;
 pub mod verifier;
+pub mod win_credential;
 pub mod win_policy;
 
 // M1 modules

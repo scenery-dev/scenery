@@ -528,7 +528,11 @@ fn a_locked_keychain_warns_without_asking_to_sign_in_again() {
     assert_eq!(c.status, CheckStatus::Warn);
     assert_eq!(
         c.detail,
-        "the Mac's keychain is locked; sync resumes when it is unlocked"
+        if cfg!(windows) {
+            "Windows Credential Manager could not be read; sync resumes when it can be"
+        } else {
+            "the Mac's keychain is locked; sync resumes when it is unlocked"
+        }
     );
     assert!(c.hint.is_none());
 }

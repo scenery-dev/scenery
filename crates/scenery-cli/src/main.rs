@@ -4804,10 +4804,18 @@ async fn run_auth_logout(
     // it is locked: sign out after unlocking, never half-way now. Checked
     // before the server revoke so nothing at all changes.
     let locked = |mut r: SignOutReport| -> Result<(i32, Option<SignOutReport>)> {
-        r.message = "The Mac's keychain is locked. Unlock it and sign out again.".to_string();
+        r.message = if cfg!(windows) {
+            "Windows Credential Manager could not be read. Sign out again."
+        } else {
+            "The Mac's keychain is locked. Unlock it and sign out again."
+        }
+        .to_string();
         Ok((1, Some(r)))
     };
-    if (has_row || has_tokens)
+    // Windows goes on: `clear_tokens` removes the file copy even when
+    // Credential Manager cannot be read, then reports it (below).
+    if !cfg!(windows)
+        && (has_row || has_tokens)
         && (keychain_locked
             || scenery_core::auth::probe_keychain_access(
                 state.root_dir.as_std_path(),

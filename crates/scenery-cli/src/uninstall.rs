@@ -2663,7 +2663,11 @@ mod tests {
         assert!(!report.session_revoked);
         assert_eq!(
             report.message,
-            "The Mac's keychain is locked. Unlock it and sign out again."
+            if cfg!(windows) {
+                "Windows Credential Manager could not be read. Sign out again."
+            } else {
+                "The Mac's keychain is locked. Unlock it and sign out again."
+            }
         );
         assert_eq!(rows, 1, "the local session row must stay");
         assert!(!item_deleted);

@@ -852,9 +852,13 @@ pub enum KeychainWrite {
     /// The login keychain is locked (Windows: Credential Manager would not
     /// take the write).
     Locked,
-    /// No usable keychain (headless and the like), or on Windows a sign-in
-    /// too large for Credential Manager: the secrets file is the store.
+    /// No usable keychain (headless and the like): the secrets file is the
+    /// store.
     Unavailable,
+    /// Windows: the sign-in is over Credential Manager's 2560-byte limit;
+    /// nothing was written. The secrets file is the store, and any older
+    /// copy in Credential Manager is deleted once the file is written.
+    TooLarge,
 }
 
 /// The OS keychain, as far as the token store needs it. The real one is
@@ -1051,18 +1055,18 @@ fn write_failure_from_read(read: &KeychainRead) -> KeychainWrite {
 }
 
 /// A Windows Credential Manager write, as the token store sees it. Only a
-/// secret over the 2560-byte blob limit (`CRED_MAX_CREDENTIAL_BLOB_SIZE`)
-/// sends the sign-in to the owner-only secrets file (`Unavailable`). Any
-/// other failure is `Locked`: temporary, the save fails with
-/// [`KeychainSaveFailed`], nothing is deleted and nothing goes to the file.
+/// secret over the 2560-byte blob limit is `TooLarge` (the caller writes the
+/// owner-only secrets file, then deletes any older copy). Any other failure
+/// is `Locked`: temporary, the save fails with [`KeychainSaveFailed`],
+/// nothing is deleted and nothing goes to the file. No side effects.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn credential_write_outcome(res: keyring::Result<()>) -> KeychainWrite {
+fn credential_write_outcome(res: Result<(), crate::win_credential::CredError>) -> KeychainWrite {
+    use crate::win_credential::CredError;
     match res {
         Ok(()) => KeychainWrite::Stored,
-        Err(keyring::Error::TooLong(ref what, _)) if what == "secret" => KeychainWrite::Unavailable,
-        Err(e) => {
-            // The error names the Windows error code, never the secret.
+        Err(CredError::TooLarge) => KeychainWrite::TooLarge,
+        Err(e @ CredError::Os(_)) => {
+            // The error is a Windows error code, never the secret.
             warn!(error = %e, "Credential Manager would not save the sign-in");
             KeychainWrite::Locked
         }
@@ -1072,21 +1076,29 @@ fn credential_write_outcome(res: keyring::Result<()>) -> KeychainWrite {
 /// A Windows Credential Manager read, as the token store sees it: the bytes
 /// as UTF-8 (a value that is not UTF-8 reads as not found, as one that is
 /// not our JSON does), no credential as not found, and any other failure as
-/// `Locked`: temporary, never a sign-out, never a fall back to the file.
+/// `Locked`: temporary, never a sign-out, never a fall back to the file. A
+/// failure is logged at warn once per process (the error code only).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn credential_read_outcome(res: keyring::Result<Vec<u8>>) -> KeychainRead {
+fn credential_read_outcome(
+    res: Result<Option<Vec<u8>>, crate::win_credential::CredError>,
+) -> KeychainRead {
     match res {
-        Ok(bytes) => match String::from_utf8(bytes) {
+        Ok(Some(bytes)) => match String::from_utf8(bytes) {
             Ok(s) => KeychainRead::Found(s),
             Err(e) => {
                 wipe(e.into_bytes());
                 KeychainRead::NotFound
             }
         },
-        Err(keyring::Error::NoEntry) => KeychainRead::NotFound,
+        Ok(None) => KeychainRead::NotFound,
         Err(e) => {
-            debug!(error = %e, "Credential Manager read failed");
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                warn!(error = %e, "Credential Manager could not be read");
+            } else {
+                debug!(error = %e, "Credential Manager could not be read");
+            }
             KeychainRead::Locked
         }
     }
@@ -1094,7 +1106,6 @@ fn credential_read_outcome(res: keyring::Result<Vec<u8>>) -> KeychainRead {
 
 /// Overwrite a buffer that held a secret before it is freed.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn wipe(mut bytes: Vec<u8>) {
     for b in bytes.iter_mut() {
         // SAFETY: `b` is a valid, aligned, exclusive reference into `bytes`;
@@ -1120,9 +1131,11 @@ fn default_keychain_locked() -> bool {
     locked_from_status(rc, status)
 }
 
-/// The OS keychain. Reads and deletes go through `security-framework`
-/// directly on macOS (keyring cannot tell a refused read from other errors,
-/// and its delete reads the item first); writes go through `keyring`.
+/// The OS keychain. On macOS reads and deletes go through
+/// `security-framework` directly (keyring cannot tell a refused read from
+/// other errors, and its delete reads the item first); writes go through
+/// `keyring`. On Windows everything goes through [`crate::win_credential`]
+/// (local persistence, never roaming).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct SystemKeychain {
     /// Windows: the credential target name to use instead of
@@ -1133,7 +1146,7 @@ struct SystemKeychain {
 }
 
 /// The Credential Manager target name for a registry's sign-in:
-/// `registry::<url>.com.scenery.agent`, as `keyring` names it by default.
+/// `registry::<url>.com.scenery.agent` (the name earlier builds used).
 #[cfg(target_os = "windows")]
 fn credential_target(registry_url: &str) -> String {
     format!("{}.{KEYRING_SERVICE}", keyring_account(registry_url))
@@ -1141,13 +1154,12 @@ fn credential_target(registry_url: &str) -> String {
 
 #[cfg(target_os = "windows")]
 impl SystemKeychain {
-    /// The `keyring` entry for `registry_url`'s credential.
-    fn entry(&self, registry_url: &str) -> keyring::Result<keyring::Entry> {
-        let target = match &self.target {
+    /// The credential target for `registry_url`.
+    fn target(&self, registry_url: &str) -> String {
+        match &self.target {
             Some(t) => t.clone(),
             None => credential_target(registry_url),
-        };
-        keyring::Entry::new_with_target(&target, KEYRING_SERVICE, &keyring_account(registry_url))
+        }
     }
 }
 
@@ -1186,7 +1198,7 @@ impl KeychainBackend for SystemKeychain {
         }
         #[cfg(target_os = "windows")]
         {
-            credential_read_outcome(self.entry(registry_url).and_then(|e| e.get_secret()))
+            credential_read_outcome(crate::win_credential::read(&self.target(registry_url)))
         }
     }
 
@@ -1207,22 +1219,12 @@ impl KeychainBackend for SystemKeychain {
         }
         #[cfg(target_os = "windows")]
         {
-            // The UTF-8 bytes (`set_password` would store UTF-16, halving
-            // what fits under the 2560-byte blob limit).
-            let entry = match self.entry(registry_url) {
-                Ok(e) => e,
-                Err(e) => return credential_write_outcome(Err(e)),
-            };
-            let outcome = credential_write_outcome(entry.set_secret(blob.as_bytes()));
-            if outcome == KeychainWrite::Unavailable {
-                // A copy saved there earlier would otherwise be left behind
-                // (the file's newer `saved_at` wins over it on every read).
-                let _ = entry.delete_credential();
-                warn!(
-                    "sign-in too large for Credential Manager; stored in the owner-only secrets folder"
-                );
-            }
-            outcome
+            // The UTF-8 bytes, so up to 2560 of them fit.
+            credential_write_outcome(crate::win_credential::write(
+                &self.target(registry_url),
+                &keyring_account(registry_url),
+                blob.as_bytes(),
+            ))
         }
     }
 
@@ -1238,9 +1240,8 @@ impl KeychainBackend for SystemKeychain {
         }
         #[cfg(target_os = "windows")]
         {
-            if let Ok(entry) = self.entry(registry_url) {
-                let _ = entry.delete_credential();
-            }
+            // Checked by the caller with a read (`delete_keychain_item`).
+            let _ = crate::win_credential::delete(&self.target(registry_url));
         }
     }
 }
@@ -1567,6 +1568,21 @@ fn store_secrets(state: &AppState, registry_url: &str, blob: &OwnedKeychainBlob)
             if cfg!(any(target_os = "macos", target_os = "windows")) =>
         {
             Err(KeychainSaveFailed.into())
+        }
+        KeychainWrite::TooLarge => {
+            // File first: an older keychain copy is only deleted once the
+            // new sign-in is safely in the file. If the delete fails, the
+            // file's newer `saved_at` wins over that copy on every read.
+            let json = serde_json::to_string(blob).context("failed to serialize auth tokens")?;
+            secret_file::write(root, &name, &json)
+                .context("failed to write auth tokens to the secrets store")?;
+            if let Some(kc) = keychain_for(registry_url) {
+                kc.delete(registry_url);
+            }
+            warn!(
+                "sign-in too large for Credential Manager; stored in the owner-only secrets folder"
+            );
+            Ok(())
         }
         _ => {
             // An older keychain copy loses to the file's newer `saved_at`.
@@ -1961,13 +1977,21 @@ pub fn load_all_tokens(state: &AppState) -> Result<Vec<StoredTokens>> {
 /// deliberate sign-out, so it also clears [`SESSION_ENDED_KEY`].
 pub fn clear_tokens(state: &AppState, registry_url: &str) -> Result<()> {
     with_key_lock(state, registry_url, || {
-        delete_keychain_item(registry_url)?;
+        let deleted = delete_keychain_item(registry_url);
+        // macOS: a locked keychain clears nothing (sign out again once it is
+        // unlocked). Windows: the file copy goes even when the Credential
+        // Manager delete could not be verified, so sign-out clears every
+        // place it can; the error is still returned.
+        if deleted.is_err() && !cfg!(target_os = "windows") {
+            return deleted;
+        }
         forget_secrets(state, registry_url);
         secret_file::remove(
             state.root_dir.as_std_path(),
             &token_secret_name(registry_url),
         )
-        .context("failed to delete auth tokens from the secrets store")
+        .context("failed to delete auth tokens from the secrets store")?;
+        deleted
     })?;
     forget_session_ended(state)?;
     delete_sign_in_row(state, registry_url)
@@ -2993,6 +3017,8 @@ mod tests {
         stale: std::sync::atomic::AtomicBool,
         locked: std::sync::atomic::AtomicBool,
         delete_ok: std::sync::atomic::AtomicBool,
+        /// Every write answers `TooLarge` (Windows' over-limit sign-in).
+        too_large: std::sync::atomic::AtomicBool,
         reads: std::sync::atomic::AtomicUsize,
         deletes: std::sync::atomic::AtomicUsize,
         writes: std::sync::atomic::AtomicUsize,
@@ -3005,6 +3031,7 @@ mod tests {
                 stale: std::sync::atomic::AtomicBool::new(stale),
                 locked: Default::default(),
                 delete_ok: std::sync::atomic::AtomicBool::new(true),
+                too_large: Default::default(),
                 reads: Default::default(),
                 deletes: Default::default(),
                 writes: Default::default(),
@@ -3056,6 +3083,9 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.is(&self.locked) {
                 return KeychainWrite::Locked;
+            }
+            if self.is(&self.too_large) {
+                return KeychainWrite::TooLarge;
             }
             let mut item = self.item.lock().unwrap();
             if item.is_some() && self.is(&self.stale) {
@@ -3481,45 +3511,121 @@ mod tests {
 
     /// Windows Credential Manager outcomes: only an over-limit secret goes
     /// to the file; every other failure is a temporary error.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn credential_manager_errors_map_to_the_token_store() {
-        let failure = || keyring::Error::PlatformFailure("boom".into());
+        use crate::win_credential::{CredError, ERROR_NO_SUCH_LOGON_SESSION};
         assert_eq!(credential_write_outcome(Ok(())), KeychainWrite::Stored);
         assert_eq!(
-            credential_write_outcome(Err(keyring::Error::TooLong("secret".into(), 2560))),
-            KeychainWrite::Unavailable
+            credential_write_outcome(Err(CredError::TooLarge)),
+            KeychainWrite::TooLarge
         );
         assert_eq!(
-            credential_write_outcome(Err(keyring::Error::TooLong("target".into(), 32767))),
-            KeychainWrite::Locked,
-            "only the secret's size falls back to the file"
-        );
-        assert_eq!(
-            credential_write_outcome(Err(keyring::Error::NoStorageAccess("1312".into()))),
+            credential_write_outcome(Err(CredError::Os(ERROR_NO_SUCH_LOGON_SESSION))),
             KeychainWrite::Locked
         );
         assert_eq!(
-            credential_write_outcome(Err(failure())),
+            credential_write_outcome(Err(CredError::Os(5))),
             KeychainWrite::Locked
         );
 
         assert!(matches!(
-            credential_read_outcome(Ok(b"{}".to_vec())),
+            credential_read_outcome(Ok(Some(b"{}".to_vec()))),
             KeychainRead::Found(s) if s == "{}"
         ));
         assert!(matches!(
-            credential_read_outcome(Ok(vec![0xff, 0xfe])),
+            credential_read_outcome(Ok(Some(vec![0xff, 0xfe]))),
             KeychainRead::NotFound
         ));
         assert!(matches!(
-            credential_read_outcome(Err(keyring::Error::NoEntry)),
+            credential_read_outcome(Ok(None)),
             KeychainRead::NotFound
         ));
         assert!(matches!(
-            credential_read_outcome(Err(failure())),
+            credential_read_outcome(Err(CredError::Os(5))),
             KeychainRead::Locked
         ));
+    }
+
+    /// A sign-in too large for the keychain is written to the file first;
+    /// the older keychain copy is deleted only after that, so a failed file
+    /// write leaves it in place.
+    #[test]
+    fn too_large_save_writes_the_file_before_deleting_the_older_copy() {
+        let url = "https://too-large-order.example";
+        let kc = FakeKeychain::new(Some(&blob_json("kept", Some(1))), false);
+        kc.set(&kc.too_large, true);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("too-large-order");
+        let state = state_with_row(&root, url);
+        // A file where the secrets folder should be: the file write fails.
+        let secrets = secret_file::secrets_dir(root.as_std_path());
+        let _ = std::fs::remove_dir_all(&secrets);
+        std::fs::write(&secrets, b"not a folder").unwrap();
+
+        assert!(save_tokens(&state, url, "big", "big-ref").is_err());
+        assert_eq!(
+            kc.deletes(),
+            0,
+            "nothing deleted before the file is written"
+        );
+        assert!(kc.item().unwrap().contains("kept"));
+
+        std::fs::remove_file(&secrets).unwrap();
+        save_tokens(&state, url, "big", "big-ref").unwrap();
+        assert!(secrets_file_exists(&state, url));
+        assert_eq!(kc.deletes(), 1, "the older copy goes after the file");
+        assert!(!kc.has_item());
+        assert_eq!(
+            load_tokens(&state, url).unwrap().unwrap().access_token,
+            "big"
+        );
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Moving a newer, too-large file copy into the keychain changes
+    /// nothing: no delete, the file stays and wins.
+    #[test]
+    fn reconcile_of_a_too_large_file_copy_has_no_side_effects() {
+        let url = "https://too-large-reconcile.example";
+        let kc = FakeKeychain::new(Some(&blob_json("older", Some(1))), false);
+        kc.set(&kc.too_large, true);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("too-large-reconcile");
+        let state = state_with_row(&root, url);
+        write_file(&state, url, &blob_json("newer", Some(u64::MAX / 2)));
+
+        assert_eq!(
+            load_tokens(&state, url).unwrap().unwrap().access_token,
+            "newer"
+        );
+        assert_eq!(kc.deletes(), 0);
+        assert!(secrets_file_exists(&state, url));
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sign-out when the keychain delete cannot be verified: on Windows the
+    /// file copy is still removed (and the error returned); on macOS
+    /// nothing is cleared, as before.
+    #[test]
+    fn sign_out_with_an_unverified_keychain_delete() {
+        let url = "https://unverified-delete.example";
+        let kc = FakeKeychain::new(Some(&blob_json("kc", Some(1))), false);
+        kc.set(&kc.delete_ok, false);
+        set_test_keychain(url, Some(kc.clone()));
+        let root = temp_root("unverified-delete");
+        let state = state_with_row(&root, url);
+        write_file(&state, url, &blob_json("file", Some(2)));
+
+        assert!(clear_tokens(&state, url).is_err());
+        assert_eq!(
+            secrets_file_exists(&state, url),
+            !cfg!(target_os = "windows"),
+            "Windows clears the file copy even so"
+        );
+        set_test_keychain(url, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// On Windows a Credential Manager failure fails the save; nothing goes

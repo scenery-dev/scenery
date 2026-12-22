@@ -5,9 +5,8 @@
 //! (`credential_manager_with_target`).
 //!
 //! A session with no Credential Manager (`CredWriteW` failing with
-//! ERROR_NO_SUCH_LOGON_SESSION, 1312, which `keyring` reports as
-//! `NoStorageAccess`) skips each test with a printed reason; any other
-//! failure fails it.
+//! ERROR_NO_SUCH_LOGON_SESSION, 1312) skips each test with a printed
+//! reason; any other failure fails it.
 #![cfg(windows)]
 
 use camino::Utf8PathBuf;
@@ -15,6 +14,7 @@ use scenery_core::auth::{
     clear_tokens, credential_manager_with_target, load_tokens, save_tokens, set_test_keychain,
 };
 use scenery_core::state::AppState;
+use scenery_core::win_credential::{self, CredError, ERROR_NO_SUCH_LOGON_SESSION};
 
 /// A `Scenery-test-<random>` credential registered as the keychain for
 /// `url`; dropping it unregisters it and deletes the credential.
@@ -32,9 +32,9 @@ impl TestCredential {
             target,
             url: url.to_string(),
         };
-        match cred.entry().set_secret(b"probe") {
+        match win_credential::write(&cred.target, "scenery-test", b"probe") {
             Ok(()) => {}
-            Err(keyring::Error::NoStorageAccess(_)) => {
+            Err(CredError::Os(ERROR_NO_SUCH_LOGON_SESSION)) => {
                 eprintln!(
                     "skipped: Credential Manager is not usable in this logon session \
                      (CredWriteW failed with ERROR_NO_SUCH_LOGON_SESSION, 1312)"
@@ -43,30 +43,29 @@ impl TestCredential {
             }
             Err(e) => panic!("Credential Manager probe write failed: {e}"),
         }
-        cred.entry().delete_credential().expect("delete the probe");
+        win_credential::delete(&cred.target).expect("delete the probe");
         set_test_keychain(url, Some(credential_manager_with_target(&cred.target)));
         Some(cred)
     }
 
-    fn entry(&self) -> keyring::Entry {
-        keyring::Entry::new_with_target(&self.target, "scenery-test", "scenery-test")
-            .expect("test entry")
+    fn put(&self, bytes: &[u8]) {
+        win_credential::write(&self.target, "scenery-test", bytes).expect("CredWriteW");
     }
 
     /// The credential's bytes, `None` when there is none.
     fn stored(&self) -> Option<Vec<u8>> {
-        match self.entry().get_secret() {
-            Ok(b) => Some(b),
-            Err(keyring::Error::NoEntry) => None,
-            Err(e) => panic!("reading the test credential failed: {e}"),
-        }
+        win_credential::read(&self.target).expect("CredReadW")
+    }
+
+    fn persistence(&self) -> Option<u32> {
+        win_credential::persistence(&self.target).expect("CredReadW")
     }
 }
 
 impl Drop for TestCredential {
     fn drop(&mut self) {
         set_test_keychain(&self.url, None);
-        let _ = self.entry().delete_credential();
+        let _ = win_credential::delete(&self.target);
     }
 }
 
@@ -88,16 +87,22 @@ fn secret_file_holds_tokens(root: &Utf8PathBuf) -> bool {
 }
 
 /// The probe the build box report rests on: CredWriteW, CredReadW and
-/// CredDeleteW (through `keyring`) work for this logon.
+/// CredDeleteW work for this logon, and the credential is local.
 #[test]
 fn credential_manager_write_read_delete_probe() {
     let Some(cred) = TestCredential::new("https://cm-probe.scenery.invalid") else {
         return;
     };
-    cred.entry().set_secret(b"probe-value").expect("CredWriteW");
+    cred.put(b"probe-value");
     assert_eq!(cred.stored().as_deref(), Some(&b"probe-value"[..]));
-    cred.entry().delete_credential().expect("CredDeleteW");
+    assert_eq!(
+        cred.persistence(),
+        Some(win_credential::PERSIST_LOCAL_MACHINE),
+        "kept on this machine, never roaming"
+    );
+    win_credential::delete(&cred.target).expect("CredDeleteW");
     assert!(cred.stored().is_none());
+    win_credential::delete(&cred.target).expect("deleting nothing is fine");
 }
 
 #[test]
@@ -119,6 +124,11 @@ fn credential_manager_round_trips_a_2000_byte_sign_in() {
     );
     let stored = cred.stored().expect("the sign-in is in Credential Manager");
     assert!(stored.len() > 1900 && stored.len() <= 2560, "UTF-8 bytes");
+    assert_eq!(
+        cred.persistence(),
+        Some(win_credential::PERSIST_LOCAL_MACHINE),
+        "the sign-in stays on this machine"
+    );
     assert_eq!(
         load_tokens(&state, url).unwrap().unwrap().access_token,
         access
@@ -182,9 +192,7 @@ fn sign_out_removes_the_sign_in_from_both_places() {
     save_tokens(&state, url, &access, "big-refresh").unwrap();
     assert!(secret_file_holds_tokens(&root));
     // An older copy in Credential Manager (saved_at 1).
-    cred.entry()
-        .set_secret(br#"{"access_token":"old","refresh_token":"old-r","saved_at":1}"#)
-        .unwrap();
+    cred.put(br#"{"access_token":"old","refresh_token":"old-r","saved_at":1}"#);
 
     assert_eq!(
         load_tokens(&state, url).unwrap().unwrap().access_token,
@@ -207,7 +215,7 @@ fn a_non_utf8_credential_reads_as_not_signed_in() {
     let (_dir, root) = temp_root();
     let state = AppState::bootstrap_in(root.clone()).unwrap();
     save_tokens(&state, url, "acc", "ref").unwrap();
-    cred.entry().set_secret(&[0xff, 0xfe, 0x00, 0x80]).unwrap();
+    cred.put(&[0xff, 0xfe, 0x00, 0x80]);
 
     assert!(load_tokens(&state, url).unwrap().is_none());
 }

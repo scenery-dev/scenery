@@ -97,27 +97,63 @@ fn read_line_hidden(stdin: &io::Stdin) -> io::Result<Option<String>> {
     result
 }
 
+/// The error for a terminal that is not a Windows console (Git Bash's
+/// mintty, for one): typing could not be hidden, so the token is not read
+/// from it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn not_a_console_error() -> io::Error {
+    io::Error::other(
+        "this terminal cannot hide what you type, so the token was not read; \
+         pipe it in instead (`scenery auth token < pat.txt`)",
+    )
+}
+
 /// Read one line from the console on stdin with echo turned off
 /// (`ENABLE_ECHO_INPUT` cleared), restoring the original console mode on
-/// every path, a panic included.
+/// every path: a return, a panic, and Ctrl+C or Ctrl+Break (a console
+/// control handler puts the mode back, then lets the default handling end
+/// the process), so the shell is never left with echo off.
 #[cfg(windows)]
 fn read_line_hidden(stdin: &io::Stdin) -> io::Result<Option<String>> {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE, ENABLE_ECHO_INPUT,
-        STD_INPUT_HANDLE,
+        GetConsoleMode, GetStdHandle, SetConsoleCtrlHandler, SetConsoleMode, CONSOLE_MODE,
+        ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
     };
 
-    /// Puts the console mode back when dropped.
+    // What the control handler restores; it runs on its own thread.
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static SAVED_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static SAVED_MODE: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "system" fn restore_on_ctrl(_ctrl_type: u32) -> BOOL {
+        if ARMED.swap(false, Ordering::SeqCst) {
+            let handle = SAVED_HANDLE.load(Ordering::SeqCst) as HANDLE;
+            // SAFETY: the handle and mode were saved from GetStdHandle and
+            // GetConsoleMode before ARMED was set.
+            unsafe { SetConsoleMode(handle, SAVED_MODE.load(Ordering::SeqCst)) };
+        }
+        // FALSE: the next handler (the default one ends the process) runs.
+        0
+    }
+
+    /// Puts the console mode back and removes the control handler.
     struct RestoreMode {
         handle: HANDLE,
         original: CONSOLE_MODE,
     }
     impl Drop for RestoreMode {
         fn drop(&mut self) {
+            ARMED.store(false, Ordering::SeqCst);
             // SAFETY: `handle` is the process's console input handle, read
             // below; `original` is the mode GetConsoleMode returned for it.
-            unsafe { SetConsoleMode(self.handle, self.original) };
+            // Removing a handler added below takes no pointers of ours.
+            unsafe {
+                SetConsoleMode(self.handle, self.original);
+                SetConsoleCtrlHandler(Some(restore_on_ctrl), 0);
+            }
         }
     }
 
@@ -125,18 +161,21 @@ fn read_line_hidden(stdin: &io::Stdin) -> io::Result<Option<String>> {
     // to the process's standard input and must not be closed, so no guard
     // closes it.
     let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    if handle.is_null() {
-        return Err(io::Error::other("there is no console input"));
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return Err(not_a_console_error());
     }
     let mut original: CONSOLE_MODE = 0;
-    // SAFETY: `handle` is a valid console input handle and `original` a
-    // valid out pointer for the duration of the call.
+    // SAFETY: `handle` is stdin's handle and `original` a valid out pointer
+    // for the duration of the call. It fails when stdin is not a console.
     if unsafe { GetConsoleMode(handle, &mut original) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(not_a_console_error());
     }
+    SAVED_HANDLE.store(handle as usize, Ordering::SeqCst);
+    SAVED_MODE.store(original, Ordering::SeqCst);
+    ARMED.store(true, Ordering::SeqCst);
+    // SAFETY: `restore_on_ctrl` is a `'static` function with the
+    // HandlerRoutine signature.
+    unsafe { SetConsoleCtrlHandler(Some(restore_on_ctrl), 1) };
     let restore = RestoreMode { handle, original };
     // SAFETY: as above; only the echo bit changes (line input stays on).
     if unsafe { SetConsoleMode(handle, original & !ENABLE_ECHO_INPUT) } == 0 {
@@ -207,6 +246,14 @@ mod tests {
     fn eof_is_an_error() {
         let err = resolve_token(false, || Ok(None), unused()).expect_err("EOF must fail");
         assert!(err.contains("no Personal Access Token"), "{err}");
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_hide_typing_says_to_pipe_the_token_in() {
+        let err =
+            resolve_token(true, unused(), || Err(not_a_console_error())).expect_err("must fail");
+        assert!(err.contains("cannot hide what you type"), "{err}");
+        assert!(err.contains("`scenery auth token < pat.txt`"), "{err}");
     }
 
     #[test]

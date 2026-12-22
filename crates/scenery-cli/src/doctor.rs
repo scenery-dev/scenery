@@ -842,7 +842,11 @@ fn signed_in_check(db: &Db, root: Option<&camino::Utf8Path>) -> Check {
             SignIn::Locked => check(
                 "signed_in",
                 CheckStatus::Warn,
-                "the Mac's keychain is locked; sync resumes when it is unlocked",
+                if cfg!(windows) {
+                    "Windows Credential Manager could not be read; sync resumes when it can be"
+                } else {
+                    "the Mac's keychain is locked; sync resumes when it is unlocked"
+                },
             ),
             SignIn::Missing => check(
                 "signed_in",
