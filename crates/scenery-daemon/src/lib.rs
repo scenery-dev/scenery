@@ -11,7 +11,7 @@
 //! - One task per accepted shim connection, routed through `socket_dispatch`.
 //! - SIGTERM / SIGINT (Windows: Ctrl-C, Ctrl-Break, console close) or a
 //!   `daemon/stop` over the local transport cause the accept loop to stop; in-flight tasks drain for
-//!   up to 2 s, then the socket file is removed and the function returns.
+//!   200 ms, then the socket file is removed and the function returns.
 //!
 //! # Socket
 //!
@@ -1153,7 +1153,7 @@ pub async fn run_daemon(opts: DaemonOpts) -> Result<()> {
     // so the run marker goes first. Real crash paths never reach this line.
     crash_upload::mark_graceful_shutdown(&state.root_dir);
 
-    info!("draining in-flight connections (up to 2 s)");
+    info!("draining in-flight connections (200 ms)");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     // Cancel all pending OAuth waiters so CLI subscribers get a clean error.
@@ -1463,15 +1463,6 @@ fn exit_binary_replaced() -> ! {
     std::process::exit(binary_watch::BINARY_REPLACED_EXIT_CODE);
 }
 
-/// Bind this user's daemon pipe, refusing clearly when the name is taken.
-///
-/// On `AddrInUse` the name is probed with a 500 ms connect and the error
-/// names what holds it: this user's Scenery daemon (by the server pid's
-/// image, `is_daemon_run`), another program of this user (by pid), or a
-/// pipe of another account (`PermissionDenied`). A daemon never takes a
-/// pipe over here: the takeover that may stop a stale daemon ran earlier
-/// (`attempt_daemon_takeover`), and anything still holding the name now is
-/// left alone.
 /// Run `f` on a blocking thread and wait for it; a panic in `f` resumes here.
 async fn off_runtime<T, F>(f: F) -> T
 where
@@ -1484,6 +1475,15 @@ where
     }
 }
 
+/// Bind this user's daemon pipe, refusing clearly when the name is taken.
+///
+/// On `AddrInUse` the name is probed with a 500 ms connect and the error
+/// names what holds it: this user's Scenery daemon (by the server pid's
+/// image, `is_daemon_run`), another program of this user (by pid), or a
+/// pipe of another account (`PermissionDenied`). A daemon never takes a
+/// pipe over here: the takeover that may stop a stale daemon ran earlier
+/// (`attempt_daemon_takeover`), and anything still holding the name now is
+/// left alone.
 #[cfg(windows)]
 async fn bind_pipe(endpoint: &Endpoint) -> Result<IpcListener> {
     match IpcListener::bind(endpoint) {

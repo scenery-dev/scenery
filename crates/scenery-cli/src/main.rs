@@ -5381,11 +5381,20 @@ async fn cmd_plugin_install(
             }
         }
     }
-    println!(
+    println!("{}", plugin_requested_message());
+    Ok(())
+}
+
+/// What `plugin install` says after the request was accepted. On Windows the
+/// daemon does no AI-client file work yet, so it does not promise one.
+fn plugin_requested_message() -> &'static str {
+    if cfg!(windows) {
+        "Requested. Adding plugins to Claude Code is not available on Windows yet in this \
+         build of Scenery, so it is not on this computer yet."
+    } else {
         "Requested. The daemon will register it as a Claude Code plugin shortly — \
          run `claude plugin list` (restart Claude Code to pick it up)."
-    );
-    Ok(())
+    }
 }
 
 // ── mcp setup ────────────────────────────────────────────────────────────────
@@ -6433,6 +6442,26 @@ async fn cmd_plugin_uninstall(slug: &str) -> Result<()> {
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod commands_tests;
+
+#[cfg(test)]
+mod plugin_requested_message_tests {
+    /// Windows does no AI-client file work yet, so `plugin install` never
+    /// promises the daemon will register the plugin there.
+    #[test]
+    fn promises_registration_only_where_it_happens() {
+        let text = super::plugin_requested_message();
+        assert!(text.starts_with("Requested."), "{text}");
+        if cfg!(windows) {
+            assert!(!text.contains("will register"), "{text}");
+            assert!(text.contains("not available on Windows yet"), "{text}");
+        } else {
+            assert!(
+                text.contains("will register it as a Claude Code plugin"),
+                "{text}"
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "skill_validate_tests.rs"]

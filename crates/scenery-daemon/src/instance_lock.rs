@@ -73,6 +73,12 @@ pub struct InstanceLock {
     _file: File,
 }
 
+/// How to look for a stray daemon process on this platform.
+#[cfg(unix)]
+const FIND_PROCESS_HINT: &str = "`pgrep -fl 'scenery daemon run'` or `ps aux | grep scenery`";
+#[cfg(windows)]
+const FIND_PROCESS_HINT: &str = "`tasklist /fi \"imagename eq scenery.exe\"`";
+
 /// Acquire the single-instance lock for `root_dir`, refusing to steal it
 /// from a live process.
 ///
@@ -83,12 +89,6 @@ pub struct InstanceLock {
 /// retries, and never terminates the other holder — see the module docs for
 /// why that last part is a decision this function deliberately does not
 /// make.
-/// How to look for a stray daemon process on this platform.
-#[cfg(unix)]
-const FIND_PROCESS_HINT: &str = "`pgrep -fl 'scenery daemon run'` or `ps aux | grep scenery`";
-#[cfg(windows)]
-const FIND_PROCESS_HINT: &str = "`tasklist /fi \"imagename eq scenery.exe\"`";
-
 pub fn acquire(root_dir: &Utf8Path) -> Result<InstanceLock> {
     let path = lock_path(root_dir);
     let file = OpenOptions::new()

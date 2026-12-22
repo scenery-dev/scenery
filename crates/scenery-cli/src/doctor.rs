@@ -202,27 +202,49 @@ fn connect_failure_words(e: &std::io::Error) -> String {
 #[cfg(windows)]
 const HELD_BY_OTHER_PROGRAM: &str = "not running; another program holds the name of its pipe";
 
-/// Windows: a blocking connect bounded to 500 ms (busy wait included) on its
-/// own thread, so nothing outlives the probe and holds up the runtime's
-/// shutdown. A server counts as the daemon only when its pid is a
-/// `scenery daemon run` process; any other pipe server is named as such.
-/// Nothing is sent.
+/// Windows: who answered on the daemon pipe.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PipeServer {
+    /// Its server pid is this user's `scenery daemon run` process.
+    Daemon,
+    /// Any other pipe server (the pipe's owner check already passed, so it
+    /// is this account's), or one whose pid could not be read.
+    OtherProgram,
+}
+
+/// Windows: connect to the daemon pipe once, blocking for at most `timeout`
+/// (busy wait included), and say whether its server is the daemon. Nothing is
+/// sent. The one check `doctor` and `status` share: a server counts as the
+/// daemon only when its pid is a `scenery daemon run` process.
+#[cfg(windows)]
+pub(crate) fn pipe_server_blocking(
+    endpoint: &scenery_ipc::Endpoint,
+    timeout: std::time::Duration,
+) -> std::io::Result<PipeServer> {
+    use scenery_daemon::process_probe::{ProcessInspector, SystemProcessOps};
+    let stream = scenery_ipc::blocking::Stream::connect(endpoint, timeout)?;
+    Ok(match stream.server_pid() {
+        Some(pid) if SystemProcessOps.is_daemon_run(pid) => PipeServer::Daemon,
+        _ => PipeServer::OtherProgram,
+    })
+}
+
+/// Windows: [`pipe_server_blocking`] bounded to 500 ms on its own thread, so
+/// nothing outlives the probe and holds up the runtime's shutdown. Any pipe
+/// server that is not the daemon is named as such.
 #[cfg(windows)]
 async fn probe_daemon_socket(endpoint: &scenery_ipc::Endpoint) -> String {
-    use scenery_daemon::process_probe::{ProcessInspector, SystemProcessOps};
     use std::time::Duration;
 
     let endpoint = endpoint.clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        let words =
-            match scenery_ipc::blocking::Stream::connect(&endpoint, Duration::from_millis(500)) {
-                Ok(stream) => match stream.server_pid() {
-                    Some(pid) if SystemProcessOps.is_daemon_run(pid) => "running".to_string(),
-                    _ => HELD_BY_OTHER_PROGRAM.to_string(),
-                },
-                Err(e) => connect_failure_words(&e),
-            };
+        let words = match pipe_server_blocking(&endpoint, Duration::from_millis(500)) {
+            Ok(PipeServer::Daemon) => "running".to_string(),
+            Ok(PipeServer::OtherProgram) => HELD_BY_OTHER_PROGRAM.to_string(),
+            Err(e) => connect_failure_words(&e),
+        };
         let _ = tx.send(words);
     });
     match tokio::time::timeout(Duration::from_secs(2), rx).await {

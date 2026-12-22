@@ -502,11 +502,14 @@ fn managed_mcp(db: &Db) -> u64 {
     names.len() as u64
 }
 
-/// True when a connect to the daemon endpoint succeeds within 500 ms.
-/// Nothing is sent; the connection is closed at once. Unix: a missing socket
-/// or a stale socket file with no listener is `false`. Windows: the daemon's
-/// named pipe for this data dir (never probed with `exists()`, which would
-/// open an instance); no pipe, or one another user owns, is `false`.
+/// True when the daemon answers on its endpoint within 500 ms. Nothing is
+/// sent; the connection is closed at once. Unix: a connect that succeeds; a
+/// missing socket or a stale socket file with no listener is `false`.
+/// Windows: the daemon's named pipe for this data dir (never probed with
+/// `exists()`, which would open an instance), and only when its server is
+/// this user's `scenery daemon run` process, the same check `doctor` makes
+/// (`doctor::pipe_server_blocking`); no pipe, one another user owns, or any
+/// other program serving the name is `false`.
 fn daemon_running(env: &StatusEnv) -> bool {
     let Some(endpoint) = env.endpoint.clone() else {
         return false;
@@ -517,9 +520,15 @@ fn daemon_running(env: &StatusEnv) -> bool {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let connected =
-            scenery_ipc::blocking::Stream::connect(&endpoint, Duration::from_millis(500));
-        let _ = tx.send(connected.is_ok());
+        #[cfg(unix)]
+        let running =
+            scenery_ipc::blocking::Stream::connect(&endpoint, Duration::from_millis(500)).is_ok();
+        #[cfg(windows)]
+        let running = matches!(
+            crate::doctor::pipe_server_blocking(&endpoint, Duration::from_millis(500)),
+            Ok(crate::doctor::PipeServer::Daemon)
+        );
+        let _ = tx.send(running);
     });
     rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false)
 }

@@ -1608,14 +1608,6 @@ CREATE TABLE IF NOT EXISTS artifact_revocations (
 );
 "#;
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// Make the data directory and `state.db` owner-only. Defence in depth now
-/// that secrets live elsewhere: the database still describes what is
-/// installed and where, and older builds created both world-readable.
-/// SQLite gives its journal files the database's mode (Unix); on Windows
-/// they inherit the folder's owner-only entries. Best effort — a failure is
-/// logged, never fatal.
 /// Windows: create the data folder and make it owner-only (see
 /// [`crate::owner_only`]) before anything is created inside it, so no file of
 /// Scenery's (logs, `state.db`) ever exists with the profile's inherited
@@ -1672,6 +1664,12 @@ pub fn prepare_root_dir(_root_dir: &camino::Utf8Path) -> Result<()> {
     Ok(())
 }
 
+/// Make the data directory and `state.db` owner-only. Defence in depth now
+/// that secrets live elsewhere: the database still describes what is
+/// installed and where, and older builds created both world-readable.
+/// SQLite gives its journal files the database's mode (Unix); on Windows
+/// they inherit the folder's owner-only entries. Best effort — a failure is
+/// logged, never fatal.
 fn restrict_to_owner(root_dir: &camino::Utf8Path, db_path: &camino::Utf8Path) {
     use crate::owner_only::{restrict, Protect};
     for (path, what) in [(root_dir, Protect::Dir), (db_path, Protect::File)] {

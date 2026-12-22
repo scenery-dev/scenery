@@ -6,8 +6,9 @@
 //!
 //! A session with no Credential Manager (`CredWriteW` failing with
 //! ERROR_NO_SUCH_LOGON_SESSION, 1312) skips each test with a printed
-//! reason; any other failure fails it.
-#![cfg(windows)]
+//! reason; any other failure fails it. Debug builds only: the target-name
+//! seam is compiled out of release builds.
+#![cfg(all(windows, debug_assertions))]
 
 use camino::Utf8PathBuf;
 use scenery_core::auth::{

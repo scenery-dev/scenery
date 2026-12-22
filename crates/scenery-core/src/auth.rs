@@ -997,8 +997,10 @@ fn system_keychain() -> Option<std::sync::Arc<dyn KeychainBackend>> {
 /// Test seam: the real Windows Credential Manager backend, but every read,
 /// write and delete uses the credential `target` instead of the one derived
 /// from the registry URL, so a test touches only a credential it named.
-/// Register it with [`set_test_keychain`]. Not for production code.
-#[cfg(target_os = "windows")]
+/// Register it with [`set_test_keychain`]. Not for production code: debug
+/// builds only (the Credential Manager integration tests), compiled out of
+/// release builds.
+#[cfg(all(target_os = "windows", debug_assertions))]
 #[doc(hidden)]
 pub fn credential_manager_with_target(target: &str) -> std::sync::Arc<dyn KeychainBackend> {
     std::sync::Arc::new(SystemKeychain {

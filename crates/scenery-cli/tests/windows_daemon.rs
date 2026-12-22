@@ -889,20 +889,7 @@ fn doctor_daemon_row(h: &Harness) -> (serde_json::Value, Duration) {
 #[test]
 fn doctor_does_not_call_a_squatter_the_daemon() {
     let h = Harness::new();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut squatter: IpcListener = rt
-        .block_on(async { IpcListener::bind(&h.endpoint()) })
-        .unwrap();
-    rt.spawn(async move {
-        let mut held = Vec::new();
-        while let Ok(stream) = squatter.accept().await {
-            held.push(stream);
-        }
-    });
+    let _squatter = accepting_squatter(&h);
     let (row, _) = doctor_daemon_row(&h);
     assert_eq!(row["status"], "fail", "{row}");
     assert_eq!(
@@ -932,6 +919,45 @@ fn doctor_finishes_quickly_against_a_silent_squatter() {
         "{row}"
     );
     assert!(took < Duration::from_secs(5), "doctor took {took:?}");
+}
+
+/// A pipe server of this account that is not Scenery's daemon (this test
+/// process) on the harness's pipe name. It accepts and keeps every client,
+/// so each connect reaches a fresh instance and learns this process's pid.
+/// It serves until the returned runtime is dropped.
+fn accepting_squatter(h: &Harness) -> tokio::runtime::Runtime {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut squatter: IpcListener = rt
+        .block_on(async { IpcListener::bind(&h.endpoint()) })
+        .unwrap();
+    rt.spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(stream) = squatter.accept().await {
+            held.push(stream);
+        }
+    });
+    rt
+}
+
+/// `status` makes doctor's check: a same-user pipe server that is not the
+/// daemon is not called running, in JSON or text.
+#[test]
+fn status_does_not_call_a_squatter_the_daemon() {
+    let h = Harness::new();
+    let _squatter = accepting_squatter(&h);
+    let out = h.command(&["status", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["daemon_running"], false, "{v}");
+
+    let out = h.command(&["status"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("daemon running: no"), "{text}");
 }
 
 #[test]

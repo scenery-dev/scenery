@@ -37,6 +37,74 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Timeout for the initial `initialize` handshake.
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Variables of the runner's own that no MCP server child inherits:
+/// `SCENERY_TOKEN` is the runner's sign-in secret (every platform), and the
+/// two Windows opt-ins only tell the daemon itself that it may run in session
+/// 0 or elevated.
+pub(crate) const RUNNER_ONLY_ENV: [&str; 3] = [
+    "SCENERY_TOKEN",
+    "SCENERY_ALLOW_SESSION_0",
+    "SCENERY_ALLOW_ELEVATED",
+];
+
+/// The command for a stdio MCP child: `command` with `args`, the runner-only
+/// variables removed from the inherited environment, then `env` layered on
+/// top (a value the server's own configuration sets is kept), and the
+/// working directory `dir` when one is given (otherwise inherited).
+pub(crate) fn build_command(
+    command: &str,
+    args: &[impl AsRef<str>],
+    env: &HashMap<String, String>,
+    dir: Option<&std::path::Path>,
+) -> Command {
+    let mut cmd = Command::new(command);
+    for arg in args {
+        cmd.arg(arg.as_ref());
+    }
+    for name in RUNNER_ONLY_ENV {
+        cmd.env_remove(name);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    cmd
+}
+
+/// Windows: the folder a stdio MCP child starts in. The daemon's own working
+/// directory is its owner-only data folder; a child started there would drop
+/// relative-path files beside `state.db` and hold the folder open against
+/// uninstall. The user's home when it is a folder, else the temp folder.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_child_dir(
+    home: Option<&std::path::Path>,
+    temp: &std::path::Path,
+) -> std::path::PathBuf {
+    match home {
+        Some(home) if home.is_dir() => home.to_path_buf(),
+        _ => temp.to_path_buf(),
+    }
+}
+
+/// The working directory `spawn` gives a child: on Windows
+/// [`windows_child_dir`] of the user's home and temp folders; on Unix `None`
+/// (inherited, unchanged).
+fn child_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        Some(windows_child_dir(
+            dirs::home_dir().as_deref(),
+            &std::env::temp_dir(),
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 // ── StdioProcess ──────────────────────────────────────────────────────────────
 
 /// A live child MCP server process communicating over stdio JSON-RPC.
@@ -64,18 +132,17 @@ impl StdioProcess {
     ///
     /// Environment variables from `env` are layered on top of the current
     /// process environment (inherited) rather than replacing it.
+    ///
+    /// The child never inherits the runner's own variables
+    /// ([`RUNNER_ONLY_ENV`], the sign-in token included), and on Windows it
+    /// starts in the user's home folder rather than the daemon's owner-only
+    /// data folder (see [`build_command`]).
     pub fn spawn(
         command: &str,
         args: &[impl AsRef<str>],
         env: &HashMap<String, String>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
-        for arg in args {
-            cmd.arg(arg.as_ref());
-        }
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
+        let mut cmd = build_command(command, args, env, child_dir().as_deref());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -484,6 +551,84 @@ pub(crate) fn extract_tools_from_response(body: &serde_json::Value) -> Vec<ToolD
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// How a stdio child's command is built (no process is started), on every
+/// platform.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod command_tests {
+    use super::*;
+
+    /// What `build_command` sets for `name`: `Some(None)` removed,
+    /// `Some(Some(v))` set, `None` left to inheritance.
+    fn env_of(cmd: &Command, name: &str) -> Option<Option<String>> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(name))
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn child_never_inherits_the_runner_only_variables() {
+        let cmd = build_command("server", &["--flag"], &HashMap::new(), None);
+        for name in [
+            "SCENERY_TOKEN",
+            "SCENERY_ALLOW_SESSION_0",
+            "SCENERY_ALLOW_ELEVATED",
+        ] {
+            assert_eq!(env_of(&cmd, name), Some(None), "{name} is not removed");
+        }
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--flag"]);
+    }
+
+    #[test]
+    fn a_configured_variable_is_still_passed() {
+        let env = HashMap::from([("API_KEY".to_string(), "k".to_string())]);
+        let cmd = build_command("server", &[] as &[&str], &env, None);
+        assert_eq!(env_of(&cmd, "API_KEY"), Some(Some("k".to_string())));
+        assert_eq!(env_of(&cmd, "SCENERY_TOKEN"), Some(None));
+    }
+
+    #[test]
+    fn working_directory_is_set_only_when_given() {
+        let cmd = build_command("server", &[] as &[&str], &HashMap::new(), None);
+        assert_eq!(cmd.get_current_dir(), None, "inherited when not given");
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = build_command("server", &[] as &[&str], &HashMap::new(), Some(dir.path()));
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn windows_child_dir_is_home_else_temp() {
+        let home = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            windows_child_dir(Some(home.path()), temp.path()),
+            home.path()
+        );
+        assert_eq!(windows_child_dir(None, temp.path()), temp.path());
+        let missing = home.path().join("missing");
+        assert_eq!(windows_child_dir(Some(&missing), temp.path()), temp.path());
+        let file = home.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(windows_child_dir(Some(&file), temp.path()), temp.path());
+    }
+
+    /// What `spawn` passes on this platform: Windows starts the child in the
+    /// home (or temp) folder, Unix leaves the working directory inherited.
+    #[test]
+    fn spawn_dir_per_platform() {
+        #[cfg(windows)]
+        {
+            let dir = child_dir().expect("Windows always sets a folder");
+            assert!(dir.is_dir(), "{}", dir.display());
+            let expected = windows_child_dir(dirs::home_dir().as_deref(), &std::env::temp_dir());
+            assert_eq!(dir, expected);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(child_dir(), None);
+    }
+}
 
 // Windows: these tests spawn `python3`, which stock Windows does not ship; they need a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
 #[cfg(all(test, unix))]

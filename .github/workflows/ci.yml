@@ -136,7 +136,13 @@ jobs:
         run: cargo test --workspace --lib --locked -- --test-threads=1
 
       - name: Unfinished Windows paths refuse
-        run: cargo test -p scenery-cli --locked --test windows_not_ready
+        run: cargo test -p scenery-cli --locked --test windows_not_ready -- --test-threads=1
+
+      # The real Credential Manager (an interactive logon here, so the tests
+      # run; over SSH they skip). Each test writes only its own
+      # `Scenery-test-<uuid>` credential and deletes it in a guard.
+      - name: Credential Manager
+        run: cargo test -p scenery-core --test windows_credential_manager --locked -- --test-threads=1
 
       # The CLI's own unit tests (the bin target; --lib above has none).
       - name: CLI unit tests

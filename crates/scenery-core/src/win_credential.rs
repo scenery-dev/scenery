@@ -114,6 +114,11 @@ mod imp {
                 e => Err(e),
             };
         }
+        // A success with no credential would make `ReadCredential` deref
+        // null; read it as "not found" (no secret is involved).
+        if out.is_null() {
+            return Ok(None);
+        }
         Ok(Some(ReadCredential(out)))
     }
 
