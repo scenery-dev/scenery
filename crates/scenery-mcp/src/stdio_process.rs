@@ -485,7 +485,7 @@ pub(crate) fn extract_tools_from_response(body: &serde_json::Value) -> Vec<ToolD
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Windows: these tests spawn `python3`, which stock Windows does not ship (Daemon plan).
+// Windows: these tests spawn `python3`, which stock Windows does not ship; they need a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -541,7 +541,7 @@ for line in sys.stdin:
         StdioProcess::spawn("python3", &["-c", ECHO_SCRIPT], &env).expect("spawn echo server")
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn initialize_completes_handshake() {
@@ -550,7 +550,7 @@ for line in sys.stdin:
         assert!(proc.initialized);
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn initialize_is_idempotent() {
@@ -560,7 +560,7 @@ for line in sys.stdin:
             .expect("second initialize should be no-op");
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn list_tools_returns_expected_tools() {
@@ -571,7 +571,7 @@ for line in sys.stdin:
         assert!(tools[0].description.is_some());
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn call_tool_round_trips_arguments() {
@@ -701,7 +701,7 @@ for line in sys.stdin:
         assert!(gone, "the orphan is still running");
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn is_alive_returns_true_for_running_process() {
@@ -709,7 +709,7 @@ for line in sys.stdin:
         assert!(proc.is_alive());
     }
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[test]
     fn shutdown_terminates_process() {

@@ -1,0 +1,345 @@
+//! The revoke-sweep fingerprint on Windows: it sees what a rewrite with its
+//! mtime put back, a file renamed over another or a swapped junction leave
+//! behind, it holds over an untouched tree, and a sweep the Windows client
+//! files gate held is never remembered as done.
+//!
+//! Every test points the walk at a temp home (`revoke_sweep::test_home`):
+//! `dirs::home_dir` reads the profile folder whatever `HOME` says, and tests
+//! never touch the real profile. Nothing here writes outside temp folders.
+#![allow(clippy::unwrap_used)]
+
+use crate::sync::revoke_sweep::{
+    applied, has_sweep, is_applied, plan, stat_text_for_test, test_home, world_digests_with,
+};
+use crate::sync::sse_client::{RevocationRecord, SyncEvent};
+use scenery_core::revocation::{self, RevocationEntry};
+use scenery_core::state::AppState;
+use scenery_mcp::aggregator::BackendRegistry;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+/// A temp home for the walk on this thread, unset again on drop.
+struct TempHome(tempfile::TempDir);
+
+impl TempHome {
+    fn new() -> Self {
+        let t = tempfile::tempdir().unwrap();
+        test_home::set(Some(t.path().to_path_buf()));
+        TempHome(t)
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        test_home::set(None);
+    }
+}
+
+fn new_state() -> (tempfile::TempDir, Arc<AppState>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+    (tmp, Arc::new(AppState::bootstrap_in(root).unwrap()))
+}
+
+fn digests(root: &Path) -> Vec<(String, String)> {
+    world_digests_with(root, 100_000, Duration::from_secs(2))
+}
+
+fn never_capped(d: &[(String, String)]) {
+    assert!(
+        d.iter().all(|(k, _)| k != "walk limit"),
+        "the walk saw everything (NTFS, nothing unreadable): {d:?}"
+    );
+}
+
+/// `|attributes|len|last_write|change_time|volume:file_id`, split.
+fn fields(p: &Path) -> Vec<String> {
+    stat_text_for_test(p)
+        .split('|')
+        .skip(1)
+        .map(str::to_string)
+        .collect()
+}
+
+fn set_mtime(p: &Path, t: SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+fn skill_md(root: &Path) -> PathBuf {
+    let dir = root.join("skills").join("x");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("SKILL.md");
+    std::fs::write(&f, "aaaa").unwrap();
+    f
+}
+
+#[test]
+fn rewrite_with_restored_mtime_changes_the_digest() {
+    let _home = TempHome::new();
+    let root = tempfile::tempdir().unwrap();
+    let f = skill_md(root.path());
+    let old = SystemTime::now() - Duration::from_secs(86_400);
+    set_mtime(&f, old);
+    let before = fields(&f);
+    let d1 = digests(root.path());
+    never_capped(&d1);
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&f, "bbbb").unwrap();
+    set_mtime(&f, old);
+    let after = fields(&f);
+    assert_eq!(after[1], before[1], "same size");
+    assert_eq!(after[2], before[2], "last write put back");
+    assert_ne!(after[3], before[3], "ChangeTime moved");
+    assert_eq!(after[4], before[4], "same file");
+    let d2 = digests(root.path());
+    assert_ne!(d2, d1, "the rewrite is seen");
+}
+
+#[test]
+fn an_untouched_tree_keeps_its_digest() {
+    let _home = TempHome::new();
+    let root = tempfile::tempdir().unwrap();
+    skill_md(root.path());
+    let d1 = digests(root.path());
+    never_capped(&d1);
+    assert_eq!(digests(root.path()), d1);
+}
+
+#[test]
+fn a_file_renamed_over_another_with_its_mtime_put_back_is_seen() {
+    let _home = TempHome::new();
+    let root = tempfile::tempdir().unwrap();
+    let f = skill_md(root.path());
+    let old = SystemTime::now() - Duration::from_secs(86_400);
+    set_mtime(&f, old);
+    let before = fields(&f);
+    let d1 = digests(root.path());
+    let tmp = root.path().join("other.md");
+    std::fs::write(&tmp, "bbbb").unwrap();
+    set_mtime(&tmp, old);
+    std::fs::rename(&tmp, &f).unwrap();
+    assert_ne!(fields(&f)[4], before[4], "a new file id");
+    assert_ne!(digests(root.path()), d1);
+}
+
+/// `mklink /J`: a junction needs no privilege (a symlink would).
+fn junction(link: &Path, target: &Path) {
+    let st = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "mklink /J");
+}
+
+#[test]
+fn a_junction_swapped_to_an_identical_tree_is_seen() {
+    let home = TempHome::new();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("skills")).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(86_400);
+    for side in ["a", "b"] {
+        let d = home.path().join("dotfiles").join(side).join("x");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), "same").unwrap();
+        set_mtime(&d.join("SKILL.md"), old);
+    }
+    std::fs::create_dir_all(home.path().join(".agents")).unwrap();
+    let link = home.path().join(".agents").join("skills");
+    junction(&link, &home.path().join("dotfiles").join("a"));
+    let d1 = digests(root.path());
+    never_capped(&d1);
+    assert_eq!(digests(root.path()), d1, "a junction alone is stable");
+    std::fs::remove_dir(&link).unwrap();
+    junction(&link, &home.path().join("dotfiles").join("b"));
+    assert_ne!(digests(root.path()), d1, "the swapped junction is seen");
+}
+
+fn entry(key: &str) -> RevocationEntry {
+    RevocationEntry {
+        artifact_type: "skill".into(),
+        artifact_key: key.into(),
+        version: None,
+    }
+}
+
+fn pass(state: &AppState, list: &[RevocationEntry]) -> (Vec<bool>, u64) {
+    let p = plan(state, list, &vec![true; list.len()]);
+    (p.due, p.generation)
+}
+
+fn finish(state: &AppState, gen: u64, list: &[RevocationEntry], ok: &[usize]) {
+    for i in ok {
+        let e = &list[*i];
+        applied(
+            state,
+            gen,
+            &e.artifact_type,
+            &e.artifact_key,
+            e.version.as_deref(),
+        );
+    }
+}
+
+fn clean_pass(state: &AppState, list: &[RevocationEntry]) -> Vec<bool> {
+    let (due, gen) = pass(state, list);
+    let all: Vec<usize> = (0..list.len()).collect();
+    finish(state, gen, list, &all);
+    due
+}
+
+#[test]
+fn an_unchanged_home_is_swept_once() {
+    let _home = TempHome::new();
+    let (_t, state) = new_state();
+    let list = [entry("a"), entry("b")];
+    assert_eq!(clean_pass(&state, &list), vec![true, true], "first sweep");
+    assert_eq!(clean_pass(&state, &list), vec![false, false]);
+    assert_eq!(clean_pass(&state, &list), vec![false, false]);
+}
+
+#[test]
+fn a_failed_teardown_is_due_on_every_pass_until_it_succeeds() {
+    let _home = TempHome::new();
+    let (_t, state) = new_state();
+    let old = [entry("a")];
+    clean_pass(&state, &old);
+    assert_eq!(clean_pass(&state, &old), vec![false]);
+    let list = [entry("a"), entry("b")];
+    let (due, gen) = pass(&state, &list);
+    assert_eq!(due, vec![false, true], "only the new entry");
+    finish(&state, gen, &list, &[0]);
+    for _ in 0..3 {
+        let (due, _) = pass(&state, &list);
+        assert_eq!(due, vec![false, true], "only the failed entry is retried");
+    }
+    let (_, gen) = pass(&state, &list);
+    finish(&state, gen, &list, &[1]);
+    assert_eq!(clean_pass(&state, &list), vec![false, false]);
+}
+
+#[test]
+fn a_change_in_the_home_after_a_clean_sweep_is_swept() {
+    let home = TempHome::new();
+    let (_t, state) = new_state();
+    let list = [entry("a")];
+    clean_pass(&state, &list);
+    assert_eq!(clean_pass(&state, &list), vec![false]);
+    std::fs::create_dir_all(home.path().join(".agents").join("skills").join("a")).unwrap();
+    assert_eq!(
+        clean_pass(&state, &list),
+        vec![true],
+        "a revoked name came back"
+    );
+}
+
+async fn dispatch(event: SyncEvent, state: &Arc<AppState>) {
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let locks: super::SkillLockMap =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let stats = Arc::new(std::sync::Mutex::new(super::ReconcilerStats::default()));
+    let mut tasks: tokio::task::JoinSet<bool> = tokio::task::JoinSet::new();
+    let (tx, _rx) = tokio::sync::broadcast::channel(16);
+    super::dispatch_event(
+        event,
+        state,
+        "http://127.0.0.1:9",
+        &sem,
+        &locks,
+        &stats,
+        &mut tasks,
+        &Arc::new(BackendRegistry::new()),
+        tx,
+        None,
+    )
+    .await;
+    while let Some(res) = tasks.join_next().await {
+        assert!(res.is_ok(), "reconciler task must not panic");
+    }
+}
+
+fn snapshot(keys: &[(&str, &str)]) -> SyncEvent {
+    SyncEvent::Snapshot {
+        installations: vec![],
+        mcp_installations: None,
+        plugin_installations: vec![],
+        revocations: Some(
+            keys.iter()
+                .map(|(t, k)| RevocationRecord {
+                    artifact_type: (*t).to_string(),
+                    artifact_key: (*k).to_string(),
+                    version: None,
+                    signed: None,
+                })
+                .collect(),
+        ),
+        org_policy: None,
+        org_id: None,
+    }
+}
+
+/// The real gate: on Windows `dispatch_event` holds every teardown
+/// (`require_client_files_ready`), so snapshots and a live revoke only record
+/// the revocations. The gate opening is simulated at the only seam it has:
+/// the snapshot path past the gate, which computes `seen` with
+/// `entries_already_cached` (true now, the revocations are recorded) and
+/// calls `plan`. Every recorded revocation must be due on that first sweep.
+#[tokio::test(flavor = "current_thread")]
+async fn a_revoke_held_by_the_gate_is_due_on_the_first_sweep_after_it_opens() {
+    let _home = TempHome::new();
+    let (_t, state) = new_state();
+    assert!(scenery_core::platform::require_client_files_ready("test").is_err());
+    // MCP entries for the two that get finished below: `applied` of a skill
+    // also stats the client skill roots, which here would be the real
+    // profile's (a revoke under the real gate never gets that far).
+    let listed = [("mcp_server", "a"), ("mcp_server", "b")];
+    dispatch(snapshot(&listed), &state).await;
+    dispatch(snapshot(&listed), &state).await;
+    dispatch(
+        SyncEvent::Revoke {
+            artifact_type: "skill".into(),
+            artifact_key: "c".into(),
+            version: None,
+        },
+        &state,
+    )
+    .await;
+    let mcp = |k: &str| RevocationEntry {
+        artifact_type: "mcp_server".into(),
+        artifact_key: k.into(),
+        version: None,
+    };
+    let list = [mcp("a"), mcp("b"), entry("c")];
+    for e in &list {
+        assert!(
+            revocation::is_revoked(&state, &e.artifact_type, &e.artifact_key, None).unwrap(),
+            "{} recorded",
+            e.artifact_key
+        );
+        assert!(!is_applied(&state, &e.artifact_key, &e.artifact_type, None));
+    }
+    assert!(!has_sweep(&state), "a held pass made no sweep");
+
+    // The gate opens: the snapshot path computes `seen`, then plans.
+    let seen = crate::sync::revoke_gate::entries_already_cached(&state, &list);
+    assert_eq!(seen, vec![true, true, true], "all recorded meanwhile");
+    let p = plan(&state, &list, &seen);
+    assert_eq!(p.due, vec![true, true, true], "every held revoke is due");
+    assert_eq!(p.new_sweep.as_deref(), Some("first sweep since start"));
+    // Only a teardown that ran and finished is remembered.
+    finish(&state, p.generation, &list, &[0, 1]);
+    assert_eq!(pass(&state, &list).0, vec![false, false, true]);
+}

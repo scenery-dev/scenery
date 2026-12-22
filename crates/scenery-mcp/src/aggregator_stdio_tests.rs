@@ -104,7 +104,7 @@ for line in sys.stdin:
 
     // ── dispatch ──────────────────────────────────────────────────────────────
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[tokio::test]
     async fn dispatch_routes_tool_call_to_stdio_backend() {
@@ -229,7 +229,7 @@ for line in sys.stdin:
 
     // ── process restart ───────────────────────────────────────────────────────
 
-    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship (Daemon plan).
+    // Windows: the test spawns a Unix program (`sleep`, `python3`) that stock Windows does not ship; it needs a Windows stdio MCP test server and the `.cmd` launcher resolver of design section 8 (Clients plan).
     #[cfg(unix)]
     #[tokio::test]
     async fn dispatch_restarts_dead_process_and_succeeds() {

@@ -749,7 +749,7 @@ async fn first_run_device_exchange_succeeds_and_starts_session() {
     );
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 /// Claude Code `/mcp` Authenticate on a never-paired daemon: once the
 /// device exchange saves the session and sync starts, the deferred start-up

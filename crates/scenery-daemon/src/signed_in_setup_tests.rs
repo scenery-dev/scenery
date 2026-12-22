@@ -133,7 +133,7 @@ impl Drop for Signin {
     }
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn auth_reload_runs_setup_once() {
@@ -151,7 +151,7 @@ async fn auth_reload_runs_setup_once() {
     env.assert_wire_kicked().await;
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn scenery_login_hook_runs_setup_once() {
@@ -190,7 +190,7 @@ async fn scenery_login_hook_runs_setup_once() {
         .contains("login@example.com"));
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn start_retry_runs_setup_once() {
@@ -216,7 +216,7 @@ impl Drop for HoldGuard {
     }
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 /// First sign-in setup (built-in skill, plugin migration copies) runs off the
 /// daemon's runtime thread: while it is held in progress, the daemon still

@@ -54,7 +54,7 @@ fn live_heap_bytes() -> usize {
     0
 }
 
-// Windows: the sweep cache does not hold here (an_unchanged_home_is_swept_once fails), so 43 passes over 90 skills take many minutes; its heap check is Linux-only anyway (Daemon plan).
+// Windows: its passes run the teardown through dispatch_event, which Windows holds until the Files plan, and its fixture fakes HOME, which Windows ignores; its heap check is Linux-only anyway (Files plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn many_snapshots_over_an_unchanged_home_keep_nothing() {
@@ -121,7 +121,7 @@ fn clean_pass(state: &AppState, list: &[RevocationEntry]) -> Vec<bool> {
     due
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: run on Windows by its twin in revoke_sweep_windows_tests.rs, which points the walk at a temp home; this copy fakes HOME, which Windows ignores (Files plan).
 #[cfg(unix)]
 #[test]
 fn an_unchanged_home_is_swept_once() {
@@ -133,7 +133,7 @@ fn an_unchanged_home_is_swept_once() {
     assert_eq!(clean_pass(&state, &list), vec![false, false]);
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: run on Windows by its twin in revoke_sweep_windows_tests.rs, which points the walk at a temp home; this copy fakes HOME, which Windows ignores (Files plan).
 #[cfg(unix)]
 #[test]
 fn a_failed_teardown_is_due_on_every_pass_until_it_succeeds() {
@@ -168,7 +168,7 @@ fn an_entry_not_in_the_cache_is_always_due() {
     assert_eq!(p.due, vec![true]);
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[test]
 fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
@@ -196,7 +196,7 @@ fn a_new_name_in_a_skill_root_or_a_changed_list_is_swept() {
     assert_eq!(clean_pass(&state, &two), vec![false, true]);
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[test]
 fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
@@ -227,7 +227,7 @@ fn a_rewritten_config_with_its_mtime_set_back_is_still_seen() {
     );
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[test]
 fn a_sweep_older_than_six_hours_runs_again_on_either_clock() {
@@ -303,7 +303,7 @@ fn a_symlink_loop_in_a_watched_root_ends() {
     assert_eq!(clean_pass(&state, &list), vec![false]);
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[test]
 fn a_same_size_write_deep_in_a_watched_tree_is_seen() {
@@ -368,7 +368,7 @@ async fn a_teardown_that_errors_is_retried_by_the_next_snapshot() {
     ));
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_leftover_that_reappears_is_removed_by_the_next_snapshot() {
@@ -626,7 +626,7 @@ fn a_linked_claude_folder_still_has_its_top_level_files_watched() {
     assert_eq!(clean_pass(&state, &list), vec![true]);
 }
 
-// Windows: daemon start-up and sweep behaviour is not ported yet (Daemon plan).
+// Windows: the fixture fakes the home folder through HOME, which Windows ignores (dirs reads the profile folder), so it would run against the real profile (Files plan).
 #[cfg(unix)]
 /// A walk still running (a stuck mount) is not started again; meanwhile
 /// everything counts as changed and nothing is recorded.

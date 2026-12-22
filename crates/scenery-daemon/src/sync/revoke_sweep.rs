@@ -12,16 +12,23 @@
 //!    folder of the revoked skill gone from the client skills roots, see
 //!    `managed_paths::tracked::reappear`), and
 //! 2. nothing it could be hiding in has changed since that sweep began: the
-//!    stat fingerprint (path, mode, size, mtime ns, ctime ns, inode) of the
-//!    client skill roots (every level, links followed), the client configs, the
-//!    plugin files, Scenery's skills dir and `managed-mcp.json` is the same,
-//!    the revocation list is the same, and the sweep is under 6 hours old by
-//!    the monotonic AND the wall clock (a sleeping machine stops the first, a
-//!    clock set back or a long sleep shows in the second).
+//!    stat fingerprint of the client skill roots (every level, links
+//!    followed), the client configs, the plugin files, Scenery's skills dir
+//!    and `managed-mcp.json` is the same, the revocation list is the same,
+//!    and the sweep is under 6 hours old by the monotonic AND the wall clock
+//!    (a sleeping machine stops the first, a clock set back or a long sleep
+//!    shows in the second).
 //!
-//! A restored mtime does not hide a change: ctime moves with it. The first
-//! snapshot after the daemon starts always sweeps. Entries new to the cache
-//! are always torn down. The fingerprint is stat only: no file is opened.
+//! The fingerprint of one entry is, on unix, path, mode, size, mtime ns,
+//! ctime ns and inode; on Windows, path, attributes, size, last write and
+//! change time (100 ns) and the volume serial plus 128-bit file id, read from
+//! a handle opened for no access (`stat_text`). A restored mtime does not hide
+//! a change: the change time moves with it, and a file renamed over another
+//! has a new inode or file id. Where that does not hold the walk counts as
+//! changed on every pass (a filesystem other than NTFS or ReFS on Windows,
+//! whose change time cannot be trusted; an entry that cannot be opened). The
+//! first snapshot after the daemon starts always sweeps. Entries new to the
+//! cache are always torn down. No file content is read.
 
 use scenery_core::revocation::RevocationEntry;
 use scenery_core::state::AppState;
@@ -45,11 +52,9 @@ const MAX_ENTRIES: usize = 100_000;
 /// The walk gives up after this long and counts as "changed".
 pub(super) const MAX_WALK: Duration = Duration::from_secs(2);
 
-/// Whether the fingerprint can tell a rewrite whose mtime was put back (needs
-/// a change time and an inode: unix). On Windows there is neither, so every
-/// pass sweeps everything until the Windows port gives it `ChangeTime` and the
-/// file index (`GetFileInformationByHandleEx`).
-const FINGERPRINT_SEES_REWRITES: bool = cfg!(unix);
+#[cfg(windows)]
+#[path = "revoke_sweep_win.rs"]
+mod win;
 
 struct Sweep {
     generation: u64,
@@ -149,19 +154,11 @@ pub(super) fn plan_at(
 ) -> Plan {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let slot = try_begin_walk(state.db_path.as_std_path());
-    if FINGERPRINT_SEES_REWRITES && slot.is_none() {
+    if slot.is_none() {
         // The last walk is still running (a stuck mount): count as changed.
         return Plan::all_due(entries.len(), "previous fingerprint walk still running");
     }
-    let world = if FINGERPRINT_SEES_REWRITES {
-        world_digests(state.root_dir.as_std_path())
-    } else {
-        // Never equal to the last one: sweep everything every pass.
-        vec![(
-            "windows".to_string(),
-            format!("unfingerprintable-{generation}"),
-        )]
-    };
+    let world = world_digests(state.root_dir.as_std_path());
     let all_due = |why: String| Plan {
         due: vec![true; entries.len()],
         generation,
@@ -300,7 +297,7 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
         (root_dir.join("skills"), true),
         (root_dir.join("managed-mcp.json"), false),
     ];
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = watch_home() else {
         return out;
     };
     out.push((home.join(".claude.json"), false));
@@ -331,10 +328,54 @@ fn watched(root_dir: &Path) -> Vec<(PathBuf, bool)> {
     ] {
         out.push((home.join(d), deep));
     }
-    for r in crate::managed_paths::discoveries::extra_roots() {
-        out.push((r, true));
+    if !test_home::is_set() {
+        for r in crate::managed_paths::discoveries::extra_roots() {
+            out.push((r, true));
+        }
     }
     out
+}
+
+/// The home folder the fingerprint watches.
+fn watch_home() -> Option<PathBuf> {
+    test_home::get().or_else(dirs::home_dir)
+}
+
+/// Windows tests: `dirs::home_dir` reads the profile folder whatever `HOME`
+/// says, so a test points the walk at a temp folder here instead (this
+/// thread only; `plan` runs on the caller's thread). Off Windows and outside
+/// tests this is always unset.
+#[cfg(all(test, windows))]
+pub(super) mod test_home {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static HOME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::sync) fn set(p: Option<PathBuf>) {
+        HOME.with(|h| *h.borrow_mut() = p);
+    }
+
+    pub(super) fn get() -> Option<PathBuf> {
+        HOME.with(|h| h.borrow().clone())
+    }
+
+    pub(super) fn is_set() -> bool {
+        HOME.with(|h| h.borrow().is_some())
+    }
+}
+
+#[cfg(not(all(test, windows)))]
+mod test_home {
+    pub(super) fn get() -> Option<std::path::PathBuf> {
+        None
+    }
+
+    pub(super) fn is_set() -> bool {
+        false
+    }
 }
 
 /// One `(path, digest)` per watched root. When the walk hit its entry or
@@ -356,7 +397,7 @@ pub(super) fn world_digests_with(
         budget: max_entries,
         deadline: Instant::now() + max_time,
         capped: false,
-        homes: dirs::home_dir()
+        homes: watch_home()
             .map(|h| {
                 let real = std::fs::canonicalize(&h).unwrap_or_else(|_| h.clone());
                 vec![h, real]
@@ -368,6 +409,11 @@ pub(super) fn world_digests_with(
     for (p, deep) in &roots {
         let mut h = Sha256::new();
         walk.base_dev = device_of(p);
+        if !fs_sees_rewrites(p) {
+            // Its change time cannot be trusted: unseen, so changed.
+            walk.capped = true;
+            h.update(b"\0no-change-time\0");
+        }
         walk.visit(&mut h, p, *deep, 0);
         out.push((p.display().to_string(), hex::encode(h.finalize())));
     }
@@ -392,9 +438,22 @@ fn device_of(p: &Path) -> Option<u64> {
     std::fs::symlink_metadata(p).ok().map(|m| m.dev())
 }
 
-#[cfg(not(unix))]
-fn device_of(_p: &Path) -> Option<u64> {
-    None
+/// The volume serial number of `p` itself (a link is not followed).
+#[cfg(windows)]
+fn device_of(p: &Path) -> Option<u64> {
+    win::volume_of(p)
+}
+
+/// Whether the filesystem holding `p` keeps a change time a rewrite cannot
+/// put back (always on unix: ctime is set by the kernel).
+#[cfg(unix)]
+fn fs_sees_rewrites(_p: &Path) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn fs_sees_rewrites(p: &Path) -> bool {
+    win::fs_sees_rewrites(p)
 }
 
 struct Walk {
@@ -421,11 +480,14 @@ impl Walk {
             h.update(b"\0absent\0");
             return;
         };
-        h.update(stat_text(&own).as_bytes());
+        self.fold_stat(h, p, &own);
         let linked = own.file_type().is_symlink();
         let mut is_dir = own.is_dir();
-        let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        // Resolved only for a link or a folder (a plain file needs none: one
+        // syscall less per entry, the walk's main cost on Windows).
+        let resolve = || std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if linked {
+            let real = resolve();
             // Never follow a link up to `/`, the home folder or another
             // ancestor of a watched root (it would drag in the machine), nor
             // onto another filesystem (a network mount).
@@ -438,7 +500,7 @@ impl Walk {
             match std::fs::metadata(p) {
                 Ok(target) => {
                     h.update(b"\0->");
-                    h.update(stat_text(&target).as_bytes());
+                    self.fold_stat(h, p, &target);
                     is_dir = target.is_dir();
                 }
                 Err(_) => {
@@ -457,7 +519,7 @@ impl Walk {
             h.update(b"\0other-fs\0");
             return;
         }
-        if !self.visited.insert(real) {
+        if !self.visited.insert(resolve()) {
             return;
         }
         if depth >= MAX_DEPTH {
@@ -484,6 +546,16 @@ impl Walk {
         }
     }
 
+    /// Folds one stat of `p` (`m` is its own metadata or, for a link, its
+    /// target's). One that could not be read is unseen: counted as changed.
+    fn fold_stat(&mut self, h: &mut Sha256, p: &Path, m: &std::fs::Metadata) {
+        let text = stat_text(p, m);
+        if text == UNREADABLE {
+            self.capped = true;
+        }
+        h.update(text.as_bytes());
+    }
+
     /// A link is not followed onto `/`, the home folder or an ancestor of it
     /// (it would drag in the machine), nor onto another filesystem (a second
     /// volume or a network mount). The caller counts a refusal as "changed".
@@ -498,7 +570,7 @@ impl Walk {
         match std::fs::symlink_metadata(k) {
             Err(_) => h.update(b"\0absent\0"),
             Ok(m) => {
-                h.update(stat_text(&m).as_bytes());
+                self.fold_stat(h, k, &m);
                 if m.file_type().is_symlink() {
                     let real = std::fs::canonicalize(k).unwrap_or_else(|_| k.to_path_buf());
                     if self.refuses_link(&real) {
@@ -507,7 +579,7 @@ impl Walk {
                         h.update(b"\0refused");
                     } else {
                         match std::fs::metadata(k) {
-                            Ok(t) => h.update(stat_text(&t).as_bytes()),
+                            Ok(t) => self.fold_stat(h, k, &t),
                             Err(_) => h.update(b"\0dangling"),
                         }
                     }
@@ -518,8 +590,11 @@ impl Walk {
     }
 }
 
+/// What `stat_text` gives for an entry it could not open.
+const UNREADABLE: &str = "|unreadable";
+
 #[cfg(unix)]
-fn stat_text(m: &std::fs::Metadata) -> String {
+fn stat_text(_p: &Path, m: &std::fs::Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
     format!(
         "|{:o}|{}|{}.{}|{}.{}|{}",
@@ -533,20 +608,31 @@ fn stat_text(m: &std::fs::Metadata) -> String {
     )
 }
 
-#[cfg(not(unix))]
-fn stat_text(m: &std::fs::Metadata) -> String {
-    // No change time or inode here: see FINGERPRINT_SEES_REWRITES.
-    let t = |r: std::io::Result<SystemTime>| {
-        r.ok()
-            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    };
-    format!("|{}|{}|{}", m.len(), t(m.modified()), t(m.created()))
+/// Attributes, size, last write and change time (100 ns ticks), volume serial
+/// and 128-bit file id, from a handle opened for no access: `p` itself when
+/// `m` is a reparse point's own metadata (a link is never followed here),
+/// else what `p` resolves to. `UNREADABLE` when it cannot be opened.
+#[cfg(windows)]
+fn stat_text(p: &Path, m: &std::fs::Metadata) -> String {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let own_link = m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    match win::query(p, own_link) {
+        Some(i) => format!(
+            "|{:x}|{}|{}|{}|{:x}:{:032x}",
+            i.attributes,
+            m.len(),
+            i.last_write,
+            i.change_time,
+            i.volume,
+            i.file_id
+        ),
+        None => UNREADABLE.to_string(),
+    }
 }
 
 /// Test hook: has this entry been filed as applied under the current sweep?
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn is_applied(
     state: &AppState,
     key: &str,
@@ -560,6 +646,22 @@ pub(super) fn is_applied(
                 .is_some_and(|s| s.applied.contains(&entry_id(artifact_type, key, version)))
         })
         .unwrap_or(false)
+}
+
+/// Test hook: does this state have a sweep on record (a plan was made)?
+#[cfg(all(test, windows))]
+pub(super) fn has_sweep(state: &AppState) -> bool {
+    last_sweeps()
+        .lock()
+        .map(|m| m.contains_key(state.db_path.as_std_path()))
+        .unwrap_or(false)
+}
+
+/// Test hook: the stat text the fingerprint folds in for `p`.
+#[cfg(all(test, windows))]
+pub(super) fn stat_text_for_test(p: &Path) -> String {
+    let m = std::fs::symlink_metadata(p).expect("stat");
+    stat_text(p, &m)
 }
 
 /// Test hook: take the walk slot, as a walk stuck on a dead mount would.
