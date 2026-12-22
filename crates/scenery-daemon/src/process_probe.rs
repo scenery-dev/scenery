@@ -161,36 +161,80 @@ pub fn wait_for_exit(pid: u32, timeout: std::time::Duration) -> bool {
 
 /// Windows [`ProcessKiller`]: acts only on the server of this user's pipe.
 ///
-/// `terminate` asks the daemon to stop over `endpoint` and succeeds only when
-/// the pipe server (the kernel's pid, checked by `request_stop`) is `pid`.
-/// `kill` opens `pid`, re-checks on that same handle that it runs as this
-/// user and runs `scenery.exe`, and only then terminates that handle.
+/// `terminate(pid)` connects to `endpoint` and sends nothing unless the
+/// kernel-reported pipe server is `pid`. It then opens `pid`, which pins the
+/// pid against reuse while the handle is held, and checks on that handle that
+/// the process is running, runs as this user and runs `scenery.exe`. Only
+/// then is the stop sent. Once the daemon acks it (proof the server was
+/// alive after the handle was opened, so the handle is the server), the
+/// handle is kept.
+///
+/// `kill(pid)` terminates only that kept handle, for that same pid, after
+/// re-checking it. With no kept handle, or for another pid, it refuses
+/// (`PermissionDenied`). No other path in this crate calls `TerminateProcess`.
 #[cfg(windows)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PipeStopKiller {
-    pub endpoint: scenery_ipc::Endpoint,
+    endpoint: scenery_ipc::Endpoint,
+    pinned: std::sync::Mutex<Option<(u32, std::os::windows::io::OwnedHandle)>>,
+}
+
+#[cfg(windows)]
+impl PipeStopKiller {
+    pub fn new(endpoint: scenery_ipc::Endpoint) -> Self {
+        Self {
+            endpoint,
+            pinned: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn pinned(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(u32, std::os::windows::io::OwnedHandle)>> {
+        self.pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[cfg(windows)]
 impl ProcessKiller for PipeStopKiller {
     fn terminate(&self, pid: u32) -> io::Result<()> {
-        let ack =
-            crate::stop_request::request_stop(&self.endpoint, std::time::Duration::from_secs(2))?;
-        if ack.pid == pid {
-            Ok(())
-        } else {
-            Err(io::Error::new(
+        // Sends nothing unless the pipe is served by `pid`.
+        let request = crate::stop_request::StopRequest::connect_to_pid(
+            &self.endpoint,
+            pid,
+            std::time::Duration::from_secs(2),
+        )?;
+        let handle = win::open_for_kill(pid)?;
+        win::verify_our_daemon(pid, &handle)?;
+        let ack = request.send()?;
+        if ack.pid != pid {
+            return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "the daemon pipe is served by pid {}, not pid {pid}; nothing was stopped",
-                    ack.pid
-                ),
-            ))
+                format!("the daemon pipe acked as pid {}, not pid {pid}", ack.pid),
+            ));
         }
+        *self.pinned() = Some((pid, handle));
+        Ok(())
     }
 
     fn kill(&self, pid: u32) -> io::Result<()> {
-        win::terminate_if_our_daemon(pid)
+        let mut pinned = self.pinned();
+        match pinned.as_ref() {
+            Some((pinned_pid, handle)) if *pinned_pid == pid => {
+                win::terminate_verified(pid, handle)?;
+                *pinned = None;
+                Ok(())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "pid {pid} was not verified as the server of this user's daemon pipe; \
+                     nothing was terminated"
+                ),
+            )),
+        }
     }
 }
 
@@ -376,21 +420,33 @@ mod win {
         unsafe { WaitForSingleObject(handle.as_raw_handle(), ms) == WAIT_OBJECT_0 }
     }
 
-    /// Terminate `pid` only when, on the very handle that is terminated, it
-    /// is still running, runs as this user and runs `scenery.exe`.
-    pub(super) fn terminate_if_our_daemon(pid: u32) -> io::Result<()> {
-        let handle = open(pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let verified = is_running(&handle)?
-            && runs_as_current_user(&handle)?
-            && image_is_scenery(&image_path(&handle)?);
-        if !verified {
-            return Err(io::Error::new(
+    /// Open `pid` with the rights a later kill needs.
+    pub(super) fn open_for_kill(pid: u32) -> io::Result<OwnedHandle> {
+        open(pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)
+    }
+
+    /// On `handle` (opened for `pid`): running, this user's, `scenery.exe`.
+    pub(super) fn verify_our_daemon(pid: u32, handle: &OwnedHandle) -> io::Result<()> {
+        let verified = is_running(handle)?
+            && runs_as_current_user(handle)?
+            && image_is_scenery(&image_path(handle)?);
+        if verified {
+            Ok(())
+        } else {
+            Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("pid {pid} is not this user's running scenery.exe; nothing was terminated"),
-            ));
+                format!("pid {pid} is not this user's running scenery.exe; nothing was sent or terminated"),
+            ))
         }
-        // SAFETY: `handle` is open with PROCESS_TERMINATE and was verified
-        // above as this user's running scenery.exe.
+    }
+
+    /// Terminate `handle` after re-checking it with [`verify_our_daemon`].
+    /// Only ever called with the handle pinned while `pid` served the pipe.
+    pub(super) fn terminate_verified(pid: u32, handle: &OwnedHandle) -> io::Result<()> {
+        verify_our_daemon(pid, handle)?;
+        // SAFETY: `handle` is open with PROCESS_TERMINATE, was opened while
+        // `pid` was the verified pipe server, and was re-checked just above
+        // as this user's running scenery.exe.
         if unsafe { TerminateProcess(handle.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
         }

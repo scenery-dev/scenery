@@ -34,71 +34,136 @@ pub struct StopAck {
 /// `PermissionDenied` unless the kernel-reported server pid equals the pid
 /// in the ack, so a stand-in that answers on the endpoint is never taken
 /// for the daemon.
+///
+/// For a caller that has no pid in advance (it takes the pid from the ack).
+/// A caller that means to stop one particular pid uses
+/// [`request_stop_to_pid`], which sends nothing to any other server.
 pub fn request_stop(endpoint: &Endpoint, timeout: Duration) -> io::Result<StopAck> {
-    let deadline = Instant::now() + timeout;
-    let mut stream = blocking::Stream::connect(endpoint, timeout)?;
-    let server_pid = stream.server_pid();
+    StopRequest::connect(endpoint, timeout)?.send()
+}
 
-    let body = serde_json::to_vec(&serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": STOP_METHOD, "params": {}
-    }))
-    .map_err(io::Error::other)?;
-    let len = u32::try_from(body.len()).map_err(io::Error::other)?;
-    stream.write_all(&len.to_be_bytes()).map_err(timed_out)?;
-    stream.write_all(&body).map_err(timed_out)?;
-    stream.flush().map_err(timed_out)?;
+/// [`request_stop`], but only to the server `expected_pid`: the kernel's
+/// server pid is checked right after the connect, before anything is
+/// written, and a pipe served by any other pid gets nothing
+/// (`PermissionDenied`).
+pub fn request_stop_to_pid(
+    endpoint: &Endpoint,
+    expected_pid: u32,
+    timeout: Duration,
+) -> io::Result<StopAck> {
+    StopRequest::connect_to_pid(endpoint, expected_pid, timeout)?.send()
+}
 
-    let reply = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+/// A connection to the daemon endpoint on which no stop has been sent yet.
+/// Lets a caller act on the verified server pid (for example open and pin a
+/// handle to it) between the connect and the send.
+pub struct StopRequest {
+    stream: blocking::Stream,
+    server_pid: Option<u32>,
+    deadline: Instant,
+}
+
+impl StopRequest {
+    /// Connect; `timeout` bounds the connect and, later, the wait for the ack.
+    pub fn connect(endpoint: &Endpoint, timeout: Duration) -> io::Result<StopRequest> {
+        let deadline = Instant::now() + timeout;
+        let stream = blocking::Stream::connect(endpoint, timeout)?;
+        let server_pid = stream.server_pid();
+        Ok(StopRequest {
+            stream,
+            server_pid,
+            deadline,
+        })
+    }
+
+    /// Connect, and refuse (`PermissionDenied`, nothing written) unless the
+    /// kernel-reported server pid is `expected_pid`.
+    pub fn connect_to_pid(
+        endpoint: &Endpoint,
+        expected_pid: u32,
+        timeout: Duration,
+    ) -> io::Result<StopRequest> {
+        let request = StopRequest::connect(endpoint, timeout)?;
+        if request.server_pid != Some(expected_pid) {
             return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the daemon did not answer the stop request in time",
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the daemon endpoint is not served by pid {expected_pid}; no stop request was sent"
+                ),
             ));
         }
-        stream.set_timeouts(Some(remaining), Some(remaining))?;
-        let frame = read_frame(&mut stream)?;
-        let value: serde_json::Value = serde_json::from_slice(&frame)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if value.get("id").is_some() {
-            break value;
-        }
-    };
+        Ok(request)
+    }
 
-    if let Some(error) = reply.get("error") {
-        let message = error
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown error");
-        return Err(io::Error::other(format!(
-            "the daemon refused the stop request: {message}"
-        )));
+    /// The kernel-reported pid of the process serving the endpoint.
+    pub fn server_pid(&self) -> Option<u32> {
+        self.server_pid
     }
-    let result = reply.get("result");
-    let stopping = result
-        .and_then(|r| r.get("stopping"))
-        .and_then(|s| s.as_bool())
-        .unwrap_or(false);
-    let pid = result
-        .and_then(|r| r.get("pid"))
-        .and_then(|p| p.as_u64())
-        .and_then(|p| u32::try_from(p).ok());
-    let pid = match (stopping, pid) {
-        (true, Some(pid)) => pid,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the daemon's answer to the stop request is not a stop ack",
-            ))
+
+    /// Send `daemon/stop` and wait for the ack (see [`request_stop`]).
+    pub fn send(mut self) -> io::Result<StopAck> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": STOP_METHOD, "params": {}
+        }))
+        .map_err(io::Error::other)?;
+        let len = u32::try_from(body.len()).map_err(io::Error::other)?;
+        let stream = &mut self.stream;
+        stream.write_all(&len.to_be_bytes()).map_err(timed_out)?;
+        stream.write_all(&body).map_err(timed_out)?;
+        stream.flush().map_err(timed_out)?;
+
+        let reply = loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the daemon did not answer the stop request in time",
+                ));
+            }
+            stream.set_timeouts(Some(remaining), Some(remaining))?;
+            let frame = read_frame(stream)?;
+            let value: serde_json::Value = serde_json::from_slice(&frame)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if value.get("id").is_some() {
+                break value;
+            }
+        };
+
+        if let Some(error) = reply.get("error") {
+            let message = error
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("unknown error");
+            return Err(io::Error::other(format!(
+                "the daemon refused the stop request: {message}"
+            )));
         }
-    };
-    if server_pid != Some(pid) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the process answering on the daemon endpoint is not the pid it reported",
-        ));
+        let result = reply.get("result");
+        let stopping = result
+            .and_then(|r| r.get("stopping"))
+            .and_then(|s| s.as_bool())
+            .unwrap_or(false);
+        let pid = result
+            .and_then(|r| r.get("pid"))
+            .and_then(|p| p.as_u64())
+            .and_then(|p| u32::try_from(p).ok());
+        let pid = match (stopping, pid) {
+            (true, Some(pid)) => pid,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the daemon's answer to the stop request is not a stop ack",
+                ))
+            }
+        };
+        if self.server_pid != Some(pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the process answering on the daemon endpoint is not the pid it reported",
+            ));
+        }
+        Ok(StopAck { pid })
     }
-    Ok(StopAck { pid })
 }
 
 /// Read one length-prefixed frame.
@@ -204,6 +269,50 @@ mod tests {
             serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"stopping": true, "pid": pid}}),
         );
         let ack = request_stop(&endpoint, Duration::from_secs(5)).unwrap();
+        assert_eq!(ack, StopAck { pid });
+    }
+
+    #[test]
+    fn request_stop_to_pid_sends_nothing_to_another_server() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(dir.path());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut listener = rt
+            .block_on(async { scenery_ipc::IpcListener::bind(&endpoint) })
+            .unwrap();
+        let got_frame = Arc::new(AtomicBool::new(false));
+        let seen = got_frame.clone();
+        rt.spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (mut reader, _writer) = stream.into_split();
+            let mut byte = [0u8; 1];
+            if matches!(reader.read(&mut byte).await, Ok(n) if n > 0) {
+                seen.store(true, Ordering::SeqCst);
+            }
+        });
+        // This test process serves the endpoint, so any other pid is wrong.
+        let other_pid = std::process::id().wrapping_add(1);
+        let err = request_stop_to_pid(&endpoint, other_pid, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!got_frame.load(Ordering::SeqCst), "a stop frame was sent");
+    }
+
+    #[test]
+    fn request_stop_to_pid_accepts_the_expected_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint(dir.path());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let pid = std::process::id();
+        serve_once(
+            &rt,
+            &endpoint,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"stopping": true, "pid": pid}}),
+        );
+        let ack = request_stop_to_pid(&endpoint, pid, Duration::from_secs(5)).unwrap();
         assert_eq!(ack, StopAck { pid });
     }
 

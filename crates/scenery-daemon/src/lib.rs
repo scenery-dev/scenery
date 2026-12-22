@@ -1566,9 +1566,7 @@ fn attempt_daemon_takeover(root_dir: &camino::Utf8Path, endpoint: &Endpoint) {
             #[cfg(unix)]
             let killer = process_probe::SystemProcessOps;
             #[cfg(windows)]
-            let killer = process_probe::PipeStopKiller {
-                endpoint: endpoint.clone(),
-            };
+            let killer = process_probe::PipeStopKiller::new(endpoint.clone());
             let mut io = daemon_takeover_signal::SystemTakeoverIo::new(
                 pid,
                 fingerprint,
