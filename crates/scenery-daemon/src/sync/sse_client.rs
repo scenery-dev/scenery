@@ -3,7 +3,7 @@
 //! # Lifecycle
 //!
 //! [`run`] loops forever:
-//! 1. Acquires the current JWT from the daemon's token store.
+//! 1. Reads the current JWT and device id from the daemon's store.
 //! 2. Opens an HTTP GET to `{registry_url}/api/sync/events` with auth headers.
 //! 3. Streams lines, parses SSE events per RFC 8607.
 //! 4. On each complete event: sends a [`SyncEvent`] to the reconciler and
@@ -24,7 +24,9 @@
 //! # Backoff
 //!
 //! Reconnect delays: 1 s → 2 s → 4 s → 8 s → 16 s → 32 s → 60 s (capped).
-//! A successful connection resets the backoff counter.
+//! A stream that stayed up for [`BackoffPolicy::stable_after`] resets the
+//! delay. Any successful connect, however its stream ends, ends the 401 streak
+//! and degraded mode.
 
 use anyhow::{Context, Result};
 use scenery_core::http::AsyncSendTrackedExt;
@@ -111,7 +113,7 @@ const DEGRADED_BACKOFF_INIT_SECS: u64 = 300;
 const DEGRADED_BACKOFF_MAX_SECS: u64 = 900;
 
 /// `sync_state` key stamped (RFC 3339 UTC) while the SSE client is in
-/// degraded 401 mode; cleared on the next clean connect. Read by
+/// degraded 401 mode; cleared on the next successful connect. Read by
 /// `scenery auth status` / `doctor`.
 pub const SSE_DEGRADED_KEY: &str = "sse_degraded_since";
 
@@ -124,6 +126,9 @@ pub(crate) struct BackoffPolicy {
     pub max: Duration,
     pub degraded_init: Duration,
     pub degraded_max: Duration,
+    /// How long a stream must stay up before its end resets the reconnect
+    /// delay, so a backend that accepts and drops streams is not hammered.
+    pub stable_after: Duration,
 }
 
 impl Default for BackoffPolicy {
@@ -133,9 +138,14 @@ impl Default for BackoffPolicy {
             max: Duration::from_secs(BACKOFF_MAX_SECS),
             degraded_init: Duration::from_secs(DEGRADED_BACKOFF_INIT_SECS),
             degraded_max: Duration::from_secs(DEGRADED_BACKOFF_MAX_SECS),
+            stable_after: Duration::from_secs(STABLE_STREAM_SECS),
         }
     }
 }
+
+/// A stream up for this long counts as stable (see
+/// [`BackoffPolicy::stable_after`]).
+const STABLE_STREAM_SECS: u64 = 10;
 
 /// Maximum reconnect delay.
 const BACKOFF_MAX_SECS: u64 = 60;
@@ -205,11 +215,11 @@ pub(crate) async fn run_with_policy(
     // next connect attempt STILL got a 401" across loop iterations, so a
     // revoked/deactivated account's refresh token — which keeps minting
     // technically-valid-but-useless access tokens — can't loop forever.
-    // `post_refresh_unauthorized_streak` counts consecutive occurrences;
-    // `awaiting_post_refresh_check` is true only for the one iteration
-    // immediately following a successful refresh, so an UNRELATED 401 much
-    // later (after a real, successful reconnect in between) never gets
-    // misattributed to the same streak.
+    // `post_refresh_unauthorized_streak` counts consecutive occurrences and
+    // ends at the first successful connect. `awaiting_post_refresh_check` is
+    // true only for the one attempt immediately following a successful
+    // refresh (it is taken at the top of every iteration), so an UNRELATED
+    // 401 much later never gets misattributed to the same streak.
     let mut post_refresh_unauthorized_streak: u32 = 0;
     let mut awaiting_post_refresh_check = false;
 
@@ -233,36 +243,53 @@ pub(crate) async fn run_with_policy(
         if let Ok(Some(id)) = state.get_sync_state("device_id") {
             current_device_id = id;
         }
+        // Same for the access token: the refresh loop rotates the stored one
+        // every few minutes, so after a long-lived stream our copy has
+        // usually expired and would cost a 401 and a refresh.
+        if let Some(token) = stored_access_token(&config.registry_url, &state).await {
+            if token != current_token {
+                *config.live_token.write().await = token.clone();
+                current_token = token;
+            }
+        }
+        let follows_refresh = std::mem::take(&mut awaiting_post_refresh_check);
 
-        let result = connect_and_stream(
+        let connected = connect(
             &config.registry_url,
             &current_token,
             &current_device_id,
-            last_event_id.clone(),
-            Arc::clone(&state),
-            &tx,
-            &connected_tx,
+            last_event_id.as_deref(),
         )
         .await;
+        let result = match connected {
+            Ok(resp) => {
+                // Proof the credentials are good, however the stream ends (a
+                // backend restart ends it with a read error): a LATER 401 is
+                // a fresh problem, not a continuation of an old one.
+                post_refresh_unauthorized_streak = 0;
+                degraded_backoff = policy.degraded_init;
+                if std::mem::take(&mut degraded) {
+                    info!("SSE: connection recovered — leaving degraded mode");
+                }
+                clear_degraded_marker(&state);
+                // Signal genuine connectivity — this is what `ensure_started`
+                // waits on (with a bounded timeout) instead of returning as
+                // soon as this task was merely spawned. See `run`'s doc
+                // comment.
+                let _ = connected_tx.send(true);
+
+                let connected_at = Instant::now();
+                let ended = stream(resp, last_event_id.clone(), Arc::clone(&state), &tx).await;
+                if connected_at.elapsed() >= policy.stable_after {
+                    backoff = policy.init;
+                }
+                ended
+            }
+            Err(failed) => failed,
+        };
 
         match result {
             ConnectResult::Reconnect { new_last_id } => {
-                // Clean reconnect (EOF or watchdog) — proof the credentials
-                // are good. Reset backoff AND the post-refresh-401 streak:
-                // a real connection in between means a LATER 401 is a fresh
-                // problem, not a continuation of an old one.
-                backoff = policy.init;
-                degraded_backoff = policy.degraded_init;
-                if degraded {
-                    info!("SSE: connection recovered — leaving degraded mode");
-                    degraded = false;
-                }
-                // Unconditional: the marker may be stale from a prior process.
-                if let Err(e) = state.delete_sync_state(SSE_DEGRADED_KEY) {
-                    warn!(error = %e, "SSE: failed to clear degraded marker");
-                }
-                post_refresh_unauthorized_streak = 0;
-                awaiting_post_refresh_check = false;
                 if let Some(id) = new_last_id {
                     last_event_id = Some(id);
                 }
@@ -272,13 +299,12 @@ pub(crate) async fn run_with_policy(
                 // immediately follows a refresh this same loop attempted —
                 // otherwise (first 401 ever, or one after an unrelated
                 // generic-error retry) it starts a fresh streak at 1.
-                if awaiting_post_refresh_check {
+                if follows_refresh {
                     post_refresh_unauthorized_streak =
                         post_refresh_unauthorized_streak.saturating_add(1);
                 } else {
                     post_refresh_unauthorized_streak = 1;
                 }
-                awaiting_post_refresh_check = false;
 
                 if post_refresh_unauthorized_streak > MAX_CONSECUTIVE_POST_REFRESH_UNAUTHORIZED
                     && !degraded
@@ -290,7 +316,7 @@ pub(crate) async fn run_with_policy(
                     // signal (those are 403 `device_revoked` /
                     // `user_revoked`, handled below). So never stop: drop to
                     // a long capped backoff, keep refreshing and retrying,
-                    // and recover on the first clean connect. Warn once.
+                    // and recover on the first successful connect. Warn once.
                     degraded = true;
                     warn!(
                         streak = post_refresh_unauthorized_streak,
@@ -428,6 +454,37 @@ pub(crate) async fn run_with_policy(
     }
 }
 
+/// The access token the daemon holds for `registry_url` right now: a rotation
+/// the keychain would not take yet, else the stored one. `None` when there is
+/// none or it cannot be read (the caller keeps the token it has).
+async fn stored_access_token(registry_url: &str, state: &Arc<AppState>) -> Option<String> {
+    let registry_url = registry_url.to_string();
+    let state = Arc::clone(state);
+    // The store may be the OS keychain: a blocking call.
+    tokio::task::spawn_blocking(move || {
+        crate::unsaved_access_token(&state, &registry_url).or_else(|| {
+            load_tokens(&state, &registry_url)
+                .ok()
+                .flatten()
+                .map(|row| row.access_token)
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Drop the persisted degraded marker, including one a previous daemon
+/// process left behind.
+fn clear_degraded_marker(state: &AppState) {
+    if matches!(state.get_sync_state(SSE_DEGRADED_KEY), Ok(None)) {
+        return;
+    }
+    if let Err(e) = state.delete_sync_state(SSE_DEGRADED_KEY) {
+        warn!(error = %e, "SSE: failed to clear degraded marker");
+    }
+}
+
 // ── Connection result ─────────────────────────────────────────────────────────
 
 enum ConnectResult {
@@ -476,16 +533,14 @@ pub(crate) fn is_user_revoked_body(body: &str) -> bool {
 
 // ── SSE stream ────────────────────────────────────────────────────────────────
 
-/// Open one SSE connection and stream events until EOF, watchdog, or error.
-async fn connect_and_stream(
+/// Open one SSE connection. `Ok` only for a successful (2xx) response, i.e.
+/// the backend accepted the credentials.
+async fn connect(
     registry_url: &str,
     token: &str,
     device_id: &str,
-    last_event_id: Option<String>,
-    state: Arc<AppState>,
-    tx: &mpsc::Sender<SyncEvent>,
-    connected_tx: &watch::Sender<bool>,
-) -> ConnectResult {
+    last_event_id: Option<&str>,
+) -> std::result::Result<reqwest::Response, ConnectResult> {
     let url = format!("{}/api/sync/events", registry_url.trim_end_matches('/'));
     debug!(url, device_id, "SSE: opening connection");
 
@@ -498,7 +553,9 @@ async fn connect_and_stream(
     {
         Ok(c) => c,
         Err(e) => {
-            return ConnectResult::Error(anyhow::anyhow!("SSE: failed to build HTTP client: {e}"))
+            return Err(ConnectResult::Error(anyhow::anyhow!(
+                "SSE: failed to build HTTP client: {e}"
+            )))
         }
     };
 
@@ -509,21 +566,25 @@ async fn connect_and_stream(
         .header("Accept", "text/event-stream")
         .header("Cache-Control", "no-cache");
 
-    if let Some(ref id) = last_event_id {
-        req = req.header("Last-Event-ID", id.as_str());
+    if let Some(id) = last_event_id {
+        req = req.header("Last-Event-ID", id);
     }
 
     let resp = match req.send_tracked().await {
         Ok(r) => r,
-        Err(e) => return ConnectResult::Error(anyhow::anyhow!("SSE: HTTP request failed: {e}")),
+        Err(e) => {
+            return Err(ConnectResult::Error(anyhow::anyhow!(
+                "SSE: HTTP request failed: {e}"
+            )))
+        }
     };
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return ConnectResult::Unauthorized;
+        return Err(ConnectResult::Unauthorized);
     }
 
     if resp.status() == reqwest::StatusCode::UPGRADE_REQUIRED {
-        return ConnectResult::UpgradeRequired;
+        return Err(ConnectResult::UpgradeRequired);
     }
 
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
@@ -533,36 +594,34 @@ async fn connect_and_stream(
         // backend that will never let this device_id back in.
         let body = resp.text().await.unwrap_or_default();
         if is_device_revoked_body(&body) {
-            return ConnectResult::Revoked;
+            return Err(ConnectResult::Revoked);
         }
         if is_user_revoked_body(&body) {
-            return ConnectResult::UserRevoked;
+            return Err(ConnectResult::UserRevoked);
         }
-        return ConnectResult::Error(anyhow::anyhow!("SSE: server returned HTTP 403"));
+        return Err(ConnectResult::Error(anyhow::anyhow!(
+            "SSE: server returned HTTP 403"
+        )));
     }
 
     if !resp.status().is_success() {
-        return ConnectResult::Error(anyhow::anyhow!(
+        return Err(ConnectResult::Error(anyhow::anyhow!(
             "SSE: server returned HTTP {}",
             resp.status()
-        ));
+        )));
     }
 
     info!(device_id, "SSE: connected to {url}");
-    // A successful authenticated connect is proof the credentials are good:
-    // drop any persisted degraded marker now (not only when the stream ends),
-    // including one left by a previous daemon process.
-    if matches!(state.get_sync_state(SSE_DEGRADED_KEY), Ok(Some(_))) {
-        if let Err(e) = state.delete_sync_state(SSE_DEGRADED_KEY) {
-            warn!(error = %e, "SSE: failed to clear degraded marker");
-        }
-    }
-    // Signal genuine connectivity — this is what `ensure_started` waits on
-    // (with a bounded timeout) instead of returning as soon as this task was
-    // merely spawned. See `run`'s doc comment.
-    let _ = connected_tx.send(true);
+    Ok(resp)
+}
 
-    // Stream lines.
+/// Stream events from an open connection until EOF, watchdog, or error.
+async fn stream(
+    resp: reqwest::Response,
+    last_event_id: Option<String>,
+    state: Arc<AppState>,
+    tx: &mpsc::Sender<SyncEvent>,
+) -> ConnectResult {
     let mut new_last_id: Option<String> = last_event_id;
     let stream_result = stream_events(resp, state, tx, &mut new_last_id).await;
 

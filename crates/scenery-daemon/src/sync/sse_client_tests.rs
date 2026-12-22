@@ -773,7 +773,14 @@ struct FakeBackend {
     url: String,
     event_times: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
     refreshes: Arc<std::sync::atomic::AtomicUsize>,
+    /// `Authorization` header of every `/api/sync/events` GET, in order.
+    auths: Arc<std::sync::Mutex<Vec<String>>>,
 }
+
+/// Script body for a stream that connects, sends one keep-alive, then dies
+/// mid-body: the client sees a read error, not a clean EOF (what a backend
+/// restart looks like).
+const CUT_STREAM: &str = ": ping\n\n";
 
 async fn fake_backend(script: Vec<(u16, &'static str)>) -> FakeBackend {
     use std::sync::atomic::Ordering;
@@ -783,6 +790,8 @@ async fn fake_backend(script: Vec<(u16, &'static str)>) -> FakeBackend {
     let event_times = Arc::new(std::sync::Mutex::new(Vec::new()));
     let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (times, refr) = (Arc::clone(&event_times), Arc::clone(&refreshes));
+    let auths = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_auths = Arc::clone(&auths);
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -798,19 +807,30 @@ async fn fake_backend(script: Vec<(u16, &'static str)>) -> FakeBackend {
                     r#"{"access_token":"new-tok","refresh_token":"new-refresh"}"#,
                 )
             } else {
+                let auth = req
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                seen_auths.lock().unwrap().push(auth);
                 let mut t = times.lock().unwrap();
                 let idx = t.len().min(script.len() - 1);
                 t.push(std::time::Instant::now());
                 script[idx]
             };
-            let ctype = if body.is_empty() {
+            let ctype = if body.is_empty() || body == CUT_STREAM {
                 "text/event-stream"
             } else {
                 "application/json"
             };
+            // A cut stream promises more bytes than it sends.
+            let promised = body.len() + if body == CUT_STREAM { 100 } else { 0 };
             let resp = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
+                promised
             );
             let _ = sock.write_all(resp.as_bytes()).await;
             let _ = sock.shutdown().await;
@@ -820,6 +840,7 @@ async fn fake_backend(script: Vec<(u16, &'static str)>) -> FakeBackend {
         url,
         event_times,
         refreshes,
+        auths,
     }
 }
 
@@ -830,6 +851,7 @@ fn test_policy() -> crate::sync::sse_client::BackoffPolicy {
         max: Duration::from_millis(80),
         degraded_init: Duration::from_millis(150),
         degraded_max: Duration::from_millis(300),
+        stable_after: Duration::from_secs(10),
     }
 }
 
@@ -936,7 +958,6 @@ async fn degraded_marker_set_then_cleared_on_recovery() {
         .await
         .unwrap()
         .unwrap();
-    // Marker is cleared on the Reconnect that follows the empty stream.
     let mut cleared = false;
     for _ in 0..200 {
         if state
@@ -989,6 +1010,218 @@ async fn stale_degraded_marker_cleared_on_successful_connect() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(cleared, "stale degraded marker must clear on connect");
+    task.abort();
+}
+
+/// Start the client against `fake` with a saved sign-in. The returned
+/// receivers must be kept alive for as long as the client should run.
+fn spawn_client(
+    fake: &FakeBackend,
+    state: &Arc<scenery_core::state::AppState>,
+    policy: crate::sync::sse_client::BackoffPolicy,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::Receiver<crate::sync::sse_client::SyncEvent>,
+    tokio::sync::watch::Receiver<bool>,
+) {
+    scenery_core::auth::save_tokens(state, &fake.url, "stale", "refresh-tok").unwrap();
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(8);
+    let (connected_tx, connected_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::sync::sse_client::run_with_policy(
+        sync_config(&fake.url),
+        Arc::clone(state),
+        event_tx,
+        connected_tx,
+        policy,
+    ));
+    (task, event_rx, connected_rx)
+}
+
+/// Wait until the fake has seen `n` connect attempts; false after `within`.
+async fn saw_attempts(fake: &FakeBackend, n: usize, within: std::time::Duration) -> bool {
+    tokio::time::timeout(within, async {
+        while fake.event_times.lock().unwrap().len() < n {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A degraded delay far longer than the test waits: entering degraded mode
+/// shows up as "the next attempt never came".
+fn long_degraded_policy() -> crate::sync::sse_client::BackoffPolicy {
+    crate::sync::sse_client::BackoffPolicy {
+        degraded_init: std::time::Duration::from_secs(60),
+        degraded_max: std::time::Duration::from_secs(60),
+        ..test_policy()
+    }
+}
+
+fn degraded_marker(state: &scenery_core::state::AppState) -> Option<String> {
+    state
+        .get_sync_state(crate::sync::sse_client::SSE_DEGRADED_KEY)
+        .unwrap()
+}
+
+/// A connect proves the credentials, however its stream ends. 401s that each
+/// recovered (refresh, connect, stream cut by a backend restart) are
+/// unrelated and must never add up to degraded mode.
+#[tokio::test]
+async fn recovered_401s_with_cut_streams_never_degrade() {
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let script = [(401u16, "{}"), (200, CUT_STREAM)].repeat(5);
+    let fake = fake_backend(script).await;
+    let (task, _rx, _crx) = spawn_client(&fake, &state, long_degraded_policy());
+
+    assert!(
+        saw_attempts(&fake, 10, std::time::Duration::from_secs(10)).await,
+        "client went degraded after {} attempts",
+        fake.event_times.lock().unwrap().len()
+    );
+    assert_eq!(degraded_marker(&state), None);
+    task.abort();
+}
+
+/// A 401 that follows some other failure is not "straight after a refresh",
+/// so it starts a fresh streak.
+#[tokio::test]
+async fn a_401_after_another_error_starts_a_fresh_streak() {
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let fake = fake_backend([(401u16, "{}"), (500, "{}")].repeat(5)).await;
+    let (task, _rx, _crx) = spawn_client(&fake, &state, long_degraded_policy());
+
+    assert!(
+        saw_attempts(&fake, 10, std::time::Duration::from_secs(10)).await,
+        "client went degraded after {} attempts",
+        fake.event_times.lock().unwrap().len()
+    );
+    assert_eq!(degraded_marker(&state), None);
+    task.abort();
+}
+
+/// The refresh loop rotates the stored token while a stream is up. The next
+/// reconnect must use it, not get a 401 with the old one first.
+#[tokio::test]
+async fn reconnect_uses_the_token_rotated_in_the_store() {
+    use std::time::Duration;
+
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let fake = fake_backend(vec![(200, CUT_STREAM)]).await;
+    scenery_core::auth::save_tokens(&state, &fake.url, "stale", "refresh-tok").unwrap();
+    let config = sync_config(&fake.url);
+    let live_token = Arc::clone(&config.live_token);
+    let (event_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let (connected_tx, _crx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::sync::sse_client::run_with_policy(
+        config,
+        Arc::clone(&state),
+        event_tx,
+        connected_tx,
+        crate::sync::sse_client::BackoffPolicy {
+            init: Duration::from_secs(1),
+            max: Duration::from_secs(1),
+            ..test_policy()
+        },
+    ));
+
+    assert!(saw_attempts(&fake, 1, Duration::from_secs(10)).await);
+    scenery_core::auth::save_tokens(&state, &fake.url, "rotated", "refresh-2").unwrap();
+    assert!(saw_attempts(&fake, 2, Duration::from_secs(10)).await);
+
+    assert_eq!(
+        *fake.auths.lock().unwrap(),
+        vec!["Bearer stale".to_string(), "Bearer rotated".to_string()]
+    );
+    assert_eq!(fake.refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // `ensure_started` compares this with the store: they must agree, or the
+    // next `auth/reload` restarts a healthy connection.
+    assert_eq!(*live_token.read().await, "rotated");
+    task.abort();
+}
+
+/// One connect ends degraded mode even when its stream is cut: the marker is
+/// gone and the next attempt comes on the normal schedule, not minutes later.
+#[tokio::test]
+async fn a_connect_that_is_cut_still_ends_degraded_mode() {
+    use std::time::Duration;
+
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let mut script = vec![(401u16, "{}"); 4];
+    script.push((200, CUT_STREAM));
+    let fake = fake_backend(script).await;
+    let policy = crate::sync::sse_client::BackoffPolicy {
+        degraded_init: Duration::from_secs(1),
+        degraded_max: Duration::from_secs(60),
+        ..test_policy()
+    };
+    let (task, _rx, _crx) = spawn_client(&fake, &state, policy);
+
+    assert!(saw_attempts(&fake, 4, Duration::from_secs(10)).await);
+    // The 4th 401 in a row degrades; the marker stays up for the 1 s wait.
+    let mut marked = false;
+    for _ in 0..100 {
+        marked = degraded_marker(&state).is_some();
+        if marked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(marked, "a genuine 401 burst must still degrade");
+
+    // Attempt 5 connects and is cut; attempts 6-8 follow quickly.
+    assert!(saw_attempts(&fake, 5, Duration::from_secs(10)).await);
+    assert!(
+        saw_attempts(&fake, 8, Duration::from_secs(1)).await,
+        "still on the degraded schedule after a successful connect"
+    );
+    assert_eq!(degraded_marker(&state), None);
+    task.abort();
+}
+
+/// A backend that accepts and drops every stream at once must not be hammered:
+/// a connect alone does not reset the reconnect delay.
+#[tokio::test]
+async fn flapping_streams_keep_backing_off() {
+    use std::time::Duration;
+
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let fake = fake_backend(vec![(200, "")]).await;
+    let (task, _rx, _crx) = spawn_client(&fake, &state, test_policy());
+
+    assert!(saw_attempts(&fake, 6, Duration::from_secs(10)).await);
+    let times = fake.event_times.lock().unwrap().clone();
+    let last_gap = times[5].duration_since(times[4]);
+    assert!(
+        last_gap + Duration::from_millis(10) >= test_policy().max,
+        "delay did not grow: {last_gap:?}"
+    );
+    task.abort();
+}
+
+/// A stream that stayed up long enough resets the delay, also when it ends
+/// with a read error.
+#[tokio::test]
+async fn a_stable_stream_resets_the_backoff_even_when_cut() {
+    use std::time::Duration;
+
+    let (state, _tmp) = bootstrap_state();
+    let state = Arc::new(state);
+    let fake = fake_backend(vec![(200, CUT_STREAM)]).await;
+    let policy = crate::sync::sse_client::BackoffPolicy {
+        max: Duration::from_secs(60),
+        stable_after: Duration::ZERO,
+        ..test_policy()
+    };
+    let (task, _rx, _crx) = spawn_client(&fake, &state, policy);
+
+    // Without a reset the 11 waits would add up to 40 s.
+    assert!(saw_attempts(&fake, 12, Duration::from_secs(10)).await);
     task.abort();
 }
 

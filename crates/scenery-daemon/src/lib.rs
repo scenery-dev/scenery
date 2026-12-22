@@ -2072,7 +2072,8 @@ pub(crate) fn refresh_tick(state: &AppState, registry_url: &str) -> Result<Optio
 }
 
 /// Rotated tokens the keychain would not take, held by the refresh loop
-/// (and only there) until a later tick saves them. `row_saved_at` is the
+/// until a later tick saves them (the SSE client reads them too, see
+/// [`unsaved_access_token`]). `row_saved_at` is the
 /// `auth_tokens.saved_at` when the save failed: a failed save changes no
 /// row, so a different value (or no row) means a sign-out or a newer
 /// sign-in happened since, and these tokens are dropped.
@@ -2095,6 +2096,17 @@ fn unsaved_rotations() -> std::sync::MutexGuard<'static, UnsavedRotations> {
 
 fn unsaved_key(state: &AppState, registry_url: &str) -> (String, String) {
     (state.db_path.to_string(), registry_url.to_string())
+}
+
+/// The access token of a rotation still held for `registry_url` because the
+/// keychain would not take it. Read only: `None` when there is none or it no
+/// longer belongs to the stored sign-in.
+pub(crate) fn unsaved_access_token(state: &AppState, registry_url: &str) -> Option<String> {
+    let held = unsaved_rotations()
+        .get(&unsaved_key(state, registry_url))
+        .cloned()?;
+    let row_saved_at = scenery_core::auth::sign_in_saved_at(state, registry_url).ok()??;
+    (held.row_saved_at.as_deref() == Some(row_saved_at.as_str())).then_some(held.access_token)
 }
 
 /// Retry saving every rotation this daemon holds for `state`, and make

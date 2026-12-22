@@ -57,7 +57,8 @@ pub struct SyncConfig {
     pub pusher: Option<Arc<ManagedPathsPusher>>,
     /// The SSE client's *current* access token, live-updated.
     ///
-    /// Seeded with `token` at spawn time. `sse_client::run`'s internal
+    /// Seeded with `token` at spawn time, and updated when a connect attempt
+    /// picks up a newer stored token. `sse_client::run`'s internal
     /// 401-triggered `try_refresh_token` writes the newly-rotated access
     /// token here (in addition to persisting it via `save_tokens`) so that
     /// anything holding a clone of this handle — namely

@@ -735,3 +735,32 @@ fn the_refresh_tick_publishes_the_token_to_gateway_calls() {
 fn gateway_token_read() -> Option<String> {
     gateway_token_handle().read().unwrap().clone()
 }
+
+/// The SSE client reads a rotation the keychain would not take, but only
+/// while it still belongs to the stored sign-in.
+#[test]
+fn unsaved_access_token_is_dropped_once_the_sign_in_changed() {
+    let _guard = KeychainOff::enable();
+    let state = AppState::bootstrap_in(temp_root("held")).unwrap();
+    let url = "https://held.example";
+    save_tokens(&state, url, "stored", "ref").unwrap();
+    assert_eq!(crate::unsaved_access_token(&state, url), None);
+
+    let hold = |row_saved_at| {
+        crate::unsaved_rotations().insert(
+            crate::unsaved_key(&state, url),
+            crate::UnsavedRotation {
+                access_token: "held".into(),
+                refresh_token: "held-ref".into(),
+                row_saved_at,
+            },
+        );
+    };
+    hold(scenery_core::auth::sign_in_saved_at(&state, url).unwrap());
+    assert_eq!(
+        crate::unsaved_access_token(&state, url).as_deref(),
+        Some("held")
+    );
+    hold(Some("2000-01-01 00:00:00".into()));
+    assert_eq!(crate::unsaved_access_token(&state, url), None);
+}
