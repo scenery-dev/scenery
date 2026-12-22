@@ -15,6 +15,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use windows_sys::Win32::Foundation::{
@@ -33,6 +34,45 @@ use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ALL_ACCESS, OPEN
 const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// Serializes every test that reads or writes `SCENERY_TEST_DATA_DIR`.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Sets or removes one environment variable for one test and restores it
+/// on drop. Holds [`ENV_LOCK`] for its whole life.
+struct EnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    name: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> EnvGuard {
+        let guard = EnvGuard::remove(name);
+        std::env::set_var(name, value);
+        guard
+    }
+
+    fn remove(name: &'static str) -> EnvGuard {
+        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::env::var_os(name);
+        std::env::remove_var(name);
+        EnvGuard {
+            _lock: lock,
+            name,
+            previous,
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(v) => std::env::set_var(self.name, v),
+            None => std::env::remove_var(self.name),
+        }
+    }
+}
 
 fn unique_endpoint() -> Endpoint {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -158,6 +198,7 @@ fn read_dacl(handle: &OwnedHandle) -> (u32, Vec<(u8, u32, String)>) {
 
 #[test]
 fn default_endpoint_is_sid_pipe() {
+    let _g = EnvGuard::remove("SCENERY_TEST_DATA_DIR");
     let s = Endpoint::for_current_user().unwrap().to_string();
     assert!(s.starts_with(r"\\.\pipe\scenery-agent-S-1-5-"), "{s}");
     let sid = windows_security::current_user_sid_string().unwrap();
@@ -165,11 +206,76 @@ fn default_endpoint_is_sid_pipe() {
 }
 
 #[test]
-fn data_dir_does_not_change_the_pipe_name() {
-    let a = Endpoint::in_data_dir(Path::new(r"C:\x\Scenery")).unwrap();
-    let b = Endpoint::in_data_dir(Path::new(r"D:\elsewhere\Scenery")).unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a, Endpoint::for_current_user().unwrap());
+fn default_root_keeps_the_sid_pipe_name() {
+    let _g = EnvGuard::remove("SCENERY_TEST_DATA_DIR");
+    let root = dirs::data_local_dir().unwrap().join("Scenery");
+    let ep = Endpoint::in_data_dir(&root).unwrap().to_string();
+    assert_eq!(ep, Endpoint::for_current_user().unwrap().to_string());
+    let sid = windows_security::current_user_sid_string().unwrap();
+    assert_eq!(ep, format!(r"\\.\pipe\scenery-agent-{sid}"));
+    // The same folder spelled another way is still the default root.
+    let spelled = format!(r"\\?\{}\", root.display().to_string().to_uppercase());
+    assert_eq!(
+        Endpoint::in_data_dir(Path::new(&spelled))
+            .unwrap()
+            .to_string(),
+        ep
+    );
+}
+
+#[test]
+fn other_root_gets_its_own_stable_pipe_name() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ea = Endpoint::in_data_dir(a.path()).unwrap().to_string();
+    assert_ne!(ea, Endpoint::in_data_dir(b.path()).unwrap().to_string());
+    assert_eq!(ea, Endpoint::in_data_dir(a.path()).unwrap().to_string());
+    let sid = windows_security::current_user_sid_string().unwrap();
+    assert!(
+        ea.starts_with(&format!(r"\\.\pipe\scenery-agent-{sid}-")),
+        "{ea}"
+    );
+    let h = ea.rsplit('-').next().unwrap();
+    assert_eq!(h.len(), 16, "{ea}");
+    assert!(
+        h.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "{ea}"
+    );
+    // Case and a trailing separator do not change the name.
+    let upper = format!(r"{}\", a.path().display().to_string().to_uppercase());
+    assert_eq!(
+        Endpoint::in_data_dir(Path::new(&upper))
+            .unwrap()
+            .to_string(),
+        ea
+    );
+}
+
+#[test]
+fn test_override_redirects_the_endpoint() {
+    let t = tempfile::tempdir().unwrap();
+    let _g = EnvGuard::set("SCENERY_TEST_DATA_DIR", t.path());
+    assert_eq!(test_data_dir_override(), Some(t.path().to_path_buf()));
+    assert_eq!(
+        Endpoint::for_current_user().unwrap(),
+        Endpoint::in_data_dir(t.path()).unwrap()
+    );
+}
+
+#[test]
+fn override_rejects_traversal_and_separators() {
+    for bad in [
+        r"\\.\pipe\a\b",
+        r"\\.\pipe\a/b",
+        r"\\.\pipe\..",
+        "\\\\.\\pipe\\a\0b",
+    ] {
+        assert_eq!(
+            Endpoint::from_override(bad).unwrap_err().kind(),
+            ErrorKind::InvalidInput,
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]

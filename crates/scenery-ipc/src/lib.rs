@@ -28,7 +28,7 @@ mod windows_blocking;
 #[cfg(windows)]
 pub mod windows_security;
 
-pub use endpoint::Endpoint;
+pub use endpoint::{test_data_dir_override, Endpoint};
 #[cfg(unix)]
 pub use unix::{IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf};
 #[cfg(windows)]

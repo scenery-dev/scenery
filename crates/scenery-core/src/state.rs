@@ -83,18 +83,31 @@ impl AppState {
     /// Resolve the platform-appropriate data directory (`<data_dir>/Scenery`)
     /// without bootstrapping SQLite or creating any subdirectories.
     ///
-    /// Uses `dirs::data_dir()` which returns:
-    /// - macOS: `~/Library/Application Support`
-    /// - Linux: `$XDG_DATA_HOME` or `~/.local/share`
-    /// - Windows: `%APPDATA%` (deferred — not supported in M0)
+    /// `<data_dir>` is:
+    /// - macOS: `~/Library/Application Support` (`dirs::data_dir()`)
+    /// - Linux: `$XDG_DATA_HOME` or `~/.local/share` (`dirs::data_dir()`)
+    /// - Windows: `%LOCALAPPDATA%` (`dirs::data_local_dir()`), never Roaming
+    ///
+    /// Debug builds: [`scenery_ipc::test_data_dir_override`]
+    /// (`SCENERY_TEST_DATA_DIR`) wins over all of these, so a test daemon
+    /// gets its own data dir and, through it, its own endpoint.
     ///
     /// Exposed standalone (not just via `bootstrap()`) for call sites that
     /// need `root_dir` — e.g. the restore journal — without paying for a
     /// full SQLite bootstrap.
     pub fn resolve_root_dir() -> Result<Utf8PathBuf> {
-        let base = dirs::data_dir()
-            .context("failed to resolve platform data directory (HOME not set?)")?;
-        Utf8PathBuf::from_path_buf(base.join("Scenery"))
+        let root = match scenery_ipc::test_data_dir_override() {
+            Some(root) => root,
+            None => {
+                #[cfg(windows)]
+                let base = dirs::data_local_dir();
+                #[cfg(not(windows))]
+                let base = dirs::data_dir();
+                base.context("failed to resolve platform data directory (HOME not set?)")?
+                    .join("Scenery")
+            }
+        };
+        Utf8PathBuf::from_path_buf(root)
             .map_err(|p| anyhow::anyhow!("non-UTF-8 data dir path: {}", p.display()))
     }
 
@@ -2129,17 +2142,86 @@ mod tests {
         cleanup(&root);
     }
 
-    /// Serializes tests that mutate the process-global
-    /// `SCENERY_MCP_HTTP_ALLOW_INSECURE_ISSUER` env var — only one test
-    /// in this binary touches it, but the guard documents the hazard for
-    /// whoever adds the next one.
-    static MCP_HTTP_ISSUER_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Serializes tests in this module that mutate process-global env
+    /// vars (`SCENERY_MCP_HTTP_ALLOW_INSECURE_ISSUER`,
+    /// `SCENERY_TEST_DATA_DIR`).
+    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Sets or removes one env var for one test and restores it on drop.
+    /// Holds [`ENV_MUTEX`] for its whole life.
+    struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> EnvGuard {
+            let guard = EnvGuard::remove(name);
+            std::env::set_var(name, value);
+            guard
+        }
+
+        fn remove(name: &'static str) -> EnvGuard {
+            let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os(name);
+            std::env::remove_var(name);
+            EnvGuard {
+                _lock: lock,
+                name,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(v) => std::env::set_var(self.name, v),
+                None => std::env::remove_var(self.name),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_root_is_local_not_roaming() {
+        let _g = EnvGuard::remove("SCENERY_TEST_DATA_DIR");
+        let root = AppState::resolve_root_dir().unwrap();
+        assert_eq!(
+            root.as_std_path(),
+            dirs::data_local_dir().unwrap().join("Scenery")
+        );
+        assert_ne!(
+            root.as_std_path(),
+            dirs::data_dir().unwrap().join("Scenery")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn default_root_is_the_data_dir() {
+        let _g = EnvGuard::remove("SCENERY_TEST_DATA_DIR");
+        let root = AppState::resolve_root_dir().unwrap();
+        assert_eq!(
+            root.as_std_path(),
+            dirs::data_dir().unwrap().join("Scenery")
+        );
+    }
+
+    #[test]
+    fn test_override_redirects_the_root() {
+        let t = tempfile::tempdir().unwrap();
+        let _g = EnvGuard::set("SCENERY_TEST_DATA_DIR", t.path());
+        assert_eq!(
+            AppState::resolve_root_dir().unwrap().as_std_path(),
+            t.path()
+        );
+    }
 
     #[test]
     fn mcp_http_issuer_allowed_requires_https_unless_override_env_set() {
-        let _guard = MCP_HTTP_ISSUER_ENV_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var(MCP_HTTP_ALLOW_INSECURE_ISSUER_ENV);
 
         assert!(mcp_http_issuer_allowed("https://dev.scenery.dev"));

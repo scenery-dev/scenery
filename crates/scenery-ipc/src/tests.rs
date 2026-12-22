@@ -261,3 +261,65 @@ fn bind_outside_a_runtime_is_an_error_not_a_panic() {
     assert_eq!(err.kind(), std::io::ErrorKind::Other);
     assert!(!ep.as_path().exists(), "no socket file left behind");
 }
+
+/// Sets environment variables for one test and restores them on drop.
+/// Holds [`ENV_LOCK`] for its whole life.
+struct EnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> EnvGuard {
+        let mut guard = EnvGuard {
+            _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            previous: Vec::new(),
+        };
+        guard.previous.push((name, std::env::var_os(name)));
+        std::env::set_var(name, value);
+        guard
+    }
+
+    fn remove(&mut self, name: &'static str) {
+        self.previous.push((name, std::env::var_os(name)));
+        std::env::remove_var(name);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (name, value) in self.previous.drain(..).rev() {
+            match value {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+#[test]
+fn test_override_redirects_the_endpoint() {
+    let t = short_tempdir();
+    let mut g = EnvGuard::set("SCENERY_TEST_DATA_DIR", t.path());
+    // Linux: `in_data_dir` prefers XDG_RUNTIME_DIR; the seam is about the data dir.
+    g.remove("XDG_RUNTIME_DIR");
+    assert_eq!(test_data_dir_override(), Some(t.path().to_path_buf()));
+    assert_eq!(
+        Endpoint::for_current_user().unwrap(),
+        Endpoint::in_data_dir(t.path()).unwrap()
+    );
+    assert_eq!(
+        Endpoint::for_current_user().unwrap().as_path(),
+        t.path().join("agent.sock")
+    );
+}
+
+#[test]
+fn test_override_ignores_empty_and_relative_values() {
+    let mut g = EnvGuard::set("SCENERY_TEST_DATA_DIR", "");
+    assert_eq!(test_data_dir_override(), None);
+    g.remove("SCENERY_TEST_DATA_DIR");
+    assert_eq!(test_data_dir_override(), None);
+    std::env::set_var("SCENERY_TEST_DATA_DIR", "relative/Scenery");
+    assert_eq!(test_data_dir_override(), None);
+}
