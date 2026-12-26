@@ -77,7 +77,9 @@ security-framework = "3"
 # roam). Name comparison without case the way Windows does it
 # (`path_key`): CompareStringOrdinal. Reparse tags for what a path is
 # without following it (`reparse`): IO_REPARSE_TAG_* constants and
-# FSCTL_GET_REPARSE_POINT through DeviceIoControl.
+# FSCTL_GET_REPARSE_POINT through DeviceIoControl. What upload masking
+# hides (`mask_context`): GetUserNameW, GetComputerNameExW and
+# GetShortPathNameW.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -90,7 +92,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]

@@ -1,0 +1,83 @@
+{
+  "json": {
+    "error": "alice failed at ~/x",
+    "name": "alice-notes",
+    "nested": [
+      {
+        "message": "~/y"
+      }
+    ]
+  },
+  "paths": [
+    {
+      "home": "/Users/alice",
+      "out": "~/.agents/skills/pdf",
+      "text": "/Users/alice/.agents/skills/pdf"
+    },
+    {
+      "home": "/Users/alice",
+      "out": "~/x and ~",
+      "text": "/Users/alice2/x and /Users/alice"
+    },
+    {
+      "home": "/Users/alice",
+      "out": "~ x y",
+      "text": "/Users/alice x y"
+    },
+    {
+      "home": "/Users/adam",
+      "out": "~/x y",
+      "text": "/Users/adam/x y"
+    },
+    {
+      "home": null,
+      "out": "~/x and ~/y",
+      "text": "/home/alice/x and /home/bob/y"
+    },
+    {
+      "home": null,
+      "out": "~/x",
+      "text": "/Users/Shared/x"
+    },
+    {
+      "home": null,
+      "out": "~/x",
+      "text": "/users/eve/x"
+    },
+    {
+      "home": "/data/al",
+      "out": "/data/alice/x",
+      "text": "/data/alice/x"
+    },
+    {
+      "home": "/data/al",
+      "out": "~/x and ~",
+      "text": "/data/al/x and /data/al"
+    },
+    {
+      "home": "/Users/alice",
+      "out": "/tmp/skill",
+      "text": "/tmp/skill"
+    },
+    {
+      "home": null,
+      "out": "no path here",
+      "text": "no path here"
+    },
+    {
+      "home": "/home/bob",
+      "out": "\"~/.claude.json\" and '~/q'",
+      "text": "\"/home/bob/.claude.json\" and '/home/carol/q'"
+    },
+    {
+      "home": "/Users/alice",
+      "out": "~/already/masked",
+      "text": "~/already/masked"
+    },
+    {
+      "home": "/Users/alice",
+      "out": "~/x",
+      "text": "/Users/alice.backup/x"
+    }
+  ]
+}

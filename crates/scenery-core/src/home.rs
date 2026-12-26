@@ -24,7 +24,7 @@ const TEST_DATA_DIR_ENV: &str = "SCENERY_TEST_DATA_DIR";
 /// Test helper. Sets HOME and SCENERY_TEST_HOME to `path`; on Windows also
 /// sets SCENERY_TEST_DATA_DIR to `<path>\AppData\Local\Scenery` (created if
 /// missing, so AppState and the pipe name follow the fake home). Restores all
-/// three on drop. The caller holds its crate's environment lock, as today.
+/// three on drop. Drops the cached `MaskContext` on set and on drop. The caller holds its crate's environment lock, as today.
 ///
 /// It only sets variables, so it compiles in every build (release test runs
 /// keep working on Unix, where `HOME` alone moves the home); only debug
@@ -57,6 +57,7 @@ impl HomeOverride {
             let _ = std::fs::create_dir_all(&data);
             std::env::set_var(TEST_DATA_DIR_ENV, &data);
         }
+        crate::mask_context::MaskContext::reset();
         guard
     }
 }
@@ -74,6 +75,7 @@ impl Drop for HomeOverride {
         put_back(TEST_HOME_ENV, self.test_home.as_ref());
         #[cfg(windows)]
         put_back(TEST_DATA_DIR_ENV, self.data_dir.as_ref());
+        crate::mask_context::MaskContext::reset();
     }
 }
 

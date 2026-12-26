@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomic;
 use crate::crash_redact::{backtrace_symbols, redact};
+use crate::mask_context::MaskContext;
 
 pub const CRASH_DIR: &str = "crashes";
 pub const RUN_MARKER: &str = "running.marker";
@@ -96,29 +97,12 @@ fn truncate(s: &str, max: usize) -> String {
     s[..end].to_string()
 }
 
-fn home_dir_string() -> Option<String> {
-    crate::home::home_dir().map(|p| p.to_string_lossy().into_owned())
-}
-
-fn user_name_string() -> Option<String> {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .ok()
-}
-
 fn clean(text: &str, max: usize) -> String {
-    truncate(
-        &redact(
-            text,
-            home_dir_string().as_deref(),
-            user_name_string().as_deref(),
-        ),
-        max,
-    )
+    truncate(&redact(text, &MaskContext::current()), max)
 }
 
 /// Build a `panic` record from the raw panic facts. Pure apart from the
-/// process-wide constants (OS, arch, `$HOME` lookup).
+/// process-wide constants (OS, arch, the mask context).
 pub fn build_panic_record(
     runner_version: &str,
     message: &str,

@@ -3,9 +3,16 @@
 use super::*;
 
 fn r(s: &str) -> String {
-    redact(s, Some("/Users/alice"), Some("alice"))
+    let ctx = MaskContext {
+        homes: vec!["/Users/alice".into()],
+        user_names: vec!["alice".into()],
+        ..Default::default()
+    };
+    redact(s, &ctx)
 }
 
+// Windows: a Windows host always uses the Windows rules, which write a masked path with '/' (Files plan).
+#[cfg(unix)]
 #[test]
 fn home_and_other_users_paths_collapse() {
     let out = r("a /Users/alice/x.rs b /Users/bob/y.rs c /home/carol/z d C:\\Users\\dave\\w.rs");
@@ -82,4 +89,43 @@ fn backtrace_keeps_only_symbols() {
     let out = backtrace_symbols(raw);
     assert!(out.contains("scenery_core::state::open") && out.contains("1: main"));
     assert!(!out.contains("alice") && !out.contains("at "));
+}
+
+use crate::mask_context::MaskContext;
+
+// Windows: a Windows host always uses the Windows rules (names as words, '/' paths); this pins the Unix ones (Files plan).
+#[cfg(unix)]
+#[test]
+fn unix_redact_is_byte_identical_to_the_old_rules() {
+    // Generated on macOS from redact(text, home, user) before the mask
+    // context existed; the recorded outputs pin that behaviour.
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("crash_redact_vectors.json")).unwrap();
+    let rows = table.as_array().unwrap();
+    assert_eq!(rows.len(), 12);
+    for row in rows {
+        let ctx = MaskContext {
+            homes: vec![row["home"].as_str().unwrap().into()],
+            user_names: vec![row["user"].as_str().unwrap().into()],
+            ..Default::default()
+        };
+        let text = row["text"].as_str().unwrap();
+        assert_eq!(redact(text, &ctx), row["out"].as_str().unwrap(), "{text}");
+    }
+}
+
+#[test]
+fn windows_crash_text_is_masked() {
+    let win_ctx = MaskContext {
+        homes: vec![r"C:\Users\Alice Smith".into(), r"C:\Users\ALICES~1".into()],
+        user_names: vec!["alice".into(), "Alice Smith".into()],
+        host_names: vec!["DESKTOP-7Q2".into()],
+    };
+    assert_eq!(
+        redact(
+            r"panic at C:\Users\Alice Smith\x.rs on DESKTOP-7Q2",
+            &win_ctx
+        ),
+        "panic at ~/x.rs on <host>"
+    );
 }

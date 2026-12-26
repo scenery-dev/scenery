@@ -1,0 +1,74 @@
+[
+  {
+    "home": "/Users/alice",
+    "out": "panic at ~/code/x.rs:10:5",
+    "text": "panic at /Users/alice/code/x.rs:10:5",
+    "user": "alice"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "open ~/.claude/skills/pdf failed: No such file",
+    "text": "open /Users/alice/.claude/skills/pdf failed: No such file",
+    "user": "alice"
+  },
+  {
+    "home": "/home/bob",
+    "out": "error in ~/proj and ~/other, bob was here",
+    "text": "error in /home/bob/proj and /home/carol/other, bob was here",
+    "user": "bob"
+  },
+  {
+    "home": "/home/robert",
+    "out": "~ failed token=[REDACTED] for ~/x",
+    "text": "robert failed token=eyJhbGciOi.payload.sig for /home/robert/x",
+    "user": "robert"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "GET https://[REDACTED]@example.com/path?[REDACTED] failed for ~",
+    "text": "GET https://user:pw@example.com/path?code=123&state=abc failed for alice",
+    "user": "alice"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "Authorization: Bearer [REDACTED]\nnext line ~/y",
+    "text": "Authorization: Bearer abc123\nnext line /Users/alice/y",
+    "user": "alice"
+  },
+  {
+    "home": "/root",
+    "out": "panic in ~/x as root: password=[REDACTED]",
+    "text": "panic in /root/x as root: password=hunter2",
+    "user": "root"
+  },
+  {
+    "home": "/Users/al",
+    "out": "al and ~/x and ~ice/y and alfred",
+    "text": "al and /Users/al/x and /Users/alice/y and alfred",
+    "user": "al"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "body {\"token\":\"[REDACTED]\",\"name\":\"visible\",\"path\":\"~/.cursor/mcp.json\"}",
+    "text": "body {\"token\":\"sk-abc\",\"name\":\"visible\",\"path\":\"/Users/alice/.cursor/mcp.json\"}",
+    "user": "alice"
+  },
+  {
+    "home": "/home/dave",
+    "out": "owner [REDACTED] rejected ~2/z and ~/z",
+    "text": "owner dave@example.com rejected /home/dave2/z and /home/dave/z",
+    "user": "dave"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "blob [REDACTED] in crates/scenery-core/src/state.rs",
+    "text": "blob 0123456789abcdef0123456789abcdef in crates/scenery-core/src/state.rs",
+    "user": "alice"
+  },
+  {
+    "home": "/Users/alice",
+    "out": "~/x ~/q '~/a b' \"~\"",
+    "text": "/Users/Shared/x /users/eve/q '/Users/alice/a b' \"/home/frank\"",
+    "user": "alice"
+  }
+]

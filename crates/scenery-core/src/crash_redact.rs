@@ -7,6 +7,8 @@
 //!
 //! Pure functions, no I/O.
 
+use crate::mask_context::MaskContext;
+
 const DELIMS: &[char] = &[
     '=', ':', '"', '\'', ',', ';', '(', ')', '[', ']', '{', '}', '&', '?', '<', '>', '|', '`',
 ];
@@ -181,21 +183,33 @@ fn mask_segments(text: &str) -> String {
     out
 }
 
-/// Rewrite user paths and mask secrets. `home` and `user` are the current
-/// process's values (pass `None` in tests that do not care).
-pub fn redact(text: &str, home: Option<&str>, user: Option<&str>) -> String {
-    let mut out = text.to_string();
-    if let Some(h) = home {
-        if h.len() > 1 {
-            out = out.replace(h, "~");
+/// Rewrite user paths and names, then mask secrets.
+///
+/// A Unix context keeps today's rules exactly: each home replaced as a
+/// substring, `collapse_user_paths`, each user name of 4+ characters other
+/// than `root` replaced as a substring. A Windows context
+/// ([`MaskContext::uses_windows_rules`]) uses the upload masking for free
+/// text instead (`path_mask::mask_free_text_with`: Windows homes in any
+/// spelling, Users folders, SIDs, the account names as words and the
+/// computer names as `<host>`).
+pub fn redact(text: &str, ctx: &MaskContext) -> String {
+    let out = if ctx.uses_windows_rules() {
+        crate::path_mask::mask_free_text_with(text, ctx)
+    } else {
+        let mut out = text.to_string();
+        for h in &ctx.homes {
+            if h.len() > 1 {
+                out = out.replace(h.as_str(), "~");
+            }
         }
-    }
-    out = collapse_user_paths(&out);
-    if let Some(u) = user {
-        if u.len() >= 4 && u != "root" {
-            out = out.replace(u, "~");
+        out = collapse_user_paths(&out);
+        for u in &ctx.user_names {
+            if u.len() >= 4 && u != "root" {
+                out = out.replace(u.as_str(), "~");
+            }
         }
-    }
+        out
+    };
     mask_segments(&scrub_urls(&out))
 }
 
