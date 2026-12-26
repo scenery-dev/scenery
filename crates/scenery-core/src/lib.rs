@@ -40,6 +40,7 @@ pub mod name_collision;
 pub mod own_uninstall_outbox;
 pub mod owner_only;
 pub mod pack;
+pub mod path_key;
 pub mod path_mask;
 pub mod pkg_mode;
 pub mod platform;

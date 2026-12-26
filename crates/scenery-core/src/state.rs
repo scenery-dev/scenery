@@ -1150,11 +1150,50 @@ pub const META_DAEMON_VERSION: &str = "daemon_version";
 /// scan`). A read racing a writer may misread or fail; callers treat a
 /// failure as the safe answer. Errors on a path that is not valid UTF-8.
 pub fn open_read_only_immutable(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let uri = immutable_uri(path)?;
+    Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+}
+
+/// The `file:` URI [`open_read_only_immutable`] opens. Every byte outside
+/// `[A-Za-z0-9/._~-]` is percent-encoded. Windows: the path is first brought
+/// to [`crate::path_key::normalize`] form (no `\\?\` prefix) with `\` as
+/// `/`; a drive path becomes `file:///C:/...` (the drive's `:` is not
+/// encoded) and a UNC path `file:////srv/share/...` (empty authority).
+fn immutable_uri(path: &std::path::Path) -> rusqlite::Result<String> {
+    #[cfg(windows)]
+    let owned = crate::path_key::normalize(path)
+        .to_str()
+        .map(|s| s.replace('\\', "/"));
+    #[cfg(windows)]
+    let s = owned
+        .as_deref()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+    #[cfg(not(windows))]
     let s = path
         .to_str()
         .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
-    let mut uri = String::from("file:");
-    for b in s.bytes() {
+
+    // `head` is copied as it is; `rest` is percent-encoded.
+    #[cfg(windows)]
+    let (head, rest) = {
+        let b = s.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+            (format!("file:///{}", &s[..2]), &s[2..])
+        } else if s.starts_with("//") {
+            ("file://".to_string(), s)
+        } else {
+            ("file:".to_string(), s)
+        }
+    };
+    #[cfg(not(windows))]
+    let (head, rest) = ("file:".to_string(), s);
+    let mut uri = head;
+    for b in rest.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
                 uri.push(b as char)
@@ -1163,12 +1202,7 @@ pub fn open_read_only_immutable(path: &std::path::Path) -> rusqlite::Result<Conn
         }
     }
     uri.push_str("?immutable=1");
-    Connection::open_with_flags(
-        uri,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
+    Ok(uri)
 }
 
 /// Open `state.db` read-only for a reader that must create no file beside
@@ -2338,5 +2372,74 @@ mod tests {
         state.clear_device_revoked().expect("clear again (no-op)");
 
         cleanup(&root);
+    }
+
+    fn read_only_opens_work_in(dir: &std::path::Path) {
+        let db = dir.join("state.db");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("create table t(x)")
+            .unwrap();
+        for c in [
+            open_read_only_immutable(&db).unwrap(),
+            open_read_only_no_new_files(&db).unwrap(),
+        ] {
+            assert_eq!(
+                c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert!(!dir.join("state.db-wal").exists());
+        assert!(!dir.join("state.db-journal").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_only_opens_work_on_a_drive_letter_path() {
+        let t = tempfile::tempdir().unwrap();
+        read_only_opens_work_in(t.path());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_only_opens_work_with_a_space_and_hash_in_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("a b#c%d");
+        std::fs::create_dir(&dir).unwrap();
+        read_only_opens_work_in(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn immutable_uri_on_windows_drops_the_prefix_and_keeps_the_drive_colon() {
+        assert_eq!(
+            immutable_uri(std::path::Path::new(r"\\?\c:\x y\state.db")).unwrap(),
+            "file:///C:/x%20y/state.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(std::path::Path::new(r"\\srv\sh\state.db")).unwrap(),
+            "file:////srv/sh/state.db?immutable=1"
+        );
+    }
+
+    #[test]
+    fn read_only_opens_work_on_a_temp_path() {
+        let t = tempfile::tempdir().unwrap();
+        read_only_opens_work_in(t.path());
+    }
+
+    /// The text the URI builder produced before Windows support: unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn immutable_uri_on_unix_is_unchanged() {
+        assert_eq!(
+            immutable_uri(std::path::Path::new("/var/x/state.db")).unwrap(),
+            "file:/var/x/state.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(std::path::Path::new("/a b/#c?%d:e/state.db")).unwrap(),
+            "file:/a%20b/%23c%3F%25d%3Ae/state.db?immutable=1"
+        );
     }
 }
