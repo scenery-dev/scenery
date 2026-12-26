@@ -358,45 +358,147 @@ fn verbatim_keeps_every_name() {
         .ends_with(r"\a\y "));
 }
 
-/// A volume mount point (the system volume mounted at a temp folder with
-/// `mountvol`) is not a link. Needs an administrator; skipped with a note
-/// otherwise.
+/// A mount-point reparse point set by hand on an empty temp folder with
+/// `FSCTL_SET_REPARSE_POINT`; nothing is mounted and no administrator is
+/// needed. The guard takes the reparse point off that one folder and then
+/// removes it only if it is empty (`remove_dir`, never recursive).
+#[cfg(windows)]
+struct HandMadeMountPoint(std::path::PathBuf);
+
+#[cfg(windows)]
+impl HandMadeMountPoint {
+    fn open(dir: &std::path::Path) -> std::os::windows::io::OwnedHandle {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            OPEN_EXISTING,
+        };
+        let wide: Vec<u16> = win::verbatim(dir)
+            .unwrap()
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: `wide` is NUL-terminated and alive for the call; null
+        // security attributes and template are allowed.
+        let h = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(
+            h != INVALID_HANDLE_VALUE && !h.is_null(),
+            "open {}: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: `h` is a valid handle just opened and owned by nothing
+        // else; the guard closes it.
+        unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(h) }
+    }
+
+    fn ioctl(h: &std::os::windows::io::OwnedHandle, code: u32, input: &[u8]) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        let mut got: u32 = 0;
+        // SAFETY: `h` is open; `input` is readable for the length passed; no
+        // output buffer; `got` is a writable u32; no overlapped I/O.
+        unsafe {
+            DeviceIoControl(
+                h.as_raw_handle(),
+                code,
+                input.as_ptr().cast(),
+                input.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut got,
+                std::ptr::null_mut(),
+            ) != 0
+        }
+    }
+
+    /// Makes the empty folder `dir` and sets `buffer` on it.
+    fn new(dir: &std::path::Path, buffer: &[u8]) -> Self {
+        use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+        std::fs::create_dir(dir).unwrap();
+        let guard = HandMadeMountPoint(dir.to_path_buf());
+        let h = Self::open(dir);
+        assert!(
+            Self::ioctl(&h, FSCTL_SET_REPARSE_POINT, buffer),
+            "FSCTL_SET_REPARSE_POINT: {}",
+            std::io::Error::last_os_error()
+        );
+        guard
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HandMadeMountPoint {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Ioctl::FSCTL_DELETE_REPARSE_POINT;
+        // A REPARSE_GUID_DATA_BUFFER header for a Microsoft tag: the tag and
+        // a zero data length.
+        let mut header = 0xA000_0003u32.to_le_bytes().to_vec();
+        header.extend_from_slice(&[0, 0, 0, 0]);
+        if std::fs::symlink_metadata(&self.0).is_ok() {
+            let h = Self::open(&self.0);
+            Self::ioctl(&h, FSCTL_DELETE_REPARSE_POINT, &header);
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// A mount point whose target is the root of a volume (one that does not
+/// exist) is not a link; the same buffer naming an ordinary folder is a
+/// junction.
 #[cfg(windows)]
 #[test]
 fn volume_mount_point_is_not_a_junction() {
-    struct Unmount(std::path::PathBuf);
-    impl Drop for Unmount {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("mountvol")
-                .arg(&self.0)
-                .arg("/D")
-                .status();
-        }
-    }
-    let out = std::process::Command::new("mountvol")
-        .arg(r"C:\")
-        .arg("/L")
-        .output()
-        .unwrap();
-    let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    assert!(volume.starts_with(r"\\?\Volume{"), "mountvol /L: {volume}");
     let t = tempfile::tempdir().unwrap();
-    let m = t.path().join("m");
-    std::fs::create_dir(&m).unwrap();
-    let mount_arg = format!(r"{}\", m.display());
-    let ok = std::process::Command::new("mountvol")
-        .arg(&mount_arg)
-        .arg(&volume)
-        .status()
-        .unwrap()
-        .success();
-    if !ok {
-        eprintln!("skipped: mountvol could not mount a volume here (needs an administrator)");
-        return;
-    }
-    let _guard = Unmount(std::path::PathBuf::from(&mount_arg));
+    let vol = t.path().join("vol");
+    let guid = r"\??\Volume{5ce0e1a7-0000-4000-8000-00000000dead}\";
+    let _vol = HandMadeMountPoint::new(&vol, &mount_buffer(guid, ""));
     assert_eq!(
-        classify(&m).unwrap(),
+        classify(&vol).unwrap(),
         Entry::OtherReparse { tag: 0xA000_0003 }
     );
+    let target = t.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let target_v = win::verbatim(&target).unwrap();
+    let subst = format!(r"\??\{}", &target_v.to_string_lossy()[4..]);
+    let print = target_v.to_string_lossy()[4..].to_string();
+    let j = t.path().join("j");
+    let _j = HandMadeMountPoint::new(&j, &mount_buffer(&subst, &print));
+    assert_eq!(classify(&j).unwrap(), Entry::Link(LinkKind::Junction));
+    assert_eq!(classify(&target).unwrap(), Entry::Dir);
+}
+
+/// `\\?\` forms other than a drive, a share or a volume (pipes, devices)
+/// are refused before any metadata call.
+#[cfg(windows)]
+#[test]
+fn verbatim_device_forms_are_refused() {
+    use std::path::Path;
+    for p in [r"\\?\pipe\x", r"\\?\GLOBALROOT\Device\Null", r"\\?\NUL"] {
+        assert!(win::verbatim(Path::new(p)).is_err(), "{p}");
+    }
+    assert!(win::verbatim(Path::new(
+        r"\\?\Volume{5ce0e1a7-0000-4000-8000-00000000dead}\x"
+    ))
+    .is_ok());
+    for p in [r"\\?\pipe\x", r"\\?\GLOBALROOT\Device\Null", r"\\?\NUL"] {
+        assert_eq!(
+            classify(Path::new(p)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{p}"
+        );
+    }
 }

@@ -205,7 +205,8 @@ mod win {
     /// before it (never above the root) and a trailing separator dropped. A
     /// relative path is joined to the current folder (or, for `C:x` and
     /// `\x`, that drive's current folder or root); no name of `p` ever goes
-    /// through `GetFullPathNameW`. A device path (`\\.\`) is refused.
+    /// through `GetFullPathNameW`. A device path (`\\.\`, or a `\\?\` form
+    /// other than a drive, a share or `Volume{..}`, such as a pipe) is refused.
     pub(super) fn verbatim(p: &Path) -> io::Result<PathBuf> {
         let abs = absolute(p)?;
         let units = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
@@ -225,8 +226,16 @@ mod win {
                             sh.encode_wide().collect(),
                         ]
                         .concat(),
-                        Prefix::Verbatim(x) => [units(r"\\?\"), x.encode_wide().collect()].concat(),
-                        Prefix::DeviceNS(_) => {
+                        // Only a volume (`\\?\Volume{..}`); a pipe, `GLOBALROOT`
+                        // or another device is never handed to a metadata call.
+                        Prefix::Verbatim(x)
+                            if x.to_string_lossy()
+                                .to_ascii_lowercase()
+                                .starts_with("volume{") =>
+                        {
+                            [units(r"\\?\"), x.encode_wide().collect()].concat()
+                        }
+                        Prefix::Verbatim(_) | Prefix::DeviceNS(_) => {
                             return Err(invalid("a device path is not a file or folder"))
                         }
                     })
