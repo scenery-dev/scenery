@@ -240,3 +240,13 @@ fn read_only_commands_still_run() {
         assert_eq!(before, after, "{args:?} changed the real profile");
     }
 }
+
+#[test]
+fn authoring_commands_that_write_folders_refuse() {
+    assert_refused(&[
+        &["skill", "import", "SKILL.md"],
+        &["skill", "init", "demo", "--output-dir", "out"],
+        &["skill", "convert", "x", "--output-dir", "out"],
+        &["plugin", "import", "x", "--output-dir", "out"],
+    ]);
+}

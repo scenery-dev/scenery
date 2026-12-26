@@ -1071,6 +1071,7 @@ async fn run(cli: Cli) -> Result<()> {
             accept_suggestions,
             skip_metadata,
         }) => {
+            require_client_files_ready("skill import")?;
             cmd_skill_import(
                 path,
                 registry_url.as_deref(),
@@ -1082,6 +1083,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Skill(SkillCommand::Validate { path }) => cmd_skill_validate(path).await,
         Command::Skill(SkillCommand::Init { name, output_dir }) => {
+            require_client_files_ready("skill init")?;
             cmd_skill_init(&name, output_dir.as_deref()).await
         }
         Command::Skill(SkillCommand::Publish {
@@ -1101,6 +1103,7 @@ async fn run(cli: Cli) -> Result<()> {
             .await
         }
         Command::Skill(SkillCommand::Convert { path, output_dir }) => {
+            require_client_files_ready("skill convert")?;
             cmd_skill_convert(path, output_dir.as_deref()).await
         }
         Command::Skill(SkillCommand::Uninstall { id, registry_url }) => {
@@ -1249,6 +1252,7 @@ async fn run(cli: Cli) -> Result<()> {
             cmd_plugin_uninstall(&slug).await
         }
         Command::Plugin(PluginCommand::Import { path, output_dir }) => {
+            require_client_files_ready("plugin import")?;
             cmd_plugin_import(path, output_dir).await
         }
 
