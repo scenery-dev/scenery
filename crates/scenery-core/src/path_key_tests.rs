@@ -49,6 +49,125 @@ fn normalize_keeps_a_unc_share_root() {
 
 #[cfg(windows)]
 #[test]
+fn a_unc_share_root_has_one_form_with_or_without_the_separator() {
+    for p in [
+        r"\\srv\sh",
+        r"\\srv\sh\",
+        r"\\?\UNC\srv\sh",
+        r"\\?\UNC\srv\sh\",
+    ] {
+        assert_eq!(stored(Path::new(p)), r"\\srv\sh\", "{p}");
+    }
+    assert!(same_place(Path::new(r"\\srv\sh"), Path::new(r"\\srv\sh\")));
+    assert!(starts_with(Path::new(r"\\srv\sh"), Path::new(r"\\srv\sh\")));
+    assert!(starts_with(
+        Path::new(r"\\srv\sh\x"),
+        Path::new(r"\\srv\sh")
+    ));
+}
+
+#[cfg(windows)]
+fn wide(units: &[u16]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_wide(units))
+}
+
+#[cfg(windows)]
+fn units(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    p.as_os_str().encode_wide().collect()
+}
+
+#[cfg(windows)]
+#[test]
+fn normalize_is_never_lossy_on_windows() {
+    let pre: Vec<u16> = r"C:\a\".encode_utf16().collect();
+    let a = wide(&[pre.clone(), vec![0xD800]].concat());
+    let b = wide(&[pre.clone(), vec![0xDC00]].concat());
+    assert_eq!(units(&normalize(&a)), units(&a));
+    assert!(!same_place(&a, &b));
+    assert!(!starts_with(&a, &b));
+    // Through the verbatim prefix too.
+    let v: Vec<u16> = r"\\?\c:\a\".encode_utf16().chain([0xD800]).collect();
+    assert_eq!(units(&normalize(&wide(&v))), units(&a));
+}
+
+#[cfg(windows)]
+#[test]
+fn canonical_of_a_name_with_a_lone_surrogate_names_that_file() {
+    let t = tempfile::tempdir().unwrap();
+    let mut name: Vec<u16> = "x".encode_utf16().collect();
+    name.push(0xD800);
+    let p = t.path().join(wide(&name));
+    std::fs::create_dir(&p).unwrap();
+    let c = canonical(&p).unwrap();
+    assert!(c.is_dir(), "{}", c.display());
+    assert!(same_place(&c, &p));
+}
+
+#[cfg(windows)]
+#[test]
+fn names_compare_the_way_windows_does() {
+    let s = |a: &str, b: &str| same_place(Path::new(a), Path::new(b));
+    assert!(s(r"C:\s\A", r"c:\S\a"));
+    assert!(s("C:\\s\\\u{C9}", "C:\\s\\\u{E9}"));
+    assert!(!s("C:\\s\\\u{212A}it", r"C:\s\kit"));
+    assert!(!s("C:\\s\\\u{130}", "C:\\s\\i\u{307}"));
+    assert!(starts_with(
+        Path::new("C:\\S\\\u{C9}\\x"),
+        Path::new("c:\\s\\\u{E9}")
+    ));
+    assert!(!starts_with(
+        Path::new("C:\\s\\\u{212A}\\x"),
+        Path::new(r"C:\s\k")
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn case_variant_uses_the_windows_comparison() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir(t.path().join("\u{C9}t\u{E9}")).unwrap();
+    assert_eq!(
+        case_variant(t.path(), "\u{E9}t\u{C9}").unwrap(),
+        Some("\u{C9}t\u{E9}".to_string())
+    );
+    std::fs::create_dir(t.path().join("\u{212A}")).unwrap();
+    assert_eq!(case_variant(t.path(), "k").unwrap(), None);
+}
+
+#[test]
+fn parent_components_never_count_as_inside_or_the_same() {
+    assert!(!starts_with(
+        Path::new("/h/alice/../bob/x"),
+        Path::new("/h/alice")
+    ));
+    assert!(!starts_with(
+        Path::new("/h/alice/x"),
+        Path::new("/h/../h/alice")
+    ));
+    assert!(!same_place(Path::new("/h/a/../a"), Path::new("/h/a/../a")));
+    assert!(!same_place(Path::new("/h/a/.."), Path::new("/h")));
+    #[cfg(windows)]
+    assert!(!starts_with(
+        Path::new(r"C:\Users\a\..\b\x"),
+        Path::new(r"C:\Users\a")
+    ));
+}
+
+#[test]
+fn case_variant_refuses_a_name_that_is_not_one_plain_name() {
+    // `dir` is a file, so any look at the disk would fail.
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("f");
+    std::fs::write(&file, b"").unwrap();
+    for name in ["", ".", "..", "a/b", "a\\b", "../f"] {
+        assert_eq!(case_variant(&file, name).unwrap(), None, "{name:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn normalize_leaves_the_nt_form_and_other_verbatim_forms_alone() {
     assert_eq!(stored(Path::new(r"\??\C:\x")), r"\??\C:\x");
     let vol = r"\\?\Volume{0b1c2d3e-0000-0000-0000-000000000000}\x";

@@ -2423,6 +2423,19 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn immutable_uri_refuses_a_path_that_is_not_unicode() {
+        use std::os::windows::ffi::OsStringExt;
+        let mut w: Vec<u16> = r"C:\x".encode_utf16().collect();
+        w.push(0xD800);
+        let p = std::path::PathBuf::from(std::ffi::OsString::from_wide(&w));
+        assert!(matches!(
+            immutable_uri(&p),
+            Err(rusqlite::Error::InvalidPath(_))
+        ));
+    }
+
     #[test]
     fn read_only_opens_work_on_a_temp_path() {
         let t = tempfile::tempdir().unwrap();

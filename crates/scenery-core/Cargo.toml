@@ -74,9 +74,11 @@ security-framework = "3"
 # access lists for files and folders (`owner_only`). Sign-in secrets in
 # Credential Manager with local persistence (`win_credential`; not through
 # `keyring`, which hard-codes enterprise persistence, so the secret would
-# roam).
+# roam). Name comparison without case the way Windows does it
+# (`path_key`): CompareStringOrdinal.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
