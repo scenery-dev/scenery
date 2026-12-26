@@ -230,7 +230,7 @@ Built with WiX from a checked-in source file under `packaging/windows/`.
 - Silent install works: `msiexec /i scenery.msi /qn`.
 - Binaries are linked with the static C runtime, so there is no redistributable to install.
 
-Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in Claude Code, runs `scenery auth pair <code>`, or uses the tray icon's Sign in. After install the supervisor shows the first-run notification ("Scenery is installed. Sign in to finish."), once, when the first status it reads is Not signed in; it is remembered in `HKCU\Software\Scenery`, DWORD `TrayFirstRunShown`.
+Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in Claude Code, runs `scenery auth pair <code>`, or uses the tray icon's Sign in. After install the supervisor shows the first-run notification ("Scenery is installed. Sign in to finish."), once, on the first status read that is Not signed in (reaching Working first uses it up silently); it is remembered in `HKCU\Software\Scenery`, DWORD `TrayFirstRunShown`.
 
 **(verify)** Intune installs a per-user MSI in the user's context without admin rights. WiX's current licence terms for commercial use.
 
