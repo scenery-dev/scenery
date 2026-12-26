@@ -47,6 +47,7 @@ pub mod platform;
 pub mod policy;
 pub mod registry;
 pub mod registry_url;
+pub mod reparse;
 pub mod restore_journal;
 pub mod revocation;
 pub mod safe_copy;

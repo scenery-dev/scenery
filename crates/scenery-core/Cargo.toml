@@ -75,7 +75,8 @@ security-framework = "3"
 # Credential Manager with local persistence (`win_credential`; not through
 # `keyring`, which hard-codes enterprise persistence, so the secret would
 # roam). Name comparison without case the way Windows does it
-# (`path_key`): CompareStringOrdinal.
+# (`path_key`): CompareStringOrdinal. Reparse tags for what a path is
+# without following it (`reparse`): IO_REPARSE_TAG_* constants.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -84,6 +85,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
