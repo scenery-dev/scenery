@@ -74,18 +74,46 @@ fn status_failure_gives_unknown_and_keeps_menu() {
     let effects = c.on(Event::StatusRead(None));
     assert_eq!(c.state(), &TrayState::Unknown);
     assert!(effects.contains(&Effect::Redraw));
-    assert_eq!(
-        c.on(Event::MenuOpening),
-        vec![Effect::ReadStatus, Effect::ShowMenu]
-    );
+    assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
+    assert!(c.on(Event::StatusRead(None)).contains(&Effect::ShowMenu));
+}
+
+/// The menu waits for a fresh status, so a daemon that died while nothing
+/// was watching it is shown on the first opening, not the second.
+#[test]
+fn menu_opens_after_a_fresh_status() {
+    let mut c = controller_in("ok");
+    assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
+    let effects = c.on(Event::StatusRead(Some(Status {
+        daemon_running: false,
+        ..status("ok")
+    })));
+    assert_eq!(c.state(), &TrayState::NotRunning);
+    assert_eq!(effects.last(), Some(&Effect::ShowMenu));
+    let redraw = effects.iter().position(|e| e == &Effect::Redraw);
+    assert!(redraw.is_some_and(|i| i < effects.len() - 1), "{effects:?}");
+    // Shown once: the next read is not another menu.
+    assert!(!read(&mut c, "ok").contains(&Effect::ShowMenu));
 }
 
 #[test]
-fn menu_opening_shows_the_menu_without_waiting() {
-    let mut c = Controller::new(true);
+fn menu_opens_after_a_failed_status_too() {
+    let mut c = controller_in("ok");
+    c.on(Event::MenuOpening);
+    let effects = c.on(Event::StatusRead(None));
+    assert_eq!(c.state(), &TrayState::Unknown);
+    assert_eq!(effects.last(), Some(&Effect::ShowMenu));
+}
+
+#[test]
+fn a_second_menu_opening_while_waiting_shows_one_menu() {
+    let mut c = controller_in("ok");
+    c.on(Event::MenuOpening);
+    assert_eq!(c.on(Event::MenuOpening), vec![Effect::ReadStatus]);
+    let effects = read(&mut c, "ok");
     assert_eq!(
-        c.on(Event::MenuOpening),
-        vec![Effect::ReadStatus, Effect::ShowMenu]
+        effects.iter().filter(|e| **e == Effect::ShowMenu).count(),
+        1
     );
 }
 
@@ -317,8 +345,41 @@ fn first_run_is_spent_once_signed_in() {
         action: Action::SignOut,
         ok: true,
         message: None,
+        timed_out: false,
     });
     assert_eq!(notifications(&read(&mut c, "none")), Vec::<String>::new());
+}
+
+/// A tray added to a PC that was signed in before: its first status is
+/// Signed out or Revoked. That spends the notice too, so a later sign-out
+/// never says "Scenery is installed".
+#[test]
+fn first_run_is_spent_by_signed_out_and_revoked() {
+    for first in ["ended", "revoked"] {
+        let mut c = Controller::new(false);
+        let effects = read(&mut c, first);
+        assert_eq!(notifications(&effects), Vec::<String>::new(), "{first}");
+        assert!(effects.contains(&Effect::RememberFirstRunShown), "{first}");
+        assert_eq!(
+            notifications(&read(&mut c, "none")),
+            Vec::<String>::new(),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn first_run_waits_while_not_running() {
+    let mut c = Controller::new(false);
+    let effects = c.on(Event::StatusRead(Some(Status {
+        daemon_running: false,
+        ..status("none")
+    })));
+    assert!(!effects.contains(&Effect::RememberFirstRunShown));
+    assert_eq!(
+        notifications(&read(&mut c, "none")),
+        vec![copy::NOTIFY_INSTALLED.to_string()]
+    );
 }
 
 #[test]
@@ -405,6 +466,7 @@ fn failed_sign_in_offers_try_again() {
         action: Action::SignIn,
         ok: false,
         message: Some("the browser sign-in timed out".to_string()),
+        timed_out: false,
     });
     assert_eq!(
         effects,
@@ -417,6 +479,65 @@ fn failed_sign_in_offers_try_again() {
         ]
     );
     assert_eq!(c.busy(), Busy::No);
+}
+
+/// A sign-in or pairing the runner gave up on in time has its own words:
+/// it took too long, try again (not "run a check").
+#[test]
+fn timeout_has_its_own_words() {
+    let cases = [
+        (Action::SignIn, copy::SIGN_IN_TOO_LONG),
+        (Action::PairAgain, copy::PAIR_TOO_LONG),
+    ];
+    for (action, words) in cases {
+        let mut c = controller_in("none");
+        let effects = c.on(Event::ActionDone {
+            action,
+            ok: false,
+            message: Some("auth/wait_for_callback failed".to_string()),
+            timed_out: true,
+        });
+        assert!(
+            effects.contains(&Effect::ShowError {
+                text: words.to_string(),
+                retry: Some(action),
+            }),
+            "{action:?}: {effects:?}"
+        );
+        assert_eq!(c.busy(), Busy::No);
+    }
+    let mut c = controller_in("ok");
+    let effects = c.on(Event::ActionDone {
+        action: Action::Restart,
+        ok: false,
+        message: None,
+        timed_out: true,
+    });
+    assert!(effects.contains(&Effect::ShowError {
+        text: copy::ACTION_FAILED.to_string(),
+        retry: None,
+    }));
+}
+
+/// The supervisor gave up, the user restarted, and the supervisor then
+/// reports the daemon running: the tray leaves Not running.
+#[test]
+fn restart_after_give_up_returns_to_working() {
+    let mut c = controller_in("ok");
+    c.on(Event::DaemonSeen(DaemonSeen::GaveUp));
+    assert_eq!(c.state(), &TrayState::NotRunning);
+    c.on(Event::Clicked(Action::Restart));
+    c.on(Event::ActionDone {
+        action: Action::Restart,
+        ok: true,
+        message: None,
+        timed_out: false,
+    });
+    read(&mut c, "ok");
+    assert_eq!(c.state(), &TrayState::NotRunning);
+    let effects = c.on(Event::DaemonSeen(DaemonSeen::Running));
+    assert!(effects.contains(&Effect::ReadStatus));
+    assert!(matches!(c.state(), TrayState::Working { .. }));
 }
 
 #[test]
@@ -433,6 +554,7 @@ fn failure_retry_is_only_for_sign_in_and_pair() {
             action,
             ok: false,
             message: None,
+            timed_out: false,
         });
         assert!(
             effects.contains(&Effect::ShowError {
@@ -458,6 +580,7 @@ fn success_notifies_with_the_action_words() {
             action,
             ok: true,
             message: None,
+            timed_out: false,
         });
         assert_eq!(notifications(&effects), expected, "{action:?}");
     }
@@ -471,6 +594,7 @@ fn action_done_rereads_status() {
         action: Action::Restart,
         ok: true,
         message: None,
+        timed_out: false,
     });
     assert_eq!(effects.first(), Some(&Effect::ReadStatus));
 }
@@ -487,6 +611,7 @@ fn busy_clears_when_the_action_ends_whatever_the_state() {
         action: Action::SignIn,
         ok: true,
         message: None,
+        timed_out: false,
     });
     assert_eq!(c.busy(), Busy::No);
 

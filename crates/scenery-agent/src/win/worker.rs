@@ -1,7 +1,9 @@
 //! The one thread that runs runner calls. The UI thread sends it jobs and
 //! it posts every result back, one result for every job, so the controller
-//! is never left busy: a call that times out, fails to start or panics
-//! still answers (as a failure).
+//! is never left busy: a call that times out or fails to start still
+//! answers (as a failure). A call that panics answers too in debug builds
+//! and tests only: release builds abort on panic (`panic = "abort"`), which
+//! ends the tray.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -87,6 +89,8 @@ impl Worker {
     }
 }
 
+/// `catch_unwind` only helps where panics unwind (debug builds, tests); a
+/// release build has aborted before it returns.
 fn answer(runner: &Runner, daemon: &dyn DaemonControl, job: Job) -> Done {
     let fallback = failed(&job);
     match catch_unwind(AssertUnwindSafe(|| run_job(runner, daemon, job))) {
@@ -130,9 +134,6 @@ pub(crate) fn failed(job: &Job) -> Done {
     };
     Done::Action {
         action,
-        result: ActionResult {
-            ok: false,
-            message: None,
-        },
+        result: ActionResult::not_started(),
     }
 }

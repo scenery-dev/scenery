@@ -19,6 +19,9 @@ use windows_sys::Win32::Foundation::{
     WAIT_TIMEOUT, WPARAM,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
@@ -37,19 +40,20 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DispatchMessageW, GetSystemMetrics, MsgWaitForMultipleObjects,
+    DestroyIcon, DestroyMenu, DispatchMessageW, GetSystemMetrics, MsgWaitForMultipleObjectsEx,
     PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, TranslateMessage, HICON,
-    LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
-    SM_CXSMICON, SM_MENUDROPALIGNMENT, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_QUIT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_QUIT, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 use crate::controller::{Controller, Effect, Event};
 use crate::copy;
 use crate::model::{menu_for, needs_attention, tooltip, Action, DaemonSeen, MenuItem};
-use crate::runner::Runner;
+use crate::runner::{ActionResult, Runner};
 
 use super::dialogs::{self, wide};
 use super::worker::{Done, Job, Worker};
@@ -58,6 +62,8 @@ use super::DaemonControl;
 /// The icon's callback message, and "a worker result is waiting".
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
+/// The supervisor's waker: the daemon started or exited.
+const WM_DAEMON: u32 = WM_APP + 3;
 /// `NIN_SELECT | NINF_KEY`: Enter or Space on the focused icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ICON_ID: u32 = 1;
@@ -264,6 +270,10 @@ struct App {
     hwnd: HWND,
     controller: Controller,
     worker: Worker,
+    daemon: Arc<dyn DaemonControl>,
+    /// The last `seen()` fed to the controller (it starts as
+    /// `NotSupervised`, as the controller does).
+    daemon_seen: DaemonSeen,
     icons: Icons,
     use_guid: bool,
     /// One `status` read at a time; a request while one runs sets `again`,
@@ -423,10 +433,7 @@ fn apply(effect: Effect) {
                 Action::PairAgain | Action::RunCheck | Action::OpenPortal => {
                     return Some(Done::Action {
                         action,
-                        result: crate::runner::ActionResult {
-                            ok: false,
-                            message: None,
-                        },
+                        result: ActionResult::not_started(),
                     });
                 }
             };
@@ -578,7 +585,28 @@ fn show_menu(hwnd: HWND, items: &[MenuItem], at: (i32, i32)) -> Option<Action> {
     }
 }
 
+/// Reads the supervisor's view of the daemon and feeds it when it changed,
+/// or always when `woken` (the supervisor's waker asked for it). `seen()`
+/// runs with the state not borrowed.
+fn sync_daemon(woken: bool) {
+    let Some((daemon, last)) = with_app(|app| (Arc::clone(&app.daemon), app.daemon_seen)) else {
+        return;
+    };
+    let seen = daemon.seen();
+    if !woken && seen == last {
+        return;
+    }
+    with_app(|app| app.daemon_seen = seen);
+    feed(Event::DaemonSeen(seen));
+}
+
+/// A worker result, then the supervisor's view of the daemon again.
 fn on_done(done: Done) {
+    on_result(done);
+    sync_daemon(false);
+}
+
+fn on_result(done: Done) {
     match done {
         Done::Status(status) => {
             let again = with_app(|app| {
@@ -602,6 +630,7 @@ fn on_done(done: Done) {
             action,
             ok: result.ok,
             message: result.message,
+            timed_out: result.timed_out,
         }),
     }
 }
@@ -684,7 +713,10 @@ fn drain_worker() {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
-    let ours = msg == WM_TRAY || msg == WM_DONE || (taskbar_created != 0 && msg == taskbar_created);
+    let ours = msg == WM_TRAY
+        || msg == WM_DONE
+        || msg == WM_DAEMON
+        || (taskbar_created != 0 && msg == taskbar_created);
     if ours && app_is_borrowed() {
         // Re-entered from inside a call that holds the state: later.
         // SAFETY: our own window.
@@ -698,6 +730,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DONE => {
             drain_worker();
+            0
+        }
+        WM_DAEMON => {
+            sync_daemon(true);
             0
         }
         _ if taskbar_created != 0 && msg == taskbar_created => {
@@ -801,12 +837,47 @@ fn create_window() -> Option<HWND> {
     }
 }
 
+/// COM on the UI thread (apartment-threaded), for `ShellExecuteW`: shell
+/// extensions it may load need it. Uninitialised on drop when it worked.
+struct ComApartment {
+    initialised: bool,
+}
+
+impl ComApartment {
+    fn enter() -> ComApartment {
+        // SAFETY: no preconditions; the reserved pointer must be null.
+        let hr = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        // S_OK and S_FALSE (already initialised) both need a CoUninitialize;
+        // a failure (another apartment model) does not.
+        ComApartment {
+            initialised: hr >= 0,
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.initialised {
+            // SAFETY: balances the successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// The tray's life: window, icon, worker, then the message loop until the
 /// window is destroyed.
 pub(crate) fn run(runner: Runner, daemon: Arc<dyn DaemonControl>) -> i32 {
     // SAFETY: no preconditions; on failure (older Windows) the tray stays
     // DPI-unaware and Windows scales it.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // Without it the browser still opens through most handlers; it is
+    // never a reason not to run.
+    let _com = ComApartment::enter();
     dialogs::init();
     let Some(hwnd) = create_window() else {
         return 1;
@@ -827,6 +898,8 @@ pub(crate) fn run(runner: Runner, daemon: Arc<dyn DaemonControl>) -> i32 {
         hwnd,
         controller: Controller::new(first_run_shown()),
         worker,
+        daemon: Arc::clone(&daemon),
+        daemon_seen: DaemonSeen::NotSupervised,
         icons: Icons::load(),
         use_guid: true,
         status_running: false,
@@ -839,10 +912,12 @@ pub(crate) fn run(runner: Runner, daemon: Arc<dyn DaemonControl>) -> i32 {
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(App::add_icon);
-    let seen = daemon.seen();
-    if seen != DaemonSeen::NotSupervised {
-        feed(Event::DaemonSeen(seen));
-    }
+    daemon.set_waker(Box::new(move || {
+        // SAFETY: posting to a window is allowed from any thread; a
+        // destroyed window only makes it fail.
+        unsafe { PostMessageW(wake_hwnd as HWND, WM_DAEMON, 0, 0) };
+    }));
+    sync_daemon(false);
     feed(Event::Started);
     let code = message_loop(change.as_ref());
     APP.with(|cell| {
@@ -873,18 +948,20 @@ fn message_loop(change: Option<&scenery_ipc::change_event::ChangeEvent>) -> i32 
         let timeout = with_app(|app| app.click_timeout()).unwrap_or(INFINITE);
         let handles: Vec<HANDLE> = change_handle.into_iter().collect();
         // SAFETY: `handles` holds 0 or 1 open handle (the change event
-        // lives as long as `change`).
+        // lives as long as `change`). MWMO_INPUTAVAILABLE: a message already
+        // in the queue (one a modal loop looked at) wakes the wait too.
         let r = unsafe {
-            MsgWaitForMultipleObjects(
+            MsgWaitForMultipleObjectsEx(
                 handles.len() as u32,
                 handles.as_ptr(),
-                0,
                 timeout,
                 QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
             )
         };
         if !handles.is_empty() && r == WAIT_OBJECT_0 {
             feed(Event::ChangeSignal);
+            sync_daemon(false);
         } else if r == WAIT_TIMEOUT {
             fire_due_click();
         } else if r == WAIT_FAILED {

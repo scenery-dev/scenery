@@ -51,8 +51,9 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// A `REG_SZ` value, or `None` when the key or value is missing, the value
-/// is not a string, or it cannot be read.
+/// A `REG_SZ` or `REG_EXPAND_SZ` value (the latter with its environment
+/// variables expanded, as GPP and Intune may write it), or `None` when the
+/// key or value is missing, the value is not a string, or it cannot be read.
 #[cfg(windows)]
 fn read_string(
     root: windows_sys::Win32::System::Registry::HKEY,
@@ -60,7 +61,9 @@ fn read_string(
     value: &str,
 ) -> Option<String> {
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    // Without RRF_NOEXPAND an expandable value is returned expanded.
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
 
     let subkey = wide(subkey);
     let value = wide(value);
@@ -71,7 +74,7 @@ fn read_string(
             root,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            flags,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             &mut size,
@@ -90,7 +93,7 @@ fn read_string(
                 root,
                 subkey.as_ptr(),
                 value.as_ptr(),
-                RRF_RT_REG_SZ,
+                flags,
                 std::ptr::null_mut(),
                 buf.as_mut_ptr().cast(),
                 &mut len,
@@ -104,8 +107,10 @@ fn read_string(
             return None;
         }
         buf.truncate((len as usize) / 2);
-        while buf.last() == Some(&0) {
-            buf.pop();
+        // An expanded value can report the unexpanded size: the string
+        // ends at its first NUL, whatever follows it.
+        if let Some(end) = buf.iter().position(|&u| u == 0) {
+            buf.truncate(end);
         }
         return String::from_utf16(&buf).ok();
     }
@@ -154,68 +159,104 @@ mod tests {
         assert_eq!(resolve(Some("file:///etc/passwd".into()), None), None);
     }
 
-    /// Writes only under `HKCU\Software\SceneryTest-<pid>` and deletes it.
+    /// A throwaway `HKCU\Software\SceneryTest-<tag>-<pid>` key, deleted on drop.
+    #[cfg(windows)]
+    struct TestKey {
+        subkey: String,
+    }
+
+    #[cfg(windows)]
+    impl TestKey {
+        /// Creates the key and writes `RegistryURL` as `kind` (`REG_SZ` or
+        /// `REG_EXPAND_SZ`).
+        fn with_value(tag: &str, kind: u32, data: &str) -> TestKey {
+            use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+            use windows_sys::Win32::System::Registry::{
+                RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+                REG_OPTION_NON_VOLATILE,
+            };
+
+            let key = TestKey {
+                subkey: format!(r"Software\SceneryTest-{tag}-{}", std::process::id()),
+            };
+            let mut handle: HKEY = std::ptr::null_mut();
+            let name = wide(&key.subkey);
+            // SAFETY: valid pointers; `handle` receives the opened key.
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    name.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE,
+                    std::ptr::null(),
+                    &mut handle,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(rc, ERROR_SUCCESS);
+            let value = wide(VALUE_NAME);
+            let data = wide(data);
+            // SAFETY: `data` is a NUL-terminated UTF-16 string of the given byte length.
+            let rc = unsafe {
+                RegSetValueExW(
+                    handle,
+                    value.as_ptr(),
+                    0,
+                    kind,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            // SAFETY: `handle` was opened above.
+            unsafe { RegCloseKey(handle) };
+            assert_eq!(rc, ERROR_SUCCESS);
+            key
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+            let name = wide(&self.subkey);
+            // SAFETY: NUL-terminated key name under HKCU.
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr()) };
+        }
+    }
+
+    /// Writes only under its own HKCU test key and deletes it.
     #[cfg(windows)]
     #[test]
     fn reads_a_value_written_under_hkcu() {
-        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-        use windows_sys::Win32::System::Registry::{
-            RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-            KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
-        };
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ};
 
-        struct DeleteKey(Vec<u16>);
-        impl Drop for DeleteKey {
-            fn drop(&mut self) {
-                // SAFETY: NUL-terminated key name under HKCU.
-                unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, self.0.as_ptr()) };
-            }
-        }
-
-        let subkey = format!(r"Software\SceneryTest-{}", std::process::id());
-        let _guard = DeleteKey(wide(&subkey));
-        let mut key: HKEY = std::ptr::null_mut();
-        let name = wide(&subkey);
-        // SAFETY: valid pointers; `key` receives the opened handle.
-        let rc = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                name.as_ptr(),
-                0,
-                std::ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_WRITE,
-                std::ptr::null(),
-                &mut key,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(rc, ERROR_SUCCESS);
-        let value = wide(VALUE_NAME);
-        let data = wide("https://t.example");
-        // SAFETY: `data` is a NUL-terminated UTF-16 string of the given byte length.
-        let rc = unsafe {
-            RegSetValueExW(
-                key,
-                value.as_ptr(),
-                0,
-                REG_SZ,
-                data.as_ptr().cast(),
-                (data.len() * 2) as u32,
-            )
-        };
-        // SAFETY: `key` was opened above.
-        unsafe { RegCloseKey(key) };
-        assert_eq!(rc, ERROR_SUCCESS);
-
+        let key = TestKey::with_value("sz", REG_SZ, "https://t.example");
         assert_eq!(
-            read_string(HKEY_CURRENT_USER, &subkey, VALUE_NAME).as_deref(),
+            read_string(HKEY_CURRENT_USER, &key.subkey, VALUE_NAME).as_deref(),
             Some("https://t.example")
         );
-        assert_eq!(read_string(HKEY_CURRENT_USER, &subkey, "Missing"), None);
+        assert_eq!(read_string(HKEY_CURRENT_USER, &key.subkey, "Missing"), None);
         assert_eq!(
             read_string(HKEY_CURRENT_USER, r"Software\SceneryTest-none", VALUE_NAME),
             None
+        );
+    }
+
+    /// GPP and Intune can write the value as an expandable string: it is
+    /// read, expanded, not ignored. Writes only under its own HKCU test key.
+    #[cfg(windows)]
+    #[test]
+    fn reads_an_expandable_value_expanded() {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_EXPAND_SZ};
+
+        let key = TestKey::with_value("expand", REG_EXPAND_SZ, "https://t.example/%SystemDrive%");
+        let drive = std::env::var("SystemDrive").unwrap_or_default();
+        assert!(!drive.is_empty());
+        assert_eq!(
+            read_string(HKEY_CURRENT_USER, &key.subkey, VALUE_NAME),
+            Some(format!("https://t.example/{drive}"))
         );
     }
 }

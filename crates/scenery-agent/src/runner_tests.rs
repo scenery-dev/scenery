@@ -42,7 +42,22 @@ fn action_result_ok_only_for_exit_zero() {
     let failed = ActionResult::from_output(&out(Some(1), false), Report::Stderr);
     assert!(!failed.ok);
     assert_eq!(failed.message.as_deref(), Some("boom"));
-    assert!(!ActionResult::from_output(&out(None, true), Report::Json).ok);
+    let late = ActionResult::from_output(&out(None, true), Report::Json);
+    assert!(!late.ok);
+    assert!(late.timed_out);
+    assert!(!failed.timed_out);
+    assert!(!ok.timed_out);
+}
+
+/// `auth login` waits up to 5 minutes for the browser; the tray must not
+/// end it first.
+#[test]
+fn sign_in_and_pair_outlast_the_runners_own_wait() {
+    let runner_wait = Duration::from_secs(300);
+    assert!(SIGN_IN_TIMEOUT > runner_wait);
+    assert!(PAIR_TIMEOUT > runner_wait);
+    assert_eq!(SIGN_IN_TIMEOUT, Duration::from_secs(310));
+    assert_eq!(PAIR_TIMEOUT, Duration::from_secs(310));
 }
 
 #[test]

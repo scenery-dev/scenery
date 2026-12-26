@@ -16,16 +16,32 @@ use std::sync::Arc;
 use crate::model::DaemonSeen;
 use crate::runner::{ActionResult, Runner, RUNNER_EXE_NAME};
 
+/// Wakes the tray: callable from any thread, any number of times; it only
+/// posts a message to the tray's window.
+pub type Waker = Box<dyn Fn() + Send + Sync>;
+
 /// What the supervisor knows about the daemon and how it restarts it.
-/// Called from the worker thread (`restart`) and the UI thread (`seen`).
+/// Called from the worker thread (`restart`) and the UI thread (`seen`,
+/// `set_waker`).
+///
+/// The tray reads `seen()` at start, after every runner result, on every
+/// change event and whenever the waker is called. The waker is what makes a
+/// daemon that starts or exits show at once, with no timer: the supervisor
+/// calls it every time the daemon starts or exits (or `seen()` changes for
+/// another reason); the tray then reads `seen()` on its UI thread and reads
+/// the status again.
 pub trait DaemonControl: Send + Sync {
     fn seen(&self) -> DaemonSeen;
     fn restart(&self) -> ActionResult;
+    /// Called once by the tray, before its first `seen()`.
+    fn set_waker(&self, wake: Waker);
 }
 
 /// The stand-in until the supervisor exists: it does not run the daemon
 /// itself (`NotSupervised`, so the tray trusts `status`) and restarts it
-/// with `scenery daemon restart`.
+/// with `scenery daemon restart`. With nothing to watch it never calls the
+/// waker; a daemon that died is seen when the menu opens (the menu waits
+/// for a fresh status) or at the next status read.
 pub struct RunnerRestart {
     runner: Runner,
 }
@@ -43,6 +59,11 @@ impl DaemonControl for RunnerRestart {
 
     fn restart(&self) -> ActionResult {
         self.runner.restart()
+    }
+
+    fn set_waker(&self, wake: Waker) {
+        // `seen()` never changes: nothing to wake the tray for.
+        drop(wake);
     }
 }
 

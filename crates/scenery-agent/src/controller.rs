@@ -5,7 +5,8 @@
 //!
 //! It never asks to be woken: the state is re-read only on the events the
 //! shell feeds it (start, menu opening, change signal, daemon seen, action
-//! done), never on a timer.
+//! done), never on a timer. The menu is shown after the status read that
+//! its opening asked for.
 
 use std::fmt;
 
@@ -29,6 +30,8 @@ pub enum Event {
         action: Action,
         ok: bool,
         message: Option<String>,
+        /// The tray ended the call at its timeout.
+        timed_out: bool,
     },
     DoctorRead(Option<Doctor>),
     /// `None` when the user cancelled the pairing dialog.
@@ -73,11 +76,13 @@ impl fmt::Debug for Event {
                 action,
                 ok,
                 message,
+                timed_out,
             } => f
                 .debug_struct("ActionDone")
                 .field("action", action)
                 .field("ok", ok)
                 .field("message", message)
+                .field("timed_out", timed_out)
                 .finish(),
             Event::DoctorRead(d) => f.debug_tuple("DoctorRead").field(d).finish(),
             Event::PairCodeEntered(code) => {
@@ -136,6 +141,9 @@ pub struct Controller {
     /// Set once the give-up notice was shown, until the daemon is seen in
     /// another state.
     gave_up_notified: bool,
+    /// The menu was asked for: it is shown after the next status read, so
+    /// it never shows a state older than the click.
+    menu_waiting: bool,
 }
 
 /// Characters stripped from both ends of a pasted pairing code.
@@ -158,6 +166,7 @@ impl Controller {
             first_run_shown,
             signed_out_armed: false,
             gave_up_notified: false,
+            menu_waiting: false,
         }
     }
 
@@ -177,7 +186,10 @@ impl Controller {
     pub fn on(&mut self, e: Event) -> Vec<Effect> {
         match e {
             Event::Started | Event::ChangeSignal => vec![Effect::ReadStatus],
-            Event::MenuOpening => vec![Effect::ReadStatus, Effect::ShowMenu],
+            Event::MenuOpening => {
+                self.menu_waiting = true;
+                vec![Effect::ReadStatus]
+            }
             Event::DaemonSeen(daemon) => self.on_daemon(daemon),
             Event::Clicked(action) => self.on_click(action),
             Event::DefaultClicked | Event::NotificationClicked => self.on_default(),
@@ -186,7 +198,8 @@ impl Controller {
                 action,
                 ok,
                 message,
-            } => self.on_done(action, ok, message),
+                timed_out,
+            } => self.on_done(action, ok, message, timed_out),
             Event::DoctorRead(doctor) => self.on_doctor(doctor),
             Event::PairCodeEntered(code) => self.on_pair_code(code),
             Event::SignOutConfirmed(yes) => self.on_sign_out_confirmed(yes),
@@ -227,6 +240,9 @@ impl Controller {
         if known {
             out.extend(self.first_run());
         }
+        if std::mem::take(&mut self.menu_waiting) {
+            out.push(Effect::ShowMenu);
+        }
         out
     }
 
@@ -247,9 +263,10 @@ impl Controller {
         out
     }
 
-    /// The install notice, once: on the first Not signed in. Reaching
-    /// Working first spends it silently, so a later sign-out never says
-    /// "Scenery is installed".
+    /// The install notice, once: on the first Not signed in. Any other known
+    /// sign-in state first (Working, Signed out, Revoked) spends it
+    /// silently, so a later sign-out never says "Scenery is installed".
+    /// Not running and Unknown leave it for a later read.
     fn first_run(&mut self) -> Vec<Effect> {
         if self.first_run_shown {
             return Vec::new();
@@ -257,11 +274,8 @@ impl Controller {
         let mut out = Vec::new();
         match self.state {
             TrayState::NotSignedIn => out.push(notify(copy::NOTIFY_INSTALLED.to_string())),
-            TrayState::Working { .. } => {}
-            TrayState::SignedOut
-            | TrayState::Revoked
-            | TrayState::NotRunning
-            | TrayState::Unknown => return out,
+            TrayState::Working { .. } | TrayState::SignedOut | TrayState::Revoked => {}
+            TrayState::NotRunning | TrayState::Unknown => return out,
         }
         self.first_run_shown = true;
         out.push(Effect::RememberFirstRunShown);
@@ -322,7 +336,13 @@ impl Controller {
         Some(Effect::OpenUrl(format!("{base}{path}")))
     }
 
-    fn on_done(&mut self, action: Action, ok: bool, message: Option<String>) -> Vec<Effect> {
+    fn on_done(
+        &mut self,
+        action: Action,
+        ok: bool,
+        message: Option<String>,
+        timed_out: bool,
+    ) -> Vec<Effect> {
         self.busy = Busy::No;
         let mut out = vec![Effect::ReadStatus];
         if ok {
@@ -339,9 +359,15 @@ impl Controller {
             Action::SignIn | Action::PairAgain => Some(action),
             Action::Restart | Action::SignOut | Action::RunCheck | Action::OpenPortal => None,
         };
-        let text = match message {
-            Some(line) if !line.trim().is_empty() => line,
-            Some(_) | None => copy::ACTION_FAILED.to_string(),
+        let too_long = match action {
+            Action::SignIn if timed_out => Some(copy::SIGN_IN_TOO_LONG),
+            Action::PairAgain if timed_out => Some(copy::PAIR_TOO_LONG),
+            _ => None,
+        };
+        let text = match (too_long, message) {
+            (Some(words), _) => words.to_string(),
+            (None, Some(line)) if !line.trim().is_empty() => line,
+            (None, Some(_) | None) => copy::ACTION_FAILED.to_string(),
         };
         out.push(Effect::ShowError { text, retry });
         out

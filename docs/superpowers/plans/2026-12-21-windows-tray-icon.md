@@ -162,7 +162,7 @@ pub enum Event {
     Started, MenuOpening, ChangeSignal, DaemonSeen(DaemonSeen),
     Clicked(Action), DefaultClicked, NotificationClicked,
     StatusRead(Option<Status>),                 // None = failed or timed out
-    ActionDone { action: Action, ok: bool, message: Option<String> },
+    ActionDone { action: Action, ok: bool, message: Option<String>, timed_out: bool },
     DoctorRead(Option<Doctor>), PairCodeEntered(Option<String>), SignOutConfirmed(bool),
 }
 pub enum Effect {
@@ -181,7 +181,7 @@ impl Controller {
 }
 ```
 
-- Rules: `Started`, `ChangeSignal`, `DaemonSeen`, `ActionDone` → `ReadStatus` (plus the action's result effect). `MenuOpening` → `ReadStatus` and `ShowMenu` at once with the last known state; the menu is not held back for the read. `Clicked(PairAgain)` → `OpenUrl("{registry}/portal/devices?pair=1")` and `AskPairCode`. `Clicked(OpenPortal)` → `OpenUrl("{registry}/portal")`. `Clicked(SignOut)` → `ConfirmSignOut`. `Clicked(Restart)` needs no confirmation. Any `Clicked` while busy → no effects. `ActionDone{ok:false}` → `ShowError` with the runner's message, `retry` set for SignIn and PairAgain. First-run: the first `StatusRead` that gives `NotSignedIn` while `first_run_shown == false` → `Notify("Scenery is installed. Sign in to finish.")` and `RememberFirstRunShown`. A change from `Working` to `SignedOut` or `Revoked` → one `Notify` with that state's line. `NotificationClicked` and `DefaultClicked` → the same as clicking the state's default action.
+- Rules: `Started`, `ChangeSignal`, `DaemonSeen`, `ActionDone` → `ReadStatus` (plus the action's result effect). `MenuOpening` → `ReadStatus`; `ShowMenu` follows the next `StatusRead` (failed or not), so the menu never shows a state older than the click (changed in the final fix wave: shown at once, a daemon that died unwatched showed only on the second opening). `Clicked(PairAgain)` → `OpenUrl("{registry}/portal/devices?pair=1")` and `AskPairCode`. `Clicked(OpenPortal)` → `OpenUrl("{registry}/portal")`. `Clicked(SignOut)` → `ConfirmSignOut`. `Clicked(Restart)` needs no confirmation. Any `Clicked` while busy → no effects. `ActionDone{ok:false}` → `ShowError` with the runner's message, `retry` set for SignIn and PairAgain. First-run: the first `StatusRead` that gives `NotSignedIn` while `first_run_shown == false` → `Notify("Scenery is installed. Sign in to finish.")` and `RememberFirstRunShown`. A change from `Working` to `SignedOut` or `Revoked` → one `Notify` with that state's line. `NotificationClicked` and `DefaultClicked` → the same as clicking the state's default action.
 
 - [ ] **Step 1: Failing tests:** `started_reads_status`; `status_failure_gives_unknown_and_keeps_menu` (after `StatusRead(None)`, `MenuOpening` still yields `ShowMenu`); `second_click_while_busy_is_ignored` (SignIn then SignIn, and SignIn then Restart: the second yields no effects); `pair_code_is_trimmed_and_empty_is_refused` (`" AB12 \r\n"` → `RunPair{code:"AB12"}`; `""`, `"   "` and `None` → no `RunPair`, busy back to `No`); `pair_opens_the_pairing_page` (exact URL from a registry with and without a trailing slash); `signed_out_notifies_once_until_working_again` (Working → SignedOut notifies; SignedOut → SignedOut does not; Working → SignedOut again does); `first_run_notifies_once` (and never when `first_run_shown` is true); `not_running_does_not_notify_unless_gave_up`; `sign_out_needs_confirmation` (`SignOutConfirmed(false)` runs nothing); `failed_sign_in_offers_try_again`; `action_done_rereads_status`.
 - [ ] **Step 2: Run** `cargo test -p scenery-agent controller`. Expected: FAIL to compile.
@@ -205,12 +205,12 @@ impl Runner {
     pub fn at(exe: PathBuf) -> Runner;
     pub fn status(&self) -> Option<Status>;                 // `status --json`, 5 s
     pub fn doctor(&self) -> Option<Doctor>;                 // `doctor --json`, 60 s
-    pub fn sign_in(&self, registry: Option<&str>) -> ActionResult;   // `auth login [--registry-url R]`, 120 s
-    pub fn pair(&self, registry: Option<&str>, code: &str) -> ActionResult; // `auth pair [--registry-url R]`, SCN_PAIR_CODE, 120 s
+    pub fn sign_in(&self, registry: Option<&str>) -> ActionResult;   // `auth login [--registry-url R]`, 310 s
+    pub fn pair(&self, registry: Option<&str>, code: &str) -> ActionResult; // `auth pair [--registry-url R]`, SCN_PAIR_CODE, 310 s
     pub fn sign_out(&self, registry: Option<&str>) -> ActionResult;  // `auth logout --json [--registry-url R]`, 30 s
     pub fn restart(&self) -> ActionResult;                  // `daemon restart --json`, 30 s
 }
-pub struct ActionResult { pub ok: bool, pub message: Option<String> }
+pub struct ActionResult { pub ok: bool, pub message: Option<String>, pub timed_out: bool }
 ```
 
 - `run` starts the child with no console window on Windows (`CREATE_NO_WINDOW`), stdin closed, and kills it at the timeout. `ok` is exit code 0 with no timeout. `message` on failure: for a `--json` action (`sign_out`, `restart`) the non-empty `message` of the JSON report on stdout first, then the last stderr line that starts with `scenery: error:`, with that prefix removed; for `sign_in` and `pair` only that stderr line; else `None`.
@@ -230,7 +230,7 @@ pub struct ActionResult { pub ok: bool, pub message: Option<String> }
 **Interfaces:**
 - Consumes: `Controller`, `Effect`, `Event`, `Runner`, `menu_for`, `tooltip`, `needs_attention`, `ChangeEvent::raw_handle`, `win_policy` is not used here (the server comes from `status`).
 - Produces: `scenery-agent.exe`. Debug builds honour `SCENERY_AGENT_RUNNER=<path>` to use another runner exe (the fake); release builds compile the read out.
-- Produces for the Package plan: `pub fn win::run(daemon: Box<dyn DaemonControl>) -> i32` and `pub trait DaemonControl { fn seen(&self) -> DaemonSeen; fn restart(&self) -> ActionResult; }`. This plan ships `RunnerRestart`, which reports `NotSupervised` and restarts with `Runner::restart`. The Package plan replaces it with the supervisor.
+- Produces for the Package plan: `pub fn win::run(daemon: Box<dyn DaemonControl>) -> i32` and `pub trait DaemonControl { fn seen(&self) -> DaemonSeen; fn restart(&self) -> ActionResult; fn set_waker(&self, wake: Waker); }` (`Waker = Box<dyn Fn() + Send + Sync>`; the supervisor calls it on every daemon start or exit, and the tray then re-reads `seen()` and the status). This plan ships `RunnerRestart`, which reports `NotSupervised`, never calls the waker and restarts with `Runner::restart`. The Package plan replaces it with the supervisor.
 
 Design decisions the code must follow:
 - One hidden top-level window owns the icon (`Shell_NotifyIconW`, `NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP`, a fixed GUID so Windows remembers the icon's position). Left click and right click open the menu (`TrackPopupMenuEx` after `SetForegroundWindow`); double click sends `DefaultClicked`.

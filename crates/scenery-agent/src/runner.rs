@@ -30,12 +30,15 @@ pub const RUNNER_EXE_NAME: &str = "scenery";
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(60);
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(120);
-const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
+/// Just over the 5 minutes `auth login` (and `auth pair`) itself waits for
+/// the browser, so the runner, not the tray, decides when a sign-in failed.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(310);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(310);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ERROR_PREFIX: &str = "scenery: error:";
+
 /// The outcome of an action the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionResult {
@@ -46,13 +49,20 @@ pub struct ActionResult {
     /// `pair`, the runner's last `scenery: error:` stderr line without that
     /// prefix; `None` when there is neither. Always `None` on success.
     pub message: Option<String>,
+    /// The tray ended the call at its timeout.
+    pub timed_out: bool,
 }
 
 impl ActionResult {
     fn from_output(out: &RunOutput, report: Report) -> ActionResult {
-        let ok = !out.timed_out && out.code == Some(0);
+        let timed_out = out.timed_out;
+        let ok = !timed_out && out.code == Some(0);
         if ok {
-            return ActionResult { ok, message: None };
+            return ActionResult {
+                ok,
+                message: None,
+                timed_out,
+            };
         }
         let from_json = match report {
             Report::Json => json_message(&out.stdout),
@@ -62,13 +72,19 @@ impl ActionResult {
             Some(message) => Some(message),
             None => failure_message(&out.stderr),
         };
-        ActionResult { ok, message }
+        ActionResult {
+            ok,
+            message,
+            timed_out,
+        }
     }
 
-    fn not_started() -> ActionResult {
+    /// The failure of a call that could not run at all.
+    pub fn not_started() -> ActionResult {
         ActionResult {
             ok: false,
             message: None,
+            timed_out: false,
         }
     }
 }
@@ -187,14 +203,14 @@ impl Runner {
         self.json(&["doctor", "--json"], DOCTOR_TIMEOUT)
     }
 
-    /// `scenery auth login [--registry-url R]`, 120 s.
+    /// `scenery auth login [--registry-url R]`, 310 s.
     pub fn sign_in(&self, registry: Option<&str>) -> ActionResult {
         let args = with_registry(&["auth", "login"], registry);
         self.action(&args, &[], SIGN_IN_TIMEOUT, Report::Stderr)
     }
 
     /// `scenery auth pair [--registry-url R]` with the code in
-    /// `SCN_PAIR_CODE`, 120 s.
+    /// `SCN_PAIR_CODE`, 310 s.
     pub fn pair(&self, registry: Option<&str>, code: &str) -> ActionResult {
         let args = with_registry(&["auth", "pair"], registry);
         self.action(

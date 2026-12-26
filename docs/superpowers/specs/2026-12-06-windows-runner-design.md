@@ -100,7 +100,7 @@ Windows has no launchd. A new small binary, `scenery-agent.exe`, built with the 
 - It starts `scenery.exe daemon run --foreground` with no console window, inside a job object so the daemon dies if the supervisor dies.
 - It restarts the daemon when it exits, with backoff. This replaces `KeepAlive`.
 - It holds a hidden top-level window (not message-only) to receive the logoff and shutdown messages. In that handler it asks the daemon to stop and blocks until the daemon has exited, within the few seconds Windows allows. The shutdown order is set so the supervisor is asked before the daemon is killed. Without this, every logoff would be recorded as an unclean shutdown.
-- It also owns the tray icon (tray icon design, 2026-12-21). The icon is added to the same hidden window, and the supervisor's message loop also waits on the per-user change event `Local\scenery-agent-changed-<SID>` that the daemon sets when what the tray shows may have changed (`MsgWaitForMultipleObjects`, no timer). The tray was built first, with a stand-in that restarts the daemon through `scenery daemon restart --json`; the supervisor takes it over through the `DaemonControl` trait (`seen`, `restart`) in `crates/scenery-agent/src/win/mod.rs`.
+- It also owns the tray icon (tray icon design, 2026-12-21). The icon is added to the same hidden window, and the supervisor's message loop also waits on the per-user change event `Local\scenery-agent-changed-<SID>` that the daemon sets when what the tray shows may have changed (`MsgWaitForMultipleObjects`, no timer). The tray was built first, with a stand-in that restarts the daemon through `scenery daemon restart --json`; the supervisor takes it over through the `DaemonControl` trait (`seen`, `restart`, `set_waker`) in `crates/scenery-agent/src/win/mod.rs`; the supervisor calls the tray's waker every time the daemon starts or exits.
 
 The daemon itself stays one code path. It needs:
 
@@ -230,7 +230,7 @@ Built with WiX from a checked-in source file under `packaging/windows/`.
 - Silent install works: `msiexec /i scenery.msi /qn`.
 - Binaries are linked with the static C runtime, so there is no redistributable to install.
 
-Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in Claude Code, runs `scenery auth pair <code>`, or uses the tray icon's Sign in. After install the supervisor shows the first-run notification ("Scenery is installed. Sign in to finish."), once, on the first status read that is Not signed in (reaching Working first uses it up silently); it is remembered in `HKCU\Software\Scenery`, DWORD `TrayFirstRunShown`.
+Pairing is unchanged and is not part of the MSI: the user clicks Authenticate in Claude Code, runs `scenery auth pair <code>`, or uses the tray icon's Sign in. After install the supervisor shows the first-run notification ("Scenery is installed. Sign in to finish."), once, on the first status read that is Not signed in (reaching Working, Signed out or Revoked first uses it up silently, so it never shows after a real sign-out); it is remembered in `HKCU\Software\Scenery`, DWORD `TrayFirstRunShown`.
 
 **(verify)** Intune installs a per-user MSI in the user's context without admin rights. WiX's current licence terms for commercial use.
 
